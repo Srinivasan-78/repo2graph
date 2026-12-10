@@ -281,32 +281,21 @@ class SqliteGraphStore(_ClosingContext):
             return False
 
     def chunk_count(self) -> int:
-        try:
-            with self._lock:
-                row = self._db.execute("SELECT COUNT(*) FROM chunks").fetchone()
-            return int(row[0])
-        except sqlite3.DatabaseError:
-            return 0
+        with self._lock:
+            row = self._db.execute("SELECT COUNT(*) FROM chunks").fetchone()
+        return int(row[0])
 
     def get_chunks_by_node(self, node_id: str) -> list[Record]:
-        try:
-            with self._lock:
-                rows = self._db.execute(
-                    "SELECT rec FROM chunks WHERE node_id = ? ORDER BY seq", (node_id,)
-                ).fetchall()
-            return [json.loads(rec) for (rec,) in rows]
-        except sqlite3.DatabaseError:
-            return []
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT rec FROM chunks WHERE node_id = ? ORDER BY seq", (node_id,)
+            ).fetchall()
+        return [json.loads(rec) for (rec,) in rows]
 
     def get_chunk_by_seq(self, seq: int) -> Record | None:
-        try:
-            with self._lock:
-                row = self._db.execute(
-                    "SELECT rec FROM chunks WHERE seq = ?", (seq + 1,)
-                ).fetchone()
-            return None if row is None else json.loads(row[0])
-        except sqlite3.DatabaseError:
-            return None
+        with self._lock:
+            row = self._db.execute("SELECT rec FROM chunks WHERE seq = ?", (seq + 1,)).fetchone()
+        return None if row is None else json.loads(row[0])
 
     def chunk_positions(self) -> dict[str, int]:
         """Chunk id -> its zero-based position in `chunks.jsonl`."""
@@ -342,13 +331,10 @@ class SqliteGraphStore(_ClosingContext):
             return [t for (t,) in self._db.execute("SELECT term FROM postings ORDER BY term")]
 
     def iter_chunks(self) -> Iterator[Record]:
-        try:
-            with self._lock:
-                rows = self._db.execute("SELECT rec FROM chunks ORDER BY seq").fetchall()
-            for (rec,) in rows:
-                yield json.loads(rec)
-        except sqlite3.DatabaseError:
-            return
+        with self._lock:
+            rows = self._db.execute("SELECT rec FROM chunks ORDER BY seq").fetchall()
+        for (rec,) in rows:
+            yield json.loads(rec)
 
 
 @contextmanager
@@ -361,7 +347,7 @@ def _staged_db(path: Path, mode_of: Path | None = None) -> Iterator[sqlite3.Conn
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}.{secrets.token_hex(4)}")
     try:
-        mode = 0o600 if mode_of is None else mode_of.stat().st_mode & 0o666
+        mode = mode_of.stat().st_mode & 0o666 if mode_of and mode_of.exists() else 0o600
         os.close(os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600))
         db = sqlite3.connect(tmp)
         try:
@@ -615,7 +601,11 @@ def _open_if_fresh(
 
 
 def _materialize_at(
-    index_dir: Path, target_db: Path, build_id: str, lock_for: Path | None = None
+    index_dir: Path,
+    target_db: Path,
+    build_id: str,
+    lock_for: Path | None = None,
+    lock_timeout: float = 60.0,
 ) -> SqliteGraphStore:
     """Build the cache at `target_db`, one builder at a time.
 
@@ -624,7 +614,7 @@ def _materialize_at(
     """
     from .lock import BuildLock
 
-    with BuildLock(lock_for or target_db.parent):
+    with BuildLock(lock_for or target_db.parent, timeout=lock_timeout):
         if target_db.exists():
             existing = _open_if_fresh(index_dir, target_db, build_id)
             if existing is not None:
@@ -709,7 +699,7 @@ def refresh_cache(index_dir: Path | str) -> bool:
             if db.is_symlink() or is_foreign_index(index_dir):
                 return False
             build_id = _manifest_build_id(artifact_path(index_dir, "manifest.json"))
-            existing = _materialize_at(index_dir, db, build_id)
+            existing = _materialize_at(index_dir, db, build_id, lock_timeout=1.0)
     except (OSError, ValueError, KeyError):
         return False
     existing.close()

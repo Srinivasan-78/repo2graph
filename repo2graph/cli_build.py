@@ -266,8 +266,8 @@ def _finish_build(
     """What follows a build, or the decision that none was needed: push, report, watch."""
     if getattr(args, "neo4j_uri", None):
         report["neo4j"] = _push_neo4j(args, outdir)
-    _save_query_cache(outdir)
     _emit(json.dumps(report, indent=2))
+    _save_query_cache(outdir)
     if getattr(args, "watch", False):
         _watch_and_rebuild(args, repo_path, outdir, config)
     return 0
@@ -423,6 +423,6 @@ def cmd_github(args: argparse.Namespace) -> int:
             max_chunks=getattr(args, "max_chunks", 0),
             **_limit_kwargs(args),
         )
-    _save_query_cache(outdir)
     _emit(json.dumps(meta, indent=2))
+    _save_query_cache(outdir)
     return 0

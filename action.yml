@@ -524,7 +524,7 @@ runs:
         tmp="$(mktemp -d)"
         cp -r "$R2G_OUT/." "$tmp/"
         # Machine-local build facts (the runner's absolute path) never ship.
-        rm -f "$tmp/local.json"
+        rm -f "$tmp/local.json" "$tmp/graph.sqlite"
         # Separate work tree: checkout refuses to overwrite untracked files.
         work="$(mktemp -d)"
         cd "$work"

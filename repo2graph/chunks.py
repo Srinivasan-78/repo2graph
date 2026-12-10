@@ -226,8 +226,10 @@ class _Sources:
             for bp, raw in zip(batch, raw_list, strict=True):
                 self._cache[bp] = _decode_raw(bp, raw) if raw is not None else ""
             return self._cache[path]
+        from .graph import _safe_read_bytes
+
         try:
-            self._cache[path] = _decode_raw(path, (self._g.root / path).read_bytes())
+            self._cache[path] = _decode_raw(path, _safe_read_bytes(self._g.root / path))
         except OSError:
             self._cache[path] = ""
         return self._cache[path]

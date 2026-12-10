@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 from collections.abc import Callable
@@ -23,8 +24,6 @@ from .export import path as artifact_path
 from .export import rel as artifact_rel
 from .store import open_graph_store
 
-if TYPE_CHECKING:
-    from .query import Index
 if TYPE_CHECKING:
     # Type-only: cli.main imports this module for every command, and `build`,
     # `doctor` and friends must not pay for the retrieval layer.
@@ -48,6 +47,26 @@ def _open_index(out: Path, args: argparse.Namespace) -> Index:
         raise SystemExit(f"error: cannot use --store at {out}: {exc}") from None
     except (KeyError, ValueError, FileNotFoundError) as exc:
         raise SystemExit(f"error: corrupt index at {out}: {exc}") from None
+
+
+def _retry_without_cache(
+    command: Callable[[argparse.Namespace], int],
+) -> Callable[[argparse.Namespace], int]:
+    """Answer from the JSONL when the cache, used unasked, turns out to be damaged."""
+
+    @functools.wraps(command)
+    def run(args: argparse.Namespace) -> int:
+        import sqlite3
+
+        try:
+            return command(args)
+        except sqlite3.DatabaseError:
+            if getattr(args, "store", None):
+                raise
+            args.store = "memory"
+            return command(args)
+
+    return run
 
 
 def _resolve_vectors(
@@ -149,6 +168,7 @@ def _token_counter(spec: str | None) -> Callable[[str], int]:
         raise SystemExit(f"error: {exc}") from None
 
 
+@_retry_without_cache
 def cmd_query(args: argparse.Namespace) -> int:
     _warn_retired_retrieval_flags(args)
     from .query import format_pack
@@ -251,6 +271,7 @@ def _federated(args: argparse.Namespace) -> list[tuple[str, Index]] | None:
     return open_indexes(dirs)
 
 
+@_retry_without_cache
 def cmd_rag(args: argparse.Namespace) -> int:
     """Pack an agent-ready, citation-carrying context for one question."""
     _warn_retired_retrieval_flags(args)

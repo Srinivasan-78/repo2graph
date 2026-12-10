@@ -332,6 +332,8 @@ _OPAQUE = frozenset(
 )  # fmt: skip
 _NULLS = frozenset({"None", "null", "undefined"})
 MAX_HINT = 120
+# A name given more kinds of value than this is not looked into further.
+MAX_HINTS = 8
 
 
 def _split_top(text: str, sep: str) -> list[str]:
@@ -407,6 +409,7 @@ class Bindings:
         self.calls: list[tuple[Symbol, dict[str, Any], Node]] = []
         # class symbol id -> attribute -> [(hint, scope it was written in)]
         self.attrs: dict[int, dict[str, list[tuple[str, Symbol | None]]]] = {}
+        self._asking: set[tuple[int, str]] = set()
 
     # ---- capture ----
     def visit(self, ntype: str, node: Node, owner: Symbol | None) -> None:
@@ -476,7 +479,7 @@ class Bindings:
         text = _text(self.src, node)
         return text if len(text) <= MAX_HINT and _DOTTED.match(text) else ""
 
-    def value(self, node: Node | None) -> str:
+    def value(self, node: Node | None, depth: int = 0) -> str:
         """What an assigned expression says about the value."""
         while node is not None and node.type in (
             "parenthesized_expression",
@@ -484,7 +487,7 @@ class Bindings:
             "await",
         ):
             node = node.named_children[0] if node.named_children else None
-        if node is None:
+        if node is None or depth > 20:
             return UNKNOWN
         ntype = node.type
         if ntype in ("none", "null", "undefined"):
@@ -503,13 +506,16 @@ class Bindings:
             kids = node.named_children
             if ntype == "conditional_expression":  # `a if test else b`
                 kids = kids[::2]
-            sides = {self.value(k) for k in kids} - {NOTHING}
+            sides = {self.value(k, depth + 1) for k in kids} - {NOTHING}
             return sides.pop() if len(sides) == 1 else UNKNOWN
         return _PY_LITERALS.get(ntype, UNKNOWN) if self.python else UNKNOWN
 
     # ---- resolution ----
     def _combine(self, hints: list[str], owner: Symbol | None, depth: int) -> str:
-        found = {self._settle(h, owner, depth) for h in hints if h != NOTHING}
+        distinct = dict.fromkeys(h for h in hints if h != NOTHING)
+        if len(distinct) > MAX_HINTS:
+            return UNKNOWN
+        found = {self._settle(h, owner, depth) for h in distinct}
         return found.pop() if len(found) == 1 else UNKNOWN
 
     def _settle(self, hint: str, owner: Symbol | None, depth: int) -> str:
@@ -526,8 +532,16 @@ class Bindings:
 
     def lookup(self, owner: Symbol | None, name: str, depth: int = 0) -> str:
         """What `name` means inside `owner`: a hint, UNKNOWN, or FREE."""
-        if depth > 4:
+        key = (id(owner), name)
+        if depth > 4 or key in self._asking:  # `x = x.step()` asks about x again
             return UNKNOWN
+        self._asking.add(key)
+        try:
+            return self._find(owner, name, depth)
+        finally:
+            self._asking.discard(key)
+
+    def _find(self, owner: Symbol | None, name: str, depth: int) -> str:
         start = owner
         while owner is not None:
             # A class body's names are invisible to the functions inside it.
@@ -1308,8 +1322,18 @@ def extract_url_patterns(src: bytes) -> list[dict[str, Any]]:
 
 
 def _url_calls(src: bytes, value: Node) -> list[dict[str, Any]]:
-    if value.type == "binary_operator":  # [...] + [...]
-        return [f for side in value.named_children for f in _url_calls(src, side)]
+    out: list[dict[str, Any]] = []
+    stack = [value]
+    while stack:  # `[...] + [...] + ...` nests one level per term
+        node = stack.pop()
+        if node.type == "binary_operator":
+            stack.extend(reversed(node.named_children))
+        else:
+            out += _url_list(src, node)
+    return out
+
+
+def _url_list(src: bytes, value: Node) -> list[dict[str, Any]]:
     out = []
     for call in value.named_children if value.type == "list" else ():
         fn = call.child_by_field_name("function")

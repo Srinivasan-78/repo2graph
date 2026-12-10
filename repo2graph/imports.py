@@ -158,7 +158,10 @@ def _relative_base(src_dir: Path, target: str) -> str:
     base = Path(src_dir, target).as_posix()
     base = re.sub(r"/\./", "/", base)
     while "/../" in base:
-        base = re.sub(r"[^/]+/\.\./", "", base, count=1)
+        collapsed = re.sub(r"[^/]+/\.\./", "", base, count=1)
+        if collapsed == base:  # nothing left to step out of, as in `/../x`
+            break
+        base = collapsed
     return base
 
 
@@ -509,6 +512,7 @@ class ReceiverResolver:
         self._names: dict[tuple[str, str], Value | None] = {}
         self._modules: dict[tuple[str, str], str | None] = {}
         self._outside: dict[str, bool] = {}
+        self._asking: set[tuple[str, str]] = set()
         self._chains: dict[str, tuple[list[str], bool]] = {}
         self._subs: dict[str, list[str]] | None = None
         self._sub_names: dict[str, set[str]] = {}
@@ -695,6 +699,18 @@ class ReceiverResolver:
         return None
 
     def _member(self, value: Value, attr: str) -> Value | None:
+        """`attr` of a class or instance, or None while that is already being asked
+        (`self.x = self.x.next`)."""
+        key = (value.ref, attr)
+        if key in self._asking:
+            return None
+        self._asking.add(key)
+        try:
+            return self._find_member(value, attr)
+        finally:
+            self._asking.discard(key)
+
+    def _find_member(self, value: Value, attr: str) -> Value | None:
         for cid in self._chain(value.ref)[0]:
             found = self._methods(cid, attr)
             if found:

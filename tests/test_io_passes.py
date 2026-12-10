@@ -60,15 +60,16 @@ def test_discovery_opens_each_candidate_once(tmp_path, monkeypatch):
 
 
 def _source_reads(monkeypatch, root: Path) -> list[str]:
+    import repo2graph.graph as graph_mod
+
     reads: list[str] = []
-    real = Path.read_bytes
+    real = graph_mod._safe_read_bytes
 
-    def counting(self):
-        if str(self).startswith(str(root)):
-            reads.append(self.name)
-        return real(self)
+    def counting(path):
+        reads.append(path.name)
+        return real(path)
 
-    monkeypatch.setattr(Path, "read_bytes", counting)
+    monkeypatch.setattr(graph_mod, "_safe_read_bytes", counting)
     return reads
 
 

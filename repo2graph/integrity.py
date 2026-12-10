@@ -318,6 +318,47 @@ def _clean_git_env() -> dict[str, str]:
     return env
 
 
+def _no_repo_filters(root: str | Path) -> dict[str, str]:
+    """`_clean_git_env` with the checkout's own `filter.*` programs turned off.
+
+    `status` and `diff` run a filter's `clean` command on changed files. Only the
+    repository's config is overridden; the user's own (Git LFS, say) still runs.
+    Set through the environment, since a filter name holding `=` would escape `-c`.
+    """
+    env = _clean_git_env()
+    try:
+        out = subprocess.run(
+            [
+                "git",
+                *GIT_HARDENING_ARGS,
+                "-C",
+                str(root),
+                "config",
+                "--show-scope",
+                "--name-only",
+                "--get-regexp",
+                r"^filter\.",
+            ],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=5,
+            env=env,
+        ).stdout.decode("utf8", "surrogateescape")
+    except (subprocess.SubprocessError, OSError):
+        return env
+    names = set()
+    for line in out.split("\n"):
+        scope, _, key = line.partition("\t")
+        if scope in ("local", "worktree") and key.count(".") >= 2:
+            names.add(key[len("filter.") : key.rindex(".")])
+    off = [(f"filter.{n}.{k}", "") for n in sorted(names) for k in ("clean", "smudge", "process")]
+    off += [(f"filter.{n}.required", "false") for n in sorted(names)]
+    env["GIT_CONFIG_COUNT"] = str(len(off))
+    for i, (key, value) in enumerate(off):
+        env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"] = key, value
+    return env
+
+
 def run_git(
     root: str | Path,
     args: Sequence[str],
@@ -341,13 +382,19 @@ def run_git(
         Stripped stdout, or None when git is missing, the directory is not a
         checkout, the command failed, or it timed out.
     """
+    command = [*args]
+    env = _clean_git_env()
+    if command and command[0] in ("status", "diff"):
+        env = _no_repo_filters(root)
+        # A submodule has a config of its own, which none of the above reaches.
+        command.insert(1, "--ignore-submodules=dirty")
     try:
         proc = subprocess.run(
-            ["git", *GIT_HARDENING_ARGS, "-C", str(root), *args],
+            ["git", *GIT_HARDENING_ARGS, "-C", str(root), *command],
             capture_output=True,
             stdin=subprocess.DEVNULL,
             timeout=timeout,
-            env=_clean_git_env(),
+            env=env,
         )
     except (subprocess.SubprocessError, OSError):
         return None
@@ -661,6 +708,6 @@ def is_foreign_index(outdir: str | Path) -> bool:
         if not marker or not build_id:
             return True
         expected = compute_machine_marker(str(build_id))
-        return not hmac.compare_digest(str(marker), expected)
-    except (OSError, ValueError):
+        return not hmac.compare_digest(str(marker).encode("utf8", "replace"), expected.encode())
+    except (OSError, ValueError, RecursionError):
         return True

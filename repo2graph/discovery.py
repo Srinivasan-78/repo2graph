@@ -157,7 +157,8 @@ def _read_header(path: Path) -> bytes:
     """The first 4 KiB of `path`, opened once. Raises OSError if unreadable."""
     p_str = str(path)
     if os.name == "nt" and len(p_str) >= 250 and not p_str.startswith("\\\\?\\"):
-        p_str = "\\\\?\\" + os.path.abspath(p_str)
+        p_str = os.path.abspath(p_str)
+        p_str = "\\\\?\\UNC" + p_str[1:] if p_str.startswith("\\\\") else "\\\\?\\" + p_str
     with open(p_str, "rb") as fh:
         return fh.read(4096)
 
@@ -433,6 +434,24 @@ def _say_nothing(message: str) -> None:
     pass
 
 
+def _drop_linked_out(
+    candidates: list[tuple[str, Path]], root: Path, stats: dict[str, Any] | None
+) -> list[tuple[str, Path]]:
+    """`candidates` without those reached through a directory link out of `root`."""
+    real_root = Path(os.path.realpath(root))
+    inside: dict[Path, bool] = {}
+    kept = []
+    for rp, abspath in candidates:
+        parent = abspath.parent
+        if parent not in inside:
+            inside[parent] = Path(os.path.realpath(parent)).is_relative_to(real_root)
+        if inside[parent]:
+            kept.append((rp, abspath))
+        elif stats is not None:
+            stats["skipped_outside"] = stats.get("skipped_outside", 0) + 1
+    return kept
+
+
 def discover(
     root: Path,
     include_globs: Iterable[str] | None = None,
@@ -489,7 +508,6 @@ def discover(
 
     seen_case: set[str] = set()
     candidates: list[tuple[str, Path]] = []
-
     for abspath in files:
         try:
             rel = abspath.relative_to(root)
@@ -505,6 +523,7 @@ def discover(
             secret_dir_source += 1
         if keep:
             candidates.append((rp, abspath))
+    candidates = _drop_linked_out(candidates, root, stats)
 
     rust = get_rust_core()
     if (

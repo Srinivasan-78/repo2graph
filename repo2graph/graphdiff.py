@@ -387,7 +387,7 @@ def get_git_diff_spans(
     base_commit: str, repo_path: str | Path = "."
 ) -> dict[str, list[tuple[int, int]]]:
     """Get modified file spans by running git diff against base_commit."""
-    from .integrity import GIT_HARDENING_ARGS, _clean_git_env
+    from .integrity import GIT_HARDENING_ARGS, _no_repo_filters
 
     # An option-shaped value would be parsed by git as a flag
     # (`--output=<file>` writes anywhere).
@@ -403,6 +403,7 @@ def get_git_diff_spans(
                 "diff",
                 "--no-ext-diff",
                 "--no-textconv",
+                "--ignore-submodules=dirty",
                 # The user's color, prefix and relative-path settings would
                 # otherwise change the format parsed below.
                 "--no-color",
@@ -416,7 +417,7 @@ def get_git_diff_spans(
             capture_output=True,
             stdin=subprocess.DEVNULL,
             timeout=GIT_DIFF_TIMEOUT,
-            env=_clean_git_env(),
+            env=_no_repo_filters(repo_path),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ValueError(f"failed to run git diff against '{base_commit}': {exc}") from exc

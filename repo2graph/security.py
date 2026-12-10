@@ -277,11 +277,11 @@ CONTENT_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("putty_private_key", PUTTY_KEY_RE),
     (
         "jwt",
-        re.compile(r"\beyJ[-A-Za-z0-9_]{10,}\.eyJ[-A-Za-z0-9_]{10,}\.[-A-Za-z0-9_]+\b"),
+        re.compile(r"\beyJ[-A-Za-z0-9_]{10,4096}\.eyJ[-A-Za-z0-9_]{10,65536}\.[-A-Za-z0-9_]+\b"),
     ),
     (
         "basic_auth_url",
-        re.compile(rf"\b[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+{_URL_USERINFO_TAIL}@"),
+        re.compile(rf"\b[a-z][a-z0-9+.-]{{0,63}}://[^/\s:@]+:[^/\s@]+{_URL_USERINFO_TAIL}@"),
     ),
 )
 

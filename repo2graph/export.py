@@ -1520,6 +1520,30 @@ def _merge_staging_into(staging: Path, target: Path) -> None:
     shutil.rmtree(staging, ignore_errors=True)
 
 
+def _swap_entries(staging: Path, target: Path) -> None:
+    """Replace each entry of `target` that `staging` holds, `AGENT_DIR` last.
+
+    Each old entry is moved aside before its replacement arrives, so one that
+    is in use fails with the old index still in place.
+    """
+    for entry in sorted(staging.iterdir(), key=lambda p: (p.name == AGENT_DIR, p.name)):
+        dest, old = target / entry.name, target / f".{entry.name}.old.{os.getpid()}"
+        had = dest.exists()
+        if had:
+            _rename(dest, old)
+        try:
+            _rename(entry, dest)
+        except OSError:
+            if had:
+                _rename(old, dest)
+            raise
+        if old.is_dir():
+            shutil.rmtree(old, ignore_errors=True)
+        else:
+            old.unlink(missing_ok=True)
+    shutil.rmtree(staging, ignore_errors=True)
+
+
 def _atomic_dir_swap(staging: Path, target: Path) -> None:
     """Replace `target` with `staging`: target -> backup, staging -> target, drop backup.
 
@@ -1536,7 +1560,15 @@ def _atomic_dir_swap(staging: Path, target: Path) -> None:
     backup = target.parent / f".{target.name}.backup.{os.getpid()}"
     if backup.exists():  # a stale backup from a crashed build
         shutil.rmtree(backup, ignore_errors=True)
-    _rename(target, backup)
+    try:
+        _rename(target, backup)
+    except PermissionError:
+        if not _WINDOWS or not (target / "graph.sqlite").exists():
+            raise
+        # A running query holds the cache open, and Windows will not rename a
+        # directory around an open file. Replace what is beside it instead.
+        _swap_entries(staging, target)
+        return
     try:
         _rename(staging, target)
     except OSError as swap_exc:
@@ -1558,7 +1590,12 @@ def _atomic_dir_swap(staging: Path, target: Path) -> None:
 #: Never shipped: the GitHub Action strips it from uploads and pushes, and the
 #: index root's own `.gitignore` keeps it out of a committed `.r2g`.
 LOCAL_FILE = "local.json"
-_LOCAL_GITIGNORE = f"# written by repo2graph: machine-local build facts, never commit them\n{LOCAL_FILE}\ngraph.sqlite\n"
+_LOCAL_GITIGNORE = (
+    f"# written by repo2graph: machine-local build facts, never commit them\n{LOCAL_FILE}\n"
+    "graph.sqlite\n"
+)
+# This file as any release wrote it: 5.1.0 and earlier had no graph.sqlite.
+LOCAL_GITIGNORES = (_LOCAL_GITIGNORE, _LOCAL_GITIGNORE.removesuffix("graph.sqlite\n"))
 
 
 def write_local(g: Any, index_root: Path) -> None:
@@ -1582,7 +1619,10 @@ def write_local(g: Any, index_root: Path) -> None:
     with atomic_write(index_root / LOCAL_FILE, "w", encoding="utf8", newline="\n") as fh:
         fh.write(json.dumps(local, indent=2) + "\n")
     ignore = index_root / ".gitignore"
-    if not ignore.exists():
+    if (
+        not ignore.exists()
+        or ignore.read_text(encoding="utf8", errors="replace") in LOCAL_GITIGNORES
+    ):
         with atomic_write(ignore, "w", encoding="utf8", newline="\n") as fh:
             fh.write(_LOCAL_GITIGNORE)
 

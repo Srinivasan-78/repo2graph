@@ -1886,12 +1886,17 @@ def _without_header(text: str) -> str:
 
 def _join_parts(parts: Sequence[Record]) -> str | None:
     """The whole body of a symbol split by size, or None if the parts do not line up."""
+    from .chunks import MAX_CHARS
+
     lines: list[str] = []
     for c in parts:
         start, end = c.get("start_line"), c.get("end_line")
         body = _without_header(c.get("text") or "").removesuffix("\n").split("\n")
-        # Parts overlap by a few lines; an over-long line cut in two spans none.
+        # Parts overlap by a few lines.
         if not isinstance(start, int) or not isinstance(end, int) or len(body) != end - start + 1:
+            return None
+        # A line over MAX_CHARS is cut into parts that all claim its number.
+        if any(len(line) >= MAX_CHARS for line in body):
             return None
         at = start - parts[0]["start_line"]
         if at > len(lines):
@@ -2087,6 +2092,7 @@ _HEADER_PREFIXES = (
     "# calls: ",
     "# calls (outside the repo): ",
     "# doc: ",
+    "# notebook cell ",
 )
 _KIND_LINE_RE = re.compile(r"^# [\w-]+: .*\(lines \d+-\d+, [^)]*\)$")
 _FILE_LINES_RE = re.compile(r"# file: .*\((?:[^,()]*), (\d+) lines\)\n")

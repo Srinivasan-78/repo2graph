@@ -134,7 +134,7 @@ def build_index(repo: Path, out: Path) -> None:
     from .chunks import iter_chunks
     from .config import build_options
     from .config import load as load_repo_config
-    from .export import _LOCAL_GITIGNORE, atomic_write, dump_all
+    from .export import LOCAL_GITIGNORES, atomic_write, dump_all
     from .graph import build
     from .integrity import validate_outdir
     from .lock import BuildLock
@@ -163,7 +163,7 @@ def build_index(repo: Path, out: Path) -> None:
     # `repo2graph build` keeps the narrower ignore file, because committing an
     # index on purpose is a supported workflow (the Action's commit-branch).
     ignore = out / ".gitignore"
-    if not ignore.exists() or ignore.read_text(encoding="utf8") == _LOCAL_GITIGNORE:
+    if not ignore.exists() or ignore.read_text(encoding="utf8") in LOCAL_GITIGNORES:
         with atomic_write(ignore, "w", encoding="utf8", newline="\n") as fh:
             fh.write(AUTO_BUILD_GITIGNORE)
 
