@@ -41,12 +41,11 @@ def test_import_candidates_are_not_normalised_through_path(tmp_path, monkeypatch
     ctx = imports.path_index(files)
     made = []
 
-    class CountingPath(type(Path())):
-        def __init__(self, *args):
-            made.append(args)
-            super().__init__(*args)
+    def counting_path(*args):
+        made.append(args)
+        return Path(*args)
 
-    monkeypatch.setattr(imports, "Path", CountingPath)
+    monkeypatch.setattr(imports, "Path", counting_path)
     assert imports.resolve_import("pkg.b", "pkg/a.py", "python", files, ctx) == "pkg/b.py"
     # The importing file's own, and none per candidate.
     assert [m for m in made if m[0].endswith(".py")] == [("pkg/a.py",)]

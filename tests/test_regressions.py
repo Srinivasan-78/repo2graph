@@ -949,6 +949,7 @@ def test_url_redaction_stops_at_the_end_of_its_url(text: str, kept: str) -> None
         "postgres://u:p" + "@" * 200_000 + '"',
         "redis://:" + ":@" * 100_000,
     ],
+    ids=["at-signs", "at-a", "at-quote", "colon-at"],  # the text itself is too long for an id
 )
 def test_url_patterns_stay_linear(text: str) -> None:
     started = time.perf_counter()
