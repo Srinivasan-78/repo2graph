@@ -114,7 +114,7 @@ def test_a_comment_inside_an_import_hides_nothing():
     assert import_targets(raw, "python") == ["pkg.a", "pkg.b"]
 
 
-def test_a_javascript_default_import_beside_named_ones_is_kept():
+def test_a_default_import_beside_named_ones_is_kept():
     raw = "import D, {\n  x, // why\n  y as z,\n} from './a'"
     got = {(d.name, d.alias) for d in parse_import_details(raw, "javascript")}
     assert got == {("x", None), ("y", "z"), ("default", "D")}
