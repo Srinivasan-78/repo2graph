@@ -393,6 +393,9 @@ def get_git_diff_spans(
     # (`--output=<file>` writes anywhere).
     if base_commit.startswith("-"):
         raise ValueError(f"failed to run git diff against '{base_commit}': not a revision")
+    env = _no_repo_filters(repo_path)
+    if env is None:
+        raise ValueError(f"failed to run git diff against '{base_commit}': unreadable git config")
     try:
         proc = subprocess.run(
             # --no-ext-diff/--no-textconv: porcelain `diff` would otherwise run
@@ -417,7 +420,7 @@ def get_git_diff_spans(
             capture_output=True,
             stdin=subprocess.DEVNULL,
             timeout=GIT_DIFF_TIMEOUT,
-            env=_no_repo_filters(repo_path),
+            env=env,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ValueError(f"failed to run git diff against '{base_commit}': {exc}") from exc

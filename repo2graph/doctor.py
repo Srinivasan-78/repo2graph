@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -372,9 +373,9 @@ def check_permissions(path: Path | str) -> CheckResult:
 
     try:
         target.mkdir(parents=True, exist_ok=True)
-        probe_file = target / ".r2g_write_test"
-        probe_file.write_text("ok", encoding="utf-8")
-        probe_file.unlink()
+        # A random name: a fixed one could be a planted link to somewhere else.
+        with tempfile.NamedTemporaryFile(dir=target, prefix=".r2g_write_test_"):
+            pass
         return CheckResult("Permissions", "ok", f"write access verified for {target}")
     except OSError as exc:
         return CheckResult(
@@ -423,7 +424,7 @@ def check_artifact_integrity(path: Path | str) -> CheckResult:
                 remediation="Rebuild index with: repo2graph build",
             )
         return CheckResult("Artifact Integrity", "ok", "index artifacts are intact")
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         return CheckResult(
             "Artifact Integrity",
             "fail",

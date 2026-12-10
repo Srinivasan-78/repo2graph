@@ -147,7 +147,6 @@ ignore = [
 "repo2graph/fetch.py" = ["S603", "S607"]
 "repo2graph/graphdiff.py" = ["S603", "S607"]
 "repo2graph/integrity.py" = ["S603", "S607"]
-"repo2graph/graph.py" = ["S603", "S607"]
 # `_run_cpp` shells out to the C preprocessor for the macro-expansion path.
 "repo2graph/parse.py" = ["S603", "S607"]
 "repo2graph/answer.py" = ["S310"]

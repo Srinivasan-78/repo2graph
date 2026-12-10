@@ -301,6 +301,8 @@ GIT_HARDENING_ARGS: tuple[str, ...] = (
     "diff.external=",
     "-c",
     "core.hooksPath=" + os.devnull,
+    "-c",
+    "log.showSignature=false",  # runs gpg.program
 )
 
 # Environment variables that override `-C <root>` and so redirect which
@@ -315,19 +317,24 @@ def _clean_git_env() -> dict[str, str]:
     for key in list(env):
         if key in _GIT_ENV_REDIRECT_KEYS or key.startswith(_GIT_ENV_REDIRECT_PREFIXES):
             env.pop(key, None)
+    # A partial clone fetches missing objects from wherever its config says,
+    # `ext::<command>` included. Nothing read here may reach a remote.
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    env["GIT_ALLOW_PROTOCOL"] = "none"
     return env
 
 
-def _no_repo_filters(root: str | Path) -> dict[str, str]:
+def _no_repo_filters(root: str | Path) -> dict[str, str] | None:
     """`_clean_git_env` with the checkout's own `filter.*` programs turned off.
 
     `status` and `diff` run a filter's `clean` command on changed files. Only the
     repository's config is overridden; the user's own (Git LFS, say) still runs.
     Set through the environment, since a filter name holding `=` would escape `-c`.
+    None when the filters cannot be listed or named, so the command must not run.
     """
     env = _clean_git_env()
     try:
-        out = subprocess.run(
+        proc = subprocess.run(
             [
                 "git",
                 *GIT_HARDENING_ARGS,
@@ -343,9 +350,15 @@ def _no_repo_filters(root: str | Path) -> dict[str, str]:
             stdin=subprocess.DEVNULL,
             timeout=5,
             env=env,
-        ).stdout.decode("utf8", "surrogateescape")
+        )
     except (subprocess.SubprocessError, OSError):
-        return env
+        return None
+    if proc.returncode not in (0, 1):  # 1: none configured
+        return None
+    try:
+        out = proc.stdout.decode("utf8")
+    except UnicodeDecodeError:
+        return None
     names = set()
     for line in out.split("\n"):
         scope, _, key = line.partition("\t")
@@ -385,7 +398,10 @@ def run_git(
     command = [*args]
     env = _clean_git_env()
     if command and command[0] in ("status", "diff"):
-        env = _no_repo_filters(root)
+        unfiltered = _no_repo_filters(root)
+        if unfiltered is None:
+            return None
+        env = unfiltered
         # A submodule has a config of its own, which none of the above reaches.
         command.insert(1, "--ignore-submodules=dirty")
     try:

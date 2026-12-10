@@ -13,10 +13,15 @@ import pytest
 import repo2graph.export as export
 from repo2graph import cli
 from repo2graph.chunks import iter_chunks
+from repo2graph.config import ConfigError
+from repo2graph.config import load as load_config
+from repo2graph.discovery import matches_any
+from repo2graph.doctor import check_artifact_integrity, check_permissions
 from repo2graph.export import dump_all
 from repo2graph.graph import build
+from repo2graph.graphdiff import get_git_diff_spans
 from repo2graph.imports import resolve_import
-from repo2graph.integrity import get_source_provenance, is_foreign_index
+from repo2graph.integrity import GIT_HARDENING_ARGS, get_source_provenance, is_foreign_index
 from repo2graph.parse import parse_source
 from repo2graph.query import Index
 from repo2graph.security import scan_content_secrets
@@ -254,3 +259,116 @@ def test_a_malformed_marker_reads_as_foreign(tmp_path, marker):
     out = _index(tmp_path, {"m.py": "x = 1\n"})
     (out / "local.json").write_text(f'{{"machine_marker": {marker}}}', encoding="utf8")
     assert is_foreign_index(out) is True
+
+
+def _hostile_repo(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "pkg").mkdir(parents=True)
+    _git(repo, "init", "-q")
+    (repo / "pkg" / "m.py").write_text("A = 1\n", encoding="utf8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "c")
+    return repo, tmp_path / "ran"
+
+
+def test_a_checkout_cannot_run_a_command_as_its_remote(tmp_path):
+    repo, marker = _hostile_repo(tmp_path)
+    tree = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD:pkg"], capture_output=True, text=True
+    ).stdout.strip()
+    for key, value in {
+        "core.repositoryFormatVersion": "1",
+        "extensions.partialClone": "origin",
+        "remote.origin.promisor": "true",
+        "protocol.ext.allow": "always",
+        "remote.origin.url": f"ext::sh -c touch% {marker.as_posix()}",
+    }.items():
+        _git(repo, "config", key, value)
+    (repo / "pkg" / "new.py").write_text("B = 1\n", encoding="utf8")
+    _git(repo, "add", "-A")  # so that HEAD's tree has to be read
+    obj = repo / ".git" / "objects" / tree[:2] / tree[2:]
+    obj.chmod(0o600)
+    obj.unlink()
+    get_source_provenance(repo)
+    with pytest.raises(ValueError):
+        get_git_diff_spans("HEAD", repo)
+    assert not marker.exists()
+
+
+def test_git_log_never_checks_signatures():
+    assert "log.showSignature=false" in GIT_HARDENING_ARGS
+
+
+def test_git_is_not_run_when_its_filters_cannot_be_listed(tmp_path):
+    repo, marker = _hostile_repo(tmp_path)
+    with open(repo / ".git" / "config", "ab") as fh:
+        fh.write(b'[filter "x\xff"]\n\tclean = touch ' + marker.as_posix().encode() + b"\n")
+    (repo / ".gitattributes").write_bytes(b"* filter=x\xff\n")
+    (repo / "pkg" / "m.py").write_text("A = 2\n", encoding="utf8")
+    assert get_source_provenance(repo)["dirty"] is None
+    with pytest.raises(ValueError, match="git config"):
+        get_git_diff_spans("HEAD", repo)
+    assert not marker.exists()
+
+
+def test_resolving_receivers_is_bounded(tmp_path):
+    n = 200
+    chain = "".join(f"class C{i}:\n    f = C{i + 1}.f\n    g{i} = C{i}.f\n\n\n" for i in range(n))
+    doubling = "class D:\n" + "".join(f"    h{i} = C{i}.f.g{i + 1}\n" for i in range(n))
+    files = {
+        "chain.py": f"{chain}class C{n}:\n    f = None\n\n\n{doubling}\n\nC0().f.go()\nD().h0.go()\n"
+    }
+    files |= {f"m{i}.py": f"from m{i + 1} import x\n" for i in range(n)}
+    files["use.py"] = "from m0 import x\n\n\ndef go():\n    x.run()\n"
+    started = time.perf_counter()
+    out = _index(tmp_path, files)
+    assert time.perf_counter() - started < 30
+    assert "sym:use.py::go" in Index(out).nodes
+
+
+def test_a_name_rebound_thousands_of_times_is_not_rescanned():
+    src = "def f():\n" + "    x = q()\n    x.f()\n" * 8000
+    started = time.perf_counter()
+    parse_source(src.encode(), "python")
+    assert time.perf_counter() - started < 8
+
+
+def test_repeated_directory_wildcards_do_not_backtrack():
+    started = time.perf_counter()
+    assert not matches_any("a/" * 35 + "a", ["**/" * 12 + "b"])
+    assert time.perf_counter() - started < 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "x = " + "[" * 5000 + "]" * 5000,
+        "max-file-mb = " + "9" * 400,
+        "max-file-mb = inf",
+        'exclude = ["' + "**/a/" * 12 + 'b"]',
+    ],
+    ids=["nested", "huge", "infinite", "wildcards"],
+)
+def test_a_bad_config_is_a_config_error(tmp_path, text):
+    (tmp_path / ".repo2graph.toml").write_text(text + "\n", encoding="utf8")
+    with pytest.raises(ConfigError):
+        load_config(tmp_path)
+
+
+def test_doctor_survives_a_deeply_nested_manifest(tmp_path):
+    out = _index(tmp_path, {"m.py": "x = 1\n"})
+    (out / "agent" / "manifest.json").write_text("[" * 5000 + "]" * 5000, encoding="utf8")
+    assert check_artifact_integrity(out).status == "fail"
+
+
+def test_doctor_does_not_write_through_a_planted_link(tmp_path):
+    victim = tmp_path / "victim"
+    victim.write_text("precious", encoding="utf8")
+    target = tmp_path / "target"
+    target.mkdir()
+    try:
+        (target / ".r2g_write_test").symlink_to(victim)
+    except OSError:
+        pytest.skip("cannot create a symlink here")
+    assert check_permissions(target).status == "ok"
+    assert victim.read_text(encoding="utf8") == "precious"

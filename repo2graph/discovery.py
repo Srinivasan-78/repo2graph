@@ -114,7 +114,8 @@ def _glob_re(pattern: str) -> re.Pattern[str]:
     while i < len(pat):
         if pat.startswith("**/", i):
             out.append("(?:[^/]+/)*")
-            i += 3
+            while pat.startswith("**/", i):  # a run of them means the same as one
+                i += 3
         elif pat.startswith("**", i):
             out.append(".*")
             i += 2

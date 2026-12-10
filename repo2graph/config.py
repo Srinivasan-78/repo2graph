@@ -11,6 +11,7 @@ caller falls through to exactly the values it used before.
 
 from __future__ import annotations
 
+import math
 import re
 import tomllib
 from collections.abc import Callable
@@ -479,6 +480,9 @@ class RepoConfig:
         return f"{src} {key}"
 
 
+MAX_WILDCARDS = 5
+
+
 def _validate(table: Any, where: str) -> dict[str, Any]:
     if not isinstance(table, dict):
         raise ConfigError(f"{where}: expected a table of settings")
@@ -490,9 +494,18 @@ def _validate(table: Any, where: str) -> dict[str, Any]:
             )
         dest, check = KEYS[key]
         try:
-            out[dest] = check(raw)
+            out[dest] = value = check(raw)
         except TypeError as exc:
             raise ConfigError(f"{where}: key {key!r}: {exc}, got {raw!r}") from None
+        except OverflowError:
+            raise ConfigError(f"{where}: key {key!r}: number out of range") from None
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ConfigError(f"{where}: key {key!r}: expected a finite number, got {raw!r}")
+        if dest in ("include", "exclude"):
+            for pattern in value or ():
+                # Each wildcard multiplies the ways a path can fail to match.
+                if len(re.findall(r"\*+", pattern.replace("**/**/", "**/"))) > MAX_WILDCARDS:
+                    raise ConfigError(f"{where}: key {key!r}: too many wildcards in {pattern!r}")
     return out
 
 
@@ -527,7 +540,7 @@ def load(repo: Path | str) -> RepoConfig:
     if own_text is not None:
         try:
             data = tomllib.loads(own_text)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             raise ConfigError(f"{own}: not valid TOML: {exc}") from None
         for dest, value in _validate(data, str(own)).items():
             cfg.values[dest] = value
@@ -535,7 +548,7 @@ def load(repo: Path | str) -> RepoConfig:
     if py_text is not None and "repo2graph" in py_text:
         try:
             data = tomllib.loads(py_text)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             diagnostic(f"note: {pyproject} ignored for repo2graph settings: not valid TOML: {exc}")
             return cfg
         tool = data.get("tool")

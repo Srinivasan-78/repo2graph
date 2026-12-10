@@ -487,6 +487,11 @@ class Verdict(NamedTuple):
     kind: str
 
 
+# Names and attributes followed to resolve one receiver, so a long chain of
+# re-exports cannot exhaust the stack.
+MAX_DEPTH = 40
+
+
 class ReceiverResolver:
     """Resolves calls from captured bindings; one per build."""
 
@@ -512,7 +517,8 @@ class ReceiverResolver:
         self._names: dict[tuple[str, str], Value | None] = {}
         self._modules: dict[tuple[str, str], str | None] = {}
         self._outside: dict[str, bool] = {}
-        self._asking: set[tuple[str, str]] = set()
+        self._members: dict[tuple[str, str], Value | None] = {}
+        self._depth = 0
         self._chains: dict[str, tuple[list[str], bool]] = {}
         self._subs: dict[str, list[str]] | None = None
         self._sub_names: dict[str, set[str]] = {}
@@ -618,11 +624,14 @@ class ReceiverResolver:
     def name(self, rel: str, name: str) -> Value | None:
         """What `name` denotes in `rel`'s own namespace: a definition or an import."""
         key = (rel, name)
-        if key in self._names:
-            return self._names[key]
-        self._names[key] = None  # a re-export cycle resolves to nothing
-        self._names[key] = value = self._find_name(rel, name)
-        return value
+        if key not in self._names:
+            if self._depth >= MAX_DEPTH:
+                return None
+            self._names[key] = None  # a re-export cycle resolves to nothing
+            self._depth += 1
+            self._names[key] = self._find_name(rel, name)
+            self._depth -= 1
+        return self._names[key]
 
     def _find_name(self, rel: str, name: str) -> Value | None:
         self._load(rel)
@@ -699,16 +708,16 @@ class ReceiverResolver:
         return None
 
     def _member(self, value: Value, attr: str) -> Value | None:
-        """`attr` of a class or instance, or None while that is already being asked
-        (`self.x = self.x.next`)."""
+        """`attr` of a class or instance."""
         key = (value.ref, attr)
-        if key in self._asking:
-            return None
-        self._asking.add(key)
-        try:
-            return self._find_member(value, attr)
-        finally:
-            self._asking.discard(key)
+        if key not in self._members:
+            if self._depth >= MAX_DEPTH:
+                return None
+            self._members[key] = None  # `self.x = self.x.next` resolves to nothing
+            self._depth += 1
+            self._members[key] = self._find_member(value, attr)
+            self._depth -= 1
+        return self._members[key]
 
     def _find_member(self, value: Value, attr: str) -> Value | None:
         for cid in self._chain(value.ref)[0]:

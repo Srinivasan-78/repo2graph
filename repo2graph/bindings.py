@@ -432,7 +432,10 @@ class Bindings:
         elif name in scope.nonlocals and owner is not None:
             self.bind(self.parents.get(id(owner)), name, UNKNOWN)
             return
-        scope.names.setdefault(name, []).append(hint)
+        seen = scope.names.setdefault(name, [])
+        # Past MAX_HINTS kinds (None aside) the answer is UNKNOWN whatever else it is given.
+        if len(seen) <= MAX_HINTS + 1 and hint not in seen:
+            seen.append(hint)
 
     def bind_all(self, owner: Symbol | None, node: Node | None, hint: str = UNKNOWN) -> None:
         """Bind every name a pattern introduces."""
