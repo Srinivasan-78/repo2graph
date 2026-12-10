@@ -10,8 +10,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 
 from repo2graph.cli import main
+from repo2graph.export import PushError, endpoint, push, read_statements
 from repo2graph.export import path as artifact_path
-from repo2graph.neo4j import PushError, endpoint, push, read_statements
 
 
 class FakeNeo4j:

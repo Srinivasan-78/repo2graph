@@ -3,8 +3,9 @@ use rayon::prelude::*;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -14,16 +15,18 @@ pub struct ScannedFile {
     pub sha256: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InspectedFile {
     /// 0 = ok, 1 = unreadable, 2 = not_regular_file, 3 = too_large, 4 = lfs_pointer, 5 = binary
     pub status: u8,
     pub size: u64,
+    /// These three are filled in only when the whole file was read.
     pub lines: usize,
     pub sha256: String,
     pub bytes: Option<Vec<u8>>,
 }
 
+const HEADER_BYTES: u64 = 4096;
 const LFS_LF: &[u8] = b"version https://git-lfs.github.com/spec/v1\n";
 const LFS_CRLF: &[u8] = b"version https://git-lfs.github.com/spec/v1\r\n";
 
@@ -32,68 +35,44 @@ pub fn is_lfs_pointer(header: &[u8]) -> bool {
     header.starts_with(LFS_LF) || header.starts_with(LFS_CRLF)
 }
 
-fn is_valid_utf16_le(bytes: &[u8]) -> bool {
-    if bytes.len() % 2 != 0 {
-        return false;
-    }
-    let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
-        .collect();
-    String::from_utf16(&units).is_ok()
+/// `bytes.decode("utf-16")` succeeds: a BOM picks the byte order, else it is native.
+fn decodes_as_utf16(bytes: &[u8]) -> bool {
+    let (rest, read): (&[u8], fn([u8; 2]) -> u16) = match bytes {
+        [0xff, 0xfe, rest @ ..] => (rest, u16::from_le_bytes),
+        [0xfe, 0xff, rest @ ..] => (rest, u16::from_be_bytes),
+        _ => (bytes, u16::from_ne_bytes),
+    };
+    let units = rest.chunks_exact(2).map(|c| read([c[0], c[1]]));
+    rest.len() % 2 == 0 && char::decode_utf16(units).all(|c| c.is_ok())
 }
 
-fn is_valid_utf16_be(bytes: &[u8]) -> bool {
-    if bytes.len() % 2 != 0 {
-        return false;
-    }
-    let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|c| u16::from_be_bytes([c[0], c[1]]))
-        .collect();
-    String::from_utf16(&units).is_ok()
+/// `bytes.decode("utf-32")` succeeds, with the same byte-order rule.
+fn decodes_as_utf32(bytes: &[u8]) -> bool {
+    let (rest, read): (&[u8], fn([u8; 4]) -> u32) = match bytes {
+        [0xff, 0xfe, 0, 0, rest @ ..] => (rest, u32::from_le_bytes),
+        [0, 0, 0xfe, 0xff, rest @ ..] => (rest, u32::from_be_bytes),
+        _ => (bytes, u32::from_ne_bytes),
+    };
+    rest.len() % 4 == 0
+        && rest
+            .chunks_exact(4)
+            .all(|c| char::from_u32(read([c[0], c[1], c[2], c[3]])).is_some())
 }
 
-fn is_valid_utf32(bytes: &[u8], le: bool) -> bool {
-    if bytes.len() % 4 != 0 {
-        return false;
-    }
-    bytes.chunks_exact(4).all(|c| {
-        let cp = if le {
-            u32::from_le_bytes([c[0], c[1], c[2], c[3]])
-        } else {
-            u32::from_be_bytes([c[0], c[1], c[2], c[3]])
-        };
-        char::from_u32(cp).is_some()
-    })
-}
-
+/// `discovery._header_is_binary`: after any BOM, every Unicode encoding is tried.
 pub fn is_binary_header(header: &[u8]) -> bool {
-    if header.is_empty() {
+    let boms: [&[u8]; 4] = [
+        b"\xef\xbb\xbf",
+        b"\x00\x00\xfe\xff",
+        b"\xff\xfe",
+        b"\xfe\xff",
+    ];
+    if boms.iter().any(|bom| header.starts_with(bom))
+        && (std::str::from_utf8(header).is_ok()
+            || decodes_as_utf16(header)
+            || decodes_as_utf32(header))
+    {
         return false;
-    }
-    let has_bom = header.starts_with(b"\xef\xbb\xbf")
-        || header.starts_with(b"\xff\xfe\x00\x00")
-        || header.starts_with(b"\x00\x00\xfe\xff")
-        || header.starts_with(b"\xff\xfe")
-        || header.starts_with(b"\xfe\xff");
-
-    if has_bom {
-        if header.starts_with(b"\xef\xbb\xbf") && std::str::from_utf8(&header[3..]).is_ok() {
-            return false;
-        }
-        if header.starts_with(b"\xff\xfe\x00\x00") && is_valid_utf32(&header[4..], true) {
-            return false;
-        }
-        if header.starts_with(b"\x00\x00\xfe\xff") && is_valid_utf32(&header[4..], false) {
-            return false;
-        }
-        if header.starts_with(b"\xff\xfe") && is_valid_utf16_le(&header[2..]) {
-            return false;
-        }
-        if header.starts_with(b"\xfe\xff") && is_valid_utf16_be(&header[2..]) {
-            return false;
-        }
     }
     header.contains(&0)
 }
@@ -103,160 +82,79 @@ pub fn count_lines(data: &[u8]) -> usize {
     data.iter().filter(|&&b| b == b'\n').count() + 1
 }
 
-#[cfg(windows)]
-fn to_long_path(p: &Path) -> PathBuf {
-    let s = p.to_string_lossy();
-    if s.len() >= 250 && !s.starts_with(r"\\?\") {
-        if let Ok(abs) = fs::canonicalize(p) {
-            return abs;
-        }
-    }
-    p.to_path_buf()
+/// Open for reading, refusing a symlinked final component where the platform
+/// can, as `graph._safe_open` does. Long Windows paths need no help: std's own
+/// `fs` functions spell them `\\?\`.
+fn open_no_follow(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
+    options.open(path)
 }
 
-#[cfg(not(windows))]
-fn to_long_path(p: &Path) -> PathBuf {
-    p.to_path_buf()
+fn read_no_follow(path: &Path) -> io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    open_no_follow(path)?.read_to_end(&mut data)?;
+    Ok(data)
 }
 
 pub fn inspect_single_file(
-    path_str: &str,
-    max_file_bytes: u64,
+    path: &Path,
+    max_file_bytes: i128,
     chunk_large_files: bool,
-    read_max_bytes: usize,
+    read_max_bytes: u64,
 ) -> InspectedFile {
-    let path = to_long_path(Path::new(path_str));
-    let meta = match fs::symlink_metadata(&path) {
-        Ok(m) => m,
-        Err(_) => {
-            return InspectedFile {
-                status: 1,
-                size: 0,
-                lines: 0,
-                sha256: String::new(),
-                bytes: None,
-            }
-        }
+    let verdict = |status, size| InspectedFile {
+        status,
+        size,
+        ..Default::default()
     };
-    if !meta.file_type().is_file() {
-        return InspectedFile {
-            status: 2,
-            size: 0,
-            lines: 0,
-            sha256: String::new(),
-            bytes: None,
-        };
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return verdict(1, 0);
+    };
+    if !meta.is_file() {
+        return verdict(2, 0);
     }
     let size = meta.len();
-    if size > max_file_bytes {
-        if !chunk_large_files {
-            return InspectedFile {
-                status: 3,
-                size,
-                lines: 0,
-                sha256: String::new(),
-                bytes: None,
-            };
-        }
-        // For chunked large files, only read header (up to 4096 bytes) for binary/LFS check.
-        let mut fh = match fs::File::open(&path) {
-            Ok(f) => f,
-            Err(_) => {
-                return InspectedFile {
-                    status: 1,
-                    size,
-                    lines: 0,
-                    sha256: String::new(),
-                    bytes: None,
-                }
-            }
-        };
-        let mut hdr = vec![0u8; (size as usize).min(4096)];
-        let n = fh.read(&mut hdr).unwrap_or(0);
-        hdr.truncate(n);
-        if size < 512 && is_lfs_pointer(&hdr) {
-            return InspectedFile {
-                status: 4,
-                size,
-                lines: 0,
-                sha256: String::new(),
-                bytes: None,
-            };
-        }
-        if is_binary_header(&hdr) {
-            return InspectedFile {
-                status: 5,
-                size,
-                lines: 0,
-                sha256: String::new(),
-                bytes: None,
-            };
-        }
-        return InspectedFile {
-            status: 0,
-            size,
-            lines: 0,
-            sha256: String::new(),
-            bytes: None,
-        };
+    let oversized = i128::from(size) > max_file_bytes;
+    if oversized && !chunk_large_files {
+        return verdict(3, size);
     }
 
-    let data = match fs::read(&path) {
-        Ok(d) => d,
-        Err(_) => {
-            return InspectedFile {
-                status: 1,
-                size,
-                lines: 0,
-                sha256: String::new(),
-                bytes: None,
-            }
-        }
-    };
-
-    if size < 512 && is_lfs_pointer(&data) {
-        return InspectedFile {
-            status: 4,
-            size,
-            lines: 0,
-            sha256: String::new(),
-            bytes: None,
-        };
+    let whole = !oversized && size <= read_max_bytes;
+    let mut data = Vec::new();
+    let read = open_no_follow(path).and_then(|fh| {
+        let limit = if whole { u64::MAX } else { HEADER_BYTES };
+        fh.take(limit).read_to_end(&mut data)
+    });
+    if read.is_err() {
+        return verdict(1, size);
     }
-    let hdr_len = data.len().min(4096);
-    if is_binary_header(&data[..hdr_len]) {
-        return InspectedFile {
-            status: 5,
-            size,
-            lines: 0,
-            sha256: String::new(),
-            bytes: None,
-        };
+    let header = &data[..data.len().min(HEADER_BYTES as usize)];
+    if size < 512 && is_lfs_pointer(header) {
+        return verdict(4, size);
     }
-
-    let actual_size = data.len() as u64;
-    let lines = count_lines(&data);
-    let sha256 = hex::encode(Sha256::digest(&data));
-    let bytes = if data.len() <= read_max_bytes {
-        Some(data)
-    } else {
-        None
-    };
-
+    if is_binary_header(header) {
+        return verdict(5, size);
+    }
+    if !whole {
+        return verdict(0, size);
+    }
     InspectedFile {
         status: 0,
-        size: actual_size,
-        lines,
-        sha256,
-        bytes,
+        size: data.len() as u64,
+        lines: count_lines(&data),
+        sha256: hex::encode(Sha256::digest(&data)),
+        bytes: Some(data),
     }
 }
 
 pub fn inspect_files_batch(
-    paths: &[String],
-    max_file_bytes: u64,
+    paths: &[PathBuf],
+    max_file_bytes: i128,
     chunk_large_files: bool,
-    read_max_bytes: usize,
+    read_max_bytes: u64,
 ) -> Vec<InspectedFile> {
     paths
         .par_iter()
@@ -264,61 +162,55 @@ pub fn inspect_files_batch(
         .collect()
 }
 
-pub fn hash_files_batch(paths: &[String]) -> Vec<Option<(u64, usize, String)>> {
-    paths
-        .par_iter()
-        .map(|p| {
-            let path = to_long_path(Path::new(p));
-            let data = fs::read(&path).ok()?;
-            let size = data.len() as u64;
-            let lines = count_lines(&data);
-            let sha = hex::encode(Sha256::digest(&data));
-            Some((size, lines, sha))
-        })
-        .collect()
+/// (size, line count, sha256), read in blocks: large files must not be held
+/// whole by every thread at once.
+fn hash_file(path: &Path) -> io::Result<(u64, usize, String)> {
+    let mut fh = open_no_follow(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 16];
+    let (mut size, mut lines) = (0u64, 1usize);
+    loop {
+        match fh.read(&mut buf) {
+            Ok(0) => return Ok((size, lines, hex::encode(hasher.finalize()))),
+            Ok(n) => {
+                hasher.update(&buf[..n]);
+                size += n as u64;
+                lines += count_lines(&buf[..n]) - 1;
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
 }
 
-pub fn read_files_bytes_batch(paths: &[String]) -> Vec<Option<Vec<u8>>> {
-    paths
-        .par_iter()
-        .map(|p| {
-            let path = to_long_path(Path::new(p));
-            fs::read(&path).ok()
-        })
-        .collect()
+pub fn hash_files_batch(paths: &[PathBuf]) -> Vec<Option<(u64, usize, String)>> {
+    paths.par_iter().map(|p| hash_file(p).ok()).collect()
 }
 
-pub fn walk_files(root: &Path, skip_dirs: &HashSet<String>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let skip = skip_dirs.clone();
-    for entry in WalkBuilder::new(root)
-        .hidden(false)
-        .git_ignore(false)
-        .git_global(false)
-        .git_exclude(false)
+pub fn read_files_bytes_batch(paths: &[PathBuf]) -> Vec<Option<Vec<u8>>> {
+    paths.par_iter().map(|p| read_no_follow(p).ok()).collect()
+}
+
+/// What `os.walk` lists as files under `root`, pruned as `discovery._walk_files`
+/// prunes: everything but directories and symlinks to them.
+pub fn walk_files(root: &Path, skip_dirs: HashSet<OsString>) -> Vec<OsString> {
+    let is_dir = |e: &ignore::DirEntry| e.file_type().is_some_and(|ft| ft.is_dir());
+    WalkBuilder::new(root)
+        // Off: `.ignore` files, parent rules and hidden-file rules included.
+        .standard_filters(false)
         .filter_entry(move |e| {
-            if e.depth() == 0 {
-                return true;
-            }
-            if e.file_type().is_some_and(|ft| ft.is_dir()) {
-                let name = e.file_name().to_string_lossy();
-                if skip.contains(name.as_ref()) {
-                    return false;
-                }
-                if e.path().join(".git").exists() {
-                    return false;
-                }
-            }
-            true
+            e.depth() == 0
+                || !is_dir(e)
+                || !(skip_dirs.contains(e.file_name()) || e.path().join(".git").exists())
         })
         .build()
         .flatten()
-    {
-        if entry.file_type().is_some_and(|ft| ft.is_file()) {
-            out.push(entry.into_path().to_string_lossy().into_owned());
-        }
-    }
-    out
+        .filter(|e| {
+            let link = e.file_type().is_some_and(|ft| ft.is_symlink());
+            e.depth() > 0 && !is_dir(e) && !(link && e.path().is_dir())
+        })
+        .map(|e| e.into_path().into_os_string())
+        .collect()
 }
 
 pub fn scan_workspace(root: &Path) -> Vec<ScannedFile> {
@@ -342,9 +234,7 @@ pub fn scan_workspace(root: &Path) -> Vec<ScannedFile> {
     let mut results: Vec<ScannedFile> = paths
         .par_iter()
         .filter_map(|p| {
-            let bytes = fs::metadata(p).ok()?.len();
-            let data = fs::read(p).ok()?;
-            let digest = Sha256::digest(&data);
+            let (bytes, _, sha256) = hash_file(p).ok()?;
             let rel = p
                 .strip_prefix(root)
                 .ok()?
@@ -353,7 +243,7 @@ pub fn scan_workspace(root: &Path) -> Vec<ScannedFile> {
             Some(ScannedFile {
                 path: rel,
                 bytes,
-                sha256: hex::encode(digest),
+                sha256,
             })
         })
         .collect();
@@ -372,154 +262,140 @@ fn is_ident_cont(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-/// Exact parity with Python `repo2graph.query.tokenize(text)`.
-pub fn tokenize_str(text: &str) -> Vec<String> {
-    let bytes = text.as_bytes();
-    let len = bytes.len();
-    let mut out = Vec::new();
+/// Calls `emit` with each term of `repo2graph.query.tokenize(text)`, in order.
+/// Tokens are ASCII, so `text` may be any superset of UTF-8.
+fn for_each_term(text: &[u8], mut emit: impl FnMut(&str)) {
+    let mut low = String::new();
     let mut i = 0;
-
-    while i < len {
-        if is_ident_start(bytes[i]) {
-            let start = i;
+    while i < text.len() {
+        if !is_ident_start(text[i]) {
             i += 1;
-            while i < len && is_ident_cont(bytes[i]) {
-                i += 1;
-            }
-            if i - start >= 2 {
-                let tok = &bytes[start..i];
-                let low: String = tok.iter().map(|&b| (b as char).to_ascii_lowercase()).collect();
-                out.push(low.clone());
-
-                // Split on `_` or `(?<=[a-z0-9])(?=[A-Z])`
-                let mut part_start = 0;
-                for j in 0..tok.len() {
-                    if tok[j] == b'_' {
-                        if j - part_start > 2 {
-                            let part: String = tok[part_start..j]
-                                .iter()
-                                .map(|&b| (b as char).to_ascii_lowercase())
-                                .collect();
-                            if part != low {
-                                out.push(part);
-                            }
-                        }
-                        part_start = j + 1;
-                    } else if j > part_start
-                        && tok[j].is_ascii_uppercase()
-                        && (tok[j - 1].is_ascii_lowercase() || tok[j - 1].is_ascii_digit())
-                    {
-                        if j - part_start > 2 {
-                            let part: String = tok[part_start..j]
-                                .iter()
-                                .map(|&b| (b as char).to_ascii_lowercase())
-                                .collect();
-                            if part != low {
-                                out.push(part);
-                            }
-                        }
-                        part_start = j;
-                    }
-                }
-                if tok.len() - part_start > 2 {
-                    let part: String = tok[part_start..]
-                        .iter()
-                        .map(|&b| (b as char).to_ascii_lowercase())
-                        .collect();
-                    if part != low {
-                        out.push(part);
-                    }
-                }
-            }
-        } else {
+            continue;
+        }
+        let start = i;
+        while i < text.len() && is_ident_cont(text[i]) {
             i += 1;
         }
+        let tok = &text[start..i];
+        if tok.len() < 2 {
+            continue;
+        }
+        low.clear();
+        low.extend(tok.iter().map(|b| b.to_ascii_lowercase() as char));
+        emit(&low);
+
+        // Parts between `_` or `(?<=[a-z0-9])(?=[A-Z])`.
+        let part = |from: usize, to: usize, emit: &mut dyn FnMut(&str)| {
+            if to - from > 2 && to - from < low.len() {
+                emit(&low[from..to]);
+            }
+        };
+        let mut from = 0;
+        for j in 0..tok.len() {
+            if tok[j] == b'_' {
+                part(from, j, &mut emit);
+                from = j + 1;
+            } else if j > from
+                && tok[j].is_ascii_uppercase()
+                && (tok[j - 1].is_ascii_lowercase() || tok[j - 1].is_ascii_digit())
+            {
+                part(from, j, &mut emit);
+                from = j;
+            }
+        }
+        part(from, tok.len(), &mut emit);
+    }
+}
+
+pub fn tokenize(text: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    for_each_term(text, |t| out.push(t.to_owned()));
+    out
+}
+
+pub type Postings = HashMap<String, Vec<(usize, usize)>>;
+
+/// `query._chunk_term_counts`.
+fn term_counts(text: &[u8], qualname: &[u8], name: &[u8]) -> HashMap<String, usize> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    let mut add = |term: &str, n: usize| match counts.get_mut(term) {
+        Some(c) => *c += n,
+        None => {
+            counts.insert(term.to_owned(), n);
+        }
+    };
+    for_each_term(text, |t| add(t, 1));
+    for_each_term(qualname, |t| add(t, 3));
+    if let [b] = name {
+        if is_ident_start(*b) {
+            add((b.to_ascii_lowercase() as char).encode_utf8(&mut [0; 4]), 3);
+        }
+    }
+    counts
+}
+
+/// (postings, document lengths). The three slices are parallel.
+pub fn bm25_postings(
+    texts: &[Vec<u8>],
+    qualnames: &[Vec<u8>],
+    names: &[Vec<u8>],
+) -> (Postings, Vec<usize>) {
+    let per_doc: Vec<HashMap<String, usize>> = texts
+        .par_iter()
+        .zip(qualnames)
+        .zip(names)
+        .map(|((text, qualname), name)| term_counts(text, qualname, name))
+        .collect();
+
+    let mut postings = Postings::new();
+    let mut lengths = Vec::with_capacity(per_doc.len());
+    for (i, counts) in per_doc.into_iter().enumerate() {
+        lengths.push(counts.values().sum::<usize>().max(1));
+        for (term, n) in counts {
+            postings.entry(term).or_default().push((i, n));
+        }
+    }
+    (postings, lengths)
+}
+
+/// The text of bm25.jsonl. Terms are ASCII identifiers, so nothing needs escaping.
+pub fn bm25_jsonl(postings: &Postings) -> Vec<u8> {
+    let mut terms: Vec<_> = postings.iter().collect();
+    terms.sort_unstable_by_key(|(term, _)| *term);
+    let mut out = Vec::new();
+    for (term, docs) in terms {
+        let _ = write!(out, "{{\"t\": \"{term}\", \"p\": [");
+        for (i, (doc, n)) in docs.iter().enumerate() {
+            let sep = if i > 0 { ", " } else { "" };
+            let _ = write!(out, "{sep}[{doc}, {n}]");
+        }
+        out.extend_from_slice(b"]}\n");
     }
     out
 }
 
-pub struct Bm25IndexData {
-    pub df: HashMap<String, usize>,
-    pub postings: HashMap<String, Vec<(usize, usize)>>,
-    pub lengths: Vec<usize>,
-    pub avgdl: f64,
-}
-
-pub fn build_bm25_data(
-    texts: &[String],
-    qualnames: &[String],
-    names: &[String],
-    default_avg_len: f64,
-) -> Bm25IndexData {
-    let n = texts.len();
-    let per_doc: Vec<(usize, HashMap<String, usize>)> = (0..n)
-        .into_par_iter()
-        .map(|i| {
-            let mut counts: HashMap<String, usize> = HashMap::new();
-            for term in tokenize_str(&texts[i]) {
-                *counts.entry(term).or_insert(0) += 1;
-            }
-            for term in tokenize_str(&qualnames[i]) {
-                *counts.entry(term).or_insert(0) += 3;
-            }
-            let name = &names[i];
-            if name.len() == 1 {
-                let b = name.as_bytes()[0];
-                if is_ident_start(b) {
-                    let low = (b as char).to_ascii_lowercase().to_string();
-                    *counts.entry(low).or_insert(0) += 3;
-                }
-            }
-            let doc_len: usize = counts.values().sum();
-            (if doc_len == 0 { 1 } else { doc_len }, counts)
-        })
-        .collect();
-
-    let mut df: HashMap<String, usize> = HashMap::new();
-    let mut postings: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
-    let mut lengths: Vec<usize> = Vec::with_capacity(n);
-    let mut total_len: usize = 0;
-
-    for (i, (doc_len, counts)) in per_doc.into_iter().enumerate() {
-        lengths.push(doc_len);
-        total_len += doc_len;
-        for (term, cnt) in counts {
-            *df.entry(term.clone()).or_insert(0) += 1;
-            postings.entry(term).or_default().push((i, cnt));
-        }
-    }
-
-    let avgdl = if n > 0 {
-        (total_len as f64) / (n as f64)
-    } else {
-        default_avg_len
-    };
-
-    Bm25IndexData {
-        df,
-        postings,
-        lengths,
-        avgdl,
-    }
-}
-
+/// `security.HIDDEN_UNICODE_RE`.
 #[inline]
-pub fn count_hidden_unicode_str(text: &str) -> usize {
+pub fn is_hidden_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061c}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{feff}'
+    )
+}
+
+/// Hidden characters in UTF-8 text, which may carry encoded surrogates.
+pub fn count_hidden_unicode(text: &[u8]) -> usize {
     if text.is_ascii() {
         return 0;
     }
-    text.chars()
-        .filter(|&c| {
-            matches!(
-                c,
-                '\u{061c}'
-                    | '\u{200b}'..='\u{200f}'
-                    | '\u{202a}'..='\u{202e}'
-                    | '\u{2060}'..='\u{2064}'
-                    | '\u{2066}'..='\u{2069}'
-                    | '\u{feff}'
-            )
-        })
+    text.utf8_chunks()
+        .flat_map(|chunk| chunk.valid().chars())
+        .filter(|&c| is_hidden_char(c))
         .count()
 }
 
@@ -528,10 +404,16 @@ mod tests {
     use super::*;
     use std::env;
 
+    fn fixture(name: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!("r2g-rust-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     #[test]
     fn scans_files_with_sha256_and_sorted_paths() {
-        let dir = env::temp_dir().join("r2g-rust-scan-test");
-        let _ = fs::remove_dir_all(&dir);
+        let dir = fixture("scan");
         fs::create_dir_all(dir.join("src")).unwrap();
         fs::write(dir.join("src/a.py"), "print(1)\n").unwrap();
         fs::write(dir.join("README.md"), "# hi\n").unwrap();
@@ -545,24 +427,53 @@ mod tests {
     }
 
     #[test]
+    fn walk_ignores_ignore_files() {
+        let dir = fixture("walk");
+        fs::write(dir.join(".ignore"), "*.py\n").unwrap();
+        fs::write(dir.join("a.py"), "x = 1\n").unwrap();
+        assert_eq!(walk_files(&dir, HashSet::new()).len(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inspecting_headers_does_not_hash() {
+        let dir = fixture("inspect");
+        let path = dir.join("a.py");
+        fs::write(&path, "x = 1\n").unwrap();
+        let header = inspect_single_file(&path, 100, true, 0);
+        assert_eq!((header.status, header.size), (0, 6));
+        assert!(header.sha256.is_empty() && header.bytes.is_none());
+        let whole = inspect_single_file(&path, 100, true, 100);
+        assert_eq!((whole.lines, whole.sha256.len()), (2, 64));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn tokenize_matches_python_subtokens() {
         assert_eq!(
-            tokenize_str("getUserById snake_case_fn a1B2"),
-            vec![
+            tokenize(b"getUserById snake_case_fn a1B2 __init__ a"),
+            [
                 "getuserbyid",
                 "get",
                 "user",
                 "snake_case_fn",
                 "snake",
                 "case",
-                "a1b2"
+                "a1b2",
+                "__init__",
+                "init"
             ]
         );
     }
 
     #[test]
     fn hidden_unicode_counts_correctly() {
-        assert_eq!(count_hidden_unicode_str("hello world"), 0);
-        assert_eq!(count_hidden_unicode_str("a\u{200b}b\u{feff}c"), 2);
+        assert_eq!(count_hidden_unicode(b"hello world"), 0);
+        assert_eq!(count_hidden_unicode("a\u{200b}b\u{feff}c".as_bytes()), 2);
+        // A lone surrogate between them.
+        assert_eq!(
+            count_hidden_unicode(b"\xe2\x80\x8b\xed\xa0\x80\xe2\x80\x8b"),
+            2
+        );
     }
 }

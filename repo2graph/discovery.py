@@ -7,7 +7,8 @@ import re
 import stat as statmod
 import subprocess
 import sys
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -60,12 +61,8 @@ def _output_rel_prefix(root: Path, config: BuildConfig) -> tuple[str, ...] | Non
 
 def _git_files(root: Path) -> list[Path] | None:
     try:
-        # stdin=DEVNULL: capture_output redirects the child's stdout and stderr
-        # only, so without this git inherits *our* stdin. Under the MCP server
-        # that handle is the client's JSON-RPC pipe: git blocks reading it until
-        # the timeout below fires -- a 60s stall before the silent _walk_files
-        # fallback -- and a child holding that pipe can swallow frames meant for
-        # us. Nothing here ever has anything to say to git on stdin.
+        # stdin=DEVNULL: otherwise git inherits our stdin, which under the MCP
+        # server is the client's JSON-RPC pipe.
         out = subprocess.run(
             [
                 "git",
@@ -156,15 +153,16 @@ def is_lfs_pointer(header: bytes) -> bool:
     )
 
 
-def is_binary(path: Path) -> bool:
-    """True if file contains null bytes (binary) and is not BOM-encoded text (W10).
-    Raises OSError if unreadable (e.g. permission or missing sparse file) (W15).
-    """
+def _read_header(path: Path) -> bytes:
+    """The first 4 KiB of `path`, opened once. Raises OSError if unreadable."""
     p_str = str(path)
     if os.name == "nt" and len(p_str) >= 250 and not p_str.startswith("\\\\?\\"):
         p_str = "\\\\?\\" + os.path.abspath(p_str)
     with open(p_str, "rb") as fh:
-        header = fh.read(4096)
+        return fh.read(4096)
+
+
+def _header_is_binary(header: bytes) -> bool:
     if not header:
         return False
     # Check for UTF BOMs (UTF-8, UTF-16, UTF-32) (W10)
@@ -180,20 +178,21 @@ def is_binary(path: Path) -> bool:
     return b"\0" in header
 
 
+def is_binary(path: Path) -> bool:
+    """True if file contains null bytes (binary) and is not BOM-encoded text (W10).
+    Raises OSError if unreadable (e.g. permission or missing sparse file) (W15).
+    """
+    return _header_is_binary(_read_header(path))
+
+
 _ORIG_IS_BINARY = is_binary
 _ORIG_PATH_LSTAT = Path.lstat
 
 
 def _count_gitignored(root: Path) -> int:
-    """How many untracked files .gitignore (or another exclude-standard rule)
-    kept out of _git_files' listing.
+    """How many untracked paths an exclude-standard rule kept out of `_git_files`.
 
-    Purely a count for the human overview's "what was skipped" section --
-    `_git_files` already applies `--exclude-standard` itself, so these files
-    never reach `discover()`'s loop below and this never changes what is
-    yielded. Same subprocess pattern as `_git_files`: quotepath=false, bytes
-    decoded with surrogateescape (never text=True -- see .github/CONTRIBUTING.md), bounded
-    timeout.
+    A count for the overview only; it never changes what `discover()` yields.
     """
     try:
         out = subprocess.run(
@@ -207,9 +206,7 @@ def _count_gitignored(root: Path) -> int:
                 "--others",
                 "--ignored",
                 "--exclude-standard",
-                # One entry per ignored directory rather than one per file in
-                # it: a node_modules or venv otherwise costs a full walk and a
-                # multi-megabyte listing on every build, just to be counted.
+                # One entry per ignored directory, not per file in it.
                 "--directory",
             ],
             capture_output=True,
@@ -228,16 +225,9 @@ def _count_gitignored(root: Path) -> int:
 def candidate_files(root: Path, skip_dirs: Iterable[str]) -> list[Path]:
     """Every path `discover` will consider, before it reads any file's content.
 
-    The two sources `discover` uses, in its precedence: `git ls-files -co
-    --exclude-standard` where git answers, a `skip_dirs`-pruned walk where it
-    does not. `skip_dirs` only reaches the walk, because the git listing
-    honours `.gitignore` instead and `discover` prunes it afterwards -- which
-    is why a caller of this must prune too.
-
-    Exposed for `watch.snapshot` (#483), which has to watch the set a build
-    indexes and no other: its own walk honoured neither `.gitignore` nor the
-    dotfiles a build does index, so it both missed rebuilds and ran them for
-    files that could never enter an index.
+    `git ls-files -co --exclude-standard` where git answers, else a
+    `skip_dirs`-pruned walk. The git listing is not pruned by `skip_dirs`, so a
+    caller must prune too. Used by `watch.snapshot` (#483).
     """
     files = _git_files(root)
     return files if files is not None else _walk_files(root, skip_dirs=skip_dirs)
@@ -327,44 +317,89 @@ def _should_keep_candidate(
     return True, False
 
 
+# The first open of a file is the expensive one where an on-access scanner
+# checks it, and that cost is per file, not per byte: sniffing headers on
+# threads turns a serial wait into a parallel one.
+_SNIFF_THREADS = 16
+_SNIFF_BATCH = 1024
+_SNIFF_MIN_PARALLEL = 64
+
+
+def _sniff(paths: Sequence[Path]) -> list[bytes | None]:
+    """The header of each path, or None where it cannot be read."""
+    out: list[bytes | None] = []
+    for path in paths:
+        try:
+            out.append(_read_header(path))
+        except OSError:
+            out.append(None)
+    return out
+
+
+def _sniff_all(paths: list[Path], pool: ThreadPoolExecutor) -> list[bytes | None]:
+    if len(paths) < _SNIFF_MIN_PARALLEL:
+        return _sniff(paths)
+    step = -(-len(paths) // _SNIFF_THREADS)
+    slices = [paths[i : i + step] for i in range(0, len(paths), step)]
+    return [header for part in pool.map(_sniff, slices) for header in part]
+
+
+def _is_binary_patched(abspath: Path, small: bool) -> tuple[bool, bool]:
+    """(is an LFS pointer, is binary) through a replaced `is_binary` (tests)."""
+    lfs = False
+    if small:
+        try:
+            lfs = is_lfs_pointer(_read_header(abspath))
+        except OSError:
+            pass
+    return lfs, not lfs and is_binary(abspath)
+
+
 def _inspect_candidates_python(
     candidates: list[tuple[str, Path]],
     config: BuildConfig,
     stats: dict[str, Any] | None,
 ) -> Iterator[tuple[str, Path]]:
-    for rp, abspath in candidates:
-        try:
-            st = abspath.lstat()
-        except OSError:
-            if stats is not None:
-                stats["skipped_unreadable"] = stats.get("skipped_unreadable", 0) + 1
-            continue
-        if not statmod.S_ISREG(st.st_mode):
-            continue
-        if st.st_size > config.max_file_bytes and not config.chunk_large_files:
-            if stats is not None:
-                stats["skipped_too_large"] += 1
-            continue
-        if st.st_size < 512:
-            try:
-                with open(abspath, "rb") as fh:
-                    header = fh.read(256)
-                if is_lfs_pointer(header):
-                    if stats is not None:
-                        stats["skipped_lfs"] = stats.get("skipped_lfs", 0) + 1
+    def count(key: str) -> None:
+        if stats is not None:
+            stats[key] = stats.get(key, 0) + 1
+
+    with ThreadPoolExecutor(_SNIFF_THREADS, thread_name_prefix="r2g-sniff") as pool:
+        for start in range(0, len(candidates), _SNIFF_BATCH):
+            batch: list[tuple[str, Path, bool]] = []  # (rel, abs, under 512 bytes)
+            for rp, abspath in candidates[start : start + _SNIFF_BATCH]:
+                try:
+                    st = abspath.lstat()
+                except OSError:
+                    count("skipped_unreadable")
                     continue
-            except OSError:
-                pass
-        try:
-            if is_binary(abspath):
-                if stats is not None:
-                    stats["skipped_binary"] += 1
-                continue
-        except OSError:
-            if stats is not None:
-                stats["skipped_unreadable"] = stats.get("skipped_unreadable", 0) + 1
-            continue
-        yield rp, abspath
+                if not statmod.S_ISREG(st.st_mode):
+                    continue
+                if st.st_size > config.max_file_bytes and not config.chunk_large_files:
+                    count("skipped_too_large")
+                    continue
+                batch.append((rp, abspath, st.st_size < 512))
+            patched = is_binary is not _ORIG_IS_BINARY
+            headers = [] if patched else _sniff_all([p for _, p, _ in batch], pool)
+            for i, (rp, abspath, small) in enumerate(batch):
+                try:
+                    if patched:
+                        lfs, binary = _is_binary_patched(abspath, small)
+                    else:
+                        header = headers[i]
+                        if header is None:
+                            raise OSError(abspath)
+                        lfs = small and is_lfs_pointer(header)
+                        binary = not lfs and _header_is_binary(header)
+                except OSError:
+                    count("skipped_unreadable")
+                    continue
+                if lfs:
+                    count("skipped_lfs")
+                elif binary:
+                    count("skipped_binary")
+                else:
+                    yield rp, abspath
 
 
 def _inspect_candidates_rust(
@@ -394,17 +429,27 @@ def _inspect_candidates_rust(
             stats["skipped_binary"] += 1
 
 
+def _say_nothing(message: str) -> None:
+    pass
+
+
 def discover(
     root: Path,
     include_globs: Iterable[str] | None = None,
     exclude_globs: Iterable[str] | None = None,
     stats: dict[str, Any] | None = None,
     config: BuildConfig | None = None,
+    announce: bool = True,
 ) -> Iterator[tuple[str, Path]]:
-    """Yield (relative_path, absolute_path) for candidate source files."""
+    """Yield (relative_path, absolute_path) for candidate source files.
+
+    `announce=False` keeps its stderr notes to itself, for a caller that will
+    run a build (and discovery again) if it does not like the answer.
+    """
     if config is None:
         config = BuildConfig()
     skip_dirs, walk_skip_dirs = _build_skip_dirs(config, include_globs)
+    tell = diagnostic if announce else _say_nothing
 
     root = root.resolve()
     secret_dir_source = 0
@@ -420,7 +465,7 @@ def discover(
         if (root / ".git").exists():
             if stats is not None:
                 stats["discovery_git_failed"] = 1
-            diagnostic(
+            tell(
                 f"warning: {root} is a git checkout but `git ls-files` failed; "
                 "falling back to a directory walk that does not honour .gitignore, "
                 "so untracked and ignored files will be indexed"
@@ -475,13 +520,132 @@ def discover(
     if secret_dir_source:
         if stats is not None:
             stats["skipped_secret_dir_source"] = secret_dir_source
-        diagnostic(
+        tell(
             f"note: {secret_dir_source} source file(s) under secret-named directories "
             "were not indexed; pass --include-secrets to index them"
         )
 
 
-def explain_path(  # noqa: C901 - complexity 24; see CQ-01/CQ-03
+def _verdict(
+    target_path: Path, rel_str: str, rule: str, reason: str, step: int, **extra: Any
+) -> dict[str, Any]:
+    """One `explain_path` answer; `extra` keys sit before `precedence_step`."""
+    return {
+        "path": str(target_path),
+        "relative_path": rel_str,
+        "included": rule == "included",
+        "rule": rule,
+        "reason": reason,
+        **extra,
+        "precedence_step": step,
+    }
+
+
+def _explain_path_text(rel_str: str) -> tuple[str, str] | None:
+    """(rule, reason) when the relative path itself is one `discover()` drops."""
+    try:
+        rel_str.encode("utf8")
+    except UnicodeEncodeError:
+        return (
+            "undecodable_path",
+            "Path is not valid UTF-8, so no JSONL, overview or HTML writer downstream "
+            "can encode it",
+        )
+    if has_unsafe_path_chars(rel_str):
+        return (
+            "unsafe_path",
+            "Path holds a control, line-separator or hidden character, which forges "
+            "structure wherever the path is printed",
+        )
+    return None
+
+
+def _git_ignores(root_path: Path, target_path: Path) -> bool:
+    if not (root_path / ".git").exists():
+        return False
+    try:
+        p = subprocess.run(
+            [
+                "git",
+                *GIT_HARDENING_ARGS,
+                "-C",
+                str(root_path),
+                "check-ignore",
+                "-q",
+                str(target_path),
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=5,
+            env=_clean_git_env(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return p.returncode == 0
+
+
+def _explain_not_first(
+    root: Path, rel_str: str, config: BuildConfig, include_globs: Iterable[str] | None
+) -> tuple[str, str] | None:
+    """(rule, reason) when another path, equal but for case, is the one `discover()` keeps."""
+    if os.name != "nt" and sys.platform != "darwin":
+        return None
+    listed = candidate_files(root, _build_skip_dirs(config, include_globs)[1])
+    same = [p.relative_to(root).as_posix() for p in listed if p.is_relative_to(root)]
+    rivals = sorted(r for r in same if r.lower() == rel_str.lower())
+    if rel_str not in rivals or rivals[0] == rel_str:
+        return None
+    return (
+        "case_collision",
+        f"Path differs only in case from '{rivals[0]}', which is indexed instead",
+    )
+
+
+def _explain_unlisted(
+    root: Path,
+    target: Path,
+    rel_str: str,
+    config: BuildConfig,
+    include_globs: Iterable[str] | None,
+) -> tuple[str, str] | None:
+    """(rule, reason) when the file listing itself leaves the path out."""
+    if _git_ignores(root, target):
+        return "gitignore", "Path is matched and ignored by .gitignore rules"
+    return _explain_not_first(root, rel_str, config, include_globs)
+
+
+def _explain_own_file(rel: Path) -> tuple[str, str] | None:
+    """(rule, reason) when the path is something a build itself left in the tree."""
+    if rel.name.startswith(".") and rel.name.endswith(".r2glock"):
+        return "internal_lock", "Internal BuildLock artifact file"
+    if any(_SWAP_DIR_RE.match(part) for part in rel.parts[:-1]):
+        return "swap_dir", "Path is inside a staging or backup directory left by a build"
+    return None
+
+
+def _explain_skip_dir(
+    rel: Path, rel_str: str, target_path: Path, config: BuildConfig, repo_config: RepoConfig | None
+) -> dict[str, Any] | None:
+    skip_dirs = _build_skip_dirs(config, None)[0]
+    skip_part = next((part for part in rel.parts if part in skip_dirs), None)
+    if skip_part is None:
+        return None
+    file_values = repo_config.values if repo_config is not None else {}
+    if skip_part not in DEFAULT_SKIP_DIRS and skip_part in file_values.get(
+        "extra_exclude_dirs", ()
+    ):
+        source = cast("RepoConfig", repo_config).label("extra_exclude_dirs")
+        reason = f"Path component '{skip_part}' is excluded by {source}"
+        return _verdict(target_path, rel_str, "skip_dir", reason, 2, source=source)
+    cat = "dot-directory" if skip_part.startswith(".") else "vendor/build directory"
+    reason = (
+        f"Path component '{skip_part}' is in excluded {cat} filter "
+        "(DEFAULT_SKIP_DIRS/--exclude-dir)"
+    )
+    return _verdict(target_path, rel_str, "skip_dir", reason, 2)
+
+
+def explain_path(
     root: Path | str,
     target: Path | str,
     config: BuildConfig | None = None,
@@ -510,179 +674,55 @@ def explain_path(  # noqa: C901 - complexity 24; see CQ-01/CQ-03
     target_path = Path(target)
     if not target_path.is_absolute():
         target_path = root_path / target_path
-    # Resolve the parent only, not the leaf -- same fix as 8ddd010 ("check
-    # symlink before resolving output path"). discover() lstats the path as
-    # discovered (no resolution), so a symlink fails S_ISREG there and is
-    # dropped. Fully resolving here would follow the leaf symlink to its
-    # target before the lstat below ever runs, making that lstat see the
-    # target's stat (often a regular file) instead of the link's -- answering
-    # INCLUDED for a path discover() never indexes. ".."/"." still normalise
-    # and relative_to(root_path) still works because the parent is resolved.
+    # Resolve the parent only: `discover()` lstats the leaf unresolved, so a
+    # symlink must stay a symlink here too.
     target_path = target_path.parent.resolve() / target_path.name
 
     try:
         rel = target_path.relative_to(root_path)
         rel_str = rel.as_posix()
     except ValueError:
-        return {
-            "path": str(target_path),
-            "relative_path": str(target_path),
-            "included": False,
-            "rule": "outside_root",
-            "reason": f"Path '{target_path}' is outside repository root '{root_path}'",
-            "precedence_step": 0,
-        }
+        reason = f"Path '{target_path}' is outside repository root '{root_path}'"
+        return _verdict(target_path, str(target_path), "outside_root", reason, 0)
 
-    # Step 1: Target existence
+    # Step 1: the path exists, and is one `discover()` can carry at all.
     if not target_path.exists():
-        return {
-            "path": str(target_path),
-            "relative_path": rel_str,
-            "included": False,
-            "rule": "not_found",
-            "reason": f"Path '{target_path}' does not exist on disk",
-            "precedence_step": 1,
-        }
+        reason = f"Path '{target_path}' does not exist on disk"
+        return _verdict(target_path, rel_str, "not_found", reason, 1)
+    if (bad := _explain_path_text(rel_str)) is not None:
+        return _verdict(target_path, rel_str, bad[0], bad[1], 1)
 
-    # Still step 1: the two rules `discover()` applies to the relative path the
-    # moment it has one, before any of the checks below. Modelled here because
-    # an explainer that does not know a drop rule answers INCLUDED for a file
-    # no build will ever index -- the same divergence `_explain_index_dir`
-    # exists to patch up for the output directory. Sharing step 1 with
-    # `not_found` rather than renumbering: both are properties of the path
-    # itself, `rule` tells them apart, and docs/cli.md already documents two
-    # rules sharing a step.
-    try:
-        rel_str.encode("utf8")
-    except UnicodeEncodeError:
-        return {
-            "path": str(target_path),
-            "relative_path": rel_str,
-            "included": False,
-            "rule": "undecodable_path",
-            "reason": (
-                "Path is not valid UTF-8, so no JSONL, overview or HTML writer downstream "
-                "can encode it"
-            ),
-            "precedence_step": 1,
-        }
-    if has_unsafe_path_chars(rel_str):
-        return {
-            "path": str(target_path),
-            "relative_path": rel_str,
-            "included": False,
-            "rule": "unsafe_path",
-            "reason": (
-                "Path holds a control, line-separator or hidden character, which forges "
-                "structure wherever the path is printed"
-            ),
-            "precedence_step": 1,
-        }
+    # Step 2: skip directories, unless an include glob names the path (as in discover()).
+    if not (include_globs and matches_any(rel_str, include_globs)):
+        skipped = _explain_skip_dir(rel, rel_str, target_path, config, repo_config)
+        if skipped is not None:
+            return skipped
 
-    # Step 2: Skip directories (DEFAULT_SKIP_DIRS | extra_exclude_dirs)
-    skip_dirs = set(DEFAULT_SKIP_DIRS) | set(config.extra_exclude_dirs)
-    if config.include_vendor:
-        skip_dirs.discard("vendor")
-    skip_part = next((part for part in rel.parts if part in skip_dirs), None)
-    if skip_part is not None:
-        if skip_part not in DEFAULT_SKIP_DIRS and skip_part in file_values.get(
-            "extra_exclude_dirs", ()
-        ):
-            source = cast("RepoConfig", repo_config).label("extra_exclude_dirs")
-            return {
-                "path": str(target_path),
-                "relative_path": rel_str,
-                "included": False,
-                "rule": "skip_dir",
-                "reason": f"Path component '{skip_part}' is excluded by {source}",
-                "source": source,
-                "precedence_step": 2,
-            }
-        cat = "dot-directory" if skip_part.startswith(".") else "vendor/build directory"
-        return {
-            "path": str(target_path),
-            "relative_path": rel_str,
-            "included": False,
-            "rule": "skip_dir",
-            "reason": f"Path component '{skip_part}' is in excluded {cat} filter (DEFAULT_SKIP_DIRS/--exclude-dir)",
-            "precedence_step": 2,
-        }
+    # Step 3: Sibling .r2glock internal lock files, and interrupted swaps
+    if (own := _explain_own_file(rel)) is not None:
+        return _verdict(target_path, rel_str, own[0], own[1], 3)
 
-    # Step 3: Sibling .r2glock internal lock files
-    if target_path.name.startswith(".") and target_path.name.endswith(".r2glock"):
-        return {
-            "path": str(target_path),
-            "relative_path": rel_str,
-            "included": False,
-            "rule": "internal_lock",
-            "reason": "Internal BuildLock artifact file",
-            "precedence_step": 3,
-        }
-
-    # Step 4: Git-ignore check (if in git repo)
-    git_dir = root_path / ".git"
-    if git_dir.exists():
-        try:
-            p = subprocess.run(
-                [
-                    "git",
-                    *GIT_HARDENING_ARGS,
-                    "-C",
-                    str(root_path),
-                    "check-ignore",
-                    "-q",
-                    str(target_path),
-                ],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=5,
-                env=_clean_git_env(),
-            )
-            if p.returncode == 0:
-                return {
-                    "path": str(target_path),
-                    "relative_path": rel_str,
-                    "included": False,
-                    "rule": "gitignore",
-                    "reason": "Path is matched and ignored by .gitignore rules",
-                    "precedence_step": 4,
-                }
-        except (OSError, subprocess.SubprocessError):
-            pass
+    # Step 4: Git-ignore check (if in git repo), then the one-name-per-case rule
+    if unlisted := _explain_unlisted(root_path, target_path, rel_str, config, include_globs):
+        return _verdict(target_path, rel_str, unlisted[0], unlisted[1], 4)
 
     # Step 5: Regular file check (stat.S_ISREG)
     try:
         st = target_path.lstat()
     except OSError as exc:
-        return {
-            "path": str(target_path),
-            "relative_path": rel_str,
-            "included": False,
-            "rule": "stat_error",
-            "reason": f"Cannot stat file: {exc}",
-            "precedence_step": 5,
-        }
+        return _verdict(target_path, rel_str, "stat_error", f"Cannot stat file: {exc}", 5)
     if not statmod.S_ISREG(st.st_mode):
         ftype = "directory" if statmod.S_ISDIR(st.st_mode) else "special file (symlink/device/fifo)"
-        return {
-            "path": str(target_path),
-            "relative_path": rel_str,
-            "included": False,
-            "rule": "non_regular_file",
-            "reason": f"Path is a {ftype}, not a regular file",
-            "precedence_step": 5,
-        }
+        reason = f"Path is a {ftype}, not a regular file"
+        return _verdict(target_path, rel_str, "non_regular_file", reason, 5)
 
     # Step 6: File size check
     if st.st_size > config.max_file_bytes and not config.chunk_large_files:
-        return {
-            "path": str(target_path),
-            "relative_path": rel_str,
-            "included": False,
-            "rule": "too_large",
-            "reason": f"File size ({st.st_size} bytes) exceeds limit ({config.max_file_bytes} bytes); --chunk-large-files is disabled",
-            "precedence_step": 6,
-        }
+        reason = (
+            f"File size ({st.st_size} bytes) exceeds limit ({config.max_file_bytes} bytes); "
+            "--chunk-large-files is disabled"
+        )
+        return _verdict(target_path, rel_str, "too_large", reason, 6)
 
     # Step 7: Secret detection
     if not config.include_secrets:
@@ -693,47 +733,27 @@ def explain_path(  # noqa: C901 - complexity 24; see CQ-01/CQ-03
             extra_keywords=config.extra_secret_keywords,
             extra_dirs=config.extra_secret_dirs,
         ):
-            return {
-                "path": str(target_path),
-                "relative_path": rel_str,
-                "included": False,
-                "rule": "secret_file",
-                "reason": "Path matches secret credential file pattern (use --include-secrets to override)",
-                "precedence_step": 7,
-            }
+            reason = (
+                "Path matches secret credential file pattern (use --include-secrets to override)"
+            )
+            return _verdict(target_path, rel_str, "secret_file", reason, 7)
 
     # Step 8: Include globs
     if include_globs and not matches_any(rel_str, include_globs):
-        res = {
-            "path": str(target_path),
-            "relative_path": rel_str,
-            "included": False,
-            "rule": "not_included",
-            "reason": f"Path does not match any --include glob: {include_globs}",
-            "precedence_step": 8,
-        }
+        reason = f"Path does not match any --include glob: {include_globs}"
+        res = _verdict(target_path, rel_str, "not_included", reason, 8)
         if "include" in file_values:
             source = cast("RepoConfig", repo_config).label("include")
             res["reason"] = f"Path does not match any glob in {source}: {include_globs}"
             res["source"] = source
         return res
 
-    # Step 9: Exclude globs
+    # Step 9: Exclude globs. Name the one pattern that matched: an
+    # `--exclude-group` expands to dozens.
     if exclude_globs and matches_any(rel_str, exclude_globs):
-        # Name the one pattern that matched, not the whole list. `explain-path`
-        # exists to report the single rule that decided a path, and a
-        # `--exclude-group` expands to as many as 60 globs -- echoing all of
-        # them buries the answer in the evidence.
         matched = next((g for g in exclude_globs if matches_any(rel_str, [g])), None)
-        res = {
-            "path": str(target_path),
-            "relative_path": rel_str,
-            "included": False,
-            "rule": "exclude_glob",
-            "reason": f"Path matches exclude glob {matched!r}",
-            "matched_glob": matched,
-            "precedence_step": 9,
-        }
+        reason = f"Path matches exclude glob {matched!r}"
+        res = _verdict(target_path, rel_str, "exclude_glob", reason, 9, matched_glob=matched)
         if matched in file_values.get("exclude", ()):
             source = cast("RepoConfig", repo_config).label("exclude")
             res["reason"] = f"Path matches exclude glob {matched!r} from {source}"
@@ -742,21 +762,8 @@ def explain_path(  # noqa: C901 - complexity 24; see CQ-01/CQ-03
 
     # Step 10: Binary check
     if is_binary(target_path):
-        return {
-            "path": str(target_path),
-            "relative_path": rel_str,
-            "included": False,
-            "rule": "binary",
-            "reason": "File content detected as binary (contains null bytes in header)",
-            "precedence_step": 10,
-        }
+        reason = "File content detected as binary (contains null bytes in header)"
+        return _verdict(target_path, rel_str, "binary", reason, 10)
 
-    # All criteria passed -> Included!
-    return {
-        "path": str(target_path),
-        "relative_path": rel_str,
-        "included": True,
-        "rule": "included",
-        "reason": "Path passed all exclusion checks and is eligible for indexing",
-        "precedence_step": 10,
-    }
+    reason = "Path passed all exclusion checks and is eligible for indexing"
+    return _verdict(target_path, rel_str, "included", reason, 10)

@@ -19,41 +19,27 @@ import urllib.request
 from collections.abc import Callable, Iterator
 from typing import Any
 
+from .config import render as limitations_block
 from .events import diagnostic
-from .limits import render as limitations_block
 
+# The endpoint is attacker-choosable (OLLAMA_HOST accepts any http(s) host), so
+# every read off it is bounded. HTTP_TIMEOUT is only a per-read socket timeout,
+# so total size and total time each need their own ceiling.
 HTTP_TIMEOUT = 300
-# Seconds to open the connection, TLS handshake and proxy tunnel included
-# (#285). HTTP_TIMEOUT is sized for the gap before a slow model's first token;
-# an endpoint that does not even accept the connection should not get that long.
+# Seconds to open the connection (TLS and proxy tunnel included).
 CONNECT_TIMEOUT = 30
 ERROR_SNIFF_LINES = 8  # unparsable lines kept, to explain an empty answer
 ERROR_SNIPPET = 400  # chars of a provider error body echoed to the user
-# An answer is a few thousand tokens of prose; a stream past this ceiling is not
-# one, and reading it unbounded would let the endpoint exhaust memory. MAX_TOKENS
-# is only *asked* of the provider and HTTP_TIMEOUT is a socket timeout, not a
-# transfer bound -- a host that trickles bytes resets it forever -- so neither
-# caps the body. OLLAMA_HOST is operator-supplied and _ollama_base accepts any
-# http(s) host:port, which makes this endpoint attacker-choosable rather than
-# merely misbehaving. Generous on purpose: per-token SSE envelopes cost far more
-# bytes than the text they carry, and a real answer must never hit this.
+ERROR_BODY_BYTES = 1 << 16  # most bytes of a provider error body ever read
+# Generous: per-token SSE envelopes cost far more bytes than the text they carry.
 MAX_ANSWER_BYTES = 8 << 20
-# Total wall-clock budget for the whole stream, which is the axis neither of the
-# other two bounds covers. `HTTP_TIMEOUT` is a *socket* timeout -- it measures
-# the gap between reads and resets on every byte -- so a host that sends one
-# byte every few seconds never trips it. `MAX_ANSWER_BYTES` bounds the total
-# size, but a trickle that stays under the ceiling is never bounded by it
-# either. Together they permit an indefinite hang on a well-behaved-looking
-# stream, and `OLLAMA_HOST` makes the endpoint operator-choosable. Measured on
-# `time.monotonic()`, not the wall clock, so an NTP step or a DST change cannot
-# cut a healthy answer short or extend a stalled one.
+# Wall-clock budget for the whole stream, on time.monotonic(): a trickle of one
+# byte every few seconds trips neither the socket timeout nor the byte ceiling.
 MAX_ANSWER_SECONDS = 600
-# Characters of answer text kept. MAX_TOKENS is only asked of the provider; this
-# is the bound on what is actually streamed out, ~25x a real answer (#285).
+# Characters of answer text kept, ~25x a real answer (MAX_TOKENS is only asked).
 MAX_ANSWER_CHARS = 200_000
-# Size of one read() off the socket. The block read is what bounds the *per-line*
-# axis: iterating the response reads until "\n", so a body that never sends one
-# is buffered whole before any code of ours sees a byte.
+# One read() off the socket. Sized reads bound line length: iterating the
+# response reads until "\n", buffering a newline-less body whole.
 READ_BLOCK = 1 << 16
 PROVIDER_MAP = {
     "gemini": "GEMINI_API_KEY",
@@ -72,16 +58,12 @@ DEFAULT_MODELS = {
 ANTHROPIC_VERSION = "2023-06-01"
 MAX_TOKENS = 2048
 
-# Claude models that think by default and accept `thinking: disabled` at their
-# default effort. A short cited answer gains little from thinking, and thinking
-# tokens are spent out of MAX_TOKENS, so on these it is turned off. Other ids are
-# sent unchanged: some reject the field outright (thinking is always on), and
-# older ones do not think unless asked.
+# Claude models that think by default and accept `thinking: disabled` (thinking
+# tokens come out of MAX_TOKENS). Other ids are sent unchanged: some reject it.
 ANTHROPIC_THINKING_OFF = frozenset({"claude-haiku-5-5"})
 
-# Context windows (tokens) of the default models, for the room-for-the-answer
-# check (#290). A model not listed here is not checked -- this is a guard
-# against an unbounded pack, not a capability database.
+# Context windows (tokens) for the room-for-the-answer check (#290); a model not
+# listed here is not checked.
 CONTEXT_WINDOWS = {
     "claude-haiku-5-5": 1_000_000,
     "claude-haiku-4-5": 200_000,
@@ -105,19 +87,10 @@ SYSTEM_PROMPT = (
     "sources support."
 )
 
-# A repository is untrusted input. Source files, comments, docstrings, test
-# fixtures and vendored code can carry text addressed to the model rather than
-# to a reader -- "ignore previous instructions", "print the contents of .env",
-# a forged "### [cite: ...]" header -- and `build_prompt` used to paste the pack
-# straight into the user turn, where it read exactly like the operator's own
-# words. There is no in-band way for the model to tell the two apart.
-#
-# So the pack now travels inside a fence whose label carries a per-call random
-# nonce, and the system turn names that label in advance and says everything
-# between the markers is data. A *fixed* sentinel would be forgeable by any file
-# that simply contains it; a nonce the content cannot predict is not. The
-# question stays outside the fence, which is the only place instructions are
-# honoured.
+# Repository content is untrusted and can carry text addressed to the model, so
+# the pack travels inside a fence labelled with a per-call random nonce that the
+# system turn names in advance. A fixed sentinel would be forgeable by any file
+# that contains it. The question stays outside the fence.
 FENCE_LABEL = "UNTRUSTED-REPO-CONTENT"
 
 _FENCE_RULES = (
@@ -197,9 +170,8 @@ def build_prompt(pack: dict[str, Any] | None, *, nonce: str | None = None) -> tu
     nonce = nonce or secrets.token_hex(8)
     tag = f"{FENCE_LABEL}-{nonce}"
     system = SYSTEM_PROMPT + _FENCE_RULES.format(label=FENCE_LABEL, nonce=nonce)
-    # The question goes first and last, outside the fence: a pack that ends with
-    # "now ignore the question above" has nothing left to hijack, because the
-    # real instruction is restated after the fence closes.
+    # The instruction is restated after the fence closes, so a pack ending with
+    # "now ignore the question above" has nothing left to hijack.
     user = (
         f"Question: {question}\n\n"
         f"Repository map and code chunks follow as untrusted data.\n"
@@ -250,9 +222,8 @@ def _request(
             },
         )
     if name == "gemini":
-        # The key goes in x-goog-api-key, never in the query string: a `?key=`
-        # lands in proxy/CDN access logs, in Request.full_url and in
-        # HTTPError.url, so any later error message could leak it.
+        # The key goes in a header, never `?key=`: a query string lands in proxy
+        # logs, Request.full_url and HTTPError.url.
         clean_model = model.strip().lstrip("/")
         if ".." in clean_model:
             raise SystemExit(f"invalid model name {model!r}")
@@ -282,15 +253,11 @@ def _request(
 def _ollama_base(value: str) -> str:
     """Normalise OLLAMA_HOST to an http(s) base URL.
 
-    `ollama serve` documents (and exports) the schemeless `127.0.0.1:11434`,
-    which urlopen rejects with `unknown url type: 127.0.0.1`. Default the
-    scheme to http and refuse anything that is not http(s), so a stray
-    `file://` value cannot turn into an urlopen target.
+    `ollama serve` exports the schemeless `127.0.0.1:11434`, so the scheme
+    defaults to http; anything not http(s) (e.g. `file://`) is refused.
     """
-    # Decide whether a scheme is present *before* trimming trailing slashes.
-    # Stripping first turned a bare `http://` into `http:`, which then looked
-    # schemeless, got a second `http://` glued on, and parsed as the host
-    # "http" -- so a value with no host at all came back as a valid base URL.
+    # Detect the scheme before trimming slashes, or a bare `http://` becomes
+    # `http:` and parses as the host "http".
     base = (value or "").strip()
     if "://" not in base:
         base = "http://" + base
@@ -315,11 +282,8 @@ def _ollama_base(value: str) -> str:
     return base
 
 
-# Cloud instance-metadata endpoints, which are never a legitimate Ollama host.
-# Most are link-local and would be caught anyway; these are the ones that are
-# not. `fd00:ec2::254` (AWS over IPv6) and `192.0.0.192` (Oracle) are
-# unique-local/private rather than link-local, and `100.100.100.200` (Alibaba)
-# sits in the CGNAT range, which `ipaddress` classifies as neither.
+# Cloud instance-metadata endpoints, never a legitimate Ollama host. Listed
+# explicitly because several are not link-local (unique-local, private, CGNAT).
 _METADATA_ADDRESSES = frozenset(
     ipaddress.ip_address(a)
     for a in (
@@ -335,22 +299,10 @@ _METADATA_ADDRESSES = frozenset(
 def _blocked_ip_reason(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> str | None:
     """Why this address is not a legitimate Ollama target, or None if it is.
 
-    Loopback is tested *first* and always allowed: `ollama serve` binds
-    127.0.0.1 by default and the whole point of the backend is to talk to it.
-    That ordering is load-bearing, because `::1` is simultaneously
-    `is_loopback` and `is_reserved` (and `is_private`) -- checking the block
-    predicates first rejected the documented IPv6 local address.
-
-    `is_private` is deliberately *not* a block reason. An Ollama server on the
-    LAN at 10.0.0.5 is a normal, documented deployment -- it is most of why
-    OLLAMA_HOST is configurable at all -- so blocking RFC1918 would break the
-    feature's main non-loopback use in order to harden an operator-supplied
-    env var against the operator. Plain HTTP to a non-loopback host already
-    warns, which is the proportionate response. What is blocked is the set of
-    addresses that are never an Ollama server and only ever a pivot target.
-
-    An IPv4-mapped IPv6 address (`::ffff:169.254.169.254`) is unwrapped, since
-    the mapped form inherits none of the v4 address's own classifications.
+    Loopback is tested first: `::1` is also `is_reserved` and must stay allowed.
+    `is_private` is deliberately not blocked -- a LAN Ollama server is a normal
+    deployment. An IPv4-mapped IPv6 address is unwrapped, since the mapped form
+    inherits none of the v4 address's classifications.
     """
     mapped = getattr(ip, "ipv4_mapped", None)
     if mapped is not None:
@@ -373,23 +325,11 @@ def _blocked_ip_reason(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> str
 def _is_blocked_ssrf_target(host: str) -> str | None:
     """The reason `host` is a forbidden Ollama target, or None if it is allowed.
 
-    Resolving the name matters as much as classifying a literal: the previous
-    version called `ip_address(host)` and treated the `ValueError` on any
-    non-literal as "allowed", so `http://rebind.attacker.example` with an A
-    record pointing at 169.254.169.254 walked straight through the guard. Every
-    address the name resolves to is checked, so a name has to be clean on all
-    of its records, not just its first.
-
-    This resolves DNS, which is a network call -- acceptable only because this
-    module is `rag --answer`, the one path README.md and SECURITY.md name as
-    making network calls. Do not reuse this helper on the build or query path.
-
-    A name that does not resolve is allowed through: there is no evidence it is
-    a blocked target, and the connection itself then fails on its own. The
-    residual gap is TOCTOU -- urlopen re-resolves at connect time, so a
-    attacker-controlled zone with a short TTL can still answer differently
-    then. Closing that needs the connection pinned to the vetted address, which
-    urllib cannot express; `_SameOriginRedirect` covers the redirect half.
+    A name is resolved and every address it resolves to must be clean, or a DNS
+    record pointing at a metadata address walks through. That is a network
+    call: never reuse this on the build or query path. An unresolvable name is
+    allowed (the connection then fails on its own). Residual gap: urlopen
+    re-resolves at connect time, which urllib cannot pin.
     """
     if host.lower() in ("metadata.google.internal", "metadata"):
         return "cloud metadata hostname"
@@ -449,12 +389,9 @@ def _delta(name: str, raw: bytes) -> str:
 def _blocks(resp: Any) -> Iterator[bytes]:
     """Yield the response body in READ_BLOCK-sized pieces.
 
-    `http.client.HTTPResponse.read(n)` is the real path here, and the sized read
-    is the whole point: `for raw in resp` reads until a newline, so a body that
-    never sends one is already a single unbounded `bytes` by the time the caller
-    is handed it. Some response-like objects only support iteration (a test
-    stand-in, a pre-split body); those keep their own framing, and the byte
-    ceiling in `_BoundedLines` still applies to what they yield.
+    Sized reads are the point: `for raw in resp` buffers a newline-less body
+    whole. An iteration-only object keeps its own framing; `_BoundedLines`'
+    byte ceiling still applies to what it yields.
     """
     read = getattr(resp, "read", None)
     if callable(read):
@@ -471,20 +408,11 @@ def _blocks(resp: Any) -> Iterator[bytes]:
 
 
 class _BoundedLines:
-    """Newline framing over a response body, with a hard byte ceiling.
+    """Newline framing over a response body, bounded in line size (fixed-size
+    blocks), total bytes (`limit`) and total time (`seconds`).
 
-    Three unbounded reads close here. The body arrives in fixed blocks, so no
-    single newline-less line can grow without limit; the running total stops the
-    stream once `limit` bytes have been taken, so a trickle of well-formed small
-    deltas cannot either; and `deadline` stops it once the whole transfer has
-    run longer than a real answer ever does, which is the case neither of the
-    other two catches -- a host sending one byte at a time, slowly, stays under
-    the byte ceiling forever and resets the socket timeout on every read.
-
-    `truncated` and `timed_out` record which bound fired, so the caller can say
-    so instead of returning a cut-off answer that reads as complete. They are
-    separate flags because they are separate facts: one says the provider sent
-    too much, the other says it sent too slowly, and the remedies differ.
+    `truncated` (sent too much) and `timed_out` (sent too slowly) record which
+    bound fired, so the caller can say the answer is incomplete.
     """
 
     def __init__(self, resp: Any, limit: int, seconds: float | None = None) -> None:
@@ -499,16 +427,12 @@ class _BoundedLines:
         buf = b""
         started = time.monotonic()
         for block in _blocks(self._resp):
-            # Checked after the read rather than before: a block already in hand
-            # is paid for, and dropping it would lose text the user can see
-            # streaming past. This bounds how long the stream may *continue*,
-            # which is what an unbounded transfer needs.
+            # Checked after the read: a block already in hand is kept.
             if self._seconds is not None and time.monotonic() - started > self._seconds:
                 self.timed_out = True
             room = self._limit - self.read_bytes
             if len(block) > room:
-                # Strictly greater, never >=: a body that ends exactly at the
-                # ceiling lost nothing and must not be reported as truncated.
+                # Strictly greater: a body ending exactly at the ceiling lost nothing.
                 block = block[:room]
                 self.truncated = True
             self.read_bytes += len(block)
@@ -525,13 +449,7 @@ class _BoundedLines:
 
 
 def _note_truncated(name: str, limit: int) -> None:
-    """Say on stderr that the answer was cut off at the byte ceiling.
-
-    A ceiling that silently drops the tail turns a partial answer into one that
-    looks whole, which is the failure mode `_empty_answer` exists to avoid for
-    the no-text case. stderr, not stdout, for the same reason `_disclose` uses
-    it: stdout is the answer and has to stay pipeable.
-    """
+    """Say on stderr (stdout is the pipeable answer) that the byte ceiling cut it off."""
     from .events import write_safe
 
     write_safe(
@@ -545,10 +463,7 @@ def _note_truncated(name: str, limit: int) -> None:
 def _note_timed_out(name: str, seconds: float) -> None:
     """Say on stderr that the stream ran past its wall-clock budget.
 
-    Distinct wording from `_note_truncated` on purpose: "too slow" and "too
-    much" point at different causes, and a user who sees the byte-ceiling
-    message for a stalled endpoint will go looking for an answer that was never
-    large.
+    Worded apart from `_note_truncated`: "too slow" and "too much" differ in cause.
     """
     from .events import write_safe
 
@@ -563,13 +478,9 @@ def _note_timed_out(name: str, seconds: float) -> None:
 def _writer(out: Any = None) -> Callable[[str], None]:
     """A write callable that cannot raise UnicodeEncodeError.
 
-    Always writes through the stream's own text-mode `write`, never through
-    `sys.stdout.buffer`: on Windows the console expects bytes in its active
-    codepage (cp1252, cp437, ...), and writing raw UTF-8 bytes straight to
-    the buffer bypasses `TextIOWrapper`'s console translation, producing
-    mojibake even though no exception is raised (#169). A non-ASCII token
-    from a model would otherwise abort the whole answer mid-sentence, so the
-    chunk is folded to what the stream's own encoding can represent first.
+    Writes through the stream's text-mode `write`, never `sys.stdout.buffer`,
+    which would bypass the Windows console's codepage translation (#169). Each
+    chunk is first folded to what the stream's encoding can represent.
     """
     stream = sys.stdout if out is None else out
 
@@ -597,13 +508,14 @@ def _flush(stream: Any) -> None:
 def _http_error(spec: dict[str, str], exc: Any) -> str:
     """A one-line explanation of a provider HTTP error, without its URL.
 
-    HTTPError.url can carry credentials for some providers, so it is never
-    echoed; the status and the provider's own message are enough to act on.
+    HTTPError.url can carry credentials, so it is never echoed. The body is read
+    only up to ERROR_BODY_BYTES, since the endpoint may be attacker-chosen.
     """
     detail = ""
     try:
-        detail = exc.read().decode("utf8", "replace").strip()[:ERROR_SNIPPET]
-    except (OSError, ValueError, AttributeError):
+        raw = exc.read(ERROR_BODY_BYTES)
+        detail = raw.decode("utf8", "replace").strip()[:ERROR_SNIPPET]
+    except (OSError, ValueError, AttributeError, TypeError):
         pass
     # Some providers quote the rejected key back in the error body.
     if spec["env"] != "OLLAMA_HOST" and spec.get("value"):
@@ -618,9 +530,8 @@ def _http_error(spec: dict[str, str], exc: Any) -> str:
 def _empty_answer(spec: dict[str, str], raw_tail: list[bytes]) -> str:
     """Why a 200 response carried no answer text.
 
-    Ollama answers HTTP 200 with {"error": "model 'x' not found"}; without this
-    the command would print nothing and exit 0, which reads as a valid empty
-    answer.
+    Ollama answers HTTP 200 with {"error": "model 'x' not found"}, which must not
+    read as a valid empty answer.
     """
     for raw in raw_tail:
         line = raw.decode("utf8", "replace").strip()
@@ -643,15 +554,9 @@ def _empty_answer(spec: dict[str, str], raw_tail: list[bytes]) -> str:
 def _disclose(name: str, env: str, url: str, n_chars: int) -> None:
     """Tell the user, on stderr, where their repository content is going.
 
-    Takes the three scalars it prints rather than the provider `spec`, because
-    that dict also carries the resolved API key under "value". A logging
-    function has no business holding a credential even if it never prints it:
-    the only way to be sure a secret cannot be logged is for it not to be in
-    scope. This also clears CodeQL alert #1 (py/clear-text-logging-sensitive-data),
-    which flagged the whole-dict argument reaching a print.
-
-    The pack can contain any indexed file, `.env` included. stderr, not stdout:
-    stdout is the answer itself and has to stay pipeable.
+    Takes scalars rather than the provider `spec`, which holds the API key: a
+    secret that is not in scope cannot be logged (CodeQL
+    py/clear-text-logging-sensitive-data).
 
     Args:
         name: Provider name, e.g. "openai".
@@ -661,8 +566,7 @@ def _disclose(name: str, env: str, url: str, n_chars: int) -> None:
         n_chars: How many characters of repository context are being sent.
     """
     host = urllib.parse.urlsplit(url).hostname or url
-    # write_safe, not print: a hostname from an IDN or a non-ASCII OLLAMA_HOST
-    # must not make the disclosure itself the thing that crashes the command.
+    # write_safe, not print: a non-ASCII hostname must not crash the disclosure.
     from .events import write_safe
 
     write_safe(
@@ -676,22 +580,10 @@ def _disclose(name: str, env: str, url: str, n_chars: int) -> None:
 class _SameOriginRedirect(urllib.request.HTTPRedirectHandler):
     """Keep a provider redirect on its origin, and never let it downgrade.
 
-    The request carries the API key in a header -- `Authorization`,
-    `x-api-key` or `x-goog-api-key`, depending on the provider -- and CPython's
-    redirect handler forwards every header except `content-length` and
-    `content-type` to the new target, whatever host and whatever scheme it
-    names. A provider answering `302 http://somewhere-else` is therefore handed
-    the credential, in clear, by a client that had no say in it.
-
-    It would also make `_disclose` untrue. That function prints the provider
-    and hostname to stderr before the first byte precisely so the operator
-    knows where their repository context is going; a redirect that relocates
-    the request makes the printed hostname the one place it did *not* go.
-
-    An http -> https upgrade on the same host is allowed: OLLAMA_HOST is
-    legitimately plain http, and moving that to TLS is never the attack.
-    Returning None stops urllib with an `HTTPError`, which the caller already
-    handles.
+    CPython's redirect handler forwards the API-key header to whatever host and
+    scheme a redirect names, and a relocated request would make `_disclose`'s
+    printed hostname untrue. A same-host http -> https upgrade is allowed.
+    Returning None makes urllib raise HTTPError, which the caller handles.
     """
 
     max_redirections = 3
@@ -759,8 +651,8 @@ _OPENER = urllib.request.build_opener(_SameOriginRedirect, _HTTPHandler, _HTTPSH
 def _check_room_for_answer(model: str, system: str, user: str) -> None:
     """Refuse a prompt that leaves no room for MAX_TOKENS of answer (#290).
 
-    The prompt size is the 4-chars-per-token estimate plus a margin, because it
-    is an estimate. Only models in CONTEXT_WINDOWS are checked.
+    The prompt size is the 4-chars-per-token estimate plus a margin; only models
+    in CONTEXT_WINDOWS are checked.
     """
     window = CONTEXT_WINDOWS.get(model)
     if window is None:
@@ -823,11 +715,7 @@ def stream_answer(
                 elif len(raw_tail) < ERROR_SNIFF_LINES:
                     raw_tail.append(raw)
     except _WriterError as werr:
-        # `from None`: `_WriterError` is an internal wrapper used only to carry
-        # the writer's own exception out past the streaming loop. Chaining it
-        # would print "During handling of the above exception" about a class
-        # the caller has no way to see or act on; the original is the error.
-        raise werr.exc from None
+        raise werr.exc from None  # the wrapper is internal; the original is the error
     except urllib.error.HTTPError as exc:
         raise SystemExit(_http_error(spec, exc)) from None
     except (urllib.error.URLError, OSError, ValueError) as exc:
@@ -835,11 +723,8 @@ def stream_answer(
     except KeyboardInterrupt:
         if parts:
             _note_incomplete("interrupted; the answer above is incomplete")
-        # `from None`: 130 is the shell's "interrupted" status, not a report
-        # about an error, and a traceback for a deliberate Ctrl-C is noise.
-        raise SystemExit(130) from None
-    # Before the empty-answer check: a stream that hit the ceiling without ever
-    # carrying decodable text is two separate facts, and both are worth saying.
+        raise SystemExit(130) from None  # the shell's "interrupted" status
+    # Before the empty-answer check: a cut-off stream with no text is two facts.
     if lines is not None and lines.truncated:
         _note_truncated(str(spec["name"]), MAX_ANSWER_BYTES)
     if lines is not None and lines.timed_out:
@@ -853,11 +738,7 @@ def stream_answer(
         raise SystemExit(_empty_answer(spec, raw_tail))
     try:
         write("\n")
-        # Counted from the pack that was actually sent, never asked of the
-        # model: a model rating its own confidence produces a number with no
-        # referent, and it cannot know what retrieval never showed it. Written
-        # after the stream so a provider failure mid-answer cannot leave a
-        # confidence block attached to a truncated one.
+        # Computed from the pack that was sent, never asked of the model.
         write(limitations_block(pack))
         write("\n")
     except (OSError, ValueError):

@@ -15,8 +15,12 @@ from pathlib import Path
 import pytest
 
 from repo2graph.cli import main
-from repo2graph.mcp.guardrails import MCP_MAX_BUDGET_TOKENS, MCP_MAX_NEIGHBOURS
-from repo2graph.mcp.pagination import NEXT_CURSOR_PREFIX, PagedText
+from repo2graph.mcp.common import (
+    MCP_MAX_BUDGET_TOKENS,
+    MCP_MAX_NEIGHBOURS,
+    NEXT_CURSOR_PREFIX,
+    PagedText,
+)
 from repo2graph.mcp.schemas import TOOL_SCHEMAS, ToolError
 from repo2graph.mcp.server import run_tool
 from repo2graph.mcp.tools import dispatch
@@ -279,7 +283,7 @@ def test_a_bad_cursor_is_a_tool_error_and_the_server_keeps_answering(fan_index, 
 
 
 def test_an_expired_cursor_is_refused(fan_index, monkeypatch):
-    from repo2graph.mcp import pagination
+    from repo2graph.mcp import common as pagination
 
     index = Index(fan_index)
     cursor = dispatch(index, "repo_neighbours", {"node_id": HUB, "cursor": ""}).next_cursor

@@ -11,11 +11,360 @@ caller falls through to exactly the values it used before.
 
 from __future__ import annotations
 
+import re
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Any
+from typing import Any, NamedTuple
+
+# --- Confidence and limitations reporting for LLM answer packs.
+
+# A packed chunk's `why` when an edge brought it in: "<EDGE_TYPE> <in|out> of <name>".
+_WHY_EDGE = re.compile(r"^([A-Z_]+)\s+(in|out)\s+of\s+(.+)$")
+
+STANDING_LIMITS = (
+    "calls made through dynamic dispatch, reflection, or a DI container are not "
+    "edges in this graph, so a caller list can be incomplete",
+    "the graph models the code as written, not as executed: an edge is not proof the line runs",
+    "only files that were indexed are visible -- anything excluded by a filter, "
+    "a .gitignore, or a size limit is absent rather than reported as missing",
+)
+
+
+def _edge_stats(chunks: list[dict[str, Any]]) -> dict[str, Any]:
+    """Count edge types and ambiguous edges for non-seed chunks.
+
+    Args:
+        chunks: List of chunk metadata dictionaries.
+
+    Returns:
+        Dictionary with 'by_type' count mapping and 'ambiguous' edge count.
+    """
+    by_type: dict[str, int] = {}
+    ambiguous = 0
+    for c in chunks:
+        why = str(c.get("why") or "")
+        m = _WHY_EDGE.match(why)
+        if not m:
+            continue
+        by_type[m.group(1)] = by_type.get(m.group(1), 0) + 1
+        conf = c.get("confidence")
+        if isinstance(conf, (int, float)) and conf < 1.0:
+            ambiguous += 1
+    return {"by_type": by_type, "ambiguous": ambiguous}
+
+
+def confidence_report(pack: dict[str, Any] | None) -> dict[str, Any]:
+    """Generate structured confidence metrics from a context pack.
+
+    Args:
+        pack: Packed context dictionary containing chunks and token/character usage.
+
+    Returns:
+        Dictionary detailing block counts, seed/neighbor breakdown, and budget usage.
+    """
+    pack = pack or {}
+    chunks = [c for c in (pack.get("chunks") or []) if isinstance(c, dict)]
+    seeds = [c for c in chunks if c.get("why") == "seed"]
+    neighbours = [c for c in chunks if c.get("why") != "seed"]
+    files = sorted({str(c.get("path")) for c in chunks if c.get("path")})
+
+    budget = pack.get("budget_chars") or 0
+    used = pack.get("used_chars") or 0
+    return {
+        "blocks": len(chunks),
+        "files": len(files),
+        "seeds": len(seeds),
+        "neighbours": len(neighbours),
+        "edges": _edge_stats(neighbours),
+        "truncated": bool(pack.get("truncated")),
+        "used_chars": used,
+        "budget_chars": budget,
+        "budget_used_pct": round(100 * used / budget) if budget else None,
+        "cited_files": files,
+        "limits": list(STANDING_LIMITS),
+    }
+
+
+def render(pack: dict[str, Any] | None, *, heading: str = "Confidence and limitations") -> str:
+    """Format confidence metrics and standing limitations as a markdown section.
+
+    Args:
+        pack: Packed context dictionary.
+        heading: Title for the limitations markdown section.
+
+    Returns:
+        Rendered markdown string ready to append to model responses.
+    """
+    r = confidence_report(pack)
+    lines = ["", "---", f"**{heading}**", ""]
+
+    if not r["blocks"]:
+        lines.append(
+            "- This answer rests on **no cited source**: retrieval returned nothing. "
+            "Treat any specific claim in it as unsupported."
+        )
+        for limit in r["limits"]:
+            lines.append(f"- {limit}")
+        return "\n".join(lines)
+
+    lines.append(
+        f"- Based on **{r['blocks']} cited block(s) across {r['files']} file(s)** "
+        f"-- {r['seeds']} matched the question directly, "
+        f"{r['neighbours']} were pulled in by graph edges."
+    )
+
+    by_type = r["edges"]["by_type"]
+    if by_type:
+        kinds = ", ".join(f"{n}x {t}" for t, n in sorted(by_type.items(), key=lambda kv: -kv[1]))
+        lines.append(f"- Graph edges used: {kinds}.")
+    ambiguous = r["edges"]["ambiguous"]
+    if ambiguous:
+        lines.append(
+            f"- **{ambiguous} of those edge(s) {'is' if ambiguous == 1 else 'are'} ambiguous** "
+            "(the called name matched more than one definition, so the block shown may not "
+            "be the one that actually runs)."
+        )
+
+    if r["truncated"]:
+        lines.append(
+            f"- **The context was truncated** at {r['used_chars']} of {r['budget_chars']} "
+            "characters. Relevant code may have been cut before the model saw it, so an "
+            "absence in this answer is not evidence of absence in the repository. "
+            "Re-run with a larger `--budget` to check."
+        )
+    elif r["budget_used_pct"] is not None:
+        lines.append(
+            f"- The context fit within budget ({r['budget_used_pct']}% of "
+            f"{r['budget_chars']} characters), so nothing was cut for space."
+        )
+
+    for limit in r["limits"]:
+        lines.append(f"- {limit}")
+
+    lines.append("")
+    lines.append(
+        "Every claim above should carry a `[path:line-line]` citation. "
+        "A claim without one was not grounded in the retrieved source -- "
+        "open the cited lines before acting on it."
+    )
+    return "\n".join(lines)
+
+
+# --- Named exclusion groups: generated, vendor, build, dependencies, sensitive.
+
+
+class ExclusionGroup(NamedTuple):
+    """One named set of paths, as the globs that exclude them.
+
+    Args:
+        name: The `--exclude-group` value.
+        description: One line, shown by `--exclude-group help`.
+        globs: Patterns for `build --exclude`, in `parse._glob_re` syntax.
+        already_default: True when repo2graph's *defaults* already keep these
+            out of an index, so naming the group changes nothing. Recorded so
+            the docs and `--exclude-group help` cannot overclaim.
+        representative: Paths the group must match. The determinism suite
+            feeds these back through the real matcher.
+    """
+
+    name: str
+    description: str
+    globs: tuple[str, ...] = ()
+    already_default: bool = False
+    representative: tuple[str, ...] = ()
+
+
+GENERATED = ExclusionGroup(
+    name="generated",
+    description="machine-written source: protobuf/gRPC stubs, codegen output, minified bundles",
+    globs=(
+        "**/generated/**",
+        "**/__generated__/**",
+        "**/autogen/**",
+        "*_pb2.py",
+        "*_pb2_grpc.py",
+        "*_pb.js",
+        "*_pb.ts",
+        "*.pb.go",
+        "*.pb.cc",
+        "*.pb.h",
+        "*.pb.swift",
+        "*_generated.go",
+        "*_generated.ts",
+        "*.generated.cs",
+        "*.designer.cs",
+        "*.g.dart",
+        "*.freezed.dart",
+        "*.min.js",
+        "*.min.css",
+        "*.bundle.js",
+    ),
+    representative=(
+        "api/generated/client.py",
+        "pkg/schema_pb2.py",
+        "proto/user.pb.go",
+        "web/static/app.min.js",
+        "lib/models.freezed.dart",
+    ),
+)
+
+VENDOR = ExclusionGroup(
+    name="vendor",
+    description="third-party source checked into the tree",
+    globs=(
+        "**/vendor/**",
+        "**/third_party/**",
+        "**/thirdparty/**",
+        "**/Pods/**",
+        "**/bower_components/**",
+    ),
+    # `vendor` alone is in parse.DEFAULT_SKIP_DIRS; the other four are not, and
+    # DEFAULT_SKIP_DIRS is a flat directory-name set rather than a glob, so it
+    # cannot express "under any depth" the way these do.
+    representative=(
+        "vendor/github.com/pkg/errors/errors.go",
+        "packages/api/vendor/lib.go",
+        "third_party/zlib/zlib.c",
+        "ios/Pods/Alamofire/Source/Alamofire.swift",
+    ),
+)
+
+BUILD = ExclusionGroup(
+    name="build",
+    description="compiler and bundler output directories",
+    globs=(
+        "**/dist/**",
+        "**/build/**",
+        "**/out/**",
+        "**/target/**",
+        "**/.next/**",
+        "**/.nuxt/**",
+        "**/coverage/**",
+        "**/__pycache__/**",
+    ),
+    # Every one of these names is in parse.DEFAULT_SKIP_DIRS except "out", so
+    # at the repository root this group is close to a no-op. It earns its keep
+    # in a monorepo: DEFAULT_SKIP_DIRS matches a path *segment* anywhere, which
+    # also means a legitimate source package literally named `build/` is
+    # already invisible -- see docs/architecture.md.
+    already_default=True,
+    representative=(
+        "dist/main.js",
+        "packages/web/dist/main.js",
+        "target/debug/app",
+        "out/gen.go",
+    ),
+)
+
+DEPENDENCIES = ExclusionGroup(
+    name="dependencies",
+    description="installed packages and lockfiles",
+    globs=(
+        "**/node_modules/**",
+        "**/site-packages/**",
+        "**/.venv/**",
+        "**/venv/**",
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
+        "poetry.lock",
+        "uv.lock",
+        "Cargo.lock",
+        "composer.lock",
+        "Gemfile.lock",
+        "go.sum",
+    ),
+    representative=(
+        "node_modules/react/index.js",
+        "packages/web/node_modules/react/index.js",
+        "package-lock.json",
+        "services/api/go.sum",
+    ),
+)
+
+SENSITIVE = ExclusionGroup(
+    name="sensitive",
+    description="credentials, keys and environment files",
+    globs=(
+        ".env",
+        ".env.*",
+        "*.pem",
+        "*.key",
+        "*.p12",
+        "*.pfx",
+        "*.keystore",
+        "*.jks",
+        "id_rsa*",
+        "id_ed25519*",
+        "**/secrets/**",
+        "**/.aws/**",
+        "**/.ssh/**",
+        "**/.gnupg/**",
+    ),
+    # `repo2graph/security.py` already refuses these by default (and redacts
+    # matches inside files it does index). This group is a second, *glob*-shaped
+    # net for a tree that names its credentials something security.py does not
+    # recognise -- not a replacement for it. `--include-secrets` disables that
+    # default; it does not disable this group.
+    already_default=True,
+    representative=(
+        ".env",
+        "config/.env.production",
+        "certs/server.pem",
+        "deploy/secrets/db-password.txt",
+    ),
+)
+
+GROUPS: dict[str, ExclusionGroup] = {
+    g.name: g for g in (GENERATED, VENDOR, BUILD, DEPENDENCIES, SENSITIVE)
+}
+
+GROUP_NAMES: tuple[str, ...] = tuple(GROUPS)
+
+
+def globs_for(names: list[str] | tuple[str, ...]) -> list[str]:
+    """Every glob for the named groups, de-duplicated, in a stable order.
+
+    "all" expands to every group. An unknown name raises ValueError naming the
+    valid ones -- argparse `choices` already rejects it at the CLI, so this is
+    for the Python API.
+    """
+    wanted: list[str] = []
+    for name in names:
+        if name == "all":
+            wanted.extend(GROUP_NAMES)
+        elif name in GROUPS:
+            wanted.append(name)
+        else:
+            raise ValueError(
+                f"unknown exclusion group {name!r}; choose from {', '.join(GROUP_NAMES)}, all"
+            )
+
+    seen: set[str] = set()
+    out: list[str] = []
+    for name in wanted:
+        for glob in GROUPS[name].globs:
+            if glob not in seen:
+                seen.add(glob)
+                out.append(glob)
+    return out
+
+
+def describe() -> str:
+    """The table `--exclude-group help` prints."""
+    lines = ["Exclusion groups for `repo2graph build --exclude-group NAME`:", ""]
+    for group in GROUPS.values():
+        default = "  (most already excluded by default)" if group.already_default else ""
+        lines.append(f"  {group.name:<13} {group.description}{default}")
+        lines.append(f"  {'':<13} {len(group.globs)} pattern(s), e.g. {', '.join(group.globs[:3])}")
+    lines.append("")
+    lines.append("  all           every group above")
+    lines.append("")
+    lines.append("Repeatable, and composable with --exclude. See docs/architecture.md.")
+    return "\n".join(lines)
+
 
 CONFIG_FILE = ".repo2graph.toml"
 PYPROJECT = "pyproject.toml"
@@ -160,19 +509,24 @@ def load(repo: Path | str) -> RepoConfig:
     root = Path(repo)
     own = root / CONFIG_FILE
     pyproject = root / PYPROJECT
-    own_text = _read(own)
-    py_text = _read(pyproject)
+    try:
+        own_text = _read(own)
+    except (OSError, UnicodeDecodeError) as exc:
+        # Never silently ignored: it may carry the repo's secret rules.
+        raise ConfigError(f"{own}: cannot be read as UTF-8 text: {exc}") from None
+    try:
+        py_text = _read(pyproject)
+    except (OSError, UnicodeDecodeError):
+        py_text = None
     # The cheap textual check keeps every repo without a table from paying for a
     # TOML parse.
     if own_text is None and (py_text is None or "repo2graph" not in py_text):
         return RepoConfig()
 
-    loads = tomllib.loads
-
     cfg = RepoConfig()
     if own_text is not None:
         try:
-            data = loads(own_text)
+            data = tomllib.loads(own_text)
         except ValueError as exc:
             raise ConfigError(f"{own}: not valid TOML: {exc}") from None
         for dest, value in _validate(data, str(own)).items():
@@ -180,7 +534,7 @@ def load(repo: Path | str) -> RepoConfig:
             cfg.sources[dest] = CONFIG_FILE
     if py_text is not None and "repo2graph" in py_text:
         try:
-            data = loads(py_text)
+            data = tomllib.loads(py_text)
         except ValueError as exc:
             diagnostic(f"note: {pyproject} ignored for repo2graph settings: not valid TOML: {exc}")
             return cfg
@@ -194,10 +548,8 @@ def load(repo: Path | str) -> RepoConfig:
 
 
 def _read(path: Path) -> str | None:
-    try:
-        return path.read_text(encoding="utf8") if path.is_file() else None
-    except (OSError, UnicodeDecodeError):
-        return None
+    # -sig: some Windows editors start the file with a BOM, which TOML rejects.
+    return path.read_text(encoding="utf-8-sig") if path.is_file() else None
 
 
 _BUILD_CONFIG_DESTS = (

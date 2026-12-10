@@ -1,21 +1,8 @@
 name: Dependabot triage
 
-# Used to auto-merge minor/patch dependabot PRs with no human review -- at the
-# time, main's branch protection required only the `reuse` license-compliance
-# check, so "auto-merge" here meant zero eyes on the diff before it landed.
-# (The required contexts are now the full test matrix plus packaging, action
-# and windows-cp1252-pipe; `reuse` is no longer among them.) This now only
-# labels and flags the update type; a human decides whether to merge.
-#
-# `opened`/`reopened` only, deliberately. `dependabot/fetch-metadata` reads the
-# metadata off the *last commit's* author and refuses with "PR is not from
-# Dependabot" once anything else has pushed -- and something else routinely
-# has to: dependabot's pip ecosystem edits `pyproject.toml` alone, so `uv.lock`
-# needs a follow-up commit before CI can install anything. On the default
-# `pull_request` trigger that turns into a red check on exactly the PRs that
-# have been repaired. The update type cannot change after the PR opens, so
-# nothing is lost by not recomputing it -- and the manual-merge comment below
-# stops being re-posted on every push.
+# Labels Dependabot PRs and reports the update type; a human merges.
+# opened/reopened only: fetch-metadata refuses once another commit (e.g. the
+# uv.lock fix-up) is pushed, and the update type cannot change after opening.
 on:
   pull_request:
     types: [opened, reopened]

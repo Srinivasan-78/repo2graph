@@ -1,19 +1,22 @@
 """MCP tool dispatch, plus the cache and build-status tools.
 
-The tool surface is split by concern: `schemas` declares it, `indexes` opens
-the index, `retrieval` and `traversal` implement the handlers, and `dispatch`
-below routes a call to one of them. Every name those modules define is
-re-exported here, so `repo2graph.mcp.tools` remains the single import point.
+`schemas` declares the tool surface, `indexes` opens the index, `retrieval` and
+`traversal` implement the handlers, and `dispatch` routes a call to one of them.
+The public names are re-exported here as the single import point.
 """
 
 from __future__ import annotations
 
 import json
+import sys
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from ..cache import CACHEABLE_TOOLS, ResultCache, make_key
+from ..export import path as artifact_path
 from ..query import Index
-from .guardrails import (
+from .common import (
     BUDGET_DEFAULTED,
     EMPTY_RESULT,
     MCP_FIND_LIMIT,
@@ -24,35 +27,18 @@ from .guardrails import (
     MCP_PATH_HOPS,
     MCP_PATH_PATHS,
     MCP_READ_CONTEXT,
-    _str,
-)
-from .indexes import (
-    _INDEX_LOCKS,
-    _INDEX_LOCKS_GUARD,
-    _INDEX_MTIMES,
-    _INDEXES,
     _build_index,
-    _has_index,
-    _index_lock,
-    _index_mtime,
+    _staleness_note,
+    _str,
     open_index,
     open_index_or_task,
 )
-from .nodes import (
-    _containing_file,
-    _edge_note,
-    _impact_root,
-    _label,
-    _path_secret,
-    _staleness_note,
-)
 from .retrieval import (
-    _AUX_CACHE,
-    _aux,
-    _chunk_body_lines,
+    tool_repo_blast_radius,
     tool_repo_find_symbol,
     tool_repo_map,
     tool_repo_neighbours,
+    tool_repo_path_between,
     tool_repo_read,
     tool_repo_search,
 )
@@ -67,14 +53,120 @@ from .schemas import (
     ToolError,
     tool_annotations,
 )
-from .traversal import (
-    _bidirectional_bfs,
-    _clean_edge_types,
-    _reconstruct,
-    _reverse_closure,
-    tool_repo_blast_radius,
-    tool_repo_path_between,
-)
+
+# --- MCP resources and prompts, beside the tools rather than inside them (#388).
+
+URI_PREFIX = "repo2graph://"
+
+# uri name -> (artifact, MIME type, description). `map` is rendered, not read.
+RESOURCES: dict[str, tuple[str | None, str, str]] = {
+    "map": (
+        None,
+        "text/markdown",
+        "The repository map: entry points, most-depended-on files and symbols. "
+        "The same text repo_map returns, stable between builds.",
+    ),
+    "stats": (
+        "stats.json",
+        "application/json",
+        "Graph shape and quality counters for the current index.",
+    ),
+    "manifest": (
+        "manifest.json",
+        "application/json",
+        "Build provenance: schema version, build id, what each artifact holds.",
+    ),
+}
+
+
+def list_resources(index_dir: str | Path) -> list[dict[str, str]]:
+    """The resources this index can serve, as {uri, name, description, mime_type}."""
+    out = []
+    for name, (artifact, mime, desc) in RESOURCES.items():
+        if artifact is not None and not artifact_path(index_dir, artifact).is_file():
+            continue
+        out.append({"uri": URI_PREFIX + name, "name": name, "description": desc, "mime_type": mime})
+    return out
+
+
+def read_resource(index: Any, uri: str) -> tuple[str, str]:
+    """(text, MIME type) for one resource URI.
+
+    Raises:
+        ValueError: A URI this server does not serve.
+    """
+    name = uri[len(URI_PREFIX) :] if uri.startswith(URI_PREFIX) else ""
+    if name not in RESOURCES:
+        known = ", ".join(URI_PREFIX + n for n in RESOURCES)
+        raise ValueError(f"unknown resource {uri!r}; this server serves {known}")
+    artifact, mime, _desc = RESOURCES[name]
+    if artifact is None:
+        return str(dispatch(index, "repo_map", {})), mime
+    path = artifact_path(index.dir, artifact)
+    if not path.is_file():
+        raise ValueError(f"{uri}: this index has no {artifact}")
+    return path.read_text(encoding="utf8", errors="replace"), mime
+
+
+# name -> (description, [(argument, description, required)], message template)
+PROMPTS: dict[str, tuple[str, list[tuple[str, str, bool]], str]] = {
+    "explain-symbol": (
+        "Explain what a function or class does and who uses it.",
+        [("symbol", "the function, method or class name", True)],
+        "Explain `{symbol}` in this repository. Find it with repo_find_symbol, read it "
+        "with repo_read, list its callers, callees and tests with repo_neighbours, and "
+        "answer only from what those tools return, citing [cite: path:start-end].",
+    ),
+    "trace-flow": (
+        "Trace how execution gets from one symbol to another.",
+        [("source", "where the flow starts", True), ("target", "where it should end", True)],
+        "Trace how `{source}` reaches `{target}`. Resolve both with repo_find_symbol, "
+        "then use repo_path_between, and read each hop with repo_read. Say so plainly "
+        "if no path exists in the graph.",
+    ),
+    "what-breaks": (
+        "List what depends on a symbol before changing it.",
+        [("symbol", "the symbol about to change", True)],
+        "Before `{symbol}` changes: resolve it with repo_find_symbol, then list what "
+        "depends on it with repo_blast_radius and the tests that reach it with "
+        "repo_neighbours (TESTS in). Group the result by file.",
+    ),
+    "orient": (
+        "Get oriented in an unfamiliar repository.",
+        [],
+        "Give me a tour of this repository: start from the repo2graph://map resource "
+        "or repo_map, then use repo_search on the two or three most central areas and "
+        "summarise what each does, citing [cite: path:start-end].",
+    ),
+}
+
+
+def list_prompts() -> list[dict[str, Any]]:
+    return [
+        {
+            "name": name,
+            "description": desc,
+            "arguments": [{"name": a, "description": d, "required": r} for a, d, r in args],
+        }
+        for name, (desc, args, _template) in PROMPTS.items()
+    ]
+
+
+def get_prompt(name: str, arguments: dict[str, Any] | None) -> tuple[str, str]:
+    """(description, user message) for one prompt.
+
+    Raises:
+        ValueError: An unknown prompt or a missing required argument.
+    """
+    if name not in PROMPTS:
+        raise ValueError(f"unknown prompt {name!r}; this server has {', '.join(PROMPTS)}")
+    desc, args, template = PROMPTS[name]
+    given = {k: str(v)[:500] for k, v in (arguments or {}).items()}
+    missing = [a for a, _d, required in args if required and not given.get(a, "").strip()]
+    if missing:
+        raise ValueError(f"prompt {name!r} needs {', '.join(missing)}")
+    return desc, template.format(**{a: given.get(a, "") for a, _d, _r in args})
+
 
 __all__ = [
     "BUDGET_DEFAULTED",
@@ -86,27 +178,8 @@ __all__ = [
     "TOOL_DESCRIPTIONS",
     "TOOL_SCHEMAS",
     "TOOL_TITLES",
-    "_AUX_CACHE",
-    "_INDEXES",
-    "_INDEX_LOCKS",
-    "_INDEX_LOCKS_GUARD",
-    "_INDEX_MTIMES",
     "ToolError",
-    "_aux",
-    "_bidirectional_bfs",
     "_build_index",
-    "_chunk_body_lines",
-    "_clean_edge_types",
-    "_containing_file",
-    "_edge_note",
-    "_has_index",
-    "_impact_root",
-    "_index_lock",
-    "_index_mtime",
-    "_label",
-    "_path_secret",
-    "_reconstruct",
-    "_reverse_closure",
     "_staleness_note",
     "dispatch",
     "open_index",
@@ -193,10 +266,8 @@ def dispatch(
     if name not in TOOL_DESCRIPTIONS:
         return ToolError(f"unknown tool: {name!r}. Available: {', '.join(TOOL_DESCRIPTIONS)}.")
 
-    # A paging call (#389) passes `cursor` through only when the caller sent
-    # one, so an unpaged call reaches its handler exactly as it always did.
-    # Pages are not cached: each carries a freshly issued, expiring cursor, and
-    # a cached page would hand back one minted before the last rebuild.
+    # `cursor` is passed only when sent (#389). Pages are never cached: each
+    # carries a freshly issued, expiring cursor.
     paging = {"cursor": args["cursor"]} if args.get("cursor") is not None else {}
 
     key = None
@@ -212,21 +283,18 @@ def dispatch(
             "repo_build_status to check whether one is still being built."
         )
 
-    import sys
+    # These handlers are looked up on the `repo2graph.mcp` package at call time,
+    # so a caller (and the test suite) can patch them there.
+    pkg = sys.modules.get("repo2graph.mcp")
 
-    _mod = sys.modules.get("repo2graph.mcp")
-    _map = getattr(_mod, "tool_repo_map", tool_repo_map) if _mod else tool_repo_map
-    _search = getattr(_mod, "tool_repo_search", tool_repo_search) if _mod else tool_repo_search
-    _neighbours = (
-        getattr(_mod, "tool_repo_neighbours", tool_repo_neighbours)
-        if _mod
-        else tool_repo_neighbours
-    )
-    _find = (
-        getattr(_mod, "tool_repo_find_symbol", tool_repo_find_symbol)
-        if _mod
-        else tool_repo_find_symbol
-    )
+    def patchable(name: str, fn: Callable[..., str]) -> Callable[..., str]:
+        found: Callable[..., str] = getattr(pkg, name, fn)
+        return found
+
+    _map = patchable("tool_repo_map", tool_repo_map)
+    _search = patchable("tool_repo_search", tool_repo_search)
+    _neighbours = patchable("tool_repo_neighbours", tool_repo_neighbours)
+    _find = patchable("tool_repo_find_symbol", tool_repo_find_symbol)
 
     if name == "repo_map":
         result = _map(index)
@@ -238,18 +306,12 @@ def dispatch(
             hops=args.get("hops", 1),
             budget_tokens=args.get("budget_tokens"),
             **paging,
-            # `neighbours` and `max_neighbours` are no longer forwarded, and no
-            # longer advertised in TOOL_SCHEMAS["repo_search"] either. They were
-            # once unreachable here by accident, which was a bug; they are
-            # unreachable now on purpose, because citation mode measured worse
-            # than the default on both held-out sets and is dominated by
-            # `expand_graph=False`. A client that still sends either gets the
-            # default, which is now the better configuration rather than an
-            # arbitrary one.
+            **({"repo_map": args["repo_map"]} if "repo_map" in args else {}),
+            # `neighbours` / `max_neighbours` are deliberately not forwarded nor
+            # advertised: citation mode measured worse than the default.
         )
     elif name == "repo_neighbours":
-        # `format` (#400) is passed only when sent, like `cursor`, so a call
-        # without it reaches the handler exactly as it always did.
+        # `format` (#400) is passed only when sent, like `cursor`.
         fmt = {"format": args["format"]} if args.get("format") is not None else {}
         result = _neighbours(
             index,
@@ -261,7 +323,7 @@ def dispatch(
             **fmt,
         )
     elif name == "repo_find_symbol":
-        # Likewise `path` and `line` (#400): only when the client set them.
+        # Likewise `path` and `line` (#400).
         position = {k: args[k] for k in ("path", "line") if args.get(k) is not None}
         result = _find(
             index,

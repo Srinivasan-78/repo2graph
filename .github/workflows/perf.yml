@@ -49,8 +49,9 @@ jobs:
           if not summary or not os.path.exists(path):
               raise SystemExit(0)
           data = json.load(open(path, encoding="utf8"))
-          cols = ["files", "build_seconds", "incremental_seconds", "peak_rss_mb",
-                  "output_bytes", "query_ms", "mcp_cold_ms", "mcp_warm_ms"]
+          cols = ["files", "build_seconds", "warm_build_seconds", "incremental_seconds",
+                  "peak_rss_mb", "output_bytes", "query_ms", "query_p50_ms",
+                  "mcp_cold_ms", "mcp_warm_ms", "mcp_p50_ms"]
           with open(summary, "a", encoding="utf8") as fh:
               fh.write("### Build performance\n\n| fixture | " + " | ".join(cols) + " |\n")
               fh.write("|" + " --- |" * (len(cols) + 1) + "\n")

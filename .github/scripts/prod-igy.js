@@ -48,8 +48,7 @@ const LABEL_DEFINITIONS = {
 
 const BOT_MARKER = '<!-- prod-igy-bot-comment -->';
 
-// issue_comment may be posted by anyone who can comment on a PR. Only these
-// associations may start privileged triage (labels + bot comment).
+// Anyone can comment on a PR; only these may start privileged triage.
 const TRUSTED_ASSOCIATIONS = ['OWNER', 'MEMBER', 'COLLABORATOR'];
 
 function isTrustedCommenter(association) {
@@ -64,28 +63,14 @@ function isBotComment(comment) {
   const type = user.type || '';
   return (
     type === 'Bot' ||
-    login.endsWith('[bot]') ||
-    login === 'github-actions[bot]' ||
-    login === 'prod-igy[bot]'
+    login.endsWith('[bot]')
   );
 }
 
-// ---------------------------------------------------------------------------
-// AI enrichment configuration
-//
-// Every knob is an env var set in prod-igy.yml, not a config file: github-script
-// has no YAML parser on the trusted path, and a plain `env:` block stays
-// greppable and diffable in the workflow that grants the permissions.
-//
-// There is no contributor-facing entry point to any of this. The AI step runs
-// only on events prod-igy already handles (pull_request_target, a trusted
-// `@prod-igy` comment, workflow_dispatch), it takes no instruction from the PR,
-// and every comment it produces tags the reviewer for a human pass.
-// ---------------------------------------------------------------------------
+// AI enrichment. Configured by env vars in prod-igy.yml; runs only on events
+// prod-igy already handles and takes no instruction from the PR.
 
-// CONTRIBUTING.md invariant 10, `action.yml` truthiness: GitHub's expression language compares
-// strings case-insensitively but JS `===` does not, so an input written `True`
-// would open the workflow-level gate and close this one. Case-fold here.
+// Case-fold: GitHub expressions compare case-insensitively, `===` does not.
 function envFlag(name, fallback) {
   const raw = process.env[name];
   if (raw === undefined || String(raw).trim() === '') return fallback;
@@ -110,21 +95,15 @@ function aiConfig() {
     model: envStr('PRODIGY_AI_MODEL', 'claude-sonnet-5'),
     maxTokens: envInt('PRODIGY_AI_MAX_TOKENS', 6000),
     effort: envStr('PRODIGY_AI_EFFORT', 'medium'),
-    // A `synchronize` fires on every push. Without a per-PR ceiling, one
-    // contributor force-pushing in a loop is an unbounded bill.
+    // `synchronize` fires on every push, so spend needs a per-PR ceiling.
     maxRunsPerPr: envInt('PRODIGY_AI_MAX_RUNS_PER_PR', 6),
     maxOutputTokensPerPr: envInt('PRODIGY_AI_MAX_OUTPUT_TOKENS_PER_PR', 40000),
     diffChars: envInt('PRODIGY_AI_DIFF_CHARS', 60000),
     bodyChars: envInt('PRODIGY_AI_BODY_CHARS', 4000),
     // Falls back to the repository owner in triagePullRequest.
     reviewer: envStr('PRODIGY_AI_REVIEWER', ''),
-    // Fast degradation, in milliseconds (the TS SDK takes ms, unlike the
-    // Python one's seconds). The job's own ceiling is 15 minutes and the
-    // deterministic comment still has to be written afterwards, so the model
-    // gets a small slice of that and no more. The SDK's stock 10-minute
-    // timeout with 2 retries could spend 30 minutes failing to connect and
-    // take the whole triage down with it -- the one failure mode where
-    // "AI is additive" would stop being true.
+    // Milliseconds. Short, so a dead endpoint cannot eat the job's 15 minutes
+    // before the deterministic comment is written.
     timeoutMs: envInt('PRODIGY_AI_TIMEOUT_MS', 90000),
     maxRetries: Number.isFinite(parseInt(process.env.PRODIGY_AI_MAX_RETRIES || '', 10))
       ? Math.max(0, parseInt(process.env.PRODIGY_AI_MAX_RETRIES, 10))
@@ -132,15 +111,8 @@ function aiConfig() {
   };
 }
 
-// The summary step does exactly two things: describe the diff in front of it,
-// and propose a title when the existing one is not Conventional Commits.
-//
-// It deliberately cannot do more. There is no review of the change against the
-// rest of the codebase, no risk assessment, no label proposal -- it is shown
-// the diff and nothing else, so it has nothing to say about code it cannot see
-// and cannot invent a concern to look useful. Labels stay where they were:
-// computed from paths and line counts by detectType / detectAreas /
-// calculateSize, which are exact and free.
+// Only a description and a title suggestion: the model sees the diff and nothing
+// else, so it must not review or label. Labels stay path- and size-derived.
 const AI_OUTPUT_SCHEMA = {
   type: 'object',
   properties: {
@@ -159,16 +131,8 @@ const AI_OUTPUT_SCHEMA = {
   additionalProperties: false,
 };
 
-// ---------------------------------------------------------------------------
-// Ledger
-//
-// Per-PR AI spend is stored in a second HTML comment inside prod-igy's own
-// comment, which triagePullRequest already fetches and rewrites on every run.
-// BOT_MARKER is left byte-identical: the idempotent-update lookup keys off it,
-// and changing it would orphan the comment on every currently-open PR.
-// A comment with no ledger (every comment written before this change) reads as
-// a zeroed one, so the first AI run on an existing PR starts from a clean slate.
-// ---------------------------------------------------------------------------
+// Per-PR AI spend, kept in a second HTML comment inside prod-igy's own comment.
+// BOT_MARKER must stay byte-identical or every open PR's comment is orphaned.
 
 const LEDGER_MARKER = 'prod-igy-ledger';
 const LEDGER_RE = /<!--\s*prod-igy-ledger\s+(\{[^\n]*?\})\s*-->/;
@@ -199,94 +163,44 @@ function renderLedger(ledger) {
   return `<!-- ${LEDGER_MARKER} ${JSON.stringify(safe)} -->`;
 }
 
-// ---------------------------------------------------------------------------
-// Sanitising model output
-//
-// The model's input is contributor-controlled (PR title, body, branch names,
-// diff) and its output is rendered under the bot identity by an App that holds
-// issues:write. Several things must not survive into the comment:
-//
-//   - `<!--` / `-->`: an HTML comment in the model's prose can close the ledger
-//     early or plant a second BOT_MARKER, and the step-10 lookup takes the
-//     *first* match -- prod-igy would then rewrite the model's text forever and
-//     never find its real comment.
-//   - `@name`: a fabricated mention pings a real account from a trusted
-//     identity. A zero-width space after the `@` renders identically and is
-//     inert to GitHub's mention parser.
-//   - markdown image/link syntax (`![](url)`, `[text](url)`, a reference-style
-//     `[label]: url` definition, any raw HTML tag such as `<img>` or
-//     `<a href>`, a bare `https://`, a protocol-relative `//host`, or an
-//     entity-encoded scheme like `HTTPS&#58;//`): `![](url)` is fetched
-//     server-side by GitHub's camo proxy the moment the comment renders,
-//     confirming the workflow ran and when, and any of these forms posts a
-//     plausible-looking link under the bot's trusted identity -- a
-//     reviewer-phishing primitive either way. `&` and `<` are escaped
-//     outright, and the syntactic triggers (`![`, `](`, `]:`) and every `//`
-//     are defanged, so nested brackets, reference-style definitions and
-//     encoded schemes cannot route around it.
-//   - unbounded length: the last line of defence if max_tokens is ever raised.
-//
-// ZWSP is built from a char code rather than written as a literal: an invisible
-// character in the source is one stray editor save away from vanishing, and it
-// would vanish silently -- mentions and links would start going live again
-// with no diff.
-// ---------------------------------------------------------------------------
+// Sanitising model output. Its input is contributor-controlled and it is posted
+// under a trusted identity, so none of these may survive into the comment:
+//   - HTML comments: could close the ledger early or plant a second BOT_MARKER
+//   - @mentions: would ping real accounts
+//   - links, images, raw HTML, encoded schemes: phishing, or a camo-proxy fetch
+//   - unbounded length
+// ZWSP comes from a char code so an editor cannot silently strip it.
 
 const ZWSP = String.fromCharCode(0x200b);
 
 function sanitizeAiText(text, maxChars = 4000) {
   let s = String(text === null || text === undefined ? '' : text);
-  // `&` first, and every one of them. After this no character reference the
-  // model writes can be decoded by the renderer -- `HTTPS&#58;//` stays the
-  // literal text `HTTPS&amp;#58;//`, never `HTTPS://` -- and the `&lt;`/`&gt;`
-  // this function emits below cannot be un-escaped by a crafted `&amp;lt;`.
-  // Prose `A & B` still renders as `A & B`.
+  // `&` first: no entity the model writes can then be decoded, and the `&lt;`
+  // emitted below cannot be un-escaped.
   s = s.replace(/&/g, '&amp;');
-  // Every `<`, not a tag allowlist. This one rule removes raw HTML (`<a href>`,
-  // `<img>`, `<picture>` ...), comment openers (`<!--`) and `<url>` autolinks
-  // at once; an allowlist has to anticipate every tag the renderer accepts.
+  // Every `<`, not a tag allowlist: covers raw HTML, `<!--` and autolinks.
   s = s.replace(/</g, '&lt;');
-  // `--!>` closes a comment as well as `-->` (HTML spec, "incorrectly closed
-  // comment"), so both forms are escaped (CodeQL js/bad-tag-filter). With every
-  // `<` escaped the prose cannot open a comment; this stops it closing one the
-  // surrounding template might have open.
+  // `--!>` also closes an HTML comment (CodeQL js/bad-tag-filter).
   s = s.replace(/--(!?)>/g, '--$1&gt;');
   s = s.replace(/@(?=[A-Za-z0-9])/g, '@' + ZWSP);
-  // Markdown image/link trigger characters. Matching only the two-character
-  // openers -- not the whole `![...](...)`  -- means nested brackets in the
-  // alt/link text cannot hide the destination from this pass. `]:` is the
-  // reference-definition form (`[r]: //evil.example/x`): breaking it kills the
-  // definition whatever its destination looks like.
+  // Break only the two-character openers, so nested brackets cannot hide a
+  // destination. `]:` is a reference definition.
   s = s.replace(/!\[/g, '!' + ZWSP + '[');
   s = s.replace(/\]\(/g, ']' + ZWSP + '(');
   s = s.replace(/\]:/g, ']' + ZWSP + ':');
-  // The URL itself, wherever it appears. Every `//` is broken, not only one
-  // after `https:`: that covers any scheme (`ftp://`, `HTTPS://`), the
-  // protocol-relative `//evil.example`, and `///` runs (each slash that is
-  // followed by another gets the ZWSP, so no `//` survives). GFM also autolinks
-  // a bare `www.`, so that is broken too. Prose stays readable: ZWSP is
-  // invisible.
+  // Every `//`, for any scheme and protocol-relative URLs; GFM also autolinks
+  // a bare `www.`.
   s = s.replace(/\/(?=\/)/g, '/' + ZWSP);
   s = s.replace(/\bwww\./gi, (m) => m.slice(0, 3) + ZWSP + '.');
   if (s.length > maxChars) s = s.slice(0, maxChars) + '… _(truncated)_';
   return s.trim();
 }
 
-// ---------------------------------------------------------------------------
-// Context assembly
-//
-// The model gets a pre-assembled, bounded document and no tools. It cannot
-// read the repository, run a command, or follow an instruction written in the
-// PR -- the only thing it can do is return one object matching AI_OUTPUT_SCHEMA.
-// That is what makes the token ceiling enforceable and what makes it safe to
-// run under pull_request_target, where the head is fork-controlled: the fork's
-// diff arrives as data via the API and is never checked out or executed.
-// ---------------------------------------------------------------------------
+// Context assembly. The model gets a bounded document and no tools; a fork's diff
+// arrives as API data and is never checked out, which is what makes this safe
+// under pull_request_target.
 
-// `pulls.listFiles` already carries a `.patch` per file, so the diff costs no
-// extra API call. Budget it per file rather than concatenating and truncating:
-// one 50k-line generated file would otherwise consume the whole allowance and
-// push every other file out of the context.
+// Budgeted per file, so one huge generated file cannot crowd out the rest.
 function buildDiffExcerpt(files, diffChars) {
   if (!files.length) return '_(no files)_';
   const perFile = Math.max(600, Math.floor(diffChars / files.length));
@@ -372,15 +286,8 @@ function buildAiSystemPrompt() {
   ].join('\n');
 }
 
-// Always returns `{ ai, reason }`, never throws.
-//
-// prod-igy predates the AI step and worked without it; the AI is a layer on
-// top, not a dependency. Every failure below -- no SDK, no key, a revoked key,
-// an unreachable endpoint, a rate limit, a refusal, a malformed body -- lands
-// on the same path: `ai` is null, `reason` says what happened, and the caller
-// posts the original deterministic comment exactly as it did before any of
-// this existed. There is no failure of the model step that costs a PR its
-// labels, its rebase warning, or its conflict notice.
+// Returns `{ ai, reason }` and never throws: any failure leaves `ai` null and the
+// caller posts the deterministic comment.
 async function runAiEnrichment({ pr, files, deterministic, cfg, core }) {
   const skip = (reason, logLine) => {
     core.warning(`[prod-igy] AI skipped: ${logLine || reason}`);
@@ -450,9 +357,7 @@ async function runAiEnrichment({ pr, files, deterministic, cfg, core }) {
         `cached=${usage.cache_read_input_tokens || 0} out=${usage.output_tokens || 0}`
     );
 
-    // Nothing here becomes a write. The summary and the title are text, the
-    // title is only ever displayed, and no field of this object reaches
-    // addLabels, removeLabel or pulls.update.
+    // Text only: nothing here may reach addLabels, removeLabel or pulls.update.
     const summary = sanitizeAiText(parsed.summary, 2500);
     if (!summary) {
       return skip('the response contained no summary.', 'empty summary in response.');
@@ -471,10 +376,8 @@ async function runAiEnrichment({ pr, files, deterministic, cfg, core }) {
       },
     };
   } catch (err) {
-    // Name the class of failure in the comment so a revoked key is
-    // distinguishable from an outage without opening the run log -- but never
-    // echo err.url, err.response or the error object: the key travels in a
-    // header, and HTTP clients habitually hang the whole request off the error.
+    // Name the failure class, but never echo the error object: HTTP clients hang
+    // the request, and so the API key, off it.
     const status = Number(err && err.status);
     let reason = 'the model could not be reached.';
     if (status === 401 || status === 403) {
@@ -623,7 +526,6 @@ function formatBotComment({
   headSha,
   behindBy,
   aheadBy,
-  status,
   mergeable,
   mergeableState,
   linkedIssues,
@@ -634,7 +536,6 @@ function formatBotComment({
   retargetedToDevelop = false,
   ai = null,
   checks = null,
-  aiSkipReason = '',
   reviewer = '',
   ledger = null,
 }) {
@@ -739,22 +640,9 @@ function formatBotComment({
 
   const labelsList = labelsApplied.map(l => `\`${l}\``).join(' ') || '_none_';
 
-  // Summary section.
-  //
-  // This reads as ordinary review prose and says nothing about how it was
-  // produced -- no model name, no confidence score, no "generated by". The
-  // comment already carries prod-igy's own bot identity in its heading; the
-  // machinery underneath it is an implementation detail and narrating it just
-  // makes the comment worse to read.
-  //
-  // The same rule governs the degraded path: when there is no summary to show,
-  // this section is simply absent and the rest of the comment is byte-for-byte
-  // what prod-igy posted before any of it existed. A contributor sees a normal
-  // inspection, not an apology. `aiSkipReason` is carried for the run log only
-  // -- it is deliberately not rendered here.
-  //
-  // Every string interpolated below has been through sanitizeAiText;
-  // `reviewer` and `author` are GitHub logins from the API, not model output.
+  // Summary: plain prose that says nothing about how it was produced. With no
+  // summary the section is simply absent. Every string here has been through
+  // sanitizeAiText, except the API-supplied logins.
   let aiSection = '';
   if (ai) {
     const title = ai.titleSuggestion
@@ -765,9 +653,7 @@ function formatBotComment({
     aiSection = `### 📝 What this PR does\n\n` + `${ai.summary}\n\n` + title + cc + `---\n\n`;
   }
 
-  // Check results, straight from the API. Counts first so the line is readable
-  // at a glance; failures are named because those are the ones worth clicking,
-  // and passes are not -- a list of 40 green job names helps nobody.
+  // Name the failures; a list of passing jobs helps nobody.
   let checksSection = '';
   if (checks && checks.total > 0) {
     const bits = [`**${checks.passed.length}/${checks.total} checks passing**`];
@@ -807,11 +693,8 @@ function formatBotComment({
   );
 }
 
-// Check results for the PR head, read from the API -- never inferred, and never
-// asked of the model. `conclusion` is null while a run is still going, which is
-// the normal state on a freshly-pushed head, so "in progress" is a real bucket
-// and not an error. Returns null if the checks API is unavailable (the job may
-// be running without `checks: read`), in which case the section is omitted.
+// From the API, never from the model. Null if checks are unreadable, and the
+// section is then omitted.
 async function fetchCheckSummary({ github, owner, repo, headSha, core }) {
   try {
     const runs = await github.paginate(github.rest.checks.listForRef, {
@@ -861,16 +744,9 @@ async function triagePullRequest({ github, owner, repo, prNumber, core, allowAi 
   const headRef = pr.head.ref;
   const headSha = pr.head.sha;
 
-  // Auto-retarget contributor PRs from 'main' to 'develop'.
-  //
-  // Three things must NOT be retargeted, because each of them belongs on main
-  // by design and moving it breaks a release:
-  //   - the develop -> main promotion PR itself;
-  //   - release/* branches, which carry the version bump for a tag;
-  //   - anything prod-igy itself opened. publish.yml has the bot raise
-  //     `release/vX.Y.Z -> main` and then polls for the merge, so retargeting
-  //     its own PR would strand the bump on develop and time the release run
-  //     out after 60 minutes with nothing to show for it.
+  // Retarget contributor PRs from 'main' to 'develop', except the promotion PR,
+  // release/* branches, and prod-igy's own PRs: publish.yml polls those for a
+  // merge into main and would time out.
   const isProdigyPr = /^prod-igy(-bot)?\[bot\]$/i.test(author);
   const isReleaseBranch = /^release\//i.test(headRef);
   let retargetedToDevelop = false;
@@ -904,7 +780,6 @@ async function triagePullRequest({ github, owner, repo, prNumber, core, allowAi 
   // 3. Compare head with base branch
   let behindBy = 0;
   let aheadBy = 0;
-  let compStatus = 'unknown';
 
   try {
     const { data: compare } = await github.rest.repos.compareCommits({
@@ -915,7 +790,6 @@ async function triagePullRequest({ github, owner, repo, prNumber, core, allowAi 
     });
     behindBy = compare.behind_by;
     aheadBy = compare.ahead_by;
-    compStatus = compare.status;
   } catch (err) {
     core.warning(`Failed to compare commits for PR #${prNumber}: ${err.message}`);
   }
@@ -931,8 +805,7 @@ async function triagePullRequest({ github, owner, repo, prNumber, core, allowAi 
   const allText = prBody + '\n' + comments.map(c => c.body || '').join('\n');
   const linkedIssues = extractIssues(allText);
 
-  // The bot's own comment is both the idempotency target and the AI spend
-  // ledger. Resolve it once here; step 10 reuses it.
+  // Both the idempotency target and the spend ledger.
   const existingBotComment = comments.find(c => c.body && c.body.includes(BOT_MARKER) && isBotComment(c));
   const ledger = parseLedger(existingBotComment ? existingBotComment.body : '');
 
@@ -978,12 +851,7 @@ async function triagePullRequest({ github, owner, repo, prNumber, core, allowAi 
     labelsToRemove.add('needs-description');
   }
 
-  // 5b. AI enrichment.
-  //
-  // Runs after the deterministic pass, never instead of it: labels, size,
-  // retarget, behind-by and conflicts are exact and free, and a model has
-  // nothing to contribute to them. The AI adds only prose, risk notes, a title
-  // suggestion, and labels a path rule plainly missed.
+  // 5b. AI enrichment, after the deterministic pass and never instead of it.
   const guidance = checkRepositoryInvariants(changedFiles);
   const checks = await fetchCheckSummary({ github, owner, repo, headSha, core });
   const cfg = aiConfig();
@@ -1012,9 +880,7 @@ async function triagePullRequest({ github, owner, repo, prNumber, core, allowAi 
       ledger.runs += 1;
       ledger.out += ai.outputTokens;
     } else {
-      // Degraded to the pre-summary behaviour. Recorded for the run log and
-      // the step summary only: the comment itself just omits the section, so
-      // a contributor sees the ordinary inspection with nothing to explain.
+      // For the run log only; the comment just omits the section.
       aiSkipReason = result.reason || 'the call did not return usable output.';
       core.notice(`[prod-igy] PR #${prNumber}: summary section omitted — ${aiSkipReason}`);
     }
@@ -1076,7 +942,7 @@ async function triagePullRequest({ github, owner, repo, prNumber, core, allowAi 
     }
   }
 
-  // 9. Format bot comment (guidance was computed at 5b, as AI context)
+  // 8. Format bot comment
   const commentBody = formatBotComment({
     author,
     baseRef,
@@ -1085,7 +951,6 @@ async function triagePullRequest({ github, owner, repo, prNumber, core, allowAi 
     headSha,
     behindBy,
     aheadBy,
-    status: compStatus,
     mergeable: pr.mergeable,
     mergeableState: pr.mergeable_state,
     linkedIssues,
@@ -1096,12 +961,11 @@ async function triagePullRequest({ github, owner, repo, prNumber, core, allowAi 
     retargetedToDevelop,
     ai,
     checks,
-    aiSkipReason,
     reviewer,
     ledger,
   });
 
-  // 10. Post or update comment idempotently (comment resolved at step 4)
+  // 9. Post or update comment idempotently
   if (existingBotComment) {
     await github.rest.issues.updateComment({
       owner,
@@ -1144,9 +1008,7 @@ module.exports = async function run({ github, context, core }) {
         per_page: 50,
       });
       core.info(`Found ${openPRs.length} open PR(s) to inspect.`);
-      // A sweep is a maintenance action across every open PR at once. The
-      // per-PR caps do not bound it -- 30 open PRs is 30 first runs -- so the
-      // AI step is off here. Dispatch a single pr_number to get it.
+      // The per-PR caps do not bound a sweep, so AI is off here.
       for (const pr of openPRs) {
         try {
           await triagePullRequest({ github, owner, repo, prNumber: pr.number, core, allowAi: false });

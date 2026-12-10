@@ -98,7 +98,7 @@ class BetaHandler:
 
 
 def dispatch(payload):
-    return handle(payload)
+    return payload.handle(payload)
 """
 
 # INHERITS carries no `confidence` key -- it must survive min_confidence=1.0.

@@ -87,9 +87,7 @@ def validate_outdir(
     """
     raw = Path(outdir)
 
-    # 4. Symlink check -- must run on the *unresolved* path. Path.resolve()
-    # dereferences symlinks (including the final path component), so checking
-    # is_symlink() after resolve() can never fire; check before resolving.
+    # Checked on the unresolved path: after resolve() is_symlink() can never fire.
     if _is_link_like(raw) and not allow_symlink:
         raise ValueError(
             f"Output path is a symlink: {raw}. Pass --allow-symlink-out to explicitly allow writing through symlinks."
@@ -97,7 +95,6 @@ def validate_outdir(
 
     target = raw.resolve()
 
-    # 1. Filesystem root check
     if target == target.parent or target == Path(target.anchor):
         raise ValueError(f"Refusing to use filesystem root as output directory: {target}")
 
@@ -115,7 +112,6 @@ def validate_outdir(
         ):
             raise ValueError(f"Refusing to use system or drive root as output directory: {target}")
 
-    # 2. Target repository root check
     if repo_root is not None:
         r_root = Path(repo_root).resolve()
         if target == r_root:
@@ -124,11 +120,9 @@ def validate_outdir(
                 "Output directory must be a dedicated subfolder (e.g. .r2g)."
             )
 
-    # 3. Existing file check
     if target.exists() and not target.is_dir():
         raise ValueError(f"Output path exists and is not a directory: {target}")
 
-    # 5. Foreign non-empty directory check
     if target.is_dir() and any(target.iterdir()) and not force:
         has_marker = (
             any((target / marker).exists() for marker in INDEX_MARKERS)
@@ -143,16 +137,10 @@ def validate_outdir(
     return target
 
 
-# Ceilings for the index files that get read whole. An index is routinely
-# consumed from elsewhere -- the `graph` branch, Action artifacts, examples/ --
-# so these are attacker-chosen sizes, and `.read()` on one is an unbounded
-# allocation driven by a file somebody else wrote. The limits are far above any
-# real index: a manifest and a vectors sidecar are metadata, and `chunk_ids` +
-# `text_hashes` for 100k chunks is ~15 MB.
+# Ceilings for index files read whole. Indexes are consumed from elsewhere (the
+# `graph` branch, Action artifacts), so their sizes are attacker-chosen. Both
+# are far above any real index; they bound the hostile case.
 MAX_METADATA_BYTES = 256 * 1024 * 1024
-# The array itself is larger by nature: 170k chunks at 768 dims is ~512 MB.
-# Note the pure-Python reader expands this several-fold as Python floats, so
-# this is a ceiling on the hostile case, not a target for the ordinary one.
 MAX_VECTORS_BYTES = 512 * 1024 * 1024
 
 
@@ -162,17 +150,10 @@ _READ_BLOCK = 1 << 20
 def read_bounded(path: Path | str, limit: int, *, what: str = "file") -> bytes:
     """Read `path` whole, refusing anything over `limit` bytes.
 
-    The size is checked against the open descriptor's own stat, not a separate
-    `Path.stat()`, so a file swapped between the check and the read cannot slip
-    past: the handle that was measured is the handle that is read. The read is
-    still capped at `limit + 1` so a file that grows underneath us is caught by
-    the length check rather than by trusting the stat.
-
-    Read in blocks, never as one `read(limit + 1)`: CPython allocates that
-    whole buffer before reading, so every 2 KB `vectors.meta.json` cost a 256 MB
-    allocation and every `vectors.npy` 512 MB. Linux overcommit hid it; on
-    Windows it is real commit charge, and a few of these at once in parallel
-    test workers exhausted the runner with `MemoryError`.
+    The size comes from the open descriptor's fstat, so a file swapped after
+    the check cannot slip past, and the read stops at `limit + 1` to catch one
+    that grows. Read in blocks, never one `read(limit + 1)`: CPython allocates
+    that whole buffer up front, which on Windows is real commit charge.
 
     Raises:
         ValueError: When the file is larger than `limit`.
@@ -195,43 +176,25 @@ def read_bounded(path: Path | str, limit: int, *, what: str = "file") -> bytes:
     return raw
 
 
-# Ceilings for the JSONL artifacts (nodes/edges/chunks.jsonl), which read_bounded
-# does not cover -- they are streamed line by line, not read whole.
-# Bounding metadata files leaves line streaming open to unbounded memory
-# allocations if a file contains no newlines.
-#
-# A legitimate chunk's text is capped at chunks.MAX_CHARS (4000 characters,
-# well under 64 KiB even at UTF-8's worst-case 4 bytes/char) before it is ever
-# written, and a node/edge record carries no comparable free-text field at
-# all -- so a single JSONL line anywhere near 1 MiB is malformed regardless of
-# how large the index legitimately is.
+# Per-line ceiling for streamed JSONL artifacts: a chunk's text is capped at
+# 4000 characters before it is written, so a line near 1 MiB is malformed.
 MAX_JSONL_LINE_BYTES = 1 << 20  # 1 MiB
 
-# Total-bytes ceiling for the *verification* path only (verify_artifacts, which
-# doctor's artifact-integrity check calls): it reads a received, untrusted index
-# end to end and can afford to be strict about it. query.Index deliberately does not apply
-# this ceiling -- chunks.jsonl is the repository's own text and is
-# legitimately large on a big monorepo.
+# Total-bytes ceiling for verify_artifacts only. query.Index does not apply it:
+# chunks.jsonl is legitimately large on a big monorepo.
 MAX_JSONL_TOTAL_BYTES = 1 << 30  # 1 GiB
 
-# Block size for the framing reader below. Matches answer.READ_BLOCK's role:
-# large enough that framing costs nothing on a real index, small enough that it
-# is the entire overshoot allowance on a hostile one.
+# Framing block size: also the whole overshoot allowance on a hostile line.
 JSONL_READ_BLOCK = 1 << 16  # 64 KiB
 
 
 def _iter_raw_lines(fh: IO[bytes], max_line_bytes: int, what: str = "input") -> Iterator[bytes]:
     """Frame `b"\\n"`-terminated lines over fixed-size blocks.
 
-    `for raw in fh` cannot implement a per-line ceiling: it reads until it finds
-    a newline, so by the time the caller can measure the line, a file containing
-    no newline at all has *already* been allocated whole. The
-    check has to happen while reading, not after, so the read is blocked and the
-    partial line is measured between blocks.
-
-    Peak memory is therefore `max_line_bytes + JSONL_READ_BLOCK`, not the file
-    size. Lines are yielded *with* their trailing newline so a caller summing
-    `len(raw)` gets the real byte count.
+    `for raw in fh` cannot bound a line: a file with no newline is allocated
+    whole before the caller can measure it. Measuring the partial line between
+    blocks caps peak memory at `max_line_bytes + JSONL_READ_BLOCK`. Lines keep
+    their trailing newline so `len(raw)` sums to the real byte count.
     """
     buf = b""
     while True:
@@ -244,8 +207,6 @@ def _iter_raw_lines(fh: IO[bytes], max_line_bytes: int, what: str = "input") -> 
             yield buf[start : nl + 1]
             start = nl + 1
         buf = buf[start:]
-        # What is left is an unterminated partial line. Refusing here -- rather
-        # than after a newline finally arrives -- is what bounds the allocation.
         if len(buf) > max_line_bytes:
             raise ValueError(
                 f"{what}: an unterminated line exceeds the {max_line_bytes}-byte per-line limit"
@@ -262,16 +223,10 @@ def iter_jsonl_bounded(
 ) -> Iterator[tuple[int, Any]]:
     """Stream `(lineno, record)` from a JSONL file, refusing oversized input.
 
-    Reads and splits on raw `b"\\n"` only -- never text mode's universal-newline
-    handling, which would treat U+2028/U+2029/U+0085 as line breaks and cut a
-    `json.dumps(ensure_ascii=False)` record in half (same reasoning as
-    query.read_jsonl's newline="\\n").
-
-    Two independent ceilings:
-    - `max_line_bytes` bounds any single line, always.
-    - `max_total_bytes`, when given, bounds the running sum of bytes read --
-      the verification path only; callers that must tolerate a legitimately
-      large file (query.Index) pass None (the default).
+    Splits on raw `b"\\n"` only: universal newlines would also break on
+    U+2028/U+2029/U+0085 inside an `ensure_ascii=False` record.
+    `max_line_bytes` bounds every line; `max_total_bytes`, when given, bounds
+    the running total.
 
     Raises:
         ValueError: a line, or the running total, exceeds its ceiling; or a
@@ -282,8 +237,7 @@ def iter_jsonl_bounded(
         for lineno, raw in enumerate(_iter_raw_lines(fh, max_line_bytes, str(path)), 1):
             total += len(raw)
             if len(raw) > max_line_bytes:
-                # _iter_raw_lines bounds the allocation but allows up to one
-                # block of overshoot; this is the exact enforcement.
+                # _iter_raw_lines allows one block of overshoot; this is exact.
                 raise ValueError(
                     f"{path}: line {lineno} is {len(raw)} bytes, over the "
                     f"{max_line_bytes}-byte per-line limit"
@@ -315,52 +269,26 @@ def compute_file_checksum(path: Path | str) -> str:
 def _is_own_transient(porcelain_line: str) -> bool:
     """True for repo2graph's own in-flight files in a `git status --porcelain` line.
 
-    Two of them, both deliberately placed *beside* the output directory
-    rather than inside it, and both present at the moment provenance is
-    captured:
-
-    - `..r2g.r2glock` -- `BuildLock` keeps the lock outside `outdir` so it
-      survives dump_all's transactional directory swap (lock.py).
-    - `..r2g.staging.<pid>.<hex>/` -- dump_all stages every artifact in a
-      sibling directory and renames it into place on success, so a crashed
-      build never leaves a half-written index.
-
-    `.r2g/` in .gitignore covers neither, and `write_manifest` runs inside
-    both windows. The result was that every build of an otherwise clean
-    repository recorded `dirty: true`, blaming the user's tree for
-    repo2graph's own scratch files -- and `index-status` then reported a
-    dirty build for a pristine checkout.
-
-    Only untracked (`??`) entries are considered: anything git is tracking
-    is the user's, whatever it is called. `parse.discover` skips the lock
-    file for the same underlying reason.
+    The build lock (`..r2g.r2glock`) and the staging directory
+    (`..r2g.staging.<pid>.<hex>/`) sit *beside* the output directory, so
+    `.r2g/` in .gitignore misses them, and they exist while provenance is
+    captured; counting them marked every clean checkout dirty. Only untracked
+    (`??`) entries qualify: anything git tracks is the user's.
     """
     status, _, rest = porcelain_line.partition(" ")
     if status.strip() != "??":
         return False
-    # Porcelain v1 quotes a path that needs escaping; the name tests below
-    # survive either form. Untracked directories are reported with a
-    # trailing "/".
+    # Porcelain may quote the path; untracked directories end in "/".
     name = rest.strip().strip('"').rstrip("/").rsplit("/", 1)[-1]
     if not name.startswith("."):
         return False
     return name.endswith(".r2glock") or ".staging." in name
 
 
-# Flags applied to every git invocation in this package, not just the
-# read-only ones here: `graph.py` and `parse.py` build their own git argvs and
-# should pass the same options (see the cross-reference in the module
-# docstring's security note). Indexing an untrusted checkout runs `git`
-# *inside* that checkout, so it honours that checkout's own `.git/config` --
-# `core.fsmonitor`, `diff.external`, `textconv` and hooks can all execute
-# attacker-controlled code just from a `status`/`diff`/`log` call. These `-c`
-# overrides win over anything the checkout's config sets, because repeated
-# `-c` keys are last-wins and these are appended after nothing else, and
-# because `-c` always outranks a repo-level `.git/config` value regardless of
-# order. `core.hooksPath` is pointed at the OS null device: a path that exists
-# but is never a directory of executables, so git finds no hook to run
-# instead of erroring out the way an outright nonexistent path risks on some
-# platforms.
+# Flags for every git invocation in the package (#455). git honours an untrusted
+# checkout's own `.git/config`, whose fsmonitor, external diff and hooks run
+# code on a mere `status`/`diff`/`log`; `-c` outranks repo-level config.
+# `core.hooksPath` is the null device: it exists but never holds a hook.
 GIT_HARDENING_ARGS: tuple[str, ...] = (
     "--no-optional-locks",
     "-c",
@@ -375,12 +303,8 @@ GIT_HARDENING_ARGS: tuple[str, ...] = (
     "core.hooksPath=" + os.devnull,
 )
 
-# Environment variables that redirect which repository git reads, independent
-# of the `-C <root>` argument. An ambient `GIT_DIR`/`GIT_WORK_TREE` (left over
-# from a wrapper script, a CI step, or a shell a user forgot to close)
-# overrides `-C` entirely, so a command that looks like it operates on `root`
-# can silently read or write a different repository. `GIT_INDEX_FILE` and the
-# `GIT_CONFIG_*` family are the same class of redirection one level down.
+# Environment variables that override `-C <root>` and so redirect which
+# repository (or config) git actually reads.
 _GIT_ENV_REDIRECT_PREFIXES = ("GIT_CONFIG_",)
 _GIT_ENV_REDIRECT_KEYS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY")
 
@@ -403,19 +327,9 @@ def run_git(
 ) -> str | None:
     """Run a read-only git command in `root` and return its stdout.
 
-    The decoding rules are the ones every git call in this package has to follow:
-    bytes out and an explicit `surrogateescape` decode, never `text=True`, because
-    a cp1252 console raises `UnicodeDecodeError` on a non-ASCII path -- sometimes
-    inside the error handler. `core.quotepath=false` keeps such a path verbatim
-    rather than escaped, and `stdin` is closed so a misconfigured credential
-    helper cannot block the build waiting for input.
-
-    `GIT_HARDENING_ARGS` disables fsmonitor, external diff and hooks so that an
-    untrusted checkout's own `.git/config` cannot run code just because this
-    function read it, and the environment passed to the subprocess has
-    `GIT_DIR`/`GIT_WORK_TREE`/`GIT_INDEX_FILE`/`GIT_CONFIG_*` stripped so an
-    ambient value from the caller's shell cannot redirect which repository is
-    actually read.
+    Bytes out with an explicit `surrogateescape` decode, never `text=True`
+    (a cp1252 console raises on a non-ASCII path); stdin closed so a credential
+    helper cannot block; hardened argv and a cleaned environment.
 
     Args:
         root: Repository directory to run in.
@@ -470,11 +384,7 @@ def get_source_provenance(root: str | Path) -> dict[str, Any]:
     if tag:
         provenance["tag"] = tag
 
-    # Dirty status: check if uncommitted changes exist. The count rides along
-    # because "dirty: true" alone cannot distinguish one edited file from a
-    # half-finished merge, and `index-status` has to tell the reader which.
-    # split("\n") not splitlines(): --porcelain quotepath=false emits raw
-    # bytes, and a path containing U+2028 would otherwise be counted twice.
+    # split("\n"), not splitlines(): a raw path containing U+2028 would count twice.
     status_out = run_git(root_path, ["status", "--porcelain"], timeout=5, allow_empty=True)
     if status_out is None:
         provenance["dirty"] = None
@@ -487,10 +397,7 @@ def get_source_provenance(root: str | Path) -> dict[str, Any]:
         if dirty_lines:
             provenance["dirty_files"] = len(dirty_lines)
 
-    # Base branch: what this branch would merge into. `origin/HEAD` is the
-    # authoritative answer but is only present when the clone set it up
-    # (`git remote set-head`, or a non-shallow `git clone`); CI checkouts
-    # routinely lack it, so fall back to whichever conventional name exists.
+    # `origin/HEAD` is authoritative but CI checkouts often lack it.
     base = None
     head_ref = _run_git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
     if head_ref:
@@ -504,9 +411,6 @@ def get_source_provenance(root: str | Path) -> dict[str, Any]:
                 break
     if base:
         provenance["base_branch"] = base
-        # Where this branch left the base. An index built on a feature branch
-        # describes base + this branch's diff, and the merge-base is the only
-        # thing that says how far back that common ancestor is.
         merge_base = _run_git(["merge-base", "HEAD", f"origin/{base}"]) or _run_git(
             ["merge-base", "HEAD", base]
         )
@@ -516,7 +420,6 @@ def get_source_provenance(root: str | Path) -> dict[str, Any]:
             if ahead and ahead.isdigit():
                 provenance["commits_ahead_of_base"] = int(ahead)
 
-    # Remote origin URL with credentials scrubbed
     remote_url = _run_git(["config", "--get", "remote.origin.url"])
     if remote_url:
         provenance["remote_url"] = sanitize_url(remote_url)
@@ -524,84 +427,28 @@ def get_source_provenance(root: str | Path) -> dict[str, Any]:
     return provenance
 
 
-def verify_artifacts(outdir: str | Path) -> IntegrityReport:  # noqa: C901 - complexity 29; see CQ-01/CQ-03
-    """Verify an index's integrity, schema, checksums, and vector correspondence."""
-    out = Path(outdir).resolve()
-    report = IntegrityReport(status="valid")
+def _read_json_object(path: Path, what: str) -> dict[str, Any]:
+    """A bounded metadata file parsed as a JSON object; ValueError otherwise."""
+    data = json.loads(read_bounded(path, MAX_METADATA_BYTES, what=what).decode("utf8", "replace"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{what} is not a JSON object")
+    return data
 
-    if not out.is_dir():
-        report.status = "partial"
-        report.errors.append(f"Directory does not exist: {out}")
-        return report
 
-    agent_dir = out / "agent" if (out / "agent").is_dir() else out
-    manifest_path = agent_dir / "manifest.json"
-
-    if not manifest_path.exists():
-        report.status = "partial"
-        report.errors.append(f"Missing agent/manifest.json: {manifest_path}")
-        return report
-
-    # 1. Parse manifest
-    try:
-        manifest_text = read_bounded(
-            manifest_path, MAX_METADATA_BYTES, what="manifest.json"
-        ).decode("utf8", "replace")
-        manifest = json.loads(manifest_text)
-    except (OSError, ValueError) as exc:
+def _check_checksums(out: Path, checksums: Any, report: IntegrityReport) -> None:
+    if not isinstance(checksums, dict):
         report.status = "corrupt"
-        report.errors.append(f"Corrupt manifest.json: {exc}")
-        return report
-
-    report.build_id = manifest.get("build_id")
-    report.tool_version = manifest.get("tool_version")
-    report.schema_version = manifest.get("schema_version")
-    report.source_revision = manifest.get("source_revision") or {}
-
-    fmt = manifest.get("format")
-    if fmt and not str(fmt).startswith("repo2graph/"):
-        report.status = "incompatible"
-        report.errors.append(f"Incompatible manifest format: {fmt}")
-        return report
-
-    # Check incomplete status from manifest
-    if (
-        manifest.get("incomplete")
-        or manifest.get("complete") is False
-        or manifest.get("limits_hit")
-    ):
-        if report.status == "valid":
-            report.status = "partial"
-        limits = manifest.get("limits_hit") or {}
-        report.warnings.append(f"Index is marked incomplete due to resource limits: {limits}")
-
-    # 2. Verify files and checksums
-    checksums = manifest.get("checksums") or {}
-
-    for req in ("nodes.jsonl", "edges.jsonl", "chunks.jsonl"):
-        p = agent_dir / req
-        if not p.exists():
-            report.status = "partial"
-            report.errors.append(f"Missing critical artifact: {req}")
-
+        report.errors.append("Corrupt manifest.json: checksums is not an object")
+        return
     for rel_path, expected_hash in checksums.items():
-        # These keys are untrusted input. A manifest travels with the index it
-        # describes, and this project actively encourages consuming indexes
-        # built elsewhere -- the `graph` branch, Action artifacts, examples/ --
-        # with `doctor` as the documented way to check a received one. An
-        # absolute key makes `out / rel_path` discard `out` entirely (pathlib
-        # keeps the right operand) and `..` segments walk out, which turns this
-        # loop into an arbitrary-file hash oracle: the real digest lands in
-        # `errors`, and a missing file reports differently from a mismatching
-        # one, so it probes for existence too.
+        # Untrusted keys: an absolute or `..` key would make this an arbitrary
+        # file hash and existence oracle, so it is refused before anything is read.
         artifact_file = out / rel_path
         try:
-            resolved = artifact_file.resolve()
-        except OSError:
+            resolved: Path | None = artifact_file.resolve()
+        except (OSError, ValueError):
             resolved = None
         if Path(rel_path).is_absolute() or resolved is None or not resolved.is_relative_to(out):
-            # A corrupt manifest, not a missing artifact: nothing is read, and
-            # the message names no path but the one the manifest already knows.
             report.status = "corrupt"
             report.errors.append(f"Manifest names a path outside the index: {rel_path}")
             continue
@@ -621,105 +468,165 @@ def verify_artifacts(outdir: str | Path) -> IntegrityReport:  # noqa: C901 - com
             report.status = "corrupt"
             report.errors.append(f"Cannot read artifact {rel_path}: {exc}")
 
-    # 3. Validate JSONL syntax of chunks and nodes
-    chunks_path = agent_dir / "chunks.jsonl"
-    chunk_ids: set[str] = set()
-    chunk_text_hashes: dict[str, str] = {}
-    if chunks_path.exists():
-        try:
-            for _lineno, c in iter_jsonl_bounded(
-                chunks_path,
-                max_line_bytes=MAX_JSONL_LINE_BYTES,
-                max_total_bytes=MAX_JSONL_TOTAL_BYTES,
-            ):
-                if not isinstance(c, dict):
-                    continue
-                cid = c.get("id")
-                if cid:
-                    chunk_ids.add(cid)
-                    text = c.get("text") or ""
-                    chunk_text_hashes[cid] = hashlib.sha256(
-                        text.encode("utf8", "surrogateescape")
-                    ).hexdigest()
-        except ValueError as exc:
-            # Malformed JSON, an oversized line, or the total-bytes ceiling --
-            # same failure class, same "corrupt" answer, never an unhandled
-            # exception escaping to callers.
-            report.status = "corrupt"
-            report.errors.append(f"chunks.jsonl: {exc}")
-        except OSError as exc:
-            report.status = "corrupt"
-            report.errors.append(f"Error reading chunks.jsonl: {exc}")
 
-    # 4. Verify vector correspondence if present
-    vectors_npy = agent_dir / "vectors.npy"
-    vectors_meta_file = agent_dir / "vectors.meta.json"
-    if vectors_npy.exists():
-        if not vectors_meta_file.exists():
+def _chunk_text_hashes(chunks_path: Path, report: IntegrityReport) -> dict[str, str]:
+    """chunk id -> sha256 of its text, for comparison with the vectors sidecar."""
+    hashes: dict[str, str] = {}
+    try:
+        for lineno, c in iter_jsonl_bounded(
+            chunks_path, max_line_bytes=MAX_JSONL_LINE_BYTES, max_total_bytes=MAX_JSONL_TOTAL_BYTES
+        ):
+            if not isinstance(c, dict) or not c.get("id"):
+                continue
+            cid, text = c["id"], c.get("text") or ""
+            if not isinstance(cid, str) or not isinstance(text, str):
+                raise ValueError(f"line {lineno} has a non-string id or text")
+            hashes[cid] = hashlib.sha256(text.encode("utf8", "surrogateescape")).hexdigest()
+    except ValueError as exc:
+        # Malformed JSON, an oversized line or the total ceiling: all "corrupt".
+        report.status = "corrupt"
+        report.errors.append(f"chunks.jsonl: {exc}")
+    except OSError as exc:
+        report.status = "corrupt"
+        report.errors.append(f"Error reading chunks.jsonl: {exc}")
+    return hashes
+
+
+def _check_vectors(agent_dir: Path, text_hashes: dict[str, str], report: IntegrityReport) -> None:
+    if not (agent_dir / "vectors.npy").exists():
+        return
+    meta_file = agent_dir / "vectors.meta.json"
+    if not meta_file.exists():
+        report.status = "partial"
+        report.errors.append("vectors.npy present but vectors.meta.json is missing")
+        return
+    try:
+        vmeta = _read_json_object(meta_file, "vectors.meta.json")
+        v_build_id = vmeta.get("build_id")
+        if report.build_id and v_build_id and v_build_id != report.build_id:
+            report.status = "stale"
+            report.warnings.append(
+                f"Vectors build_id ({v_build_id}) differs from manifest build_id ({report.build_id})"
+            )
+        v_ids = vmeta.get("chunk_ids") or []
+        v_hashes = vmeta.get("text_hashes") or []
+        if not isinstance(v_ids, list) or not isinstance(v_hashes, list):
+            raise ValueError("chunk_ids and text_hashes must be lists")
+        if not all(isinstance(x, str) for x in (*v_ids, *v_hashes)):
+            raise ValueError("chunk_ids and text_hashes must hold strings")
+    except (OSError, ValueError) as exc:
+        report.status = "corrupt"
+        report.errors.append(f"Corrupt vectors.meta.json: {exc}")
+        return
+    if len(v_ids) != len(v_hashes):
+        report.status = "corrupt"
+        report.errors.append("vectors.meta.json chunk_ids and text_hashes length mismatch")
+        return
+    mismatched = sum(
+        1
+        for cid, v_hash in zip(v_ids, v_hashes, strict=True)
+        if cid in text_hashes and text_hashes[cid] != v_hash
+    )
+    if mismatched:
+        report.status = "stale"
+        report.warnings.append(f"{mismatched} chunks have text differing from vector text_hashes")
+
+
+def verify_artifacts(outdir: str | Path) -> IntegrityReport:
+    """Verify an index's integrity, schema, checksums, and vector correspondence."""
+    out = Path(outdir).resolve()
+    report = IntegrityReport(status="valid")
+
+    if not out.is_dir():
+        report.status = "partial"
+        report.errors.append(f"Directory does not exist: {out}")
+        return report
+
+    agent_dir = out / "agent" if (out / "agent").is_dir() else out
+    manifest_path = agent_dir / "manifest.json"
+
+    if not manifest_path.exists():
+        report.status = "partial"
+        report.errors.append(f"Missing agent/manifest.json: {manifest_path}")
+        return report
+
+    try:
+        manifest = _read_json_object(manifest_path, "manifest.json")
+    except (OSError, ValueError) as exc:
+        report.status = "corrupt"
+        report.errors.append(f"Corrupt manifest.json: {exc}")
+        return report
+
+    report.build_id = manifest.get("build_id")
+    report.tool_version = manifest.get("tool_version")
+    report.schema_version = manifest.get("schema_version")
+    report.source_revision = manifest.get("source_revision") or {}
+
+    fmt = manifest.get("format")
+    if fmt and not str(fmt).startswith("repo2graph/"):
+        report.status = "incompatible"
+        report.errors.append(f"Incompatible manifest format: {fmt}")
+        return report
+
+    if (
+        manifest.get("incomplete")
+        or manifest.get("complete") is False
+        or manifest.get("limits_hit")
+    ):
+        report.status = "partial"
+        limits = manifest.get("limits_hit") or {}
+        report.warnings.append(f"Index is marked incomplete due to resource limits: {limits}")
+
+    for req in ("nodes.jsonl", "edges.jsonl", "chunks.jsonl"):
+        if not (agent_dir / req).exists():
             report.status = "partial"
-            report.errors.append("vectors.npy present but vectors.meta.json is missing")
-        else:
-            try:
-                vmeta = json.loads(
-                    read_bounded(
-                        vectors_meta_file, MAX_METADATA_BYTES, what="vectors.meta.json"
-                    ).decode("utf8", "replace")
-                )
-                v_build_id = vmeta.get("build_id")
-                if report.build_id and v_build_id and v_build_id != report.build_id:
-                    report.status = "stale"
-                    report.warnings.append(
-                        f"Vectors build_id ({v_build_id}) differs from manifest build_id ({report.build_id})"
-                    )
+            report.errors.append(f"Missing critical artifact: {req}")
 
-                v_ids = vmeta.get("chunk_ids") or []
-                v_hashes = vmeta.get("text_hashes") or []
-                if len(v_ids) != len(v_hashes):
-                    report.status = "corrupt"
-                    report.errors.append(
-                        "vectors.meta.json chunk_ids and text_hashes length mismatch"
-                    )
-                else:
-                    mismatched_texts = 0
-                    # strict: the branch above already reported a length
-                    # mismatch as `corrupt`, so reaching here means equal
-                    # lengths. Stating it keeps the two in step if that
-                    # guard is ever moved.
-                    for cid, v_hash in zip(v_ids, v_hashes, strict=True):
-                        if cid in chunk_text_hashes and chunk_text_hashes[cid] != v_hash:
-                            mismatched_texts += 1
-                    if mismatched_texts > 0:
-                        report.status = "stale"
-                        report.warnings.append(
-                            f"{mismatched_texts} chunks have text differing from vector text_hashes"
-                        )
-            except (OSError, ValueError) as exc:
-                report.status = "corrupt"
-                report.errors.append(f"Corrupt vectors.meta.json: {exc}")
+    _check_checksums(out, manifest.get("checksums") or {}, report)
 
+    chunks_path = agent_dir / "chunks.jsonl"
+    text_hashes = _chunk_text_hashes(chunks_path, report) if chunks_path.exists() else {}
+    _check_vectors(agent_dir, text_hashes, report)
     return report
 
 
 MACHINE_KEY_FILE = ".repo2graph_machine_key"
 
 
+# Stands in for the key file when there is no usable home directory. Random and
+# never stored, so this process can vouch for what it built itself and nothing
+# else: a fixed fallback would let anyone sign a hostile index.
+_PROCESS_KEY = secrets.token_bytes(32)
+
+
 def get_machine_key() -> bytes:
-    """Return this user/machine's private secret key for local provenance."""
-    key_path = Path.home() / MACHINE_KEY_FILE
+    """Return this user/machine's private secret key for local provenance.
+
+    Without a writable home (a read-only container), a per-process key: an index
+    then counts as foreign in every process but the one that built it.
+    """
     try:
+        key_path = Path.home() / MACHINE_KEY_FILE
         if key_path.is_file():
             key = key_path.read_bytes()
             if len(key) == 32:
                 return key
         key = secrets.token_bytes(32)
-        key_path.write_bytes(key)
+        # Created owner-only, never narrowed after writing: a chmod afterwards
+        # leaves a window in which another local user can read the key.
+        tmp = key_path.with_name(f"{MACHINE_KEY_FILE}.{os.getpid()}.{secrets.token_hex(4)}")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        fd = os.open(tmp, flags, 0o600)
         try:
-            os.chmod(key_path, 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(key)
+            os.replace(tmp, key_path)
         except OSError:
-            pass
+            tmp.unlink(missing_ok=True)
+            raise
         return key
-    except OSError:
-        return b"repo2graph-fallback-machine-key"
+    except (OSError, RuntimeError):  # Path.home() raises RuntimeError
+        return _PROCESS_KEY
 
 
 def compute_machine_marker(build_id: str) -> str:
@@ -747,6 +654,8 @@ def is_foreign_index(outdir: str | Path) -> bool:
             local_data = json.load(fh)
         with open(manifest_path, encoding="utf8") as fh:
             manifest_data = json.load(fh)
+        if not isinstance(local_data, dict) or not isinstance(manifest_data, dict):
+            return True
         marker = local_data.get("machine_marker")
         build_id = manifest_data.get("build_id")
         if not marker or not build_id:

@@ -175,7 +175,7 @@ the wrong number of scores or a non-finite one, leaves the order unchanged and e
 one `rag_rerank_disabled` line on stderr.
 
 ```python
-from repo2graph.rerank import default_reranker
+from repo2graph.embed import default_reranker
 
 reranker = default_reranker()  # cross-encoder/ms-marco-MiniLM-L-6-v2; needs the `rag` extra
 pack = idx.pack_context("how does session auth work?", exclude_secrets=True, rerank=reranker)

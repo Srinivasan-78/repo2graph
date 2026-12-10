@@ -13,9 +13,10 @@ Three parts, top to bottom:
   used here, by hand and with no protobuf dependency -- the same choice
   `embed.py` makes for `.npy`. The file is untrusted input: its size is capped
   before it is read, every varint is at most 10 bytes, every length is checked
-  against the bytes actually left, group wire types are refused, and nesting is
-  fixed by the schema (one decoder per message type, none of them recursive),
-  so a crafted file can cost at most a linear pass over `MAX_INDEX_BYTES`.
+  against the bytes actually left, group wire types are refused, nesting is
+  fixed by the schema (no decoder is recursive), and nothing is buffered per
+  field of a document that is not decoded, so a crafted file costs at most a
+  linear pass over `MAX_INDEX_BYTES` in time and bounded memory beyond it.
   Anything malformed raises `ScipError`; nothing else escapes `decode_index`.
 
 * **Symbol identity.** A SCIP symbol, e.g. ``scip-python python pkg 1.0 `pkg.mod`/A#run().``,
@@ -207,11 +208,14 @@ class _Strings:
         return s
 
 
-def _packed_int32(buf: bytes, a: int, b: int, out: list[int]) -> None:
+def _packed_range(buf: bytes, a: int, b: int, out: list[int]) -> None:
+    """Append a packed `repeated int32 range`, refusing it past four elements."""
     pos = a
     while pos < b:
         value, pos = _varint(buf, pos, b)
         out.append(_int32(value))
+        if len(out) > 4:
+            raise ScipError("occurrence range has more than four elements")
 
 
 def _typed_range(buf: bytes, a: int, b: int) -> list[int]:
@@ -241,7 +245,7 @@ def _occurrence(buf: bytes, a: int, b: int, strings: _Strings) -> Occurrence | N
     for number, wire, x, y in _fields(buf, a, b):
         if number == 1:  # deprecated `repeated int32 range`, packed or not
             if wire == _LEN:
-                _packed_int32(buf, x, y, legacy)
+                _packed_range(buf, x, y, legacy)
             else:
                 _expect(wire, _VARINT, "range")
                 legacy.append(_int32(x))
@@ -345,20 +349,19 @@ def _document(
     index: ScipIndex,
 ) -> None:
     path = language = ""
-    occ_spans: list[tuple[int, int]] = []
-    info_spans: list[tuple[int, int]] = []
-    # First pass: framing only. Field order is not guaranteed, and the path
-    # decides whether the occurrences are worth decoding at all.
+    n_occurrences = 0
+    # Framing only: field order is not guaranteed, and the path decides whether
+    # the rest is decoded. Nothing is kept per field, so an unwanted document
+    # costs no memory however many occurrences it frames.
     for number, wire, x, y in _fields(buf, a, b):
         if number == 1:
             _expect(wire, _LEN, "relative_path")
             path = strings.get(buf, x, y, "relative_path")
         elif number == 2:
             _expect(wire, _LEN, "occurrence")
-            occ_spans.append((x, y))
+            n_occurrences += 1
         elif number == 3:
             _expect(wire, _LEN, "symbol information")
-            info_spans.append((x, y))
         elif number == 4:
             _expect(wire, _LEN, "language")
             language = strings.get(buf, x, y, "language")
@@ -366,19 +369,21 @@ def _document(
     index.paths.append(path)
     if wanted is not None and path not in wanted:
         return
+    index.occurrence_count += n_occurrences
+    if index.occurrence_count > MAX_OCCURRENCES:
+        raise ScipError(f"more than {MAX_OCCURRENCES} occurrences in the indexed files")
     # A document split across several `Document` records is merged.
     doc = index.documents.get(path)
     if doc is None:
         doc = index.documents[path] = ScipDocument(path=path, language=language)
-    index.occurrence_count += len(occ_spans)
-    if index.occurrence_count > MAX_OCCURRENCES:
-        raise ScipError(f"more than {MAX_OCCURRENCES} occurrences in the indexed files")
-    for x, y in occ_spans:
-        occ = _occurrence(buf, x, y, strings)
-        if occ is not None:
-            doc.occurrences.append(occ)
-    for x, y in info_spans:
-        _symbol_information(buf, x, y, strings, doc)
+    for number, _wire, x, y in _fields(buf, a, b):
+        if number == 2:
+            occ = _occurrence(buf, x, y, strings)
+            if occ is not None:
+                doc.occurrences.append(occ)
+    for number, _wire, x, y in _fields(buf, a, b):
+        if number == 3:
+            _symbol_information(buf, x, y, strings, doc)
 
 
 def decode_index(data: bytes, wanted: Collection[str] | None = None) -> ScipIndex:

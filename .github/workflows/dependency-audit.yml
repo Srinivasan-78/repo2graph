@@ -1,33 +1,12 @@
 name: Dependency audit
 
-# Fails *this check* when a known high-severity CVE is reachable from the
-# dependency tree. It is not one of the required status checks (see
-# `.github/SECURITY.md`), so it turns the run red for a reviewer rather than
-# blocking the merge button -- deliberately, because a CVE published against a
-# transitive dependency nobody touched should not wedge every open PR.
-# `dependency-review.yml` already covers *added* dependencies on a diff;
-# this covers the installed tree as a whole, so a CVE published against a
-# dependency nobody touched this week still surfaces.
-#
-# The whole tree is audited, extras included. The runtime floor is two packages
-# (tree-sitter, tree-sitter-language-pack), but `[rag]` pulls in
-# sentence-transformers and with it torch and transformers -- by far the largest
-# attack surface this project can be installed with, and the one most worth
-# watching. Auditing only the core would report a clean tree while the extra
-# most likely to carry a CVE went unexamined.
-#
-# pip-audit only, no `safety`. `safety check` is deprecated in favour of
-# `safety scan`, which needs an authenticated account for its database -- a
-# CI secret and a third-party account dependency in exchange for advisories
-# pip-audit already reads from the PyPI Advisory Database and OSV. If the
-# duplicate coverage is ever wanted, that trade is the thing to weigh.
+# Audits the whole installed tree, extras included (`rag` brings torch and
+# transformers, the largest attack surface). Not a required check, so a new CVE
+# in an untouched transitive dependency does not block every PR.
+# dependency-review.yml covers dependencies added by a diff. pip-audit only:
+# `safety scan` needs an authenticated account.
 on:
-  # Every PR, not just those based on `main`. With `branches: [main]` this was
-  # the only security workflow carrying a base filter -- `ci.yml`, `codeql.yml`,
-  # `compliance.yml` and `dependency-review.yml` all run on any PR -- and since
-  # feature work lands on `develop` first, the audit simply never ran on the PRs
-  # that actually introduce dependencies. A CVE could reach `develop` and only
-  # be seen on the promotion PR, long after the change that brought it in.
+  # Every PR, not only those based on main: features land on develop first.
   pull_request:
   schedule:
     # Weekly, so a CVE published after a PR merges is still caught.
@@ -35,8 +14,6 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # The weekly scheduled run and a PR run never share a group: schedule fires
-  # on the default branch ref, a PR carries its own head_ref.
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -68,29 +45,17 @@ jobs:
           pip install pip-audit
 
       - name: Uninstall the editable package itself
-        # We only wanted the extras' third-party dependencies installed; the
-        # package under audit is this repo, not a PyPI release of it. Left in
-        # place, pip-audit tries to resolve repo2graph's own in-repo version
-        # against PyPI and fails whenever that version isn't published yet
-        # (e.g. a release PR that bumps the version locally before publish.yml
-        # runs). `--skip-editable` looks like the fix but isn't: pip-audit
-        # still reports it as a SkippedDependency, and --strict treats any
-        # skip as fatal regardless of reason. Uninstalling removes only
-        # repo2graph's own dist-info; its dependencies, already installed,
-        # are untouched and remain in scope for the audit below.
+        # Audit the dependencies, not this repo: pip-audit would look up an
+        # unpublished in-repo version on PyPI, and --strict fails on the skip
+        # that --skip-editable produces.
         run: pip uninstall -y repo2graph
 
       - name: pip-audit (fails on any known vulnerability)
-        # --strict makes a failure to resolve an advisory an error rather than a
-        # silent pass: an audit that cannot reach its database must not report
-        # "no vulnerabilities found".
+        # --strict: an audit that cannot reach its database must not pass.
         run: pip-audit --strict --progress-spinner off
 
       - name: Severity gate (high and critical only)
-        # pip-audit exits non-zero on *any* advisory. The step above is the
-        # strict gate; this one re-runs in JSON to name which findings are
-        # high or critical, so a maintainer reading a red build knows in one
-        # glance whether it is urgent or a low-severity transitive note.
+        # Names which findings are high/critical, so a red build shows urgency.
         if: failure()
         run: |
           pip-audit --format json --progress-spinner off > audit.json || true

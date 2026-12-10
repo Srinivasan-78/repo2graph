@@ -1,16 +1,10 @@
 #!/usr/bin/env python3
 """Drive a real stdio MCP session against the installed console script.
 
-This is the check that would have caught the Glama build failure. Glama's build
-ran `uv sync` -- base dependencies only -- and then `repo2graph-mcp`, which
-exits 1 because the MCP SDK lives behind the `mcp` extra. The server was right;
-the install was wrong. Nothing in the test suite noticed, because the suite
-imports `repo2graph.mcp` directly and never installs the package *without* an
-extra or starts the real console script.
-
-So this deliberately does not import anything from repo2graph. It spawns the
-installed executable, speaks JSON-RPC over its pipes the way `mcp-proxy` does,
-and checks what a third-party host would actually see.
+The test suite imports `repo2graph.mcp` directly, so it cannot notice an install
+without the `mcp` extra (the Glama build failure). This imports nothing from
+repo2graph: it spawns the installed executable and speaks JSON-RPC over its
+pipes, as a third-party host would.
 
 Usage:
     python scripts/mcp_roundtrip.py [path-to-repo2graph-mcp]
@@ -18,13 +12,15 @@ Usage:
 
 import json
 import os
+import queue
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 
-# Long enough for a cold tree-sitter import plus indexing a three-file repo,
-# short enough that a wedged server fails the job instead of hanging it.
+# Per reply: long enough for a cold tree-sitter import plus indexing a
+# three-file repo, short enough that a wedged server fails instead of hanging.
 TIMEOUT = 120
 
 SAMPLE = {
@@ -62,6 +58,16 @@ class Session:
             [executable, repo], stdin=subprocess.PIPE, stdout=subprocess.PIPE
         )
         self._id = 0
+        # A reader thread, so a reply can be awaited with a timeout on every
+        # platform (select() does not work on Windows pipes).
+        self._lines: queue.Queue[bytes] = queue.Queue()
+        threading.Thread(target=self._pump, daemon=True).start()
+
+    def _pump(self) -> None:
+        assert self.proc.stdout is not None
+        for line in iter(self.proc.stdout.readline, b""):
+            self._lines.put(line)
+        self._lines.put(b"")  # EOF
 
     def send(self, method: str, params: dict | None = None, notify: bool = False) -> dict | None:
         """Send one frame; return the parsed response unless it is a notification."""
@@ -74,14 +80,20 @@ class Session:
         self.proc.stdin.flush()
         if notify:
             return None
-        assert self.proc.stdout is not None
-        line = self.proc.stdout.readline()
-        if not line:
-            raise SystemExit(
-                f"the server closed stdout without answering {method!r}; "
-                f"exit code {self.proc.poll()}"
-            )
-        return json.loads(line)
+        while True:
+            try:
+                line = self._lines.get(timeout=TIMEOUT)
+            except queue.Empty:
+                raise SystemExit(f"no reply to {method!r} within {TIMEOUT}s") from None
+            if not line:
+                raise SystemExit(
+                    f"the server closed stdout without answering {method!r}; "
+                    f"exit code {self.proc.poll()}"
+                )
+            reply = json.loads(line)
+            # Skip server-initiated notifications and requests; only our reply counts.
+            if reply.get("id") == self._id and "method" not in reply:
+                return reply
 
     def close(self) -> None:
         try:

@@ -1,48 +1,182 @@
 """Background index builds, so a first tool call need not block for a minute.
 
-The default is still to build synchronously on the first tool call, and that is
-a considered position rather than inertia: nothing this server does means
-anything without an index, so there is no *other* call worth serving while one
-is missing, and a synchronous build that outlives its client still leaves a real
-index on disk, so the retry is instant. A failure that heals itself beats one
-that does not.
+Synchronous build on the first call stays the default (a build that outlives its
+client still leaves an index, so the retry is instant). `--async-build` is for a
+very large repository behind a short client timeout: the caller gets a handle to
+poll instead.
 
-`--async-build` exists for the case that reasoning does not cover: a very large
-repository behind a client with a short tool-call timeout, where the synchronous
-build is killed and restarted forever because no single call ever completes.
-There the caller wants a handle it can poll, which is what this provides.
-
-Progress is an estimate and is labelled as one. `graph.build()` has no progress
-callback -- adding one would thread a callable through the parse pool and into
-worker processes for a cosmetic number -- so the percentage here is elapsed time
-against a rate estimated from the file count. It is deliberately capped below
-100 until the build genuinely finishes, because a progress bar that reaches 100
-and then keeps going is worse than one that admits it is guessing.
+Progress is an estimate and labelled as one: elapsed time against a rate
+estimated from the file count, capped below 100 until the build finishes.
 """
+
+from __future__ import annotations
 
 import threading
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-# Rough parse rate used to estimate a build's duration, in files per second.
-# Measured on this repository on a mid-range laptop; it exists to turn a file
-# count into an eta with the right order of magnitude, nothing more.
+# --- `repo2graph build --watch`: rebuild incrementally when the tree changes (#392).
+
+Snapshot = dict[str, tuple[int, int]]
+
+#: Seconds between polls, and of stillness before a rebuild, by default.
+DEFAULT_INTERVAL = 1.0
+DEFAULT_QUIET = 1.0
+#: Files per second of poll interval: polling is a stat per file, so a large
+#: tree is polled less often rather than kept busy (100,000 files -> 2 s).
+FILES_PER_INTERVAL_SECOND = 50_000
+
+
+def snapshot(root: Path, skip_dirs: Iterable[str], out_dir: Path | None = None) -> Snapshot:
+    """{relative path: (mtime_ns, size)} for every file a build could look at.
+
+    The candidate set is discovery's own, not a second approximation of it (#483).
+    Its path-level exclusions are repeated here; the content-level ones (binary,
+    over-size, secret path) are not, because they would cost a read per file per
+    poll and a needless rebuild is cheaper than one that never happens.
+    """
+    from .discovery import candidate_files
+    from .parse import _SWAP_DIR_RE
+
+    root = root.resolve()
+    skip = set(skip_dirs)
+    # A path prefix computed once: resolving each file would cost a syscall per
+    # file per poll, and would drop symlinks that point out of the tree.
+    out_parts: tuple[str, ...] | None = None
+    if out_dir is not None:
+        try:
+            out_parts = out_dir.resolve().relative_to(root).parts
+        except ValueError:
+            out_parts = None  # an outdir outside the tree excludes nothing in it
+    found: Snapshot = {}
+    for p in candidate_files(root, skip):
+        try:
+            rel = p.relative_to(root)
+        except ValueError:
+            continue
+        parts = rel.parts
+        if any(part in skip for part in parts[:-1]):
+            continue
+        if out_parts is not None and parts[: len(out_parts)] == out_parts:
+            continue
+        # BuildLock's sibling lock file, and dump_all's staging and backup
+        # directories -- the three things under the root that a build writes
+        # and never indexes.
+        if rel.name.startswith(".") and rel.name.endswith(".r2glock"):
+            continue
+        if any(_SWAP_DIR_RE.match(part) for part in parts[:-1]):
+            continue
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        found[rel.as_posix()] = (st.st_mtime_ns, st.st_size)
+    return found
+
+
+def poll_interval(n_files: int, requested: float = DEFAULT_INTERVAL) -> float:
+    return max(requested, n_files / FILES_PER_INTERVAL_SECOND)
+
+
+def watch(
+    take_snapshot: Callable[[], Snapshot],
+    rebuild: Callable[[], object],
+    *,
+    interval: float = DEFAULT_INTERVAL,
+    quiet: float = DEFAULT_QUIET,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], object] = time.sleep,
+    max_rebuilds: int | None = None,
+) -> int:
+    """Poll until interrupted (or `max_rebuilds` rebuilds); return how many ran."""
+    last = take_snapshot()
+    changed_at: float | None = None
+    rebuilds = 0
+    while max_rebuilds is None or rebuilds < max_rebuilds:
+        sleep(interval)
+        current = take_snapshot()
+        if current != last:
+            last, changed_at = current, clock()
+            continue
+        if changed_at is not None and clock() - changed_at >= quiet:
+            changed_at = None
+            rebuild()
+            rebuilds += 1
+            last = take_snapshot()
+    return rebuilds
+
+
+# --- Building an index on the project's own initiative, rather than on request.
+
+#: Formats the served index needs: retrieval reads `chunks.jsonl`, and
+#: `repo_map` reads the overview. Anything else is cost with no reader.
+AUTO_BUILD_FORMATS = {"jsonl", "overview"}
+
+#: Written into an index built on the tool's own initiative.
+AUTO_BUILD_GITIGNORE = (
+    "# written by repo2graph-mcp: an auto-built index holds full source text\n*\n"
+)
+
+#: An organisation's own secret rules (`repo2graph-mcp --secret-keyword/--secret-dir`).
+#: Process-wide, set once by `mcp.server.main` before the first tool call: one
+#: server serves one repository under one policy. A dict, so that every importer
+#: shares the one object and sees a later assignment.
+SECRET_RULES: dict[str, list[str]] = {"keywords": [], "dirs": []}
+
+
+def build_index(repo: Path, out: Path) -> None:
+    """Index `repo` into `out`, in-process, silent on stdout."""
+    from .chunks import iter_chunks
+    from .config import build_options
+    from .config import load as load_repo_config
+    from .export import _LOCAL_GITIGNORE, atomic_write, dump_all
+    from .graph import build
+    from .integrity import validate_outdir
+    from .lock import BuildLock
+    from .parse import BuildConfig
+
+    # dump_all's swap deletes whatever is at `out`, which a misconfigured client
+    # may have pointed at a real directory. ValueError, not SystemExit: a live
+    # stdio server must answer the tool call rather than exit.
+    validate_outdir(out, repo_root=repo)
+    # The repo's own config file (#391), as `repo2graph build` there would read
+    # it. A ConfigError is a ValueError, answered like the one above. The
+    # server's --secret-keyword/--secret-dir are its CLI flags: when given they
+    # replace the file's lists, as on the command line.
+    config_kw, build_kw = build_options(load_repo_config(repo).values)
+    if SECRET_RULES["keywords"]:
+        config_kw["extra_secret_keywords"] = list(SECRET_RULES["keywords"])
+    if SECRET_RULES["dirs"]:
+        config_kw["extra_secret_dirs"] = list(SECRET_RULES["dirs"])
+    # The same lock `repo2graph build` takes: without it two servers (or a
+    # server and a CLI build) pointed at one index interleave their swaps.
+    with BuildLock(out):
+        graph = build(repo, config=BuildConfig(output_dir=str(out), **config_kw), **build_kw)
+        dump_all(graph, iter_chunks(graph), out, AUTO_BUILD_FORMATS)
+    # Nobody asked for this index, so nobody decided to commit it: chunks.jsonl
+    # carries full source text, and `git add -A` would publish it. An explicit
+    # `repo2graph build` keeps the narrower ignore file, because committing an
+    # index on purpose is a supported workflow (the Action's commit-branch).
+    ignore = out / ".gitignore"
+    if not ignore.exists() or ignore.read_text(encoding="utf8") == _LOCAL_GITIGNORE:
+        with atomic_write(ignore, "w", encoding="utf8", newline="\n") as fh:
+            fh.write(AUTO_BUILD_GITIGNORE)
+
+
+# Rough parse rate (files/second), for an eta of the right order of magnitude.
 FILES_PER_SECOND = 120.0
 # Progress never reports beyond this until the build actually completes.
 MAX_REPORTED_PROGRESS = 99
 # A build that has produced no estimate yet still reports something non-zero,
 # so a client can tell "starting" from "stuck".
 MIN_REPORTED_PROGRESS = 1
-# Upper bound on how many tasks TaskManager._by_id retains. Beyond
-# this, the oldest *finished* tasks are evicted first; a task still BUILDING
-# is never evicted, so an in-flight build always stays pollable. A caller
-# that polls an evicted id gets the same clean "unknown task" answer as one
-# that polls a garbage id.
+# Tasks TaskManager._by_id retains; the oldest finished ones are evicted first,
+# and a task still BUILDING never is.
 MAX_TRACKED_TASKS = 1000
 
 BUILDING = "building"
@@ -106,10 +240,8 @@ class BuildTask:
 class TaskManager:
     """Owns at most one in-flight build per index directory.
 
-    One per directory, not one per request: two concurrent builds writing the
-    same artifacts would race each other through `atomic_write`, and the loser's
-    partial work would be silently discarded. A second request for a directory
-    already building joins the existing task instead of starting another.
+    Two concurrent builds of one directory would race through `atomic_write`, so
+    a second request joins the existing task.
 
     Args:
         builder: Callable taking `(repo, out)` that performs the build. Injected
@@ -127,9 +259,7 @@ class TaskManager:
         self._estimator = estimator or _default_estimator
         self._lock = threading.Lock()
         self._by_dir: dict[str, BuildTask] = {}
-        # OrderedDict so eviction can walk oldest-first; insertion order is
-        # preserved because `start()` only ever adds a new id, never re-inserts
-        # one (a joined in-flight build returns the existing task early).
+        # Oldest-first for eviction; `start()` only ever adds new ids.
         self._by_id: OrderedDict[str, BuildTask] = OrderedDict()
 
     def start(self, repo: str | Path, out: str | Path) -> BuildTask:
@@ -164,12 +294,9 @@ class TaskManager:
 
     def _evict_locked(self) -> None:
         """Drop the oldest finished tasks once `_by_id` exceeds MAX_TRACKED_TASKS.
-        Caller must hold self._lock.
 
-        A task still BUILDING is skipped rather than evicted -- an in-flight
-        build must always remain pollable -- so if enough builds are running
-        concurrently, `_by_id` can briefly stay above the cap; it shrinks back
-        as soon as those tasks finish and a new one triggers eviction again.
+        Caller must hold self._lock. BUILDING tasks are never evicted, so the
+        map can briefly exceed the cap.
         """
         if len(self._by_id) <= MAX_TRACKED_TASKS:
             return
@@ -194,12 +321,7 @@ class TaskManager:
         try:
             self._builder(repo, out)
         except BaseException as exc:  # noqa: BLE001 - resilience boundary: background worker thread must capture task failure
-            # BaseException, not Exception: a build killed by a SystemExit from
-            # deep in the stack must still mark the task failed rather than
-            # leaving it reporting "building" until the process dies.
-            # This runs on the build's background thread; every other mutator
-            # in this class holds self._lock, so the same three assignments do
-            # here rather than racing a concurrent get()/for_dir().
+            # BaseException: a SystemExit must still mark the task failed.
             with self._lock:
                 task.error = f"{type(exc).__name__}: {exc}"
                 task.status = FAILED
@@ -242,14 +364,7 @@ def _default_estimator(repo: str | Path) -> float:
 
 
 def _default_builder(repo: str | Path, out: str | Path) -> None:
-    """Build an index the same way the synchronous path does.
-
-    `from .autobuild import build_index`, not `from .mcp.tools import
-    _build_index`: this module is core, and importing the project's central
-    operation out of the MCP interface layer made that layer own it (ARCH-01).
-    The function is the same one; it just no longer lives upstairs.
-    """
-    from .autobuild import build_index
+    """Build an index the same way the synchronous path does."""
 
     build_index(Path(repo), Path(out))
 

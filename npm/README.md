@@ -54,7 +54,9 @@ npx -y repo2graph-mcp /path/to/project
 
 Every argument after `repo2graph-mcp` on the command line is forwarded verbatim to whichever
 launcher it resolves to — `/path/to/project`, `--out`, `--async-build`, `--cache-size`, all of it. See
-[`docs/mcp.md`](../docs/mcp.md) for the full flag reference.
+[`docs/mcp.md`](../docs/mcp.md) for the full flag reference. The one exception is a Windows
+`uvx`/`pipx` installed as a `.cmd`/`.bat` shim: an argument containing `%`, `!` or `"` cannot be
+passed safely through `cmd.exe`, so the launcher refuses it and says so.
 
 ## What this does not do
 

@@ -15,8 +15,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from repo2graph.cli import main
-from repo2graph.mcp.guardrails import MCP_MAX_BUDGET_TOKENS
-from repo2graph.mcp.pagination import CursorError, decode_cursor
+from repo2graph.mcp.common import MCP_MAX_BUDGET_TOKENS, CursorError, decode_cursor
 from repo2graph.mcp.schemas import TOOL_DESCRIPTIONS, ToolError
 from repo2graph.mcp.tools import dispatch
 from repo2graph.parse import LANG_CFG, parse_import_details

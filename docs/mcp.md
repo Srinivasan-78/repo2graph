@@ -199,6 +199,7 @@ For cloud agents, remote devboxes, or centralized index servers, connect over HT
 | --- | --- | --- |
 | `-o`, `--out` | `<repo>/.r2g` | Index directory to serve. |
 | `--no-auto-build` | off | Never build. Exit at startup unless the index already exists. |
+| `--allow-foreign-index` | off | Serve an index that was not built on this machine, such as a downloaded artifact. Refused otherwise: see [the index trust model](../.github/SECURITY.md#index-trust-model). |
 | `--async-build` | off | Build a missing index on a background thread and return a `task_id` immediately instead of blocking the first tool call. Poll it with `repo_build_status`. |
 | `--cache-size` | `256` | Cached tool results before the least recently used is evicted. `0` disables the cache. |
 | `--cache-ttl` | `60` | Seconds a cached result is served before it is recomputed. |
@@ -304,7 +305,7 @@ negative as "not a budget anyone means": it takes the **default** with a note.
 | --- | --- | ---: | ---: | ---: |
 | `k` | `repo_search` | 8 | 1 | 50 |
 | `hops` | `repo_search`, `repo_neighbours` | 1 | 0 | 4 |
-| `budget_tokens` | `repo_search` | 6 000 | 1 (≤ 0 → default) | 12 000 |
+| `budget_tokens` | `repo_search` | 4 000 | 1 (≤ 0 → default) | 12 000 |
 | `limit` | `repo_neighbours` | 20 | 1 | 50 |
 | `limit` | `repo_find_symbol` | 20 | 1 | 50 |
 | `line` | `repo_find_symbol` | — | 1 (below is an error) | — |
@@ -337,9 +338,7 @@ number does not mean the same cost.
 ### Errors are flagged, not just worded
 
 A call the server cannot answer — a missing `query` or `node_id`, a `node_id`
-that is not in the graph, an unknown tool name, a traversal whose `git diff`
-failed, whose `diff` text is not a unified diff or whose `format` is not one of
-`markdown`/`json`/`sarif`/`pr-comment`, a `repo_build_status` with no or an
+that is not in the graph, an unknown tool name, a `repo_build_status` with no or an
 unknown `task_id` (or on a server without `--async-build`, whose error body is
 still the JSON object below) — still comes back with a sentence saying what went wrong and how to fix
 it, but the result carries **`isError: true`** so a client can tell it from a
@@ -366,7 +365,7 @@ What a page is:
 | Tool | One page | Free to change between pages |
 | --- | --- | --- |
 | `repo_neighbours` | The next `limit` rows (max 50) of one deterministic walk. Pages are disjoint and together list every neighbour, up to 1 000. The header says which rows it holds: `neighbours of X (rows 51-60):`. | `limit` |
-| `repo_search` | The next `k` seeds (max 50) of a fixed 600-candidate ranking, with their graph neighbours, cut at the first seed that does not fit the budget — that seed opens the next page rather than being dropped. The repo map is only on the first page. A later page never repeats an earlier page's seeds. | `k`, `budget_tokens` |
+| `repo_search` | The next `k` seeds (max 50) of a fixed 600-candidate ranking, with their graph neighbours, cut at the first seed that does not fit the budget — that seed opens the next page rather than being dropped. When paging, the repo map is only on the first page; unpaged, it is added only when the code leaves room. A later page never repeats an earlier page's seeds. | `k`, `budget_tokens` |
 
 Every page is held to the same ceilings as an unpaged reply: `limit` ≤ 50
 rows, `k` ≤ 50, and at most `budget_tokens` (itself ≤ 12 000) tokens with the
@@ -793,7 +792,7 @@ echoes an entry's `env` values.
 | Tool | Use it for | Bounds |
 |---|---|---|
 | `repo_map` | orientation: languages, hub files, entry points | — |
-| `repo_search` | "where is X handled?" — BM25 seeds expanded one hop through the graph | `k` ≤ 50, `hops` ≤ 4, budget ≤ 12,000 tokens (default 6,000) |
+| `repo_search` | "where is X handled?" — BM25 seeds expanded one hop through the graph | `k` ≤ 50, `hops` ≤ 4, budget ≤ 12,000 tokens (default 4,000) |
 | `repo_neighbours` | "what calls this?" — from a known `node_id` | `hops` ≤ 4, `limit` ≤ 50 |
 | `repo_find_symbol` | name → `node_id`, when you already know what you're looking for | `limit` ≤ 50 |
 | `repo_read` | widen a `[cite: path:start-end]` citation into more source lines | `context` ≤ 500 lines each side |

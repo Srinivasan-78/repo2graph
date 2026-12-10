@@ -320,6 +320,24 @@ def test_sse_auth_rejects_wrong_and_prefix_tokens(mini_index):
     assert client.get("/sse", headers={"Authorization": "supersecrettoken"}).status_code == 401
 
 
+def test_sse_auth_scheme_is_case_insensitive_but_the_token_is_not(mini_index):
+    """RFC 7235: `bearer` and `BEARER` name the same scheme as `Bearer`."""
+    app = create_sse_app(build_mcp_server(mini_index), auth_token="supersecrettoken")
+    client = TestClient(app)
+
+    def status(header: str) -> int:
+        # An unknown session: past the auth check it is a client error, never a 401.
+        return client.post(
+            "/messages?session_id=123", headers={"Authorization": header}
+        ).status_code
+
+    for scheme in ("Bearer", "bearer", "BEARER"):
+        assert status(f"{scheme} supersecrettoken") != 401, scheme
+        assert status(f"{scheme} SUPERSECRETTOKEN") == 401, scheme
+    for header in ("Basic supersecrettoken", "bearersupersecrettoken", "bearer"):
+        assert status(header) == 401, header
+
+
 def test_sse_auth_rejects_non_ascii_bearer_without_crashing(mini_index):
     """A garbage byte in the Authorization header must 401, not raise.
 

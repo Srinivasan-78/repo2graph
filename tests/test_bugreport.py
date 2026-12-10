@@ -1,6 +1,6 @@
 """Pairing tests between `repo2graph bug-report --category` and the GitHub issue templates.
 
-`repo2graph/bugreport.py` promises that every feedback category is reachable from a
+`repo2graph/doctor.py` promises that every feedback category is reachable from a
 template, and the templates in turn send reporters at each other by name. Both halves
 have silently broken before: the five per-category templates were deleted while
 `bug_report.yml` and `.github/CONTRIBUTING.md` kept routing people to two of them, and
@@ -17,7 +17,7 @@ from pathlib import Path
 
 import yaml
 
-from repo2graph.bugreport import CATEGORIES
+from repo2graph.doctor import CATEGORIES
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE_DIR = REPO_ROOT / ".github" / "ISSUE_TEMPLATE"
@@ -55,7 +55,7 @@ def test_every_feedback_category_is_offered_by_some_template():
     assert not missing, (
         f"bug-report categories with no issue template offering them: {missing}. "
         f"Add them to a dropdown in .github/ISSUE_TEMPLATE/, or drop them from "
-        f"repo2graph.bugreport.CATEGORIES."
+        f"repo2graph.doctor.CATEGORIES."
     )
 
 

@@ -7,7 +7,7 @@ import json
 import pytest
 
 from repo2graph.cli import main
-from repo2graph.federated import merge_by_rank
+from repo2graph.explain import merge_by_rank
 
 
 def _index(tmp_path, name, files):
@@ -100,7 +100,7 @@ def test_a_budget_too_small_for_the_header_packs_nothing(two):
     every merged chunk came back. Measured at 25x the stated ceiling, with
     `truncated` reporting False.
     """
-    from repo2graph.federated import open_indexes, pack_context
+    from repo2graph.explain import open_indexes, pack_context
 
     # 40 indexes, so the header alone costs ~100 tokens.
     indexes = open_indexes([str(d) for d in two] * 20)
@@ -122,7 +122,7 @@ def test_a_budget_of_zero_still_means_unbounded(two, key):
     The #482 fix has to keep this distinguishable from a remainder of 0, which
     is why `_fit` takes None rather than reading 0 two ways.
     """
-    from repo2graph.federated import open_indexes, pack_context
+    from repo2graph.explain import open_indexes, pack_context
 
     indexes = open_indexes([str(d) for d in two])
     assert pack_context(indexes, "how is an order charged", **{key: 0})["chunks"]
@@ -130,7 +130,7 @@ def test_a_budget_of_zero_still_means_unbounded(two, key):
 
 def test_the_header_is_bounded_by_the_budget(two):
     """The header is counted against the budget, so it is also cut by it (#482)."""
-    from repo2graph.federated import open_indexes, pack_context
+    from repo2graph.explain import open_indexes, pack_context
 
     many = open_indexes([str(d) for d in two] * 20)
     full = pack_context(many, "charge", budget_tokens=0)["markdown"].split("\n")[0]
@@ -151,7 +151,7 @@ def test_the_pack_carries_every_declared_packresult_key(two):
     Six keys were missing, `token_count_method` among them -- so a consumer
     reading how `tokens_used` was counted got nothing on this path (#482).
     """
-    from repo2graph.federated import open_indexes, pack_context
+    from repo2graph.explain import open_indexes, pack_context
     from repo2graph.schema import PackResult
 
     pack = pack_context(open_indexes([str(d) for d in two]), "charge", budget_tokens=400)
@@ -160,7 +160,7 @@ def test_the_pack_carries_every_declared_packresult_key(two):
 
 def test_token_margin_bounds_the_merged_pack(two):
     """`--token-margin` reached each index's own pack but never the merged fit (#482)."""
-    from repo2graph.federated import open_indexes, pack_context
+    from repo2graph.explain import open_indexes, pack_context
 
     indexes = open_indexes([str(d) for d in two])
     wide = pack_context(indexes, "how is an order charged", budget_tokens=200, token_margin=0.0)
@@ -171,8 +171,8 @@ def test_token_margin_bounds_the_merged_pack(two):
 
 
 def test_the_tokenizer_that_filled_the_pack_is_named(two):
-    from repo2graph.federated import open_indexes, pack_context
-    from repo2graph.tokenizers import get_token_counter
+    from repo2graph.explain import open_indexes, pack_context
+    from repo2graph.query import get_token_counter
 
     indexes = open_indexes([str(d) for d in two])
     pack = pack_context(

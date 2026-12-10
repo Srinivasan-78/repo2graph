@@ -6,7 +6,7 @@ can be read (and diffed) without walking the implementations.
 
 from __future__ import annotations
 
-from .guardrails import (
+from .common import (
     DEFAULT_PATH_EDGE_TYPES,
     MCP_BUDGET_TOKENS,
     MCP_FIND_LIMIT,
@@ -64,16 +64,9 @@ TOOL_TITLES = {
     "repo_build_status": "Build Task Status",
 }
 
-# Sent once at initialize, so a convention that holds for every tool is stated
-# here rather than four times in TOOL_DESCRIPTIONS, which are capped at 800
-# chars each because they ship on every session.
-#
-# The reply-shape sentence is the load-bearing one. `docs/mcp.md` documents
-# that notes lead a reply, JSON replies included -- but a client's model reads
-# the server's own metadata and never the repository's docs, so a bare
-# `JSON.parse` of a reply breaks the first time an argument is defaulted or the
-# index goes stale. The bundled VS Code client has always split the notes off
-# first (`toolText.splitNotes`); this is what lets any other client do the same.
+# Sent once at initialize: what holds for every tool, kept out of the descriptions
+# (capped at 800 chars each). The `_note:` sentence is load-bearing -- a model never
+# reads docs/mcp.md, and a bare JSON.parse of a noted reply fails.
 SERVER_INSTRUCTIONS = (
     "repo2graph answers questions about one indexed repository: a code graph plus "
     "retrieval over it. Start with repo_map for layout, repo_search for open-ended "
@@ -226,15 +219,15 @@ TOOL_SCHEMAS = {
                 "type": "string",
                 "description": _CURSOR_DESCRIPTION.format(page="k seed results"),
             },
-            # `neighbours` and `max_neighbours` were advertised here and are
-            # gone deliberately. Citation mode measured worse than the default
-            # on 40 held-out lexical and 40 held-out structural questions
-            # (-1/-8/-19 pp and -3/-10/-31 pp), and is dominated by turning
-            # expansion off, which costs fewer tokens for better recall. An
-            # agent picks its arguments from this schema, so advertising a
-            # dominated mode is how it gets chosen; leaving it advertised but
-            # inert would repeat the accepted-and-ignored defect that
-            # `tools.py` records having already fixed once.
+            "repo_map": {
+                "type": "boolean",
+                "description": (
+                    "true opens the answer with the repository overview, at up to a fifth of "
+                    "the budget; false leaves it out. Default: only when the code leaves room."
+                ),
+            },
+            # `neighbours` / `max_neighbours` are not advertised: citation mode measured
+            # worse than the default, and an agent picks its arguments from here.
         },
         "required": ["query"],
     },
