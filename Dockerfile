@@ -1,5 +1,5 @@
 # Stage 1: Build
-FROM python:3.12-slim AS builder
+FROM python:3.15-slim AS builder
 
 WORKDIR /build
 
@@ -12,7 +12,7 @@ COPY . .
 RUN pip install --no-cache-dir ".[mcp]"
 
 # Stage 2: Runtime
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 # Prevent Python from writing .pyc files which breaks on read-only rootfs
 ENV PYTHONDONTWRITEBYTECODE=1
