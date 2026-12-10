@@ -22,7 +22,7 @@ from repo2graph.integrity import (
     compute_machine_marker,
     is_foreign_index,
 )
-from repo2graph.mcp.indexes import open_index
+from repo2graph.mcp.common import open_index
 from repo2graph.query import Index, read_jsonl
 
 

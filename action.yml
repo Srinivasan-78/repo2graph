@@ -79,9 +79,7 @@ inputs:
     description: "sentence-transformers model for `embed` (blank = the built-in default)"
     required: false
     default: ""
-  # One line, and quoted: `parse_action_block` in tests/test_compat.py is a hand
-  # YAML parser that does not read folded (`>-`) scalars, and it is asserted to
-  # agree with PyYAML on every input here.
+  # Keep on one quoted line: tests/test_compat.py's hand parser cannot read `>-`.
   embed-backend:
     description: "Dense backend for `embed`: `sentence-transformers` (default) or `static` (model2vec, numpy-only, no torch). A different model, so keep it the same on the embed and query sides or the index is refused."
     required: false
@@ -119,12 +117,7 @@ inputs:
     required: false
     default: "false"
   parse-policy:
-    # `best-effort`, not `lenient`: these are passed straight to
-    # `repo2graph build --parse-policy`, whose argparse `choices` are
-    # (best-effort, warn, strict). `lenient` was never one of them -- it only
-    # looked harmless because the step below drops the value when it equals the
-    # default, so the documented default was the one value that never reached
-    # the CLI. Any correction to that guard would have started forwarding it.
+    # Values are `build --parse-policy` choices (best-effort, warn, strict).
     description: "Policy for AST parse errors: best-effort, warn, strict (default: best-effort)"
     required: false
     default: "best-effort"
@@ -164,6 +157,10 @@ inputs:
     description: "Fail build if discovery is not 'git' or symbol count is 0 (default: true)"
     required: false
     default: "true"
+  pr-summary:
+    description: "On a pull_request run, add the changed symbols, their callers and the tests that reach them to the job summary (default: true). Needs the base commit in the checkout: fetch-depth 2 or 0."
+    required: false
+    default: "true"
 
 outputs:
   out:
@@ -194,24 +191,9 @@ runs:
 
     - name: Install repo2graph
       shell: bash
-      # The `version` input decides where the package comes from, and nothing
-      # else does. This used to gate on `[ -f "$GITHUB_ACTION_PATH/pyproject.toml" ]`,
-      # but for a composite action $GITHUB_ACTION_PATH *is* the checked-out
-      # action repository and pyproject.toml sits beside this file at its root
-      # -- so that test was true on every run, the else branch was unreachable
-      # and `version` never reached pip (#204). Gating on the input instead
-      # also puts a consumer who pins a release onto the signed PyPI artifact
-      # that publish.yml produces, which `pip install -e <checkout>` bypassed.
-      #
-      # Non-emptiness is the one test GitHub expressions and bash agree on for
-      # every casing (CONTRIBUTING.md), so this needs no `inputs.version ==` gate and
-      # no case-folding. The default is blank on purpose: a workflow that never
-      # sets `version` installs the checkout it is pinned to, exactly as every
-      # run did before, so nothing that works today changes.
-      #
-      # To prevent contaminating the runner's global Python environment or
-      # shared toolcache (SC10), repo2graph is installed into an isolated
-      # virtual environment in $RUNNER_TEMP and prepended to $GITHUB_PATH.
+      # `version` alone decides the source (#204): set, install that pip spec (the
+      # signed PyPI release); blank, install the pinned action checkout. Installed
+      # into a venv in $RUNNER_TEMP so the runner's global Python is untouched.
       env:
         R2G_VERSION: ${{ inputs.version }}
       run: |
@@ -234,9 +216,7 @@ runs:
     - name: Build the graph
       id: build
       shell: bash
-      # Inputs go through the environment, never straight into the script:
-      # ${{ }} is substituted before bash sees it, so an input containing shell
-      # metacharacters would otherwise execute.
+      # Inputs reach bash only through env:, so shell metacharacters cannot execute.
       env:
         GH_TOKEN: ${{ inputs.token }}
         R2G_REPO: ${{ inputs.repo }}
@@ -315,13 +295,8 @@ runs:
             args+=(--secret-dir "$sd")
           done
         fi
-        # `read -a ... <<< "$VAR"` (no `-d`) reads only the FIRST line of a
-        # multi-line input and silently drops the rest -- a multi-line
-        # `exclude` then fails open, applying only its first entry. `-d ''`
-        # makes `read` consume the whole here-string (it stops at EOF, not at
-        # the first newline), while IFS still splits on spaces, tabs and
-        # newlines, so every line and every space-separated entry on it is
-        # captured without letting bash expand the globs itself.
+        # `-d ''` reads every line of a multi-line input (plain `read -a` keeps
+        # only the first, so `exclude` would fail open); bash never expands globs.
         if [ -n "$R2G_INCLUDE" ]; then
           IFS=$' \t\n' read -r -d '' -a inc <<< "$R2G_INCLUDE" || true
           args+=(--include "${inc[@]}")
@@ -355,12 +330,7 @@ runs:
 
     - name: Write job summary
       shell: bash
-      # A small stdlib-only script, not inlined here, so it stays unit-testable
-      # on its own (tests/test_summary_script.py runs it directly against mock
-      # artifacts). It reads agent/{stats.json,nodes.jsonl,edges.jsonl} and the
-      # optional human/CHANGELOG.md and prints Markdown to stdout; this step is
-      # the only thing that redirects that output into $GITHUB_STEP_SUMMARY, so
-      # the script itself never has to know it is running in CI.
+      # Kept in a script so tests/test_summary_script.py can run it directly.
       env:
         R2G_OUT: ${{ inputs.out }}
         R2G_ARTIFACT_NAME: ${{ inputs.artifact-name }}
@@ -374,27 +344,59 @@ runs:
           --artifact-name "$R2G_ARTIFACT_NAME" \
           >> "$GITHUB_STEP_SUMMARY"
 
+    - name: Summarise the pull request
+      if: ${{ github.event_name == 'pull_request' }}
+      shell: bash
+      # Advisory: it writes to the job summary only, and never fails the job.
+      env:
+        R2G_PR_SUMMARY: ${{ inputs.pr-summary }}
+        R2G_REPO: ${{ inputs.repo }}
+        R2G_PATH: ${{ inputs.path }}
+        R2G_OUT: ${{ inputs.out }}
+        R2G_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      run: |
+        set -euo pipefail
+        enabled="$(printf '%s' "$R2G_PR_SUMMARY" | tr '[:upper:]' '[:lower:]')"
+        if [ "$enabled" != "true" ] || [ -n "$R2G_REPO" ]; then exit 0; fi
+        # Index paths and `git diff` paths agree only at the top of the checkout.
+        prefix="$(git -C "$R2G_PATH" rev-parse --show-prefix 2>/dev/null)" || exit 0
+        if [ -n "$prefix" ]; then exit 0; fi
+        base=""
+        head="$(git -C "$R2G_PATH" rev-parse HEAD)"
+        if [ "$head" = "${GITHUB_SHA:-}" ]; then
+          # The PR's merge commit, which actions/checkout leaves: parent 1 is the base.
+          base="$(git -C "$R2G_PATH" rev-parse -q --verify 'HEAD^1^{commit}')" || base=""
+        else
+          base="$(git -C "$R2G_PATH" merge-base "$R2G_BASE_SHA" HEAD 2>/dev/null)" || base=""
+        fi
+        if [ -z "$base" ]; then
+          echo "::notice::repo2graph: no pull request summary, because the base commit is not in this checkout. Set fetch-depth: 2 (or 0) on actions/checkout."
+          exit 0
+        fi
+        card="$(mktemp)"
+        if GITHUB_STEP_SUMMARY="$card" repo2graph diff --pr-mode --base-commit "$base" \
+            --repo "$R2G_PATH" -o "$R2G_OUT" --github-step-summary > /dev/null; then
+          # A step's summary is dropped whole past 1 MiB.
+          head -c 100000 "$card" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$(wc -c < "$card")" -gt 100000 ]; then
+            printf '\n\n_Cut at 100 kB._\n' >> "$GITHUB_STEP_SUMMARY"
+          fi
+        else
+          echo "::notice::repo2graph: the pull request summary could not be computed; see the log above."
+        fi
+
     - name: Embed the chunks
       if: ${{ inputs.embed == 'true' }}
       shell: bash
-      # Same env-indirection rule as every other step. Off by default: the
-      # model download is heavyweight and `build` must stay zero-dependency.
+      # Off by default: the model download is heavy and `build` needs no extras.
       env:
         R2G_OUT: ${{ inputs.out }}
         R2G_EMBED_MODEL: ${{ inputs.embed-model }}
         R2G_EMBED_BACKEND: ${{ inputs.embed-backend }}
       run: |
         set -euo pipefail
-        # Install only the extra the chosen backend needs. `static` is numpy and
-        # a token->vector table, so pulling sentence-transformers (and with it
-        # torch and the CUDA wheels) would cost several GB the run never loads.
-        #
-        # Case-fold first, for the same reason the pack step case-folds `embed`:
-        # a case-sensitive `=` here read `Static` as "not static", installed
-        # several GB of torch, and only then failed on `--embed-backend Static`
-        # -- paying the whole cost the static backend exists to avoid before
-        # reporting the typo. Normalise once and pass the folded value on, so
-        # the install and the CLI argument cannot disagree.
+        # Install only the chosen backend's extra (`static` needs no torch).
+        # Case-folded once so the install and the CLI argument agree.
         backend="$(printf '%s' "$R2G_EMBED_BACKEND" | tr '[:upper:]' '[:lower:]')"
         if [ "$backend" = "static" ]; then
           pip install -q "model2vec>=0.10,<1.0" "numpy>=1.24"
@@ -402,9 +404,7 @@ runs:
           pip install -q "sentence-transformers>=3.0" "numpy>=1.24"
         fi
         args=(embed -o "$R2G_OUT")
-        # --embed-model, not --model: the LLM surface `rag --model` names must
-        # never appear in this file (see the note on the rag step), and the
-        # embed subcommand accepts both spellings for exactly this reason.
+        # --embed-model, never --model: that spelling is `rag --answer`'s LLM.
         if [ -n "$R2G_EMBED_MODEL" ]; then args+=(--embed-model "$R2G_EMBED_MODEL"); fi
         if [ -n "$backend" ]; then args+=(--embed-backend "$backend"); fi
         repo2graph "${args[@]}"
@@ -413,11 +413,8 @@ runs:
       id: rag
       if: ${{ inputs.query != '' }}
       shell: bash
-      # Same rule as the build step: every input reaches bash through env:,
-      # never through ${{ }} inside the script. There is deliberately no
-      # --answer / --provider / --model input here: `rag --answer` POSTs
-      # repository source to a third-party LLM endpoint, and this action never
-      # makes a network call with your code.
+      # No --answer/--provider/--model inputs: `rag --answer` sends source to a
+      # third-party LLM, and this action makes no network call with your code.
       env:
         R2G_OUT: ${{ inputs.out }}
         R2G_QUERY: ${{ inputs.query }}
@@ -445,35 +442,19 @@ runs:
         args=(rag -o "$R2G_OUT" -k "$R2G_K" --hops "$R2G_HOPS"
               --budget "$R2G_BUDGET" --min-conf "$R2G_MIN_CONF"
               --format "$R2G_FORMAT")
-        # Only when the input is non-empty, so an existing workflow that never
-        # sets it keeps the character budget it has always had.
+        # Only when set, so existing workflows keep the character budget.
         if [ -n "$R2G_BUDGET_TOKENS" ]; then
           args+=(--budget-tokens "$R2G_BUDGET_TOKENS")
         fi
-        # Dense fusion is opt-in on the CLI (it loads a model), so the pack only
-        # uses the vectors when the embed step actually ran -- and with the same
-        # checkpoint, or the index/query model guard would refuse and the run
-        # would have paid for vectors it then ignored. --embed-model, never
-        # --model: that spelling means `rag --answer`'s LLM, the one surface
-        # this action does not expose.
-        # Case-fold before comparing. The embed step above gates on the GitHub
-        # expression `inputs.embed == 'true'`, and `==` there is
-        # case-insensitive, so `embed: "True"` runs it; a case-sensitive test
-        # here would then drop --vectors and emit a BM25-only pack from an index
-        # the run just paid to embed.
+        # Use vectors only when the embed step ran, with the same model and
+        # backend, or the index guard refuses them. Case-folded because the
+        # `inputs.embed == 'true'` gate above is case-insensitive.
         embed="$(printf '%s' "$R2G_EMBED" | tr '[:upper:]' '[:lower:]')"
         if [ "$embed" = "true" ]; then
           args+=(--vectors)
           if [ -n "$R2G_EMBED_MODEL" ]; then
             args+=(--embed-model "$R2G_EMBED_MODEL")
           fi
-          # Must match the embed step's backend. The recorded model id is
-          # prefixed per backend, so querying a static-embedded index with the
-          # default backend is refused rather than silently fused -- the same
-          # "paid to embed, then ignored it" failure the --embed-model line
-          # above exists to avoid.
-          # Folded the same way the embed step folds it, so the two steps
-          # cannot disagree about which backend the index was built with.
           backend="$(printf '%s' "$R2G_EMBED_BACKEND" | tr '[:upper:]' '[:lower:]')"
           if [ -n "$backend" ]; then
             args+=(--embed-backend "$backend")
@@ -504,16 +485,13 @@ runs:
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
       with:
         name: ${{ inputs.artifact-name }}
-        # local.json holds the runner's absolute checkout path: machine-local,
-        # never shipped (.github/SECURITY.md).
+        # local.json holds the runner's absolute path; never shipped.
         path: |
           ${{ inputs.out }}
           !${{ inputs.out }}/local.json
+          !${{ inputs.out }}/graph.sqlite
         retention-days: 30
-        # `out` defaults to `.r2g`, a dot-directory, and upload-artifact has
-        # excluded hidden files by default since v4. Without this the upload
-        # silently matched nothing: the step still succeeded, the job stayed
-        # green, and the only symptom was an empty artifact nobody checked.
+        # `out` defaults to the hidden `.r2g`, which upload-artifact skips otherwise.
         include-hidden-files: true
 
     - name: Push graph to branch
@@ -536,10 +514,7 @@ runs:
         if [ "${EVENT_NAME:-}" = "pull_request" ] || [ "${EVENT_NAME:-}" = "pull_request_target" ]; then
           echo "::warning::Pushing graph to branch during ${EVENT_NAME} events may expose tokens or overwrite branches unintentionally. Recommended: run on push to default branch."
         fi
-        # Refuse any branch that looks like it carries real work, not a
-        # dedicated disposable graph branch: the repository's default branch,
-        # or the conventional main/master/trunk names some repos use without
-        # making one of them the configured default.
+        # Refuse the default branch and conventional main/master/trunk names.
         case "$R2G_BRANCH" in
           main|master|trunk|"${DEFAULT_BRANCH:-__none__}")
             echo "::error::commit-branch ('$R2G_BRANCH') looks like a protected/default branch carrying real work. Use a dedicated, disposable branch for the graph output."
@@ -549,24 +524,17 @@ runs:
         tmp="$(mktemp -d)"
         cp -r "$R2G_OUT/." "$tmp/"
         # Machine-local build facts (the runner's absolute path) never ship.
-        rm -f "$tmp/local.json"
-        # The git work tree is a *separate* temp dir from the copied output:
-        # the non-force path below checks the existing branch out into it, and
-        # a checkout refuses to overwrite untracked files that are already
-        # sitting there.
+        rm -f "$tmp/local.json" "$tmp/graph.sqlite"
+        # Separate work tree: checkout refuses to overwrite untracked files.
         work="$(mktemp -d)"
         cd "$work"
         git init -q
         git config user.name "github-actions[bot]"
         git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-        # GITHUB_SERVER_URL/GITHUB_API_URL (set by the runner for every job,
-        # including GHES) rather than a hardcoded github.com -- otherwise an
-        # enterprise token leaves the GHES instance and is sent to github.com.
+        # GITHUB_SERVER_URL, so a GHES token is never sent to github.com.
         server_url="${GITHUB_SERVER_URL:-https://github.com}"
         git remote add origin "${server_url}/${GITHUB_REPOSITORY}.git"
-        # Credential goes through a config value, never CLI argv or a URL: argv is
-        # readable via `ps`/`/proc/$PID/cmdline` by any process on the host.
-        # Configured before the fetch below, which needs it on a private repo.
+        # Credential via config, never argv or URL (argv is visible in `ps`).
         git config --local "http.${server_url}/.extraheader" \
           "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
         force_flag="$(printf '%s' "${R2G_COMMIT_FORCE:-false}" | tr '[:upper:]' '[:lower:]')"
@@ -579,21 +547,13 @@ runs:
               exit 1
               ;;
           esac
-          # A force-push replaces the branch outright, so a fresh root commit
-          # is the point: the graph branch stays one commit deep forever.
+          # Force-push: a fresh root commit keeps the graph branch one commit deep.
           git checkout -q -b "$R2G_BRANCH"
         elif git ls-remote --exit-code --heads origin "$R2G_BRANCH" >/dev/null 2>&1; then
-          # A plain push has to fast-forward, so the new commit must have the
-          # branch's current tip as its parent. Committing a fresh orphan root
-          # instead -- which is what this step used to do on both paths -- can
-          # only succeed the very first time the branch is created; every run
-          # after that was rejected as `! [rejected] (fetch first)`, because an
-          # unrelated root commit is never a fast-forward.
+          # A plain push must fast-forward, so build on the branch's current tip.
           git fetch -q --depth=1 origin "+refs/heads/${R2G_BRANCH}:refs/remotes/origin/${R2G_BRANCH}"
           git checkout -q -B "$R2G_BRANCH" "refs/remotes/origin/${R2G_BRANCH}"
-          # Clear the previous graph out of the index and work tree first, so a
-          # file the new build no longer emits is recorded as a deletion rather
-          # than surviving forever as stale output.
+          # Clear the old graph so files no longer emitted are recorded as deleted.
           git rm -r -q --ignore-unmatch .
         else
           # Branch does not exist yet: the first push creates it.
@@ -601,9 +561,7 @@ runs:
         fi
         cp -r "$tmp/." "$work/"
         git add -A
-        # --allow-empty: on the fast-forward path a rebuild of an unchanged
-        # commit produces byte-identical output, and `git commit` with nothing
-        # staged exits non-zero -- which would fail the job over a no-op.
+        # --allow-empty: an unchanged rebuild must not fail the job.
         git commit -q --allow-empty -m "graph for ${GITHUB_SHA:0:12}"
         if [ "$force_flag" = "true" ]; then
           git push -q --force origin "$R2G_BRANCH"

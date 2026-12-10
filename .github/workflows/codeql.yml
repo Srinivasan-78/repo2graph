@@ -1,27 +1,14 @@
 name: codeql
 
-# Static analysis of the *source*, which was the unscanned surface.
-#
-# `compliance.yml` already runs `zizmor` over the workflows and `reuse` over
-# the licensing, and `ci.yml` runs `ruff` (now including the `S`/bandit rules)
-# and `mypy --strict`. None of those does interprocedural taint tracking, and
-# that is the analysis this project actually wants: `security.py` decides which
-# paths are credential-shaped and redacts secret content, `integrity.py`
-# hardens output paths, and `scip.py` parses an untrusted protobuf. Those are
-# dataflow questions -- does an attacker-controlled path reach an `open()`,
-# does unredacted content reach an artifact -- and a linter answers none of them.
-#
-# Scheduled as well as per-PR because CodeQL's query packs are updated
-# independently of this repository: a new query can find something in code that
-# has not changed.
+# Dataflow (taint) analysis of the source, which ruff, mypy and zizmor do not
+# do. Also scheduled, because CodeQL's query packs change independently.
 
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
-  # 07:00 Monday. The other weekly jobs sit at 04:00 (self-index), 05:00 (CI
-  # drift canary) and 06:00 (dependency-audit), so this does not contend.
+  # Staggered after self-index (04:00), CI drift (05:00), dependency-audit (06:00).
   schedule:
     - cron: "0 7 * * 1"
 
@@ -43,18 +30,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # `python` is the package. `javascript-typescript` covers
-        # `.github/scripts/prod-igy.js` and the VS Code extension in
-        # `editors/vscode/`, which drives the MCP server and is the one
-        # component that renders untrusted repository content into a webview.
-        #
-        # `actions` is here because this workflow *replaces* GitHub's default
-        # setup rather than running beside it -- Code Scanning refuses an
-        # advanced configuration's SARIF while default setup is enabled, so the
-        # two cannot coexist. Default setup covered `actions`, and dropping it
-        # would have traded workflow-injection coverage for the extended
-        # queries. `zizmor` in `compliance.yml` audits the workflows too, but
-        # it is a linter and does not do CodeQL's dataflow analysis.
+        # javascript-typescript: prod-igy.js and the VS Code extension. `actions`:
+        # this replaces GitHub's default setup (they cannot coexist), which
+        # covered workflow injection.
         language: [python, javascript-typescript, actions]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -62,21 +40,16 @@ jobs:
           persist-credentials: false
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea  # v4.39.4
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
         with:
           languages: ${{ matrix.language }}
-          # `security-extended` over the default `security` suite: the default
-          # is tuned for a low false-positive rate on application code, and the
-          # extra queries here are the ones about path handling and untrusted
-          # deserialization, which is most of what this package does.
+          # Adds the path-handling and untrusted-deserialization queries.
           queries: security-extended
 
-      # No build step. Both languages are interpreted, so CodeQL's autobuild
-      # has nothing to compile; installing dependencies would only add the
-      # supply-chain surface of a build to a job that reads source.
+      # No build step: nothing to compile, and installing deps adds supply-chain surface.
       - name: Analyze
         id: analyze
-        uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea  # v4.39.4
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
         with:
           category: "/language:${{ matrix.language }}"
 
@@ -84,15 +57,12 @@ jobs:
         if: always()
         shell: bash
         env:
-          # Reports the analysis's real outcome. A hardcoded "✅ Passed" under
-          # `if: always()` is the bug every other summary in this repository
-          # had to have fixed; do not reintroduce it here.
+          # Real outcome; a hardcoded pass under `if: always()` would lie.
           ANALYZE: ${{ steps.analyze.outcome }}
           LANGUAGE: ${{ matrix.language }}
         run: |
           status() { [ "$1" = "success" ] && echo "✅ Passed" || echo "❌ Failed ($1)"; }
-          # printf with placeholders, never an unquoted heredoc -- `cat << EOF`
-          # performs command substitution, so a backtick in a future row runs.
+          # printf, not an unquoted heredoc, which would run `$(` in a row.
           {
             printf '### 🔎 CodeQL Static Analysis\n\n'
             printf '| Language | Status | Query suite |\n'

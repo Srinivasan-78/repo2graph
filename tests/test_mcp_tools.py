@@ -654,7 +654,7 @@ def test_path_between_paths_limit_is_clamped_in_the_handler(tmp_path, monkeypatc
     bidirectional search reconstructs through one meeting node, so how many
     paths a fixture yields is a property of the graph shape, not of the ceiling.
     """
-    from repo2graph.mcp import traversal
+    from repo2graph.mcp import retrieval as traversal
 
     mcp = mcp_module()
     repo = tmp_path / "src"

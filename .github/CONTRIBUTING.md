@@ -64,7 +64,7 @@ Two things about `ruff format` that surprise people here:
 - `E501` is in the ignore list, so an over-long line passes `ruff check` and fails
   `ruff format --check`. The two gates disagree on purpose; satisfy both.
 
-`mypy --strict` covers the **whole** package — all 59 modules, with no per-module exemptions.
+`mypy --strict` covers the **whole** package, with no per-module exemptions.
 There used to be an override list in `pyproject.toml` naming `cli.py`, `graph.py` and `parse.py`;
 those are annotated now and the list is gone, so there is nothing to add yourself to and a new
 module is strict-checked automatically.
@@ -355,8 +355,8 @@ the string `"false"` is truthy to `test`/`[ ]` but falsy to `${{ }}`.
 
 ## Adding a language
 
-How to give repo2graph function-, class- and call-level understanding of a new language. Lua was
-the most recent addition (the seventeenth grammar) and is the worked example throughout.
+How to give repo2graph function-, class- and call-level understanding of a new language. Lua is
+the worked example throughout.
 
 **The short version:** a grammar is already installed for you — `tree-sitter-language-pack` is a
 required dependency and ships roughly 165 of them. Adding a language is a `LANG_CFG` entry, an
@@ -380,7 +380,7 @@ functions that call other functions does.
 
 ### 1. Map the extensions
 
-`repo2graph/parse.py`, `EXT_LANG` (line 26 onward). Extension → grammar key:
+`repo2graph/parse.py`, `EXT_LANG`. Extension → grammar key:
 
 ```python
 EXT_LANG = {
@@ -391,18 +391,17 @@ EXT_LANG = {
 
 Two traps here, both of which the repository has already hit:
 
-- **One extension, one language.** `".h": "c"` maps every C++ header to the C grammar, which is
-  [issue #377](https://github.com/Srinivasan-78/repo2graph/issues/377) — C++ classes and templates
-  in `.h` files are mis-parsed. If your language shares an extension with another, say so in the
-  PR; the mapping cannot currently express "sniff the contents".
-- **The extension count is asserted.** `EXT_LANG` currently has 29 entries and the READMEs say so.
-  A test enforces the grammar list (§5), and the counts in prose need updating by hand.
+- **One extension, one language.** The table holds one language per extension. `.h` (C or C++) and
+  `.m` (Objective-C or not) are shared, so `parse.py` sniffs the contents of those two. If your
+  language shares an extension with another, it needs the same treatment; say so in the PR.
+- **The counts in prose need updating by hand.** A test enforces the grammar list (§5), not the
+  number of extensions.
 
 ---
 
 ### 2. Write the `LANG_CFG` entry
 
-Same file, `LANG_CFG` (line 75 onward). Four keys, typed by `LangConfig`:
+Same file, `LANG_CFG`. Four keys, typed by `LangConfig`:
 
 ```python
 class LangConfig(TypedDict):
@@ -460,10 +459,9 @@ Node types that represent a call site. Include construction where the language t
 — Java has `{"method_invocation", "object_creation_expression"}`, Rust includes
 `macro_invocation`, JavaScript includes `new_expression`.
 
-Whatever you list, `_callee_name` (`parse.py:582`) reduces the expression to a bare name by
-splitting on `("::", ".", "->")`. If your language uses a different separator, that tuple needs it
-— PHP's `\` is missing, which is
-[issue #344](https://github.com/Srinivasan-78/repo2graph/issues/344).
+Whatever you list, `_callee_name` (`parse.py`) reduces the expression to a bare name by
+splitting on `("::", ".", "->", "\\")`. If your language uses a different separator, that tuple
+needs it.
 
 ### `import_types`
 
@@ -504,32 +502,29 @@ mutable `kind_map` between two languages and edits to one would silently alter t
 
 ### 3. Inheritance, if the language has it
 
-`INHERITS` edges come from `_bases_with_details` (`parse.py:764`), which looks for a field named
+`INHERITS` edges come from `_bases_with_details` (`parse.py`), which looks for a field named
 `superclasses`, `bases` or `trait` on the symbol node, and for any child whose node type is in
-`_BASE_NODES` (`parse.py:678`) — `extends_clause`, `implements_clause`, `base_list`,
+`_BASE_NODES` — `extends_clause`, `implements_clause`, `base_list`,
 `delegation_specifier`, `inheritance_specifier`, and the rest.
 
 If your grammar names its inheritance clause something not on that list, add it there. Keywords and
 access specifiers inside the clause are filtered by `_BASE_WORDS`, so `public`/`private` in a C++
 base clause are already handled.
 
-Base names are normalised in `graph.py:1185`, which strips generics and splits on `.` — it does
-**not** handle `::` or `\`, which is
-[issue #341](https://github.com/Srinivasan-78/repo2graph/issues/341).
+Base names are normalised in `graph.py`, which strips generics and splits on `::`, `\` and `.`.
 
 ---
 
 ### 4. In-repo import resolution, optionally
 
 `LANG_CFG["import_types"]` makes an import visible. Turning `import foo.bar` into an `IMPORTS`
-edge pointing at `foo/bar.py` is per-language logic in `graph.py` (the `elif lang == ...` chain
-from line 291), because every language's module-to-path convention differs: Rust understands
+edge pointing at `foo/bar.py` is per-language logic in `imports.resolve_import`, because every language's module-to-path convention differs: Rust understands
 `crate::` / `super::` / `self::` and the crate name from `Cargo.toml`; PHP maps PSR-4-ish `App\`
 prefixes onto `app/` and `src/`; Ruby distinguishes `require_relative` from `require`; Bash
 resolves `source` against the sourcing file's directory.
 
-Thirteen languages have this; the rest emit `IMPORTS` to a `module` node instead — an external
-dependency rather than a file. **That is a perfectly good first version.** Ship the `LANG_CFG`
+Every language but Lua has this; a language without it emits `IMPORTS` to a `module` node instead
+— an external dependency rather than a file. **That is a perfectly good first version.** Ship the `LANG_CFG`
 entry without path resolution, and add resolution as a separate change with its own tests.
 
 ---
@@ -590,9 +585,8 @@ All of these, or CI fails or the docs lie:
       paragraph; `test_languages_documented` is what fails if you skip this).
 - [ ] `docs/comparison.md` — the "Languages parsed for symbols" count.
 - [ ] `docs/architecture.md` — the [language scorecard](../docs/architecture.md#4-language-support).
-      Run `python scripts/generate_language_scorecard.py` and paste the table between the
-      `BEGIN/END GENERATED` markers; the scores are read off `LANG_CFG`, so a new entry changes
-      them and `test_language_scorecard_matches_the_generator` fails until you do.
+      Add an `IMPORT_PROBES` entry to `scripts/generate_language_scorecard.py`, run it and paste the
+      table between the `BEGIN/END GENERATED` markers; a new `LANG_CFG` entry changes the scores and `test_language_scorecard_matches_the_generator` fails until you do.
 - [ ] `CHANGELOG.md` — under `## [Unreleased]` → `### Added`.
 
 The counts drifted once already (the docs said 16 grammars / 28 extensions for some time after

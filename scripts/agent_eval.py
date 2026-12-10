@@ -6,6 +6,10 @@ Measures the agent-centric metrics that single-shot retrieval cannot see:
 - tokens_to_answer: total tokens consumed across search + read calls (fewer is better)
 - precision_per_read: fraction of read tokens that belong to evidence definitions (higher is better)
 
+Those three average over the tasks a method *solved*, so a method is not charged
+for what it spent on the ones it failed. The `all_tasks` block reports the same
+quantities over every task, and is the one to compare methods with.
+
 Usage:
     python scripts/agent_eval.py [--tasks benchmarks/real/tasks_structural.json] [--max-turns 6]
 """
@@ -14,10 +18,8 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import shlex
 import shutil
-import subprocess
 import sys
 import tempfile
 from collections import defaultdict
@@ -28,12 +30,12 @@ sys.path.insert(0, str(ROOT))
 
 from repo2graph.query import Index, count_tokens  # noqa: E402
 from scripts.bench_real_repos import (  # noqa: E402
-    RG_TYPES,
     WINDOW,
+    build_index,
     checkout,
     covered_lines_r2g,
     found,
-    terms_of,
+    ranked_hits,
 )
 
 BENCH = ROOT / "benchmarks" / "real"
@@ -43,30 +45,9 @@ def _ripgrep_windows(
     rg_cmd: list[str], root: Path, query: str, language: str
 ) -> list[tuple[str, int, int]]:
     """Return ranked window spans (path, lo, hi) from ripgrep hits."""
-    terms = terms_of(query)
-    cmd = [*rg_cmd, "-n", "-i", "-F", "--no-heading", "-t", RG_TYPES[language]]
-    for t in terms:
-        cmd += ["-e", t]
-    res = subprocess.run([*cmd, "."], cwd=root, capture_output=True)
-    hits: dict[str, dict[int, str]] = defaultdict(dict)
-    for raw in res.stdout.decode("utf8", "replace").split("\n"):
-        m = re.match(r"^(.+?):(\d+):(.*)$", raw)
-        if m:
-            hits[m.group(1).replace("\\", "/").removeprefix("./")][int(m.group(2))] = m.group(
-                3
-            ).lower()
-
-    windows = []
-    for path, lines in hits.items():
-        for ln in lines:
-            near = [lines[x] for x in lines if abs(x - ln) <= WINDOW]
-            score = sum(1 for t in terms if any(t in s for s in near))
-            windows.append((score, len(near), path, ln))
-    windows.sort(key=lambda w: (-w[0], -w[1], w[2], w[3]))
-
     out = []
     seen: dict[str, set[int]] = defaultdict(set)
-    for _s, _n, path, ln in windows:
+    for path, ln in ranked_hits(rg_cmd, root, query, language):
         if ln in seen[path]:
             continue
         lo, hi = max(1, ln - WINDOW), ln + WINDOW
@@ -93,6 +74,7 @@ def _simulate_agent_loop(
         total_tokens = 0
         evidence_tokens = 0
         read_tokens = 0
+        all_turns = all_tokens = all_evidence = all_read = 0
         per_task_stats = []
 
         for t in tasks:
@@ -102,13 +84,8 @@ def _simulate_agent_loop(
 
             file_cache: dict[str, list[str]] = {}
 
-            # `file_cache` and `root` are bound as defaults rather than closed
-            # over. Every current call sits inside this same iteration, so late
-            # binding resolves correctly today -- but it resolves at *call*
-            # time, so hoisting one of these calls out of the loop, or keeping
-            # the function past the iteration, would silently read another
-            # task's repository through this task's cache. Binding at
-            # definition makes that impossible instead of merely unlikely.
+            # `file_cache` and `root` are bound as defaults, not closed over, so
+            # a call that outlives this iteration cannot read another task's repo.
             def _read_span(
                 path: str,
                 start: int,
@@ -205,6 +182,16 @@ def _simulate_agent_loop(
                             task_ev_tok += count_tokens(ev_txt)
                         break
 
+            all_turns += task_turns
+            all_tokens += task_tokens
+            all_read += task_read_tok
+            # Credited per definition, so a half-answered task is not a zero.
+            for ev, hit in zip(t["evidence"], found(t["evidence"], accumulated_lines), strict=True):
+                if hit:
+                    all_evidence += count_tokens(
+                        _read_span(ev["path"], ev["lines"][0], ev["lines"][1])[0]
+                    )
+
             if task_solved:
                 solved += 1
                 total_turns += task_turns
@@ -230,6 +217,12 @@ def _simulate_agent_loop(
             "mean_turns_to_answer": round(total_turns / n, 2),
             "mean_tokens_to_answer": round(total_tokens / n),
             "precision_per_read": round(precision, 4),
+            "all_tasks": {
+                "mean_turns": round(all_turns / max(1, len(tasks)), 2),
+                "mean_tokens": round(all_tokens / max(1, len(tasks))),
+                "tokens_per_solved_task": round(all_tokens / solved) if solved else None,
+                "precision_per_read": round(all_evidence / max(1, all_read), 4),
+            },
             "per_task": per_task_stats,
         }
 
@@ -251,21 +244,17 @@ def main() -> int:
     if shutil.which(rg_cmd[0]) is None:
         raise SystemExit("ripgrep (rg) is required for baseline comparison")
 
-    repos = {r["name"]: r for r in json.loads((BENCH / "repos.json").read_text())["repos"]}
-    tasks = json.loads(args.tasks.read_text())["tasks"]
+    repos = {
+        r["name"]: r for r in json.loads((BENCH / "repos.json").read_text(encoding="utf8"))["repos"]
+    }
+    tasks = json.loads(args.tasks.read_text(encoding="utf8"))["tasks"]
     args.cache.mkdir(parents=True, exist_ok=True)
 
     indexes: dict[str, Index] = {}
     roots: dict[str, Path] = {}
     for name, repo in repos.items():
         roots[name] = checkout(repo, args.cache)
-        out = args.cache / f"{name}.r2g"
-        if not out.exists():
-            from repo2graph.cli import main as cli_main
-
-            if cli_main(["build", str(roots[name]), "-o", str(out)]) != 0:
-                raise SystemExit(f"{name}: repo2graph build failed")
-        indexes[name] = Index(out)
+        indexes[name] = build_index(roots[name], args.cache / f"{name}.r2g")
 
     results = _simulate_agent_loop(tasks, repos, indexes, roots, rg_cmd, max_turns=args.max_turns)
 
@@ -274,13 +263,18 @@ def main() -> int:
     print(
         f"\n=== Agent Simulation Results ({args.tasks.name}, {len(tasks)} tasks, max_turns={args.max_turns}) ==="
     )
-    print("| Method | Success Rate | Mean Turns | Mean Tokens | Precision/Read |")
-    print("|---|---:|---:|---:|---:|")
+    print(
+        "| Method | Success Rate | Mean Turns | Mean Tokens | Precision/Read "
+        "| Tokens, all tasks | Precision, all tasks |"
+    )
+    print("|---|---:|---:|---:|---:|---:|---:|")
     for method, res in results.items():
         print(
             f"| {method} | {res['solved']}/{res['total_tasks']} ({res['success_rate']:.0%}) | "
             f"{res['mean_turns_to_answer']:.1f} | {res['mean_tokens_to_answer']:,} | "
-            f"{res['precision_per_read']:.1%} |"
+            f"{res['precision_per_read']:.1%} | "
+            f"{res['all_tasks']['mean_tokens']:,} | "
+            f"{res['all_tasks']['precision_per_read']:.1%} |"
         )
 
     return 0

@@ -1,6 +1,6 @@
 """MCP package providing tool definitions, stdio server, and guardrails."""
 
-from .guardrails import (
+from .common import (
     AUTO_BUILD_FORMATS,
     BUDGET_DEFAULTED,
     DEFAULT_PATH_EDGE_TYPES,

@@ -1,0 +1,68 @@
+{
+ "repos": [
+  {
+   "name": "scrapy",
+   "url": "https://github.com/scrapy/scrapy",
+   "ref": "2.12.0",
+   "sha": "b1f9e56693cd2000ddcea922306f726f3e9339af",
+   "root": "scrapy",
+   "language": "python"
+  },
+  {
+   "name": "jinja",
+   "url": "https://github.com/pallets/jinja",
+   "ref": "3.1.6",
+   "sha": "15206881c006c79667fe5154fe80c01c65410679",
+   "root": "src/jinja2",
+   "language": "python"
+  },
+  {
+   "name": "rq",
+   "url": "https://github.com/rq/rq",
+   "ref": "v2.1",
+   "sha": "dd95a761a9906c684076ab76c66cc78a07405dee",
+   "root": "rq",
+   "language": "python"
+  },
+  {
+   "name": "alembic",
+   "url": "https://github.com/sqlalchemy/alembic",
+   "ref": "rel_1_14_0",
+   "sha": "0c70a0bb3f64aff5c6c729497f17b2bf63d882fa",
+   "root": "alembic",
+   "language": "python"
+  },
+  {
+   "name": "fastify",
+   "url": "https://github.com/fastify/fastify",
+   "ref": "v5.2.0",
+   "sha": "9177df07b091f440ddec9f76ee7625b466b37e8d",
+   "root": "lib",
+   "language": "javascript"
+  },
+  {
+   "name": "socketio",
+   "url": "https://github.com/socketio/socket.io",
+   "ref": "socket.io@4.8.1",
+   "sha": "91e1c8b3584054db6072046404a24e79a17c1367",
+   "root": "packages",
+   "language": "typescript"
+  },
+  {
+   "name": "mobx",
+   "url": "https://github.com/mobxjs/mobx",
+   "ref": "mobx@6.13.5",
+   "sha": "80218f4e3e71d7b6b8048eca512e89829e1f1238",
+   "root": "packages/mobx/src",
+   "language": "typescript"
+  },
+  {
+   "name": "bbolt",
+   "url": "https://github.com/etcd-io/bbolt",
+   "ref": "v1.4.0",
+   "sha": "0d516858c4bad9ad7c7ccb637adc32bcd78ca8cb",
+   "root": ".",
+   "language": "go"
+  }
+ ]
+}

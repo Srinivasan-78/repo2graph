@@ -54,14 +54,41 @@ through the same MCP server.
 
 ## Is it better than grep?
 
-**On cross-file structural questions, yes. On single-file lexical queries, no — grep is the
-better tool.** Both halves are measured on 40 lexical and 40 structural questions about Flask,
-requests, FastAPI and Hono that repo2graph was **not** tuned against, scored against the
-definitions that answer them, every retriever held to the same token budget
-([method, full tables and diagnosis](benchmarks/real/README.md); raw rows in
+**Yes, on both kinds of question.** On 70 questions about seven projects it was never tuned on,
+held to the same token budget, repo2graph found more of the code that answers the question than
+grep did:
+
+Single-file questions:
+
+<!-- bench-table: results_sealed.json summary wide=evidence_recall methods=repo2graph,ripgrep -->
+
+| Budget | repo2graph | grep, then read around hits |
+|---:|---:|---:|
+| 2,000 tokens | **50%** | 32% |
+| 4,000 tokens | **61%** | 43% |
+| 8,000 tokens | **70%** | 48% |
+
+Cross-file questions:
+
+<!-- bench-table: results_sealed.json structural_summary wide=evidence_recall methods=repo2graph,ripgrep -->
+
+| Budget | repo2graph | grep, then read around hits |
+|---:|---:|---:|
+| 2,000 tokens | **53%** | 26% |
+| 4,000 tokens | **60%** | 40% |
+| 8,000 tokens | **69%** | 41% |
+
+It is better on average, not on every question: grep won 3 to 5 of the 35 in each comparison. With
+35 questions per column the size of each lead is uncertain by about 15 to 20 points. The questions
+were written by a model, from source, and frozen before either tool ran on them. An eighth project
+(jinja) is in [`results_sealed.json`](benchmarks/real/results_sealed.json) but not in the table,
+because it had been used in tuning.
+
+The rest of this section measures **5.1.0**, before that work, on an earlier question set
+([method and diagnosis](benchmarks/real/README.md); raw rows in
 [`results_holdout_final.json`](benchmarks/real/results_holdout_final.json)).
 
-### Where repo2graph wins: cross-file structural questions
+### 5.1.0: cross-file structural questions
 
 grep structurally cannot traverse dependency edges, compute reverse call closures, or follow
 cross-module delegation. On questions whose evidence provably spans a cross-file graph edge:
@@ -81,7 +108,7 @@ it is given. It also gets there for **fewer tokens than grep** at every budget, 
 mean tokens, because a cited definition is a smaller thing to return than a window around every
 textual hit.
 
-### Where grep wins: single-file lexical questions
+### 5.1.0: single-file lexical questions
 
 <!-- bench-table: results_holdout_final.json summary wide=evidence_recall methods=repo2graph,ripgrep -->
 
@@ -91,8 +118,8 @@ textual hit.
 | 4,000 tokens | 29% | **48%** |
 | 8,000 tokens | 45% | **59%** |
 
-On purely lexical questions where the evidence sits in a single file, text search is grep's
-optimum, and this gap is real: −11/−19/−14 pp. We have not closed it. The remaining cause looks
+On purely lexical questions where the evidence sits in a single file, 5.1.0 trailed grep by
+−11/−19/−14 pp. The remaining cause looks
 like vocabulary mismatch rather than ranking — a question that says "datetime" does not match
 code that says "timestamp" — which is why the
 [dense-vector path](benchmarks/real/README.md#the-dense-result) closes it to −2 pp at 8,000
@@ -173,7 +200,7 @@ a drop-in replacement — there is no interactive desktop UI — and
     commit-branch: graph     # optional: publish graph.html to a browsable branch
 ```
 
-`@v5` follows every 5.x release; pin an exact tag (`@v5.0.0`) to upgrade by hand. The Action never
+`@v5` follows every 5.x release; pin an exact tag (`@v5.1.0`) to upgrade by hand. The Action never
 calls an LLM. Inputs and outputs: [docs/cli.md](docs/cli.md).
 
 ## Commands

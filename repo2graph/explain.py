@@ -1,11 +1,28 @@
-"""Explain graph edges, nodes, and retrieval results (Issue #309)."""
+"""Explain graph edges, nodes, and retrieval results (Issue #309).
 
+Also the whole-graph questions: import cycles, and symbols nothing seems to
+use. Both are heuristics; the `*_NOTE` beside each says how it can be wrong.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from .edgemeta import cite as edge_cite
 from .edgemeta import describe as describe_edge
-from .query import ALL_EDGE_DIRS, RETRIEVE_BUDGET_CHARS, Index, tokenize
+from .events import diagnostic
+from .query import (
+    ALL_EDGE_DIRS,
+    RETRIEVE_BUDGET_CHARS,
+    RRF_K,
+    Index,
+    Record,
+    _cite_block,
+    count_tokens,
+    tokenize,
+)
 
 
 def explain_edge(outdir: Path, src: str, dst: str) -> dict[str, Any]:
@@ -100,17 +117,13 @@ def explain_retrieval(
 ) -> dict[str, Any]:
     """Trace query tokenization, seed ranking, graph expansion, and final chunk selection.
 
-    Every step here has to reproduce `Index.retrieve`'s, because the chunks it
-    claims to explain come from `Index.retrieve` twenty lines down. Three things
-    that must not drift: the seed loop stops on `budget_chars` as well as on
-    `k`, the seeds stay in score order (`expand` walks its frontier in order
-    under a per-hop cap, so a reordered seed list is a different traversal), and
-    the expansion passes `ALL_EDGE_DIRS` — see .github/CONTRIBUTING.md, "A new default on a
-    shared traversal helper narrows its existing callers".
+    Every step must reproduce `Index.retrieve`'s, whose chunks it explains: the
+    seed loop stops on `budget_chars` (measured on the served, redacted text) as
+    well as on `k`, seeds stay in score order (a reordered frontier is a
+    different walk), and expansion passes `ALL_EDGE_DIRS`.
 
-    `exclude_secrets` defaults to True, as `rag`/`query` do at query time: a
-    secret-looking path is neither listed as a candidate, walked to, nor
-    retrieved, so the trace never names a `.env` the answer would not show.
+    `exclude_secrets` defaults to True, as at query time, so the trace never
+    names a secret-looking path the answer would not show.
     """
     idx = Index(outdir)
     query_terms = tokenize(query)
@@ -121,8 +134,6 @@ def explain_retrieval(
         )
 
     hidden = 0
-
-    # BM25 scoring
     scored = idx.score(query)
     seed_chunks = scored[: k * 3]
 
@@ -134,16 +145,14 @@ def explain_retrieval(
     for rank, (score, chunk_idx) in enumerate(seed_chunks, 1):
         c = idx.chunks[chunk_idx]
         nid = c["node_id"]
-        # Same skip as retrieve(): a secret chunk never becomes a seed and
-        # never consumes budget -- and is not listed either.
         if _secret_path(c.get("path") or (idx.store.node(nid) or {}).get("path") or ""):
             hidden += 1
             continue
-        # Find matched terms
         text = (c.get("text") or "").lower()
         qual = (c.get("qualname") or "").lower()
         matched = [t for t in query_terms if t in text or t in qual]
-        chunk_len = len(c.get("text") or "")
+        # retrieve() measures the served text, which redaction can lengthen.
+        chunk_len = len((idx._served(c) if exclude_secrets else c).get("text") or "")
         is_primary = False
         if seeding and nid not in seen_seed_nodes:
             if primary_seeds and used + chunk_len > budget_chars:
@@ -169,9 +178,6 @@ def explain_retrieval(
             }
         )
 
-    # Graph expansion from primary seed nodes, in seed order and with the same
-    # direction policy retrieve() uses. Sorting or set-ordering the seeds here
-    # would trace a walk that never happened.
     expansion_order = idx.expand(
         primary_seeds,
         hops=hops,
@@ -196,7 +202,6 @@ def explain_retrieval(
             }
         )
 
-    # Retrieve final chunks with provenance
     retrieved_chunks = idx.retrieve(
         query,
         k=k,
@@ -254,9 +259,7 @@ def format_explain_edge(data: dict[str, Any]) -> str:
         direction = f"{e['src']} -> {e['dst']}"
         etype = e.get("type", "UNKNOWN")
         lines.append(f"  {i}. [{etype}] {direction}")
-        # One rendering of trust, shared with the MCP tools and the rag
-        # limitations block, so the same edge is never characterised two
-        # different ways depending on which command the reader used.
+        # Shared with the MCP tools and the rag limitations block.
         lines.append(f"       {describe_edge(e)}")
         where = edge_cite(e)
         if where:
@@ -326,12 +329,8 @@ def format_explain_retrieval(data: dict[str, Any]) -> str:
         "",
         f"Candidate seeds ({len(data['seeds'])} short-listed):",
     ]
-    # The whole short list, not `[:k]`. The header counts every candidate, and
-    # the `*` column is the point of the section: a selected seed can sit below
-    # rank k (each one has to be the first chunk of a *distinct* node), so
-    # truncating to k both contradicted the count above it and hid seeds the
-    # expansion below then walks from. The list is `k * 3` long by
-    # construction, so printing it all is bounded.
+    # The whole (k * 3) short list, not `[:k]`: a selected seed can sit below
+    # rank k, since each must be the first chunk of a distinct node.
     for s in data["seeds"]:
         selected = "*" if s["selected_as_seed"] else " "
         lines.append(
@@ -362,3 +361,145 @@ def format_explain_retrieval(data: dict[str, Any]) -> str:
         )
 
     return "\n".join(lines) + "\n"
+
+
+# --- One question over several indexes (#396).
+
+
+def open_indexes(dirs: list[str | Path]) -> list[tuple[str, Index]]:
+    """(repo name, Index) per readable directory; the rest are skipped, loudly."""
+    opened: list[tuple[str, Index]] = []
+    seen: dict[str, int] = {}
+    for d in dirs:
+        try:
+            idx = Index(Path(d))
+        except (OSError, ValueError) as exc:
+            diagnostic(f"warning: skipping index {d}: {exc}")
+            continue
+        name = str(idx.manifest.get("repo") or Path(d).resolve().parent.name or d)
+        seen[name] = seen.get(name, 0) + 1
+        if seen[name] > 1:
+            name = f"{name}#{seen[name]}"
+        opened.append((name, idx))
+    if not opened:
+        raise SystemExit("error: none of the --index directories could be read")
+    return opened
+
+
+def merge_by_rank(per_index: list[tuple[str, list[Record]]]) -> list[Record]:
+    """Interleave each index's ranked list by reciprocal rank, tagging the repo."""
+    scored = []
+    for order, (repo, records) in enumerate(per_index):
+        for rank, r in enumerate(records, 1):
+            scored.append((1.0 / (RRF_K + rank), order, rank, {**r, "repo": repo}))
+    scored.sort(key=lambda t: (-t[0], t[1], t[2]))
+    return [r for *_rest, r in scored]
+
+
+def _fit(records: list[Record], cost: Callable[[Record], int], budget: int | None) -> list[Record]:
+    """The records that fit, in rank order; `None` is the only unbounded value.
+
+    0 here is what is *left* of a budget the header spent, not "no ceiling"
+    (#482): callers map a caller's own 0 to None.
+    """
+    if budget is None:
+        return records
+    kept, used = [], 0
+    for r in records:
+        c = cost(r)
+        if used + c <= budget:
+            kept.append(r)
+            used += c
+    return kept
+
+
+def retrieve(
+    indexes: list[tuple[str, Index]], query: str, budget_chars: int, **kw: Any
+) -> list[Record]:
+    """`Index.retrieve` on each index, merged, under one character budget."""
+    per = [(repo, idx.retrieve(query, budget_chars=budget_chars, **kw)) for repo, idx in indexes]
+    room = None if budget_chars <= 0 else budget_chars
+    return _fit(merge_by_rank(per), lambda r: len(r.get("text") or ""), room)
+
+
+def _head(names: list[str], measure: Callable[[str], int], budget: int | None) -> str:
+    """`# Context from N repositories: ...`, listing as many names as fit (#482).
+
+    The full list whenever it fits; past that names are cut, the count last.
+    """
+    lead = f"# Context from {len(names)} repositories"
+    full = f"{lead}: {', '.join(names)}\n\n"
+    if budget is None or measure(full) <= budget:
+        return full
+    for k in range(len(names) - 1, 0, -1):
+        cut = f"{lead}: {', '.join(names[:k])} and {len(names) - k} more\n\n"
+        if measure(cut) <= budget:
+            return cut
+    return f"{lead}\n\n" if measure(f"{lead}\n\n") <= budget else ""
+
+
+def pack_context(
+    indexes: list[tuple[str, Index]],
+    query: str,
+    *,
+    budget_chars: int = 24000,
+    budget_tokens: int | None = None,
+    count_tokens: Callable[[str], int] = count_tokens,
+    token_margin: float = 0.0,
+    **kw: Any,
+) -> dict[str, Any]:
+    """A cited pack drawn from every index, under one budget.
+
+    Each index packs as it would alone (maps do not merge), and the chunks are
+    interleaved by rank and re-cut to fit. The budget is accounted for exactly
+    as `Index.pack_context` does, with the same `ContextPack` keys (#482).
+    """
+    per = []
+    for repo, idx in indexes:
+        pack = idx.pack_context(
+            query,
+            budget_chars=budget_chars,
+            budget_tokens=budget_tokens,
+            count_tokens=count_tokens,
+            token_margin=token_margin,
+            # Merged by rank below: filler from one index must not outrank
+            # another's seeds.
+            **{"fill": False, **kw},
+        )
+        per.append((repo, pack["chunks"]))
+    merged = merge_by_rank(per)
+
+    def block(r: Record) -> str:
+        return _cite_block({**r, "path": f"{r['repo']}:{r.get('path') or ''}"}, r.get("text") or "")
+
+    use_tokens = budget_tokens is not None
+    measure: Callable[[str], int] = count_tokens if use_tokens else len
+    budget = budget_tokens if budget_tokens is not None else budget_chars
+    if use_tokens and token_margin > 0 and budget > 0:
+        budget = max(1, int(budget / (1 + token_margin)))
+    bounded = budget > 0
+    head = _head([n for n, _ in indexes], measure, budget if bounded else None)
+    # The header is paid for out of the budget; what is left may be 0.
+    room = max(0, budget - measure(head)) if bounded else None
+    picked = _fit(merged, lambda r: measure(block(r)), room)
+    markdown = head + "".join(block(r) for r in picked)
+    truncated = len(picked) < len(merged)
+    return {
+        "markdown": markdown,
+        "chunks": picked,
+        "seeds": [c for c in picked if c.get("why") == "seed"],
+        "neighbors": [c for c in picked if c.get("why") != "seed"],
+        "truncated": truncated,
+        "repos": [n for n, _ in indexes],
+        "query": query,
+        "used_chars": len(markdown),
+        "tokens_used": count_tokens(markdown),
+        "budget_chars": budget_chars,
+        "tokens_budget": budget_tokens or 0,
+        "source_text_chars": sum(len(c.get("text") or "") for c in picked),
+        "rendered_context_chars": len(markdown),
+        "budget_exhausted": truncated,
+        "omitted_chunk_count": len(merged) - len(picked),
+        "token_count_method": getattr(count_tokens, "token_count_method", "caller-supplied"),
+        "token_safety_margin": token_margin if use_tokens else 0.0,
+    }

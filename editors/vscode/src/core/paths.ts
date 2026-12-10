@@ -17,7 +17,8 @@ export function resolveAgainst(base: string, setting: string, fallback: string, 
 /** `file` relative to `root`, with forward slashes, or null when it is outside. */
 export function repoRelative(root: string, file: string, api: PathApi = nodePath): string | null {
   const rel = api.relative(root, file);
-  if (!rel || rel.startsWith("..") || api.isAbsolute(rel)) {
+  // `..` as a whole segment only: `..foo.py` is a real file at the root.
+  if (!rel || rel === ".." || rel.startsWith(".." + api.sep) || api.isAbsolute(rel)) {
     return null;
   }
   return rel.split(api.sep).join("/");

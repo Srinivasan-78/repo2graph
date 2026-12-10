@@ -6,11 +6,11 @@ import itertools
 
 import pytest
 
-from repo2graph import watch as watch_mod
+from repo2graph import tasks as watch_mod
 from repo2graph.cli import main
 from repo2graph.export import path as artifact_path
 from repo2graph.parse import DEFAULT_SKIP_DIRS, BuildConfig, discover
-from repo2graph.watch import poll_interval, snapshot, watch
+from repo2graph.tasks import poll_interval, snapshot, watch
 
 
 def test_a_burst_of_changes_costs_one_rebuild():

@@ -16,13 +16,8 @@ from typing import Any
 CLONE_TIMEOUT = 900
 GIT_TIMEOUT = 120
 
-# Same hardening as integrity.GIT_HARDENING_ARGS, duplicated rather than
-# imported: fetch.py clones arbitrary, not-yet-trusted repositories, so every
-# git invocation here -- clone, fetch, checkout, rev-parse -- must disable
-# fsmonitor/external-diff/hooks before the clone's own .git/config exists to
-# read, not just afterward. core.hooksPath is pointed at the OS null device so
-# a cloned repo's hooks directory, even if one somehow ends up at the target
-# path, is never consulted.
+# Every git call here touches a not-yet-trusted clone, so fsmonitor, external
+# diff and hooks are disabled on each one (see integrity.GIT_HARDENING_ARGS).
 GIT_HARDENING_ARGS = (
     "-c",
     "core.fsmonitor=false",
@@ -36,9 +31,8 @@ GIT_HARDENING_ARGS = (
 def _rmtree(path: Path) -> None:
     """Best-effort recursive delete of a temp clone.
 
-    Git marks pack files under .git/objects read-only; on Windows os.unlink then
-    raises PermissionError and shutil.rmtree(ignore_errors=True) would leave the
-    whole clone (often hundreds of MB) behind. Clear the bit and retry.
+    Git marks pack files read-only, which on Windows makes unlink fail; clear
+    the bit and retry rather than leave the clone behind.
     """
 
     def _on_error(func: Any, p: str, _exc: Any) -> None:
@@ -72,19 +66,11 @@ def _github_spec_regex() -> re.Pattern[str]:
     )
 
 
-# A refname is one or more "/"-separated components. Each component must open
-# with an alphanumeric or "_", which is what makes the pattern a security check
-# and not just a spelling check: it forbids a leading "-" on the whole value (so
-# git cannot read the ref as an option), a leading "." on any component (so the
-# value can never be "." or a dotted traversal segment), and a leading/trailing
-# "/" or an empty component. Inside a component "-", "." and "_" are ordinary
-# refname characters ("v1.2.3", "feature/foo-bar", "release/1.0"), and the
-# alphanumeric run alone already covers the 40-hex SHA people pass instead of a
-# name. Everything git treats as magic — " ", "~", "^", ":", "?", "*", "[", "\",
-# "@{", control bytes — is simply absent from the class, so no shell- or
-# refspec-metacharacter can reach the argv.
-# The anchor is \Z, not $: "$" also matches immediately before a trailing
-# newline, so "main\n" would pass a "$"-anchored pattern and reach the argv.
+# A security check, not a spelling check: every "/"-component opens with an
+# alphanumeric or "_", so the value can never be read as an option ("-..."),
+# be a "."/".." segment, or have an empty component; git's magic characters
+# (" ~^:?*[\", "@{", control bytes) are absent from the class. Anchored with
+# \Z, not $, which would also accept a trailing newline.
 GIT_REF = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._-]*)*\Z")
 
 
@@ -94,10 +80,8 @@ _git_version_cache: tuple[int, ...] | None = None
 def _git_version() -> tuple[int, ...]:
     """Probe `git --version`, memoizing only a successful result.
 
-    A transient failure (fd exhaustion, fork failure, ...) must not be cached
-    forever: that would permanently mask the version-gated security check in
-    _auth_env for the rest of the process's life. Only a successful probe is
-    memoized; a failed probe is retried on the next call.
+    A transient failure must not be cached: it would mask `_auth_env`'s
+    version gate for the rest of the process.
     """
     global _git_version_cache
     if _git_version_cache is not None:
@@ -127,9 +111,7 @@ def parse_spec(spec: str) -> tuple[str, str]:
     if not m:
         raise ValueError(f"not a GitHub repo spec: {spec!r}")
     owner, repo = m.group("owner"), m.group("repo")
-    # Reject path-traversal and option-like components: "owner/.." would make
-    # the clone target dest/".." (the parent of the temp dir), and "-x/-y"
-    # smuggles flags into the git argv.
+    # "owner/.." would clone into dest's parent; "-x/-y" smuggles git options.
     for part in (owner, repo):
         if not part or part in (".", "..") or part.startswith("-"):
             raise ValueError(f"not a GitHub repo spec: {spec!r}")
@@ -137,17 +119,12 @@ def parse_spec(spec: str) -> tuple[str, str]:
 
 
 def parse_ref(ref: str) -> str:
-    """Validate a refname that will be interpolated into a git argv."""
-    # Same reasoning as parse_spec's component check, for the same reason: `ref`
-    # reaches git as a bare argv element (`git fetch ... origin <ref>`, `git
-    # checkout <ref>`), so a value beginning with "-" is read by git's parser as
-    # an option rather than a refname — "--upload-pack=..." would make git run a
-    # command of the caller's choosing. "." and ".." are rejected for the
-    # traversal reason too: `git clone --branch` is safe from the option problem
-    # but a dotted ref is never a real ref, and letting it through only defers
-    # the failure. The allowlist is deliberately narrower than git's own rules
-    # (see GIT_REF) — `git check-ref-format` would be authoritative but costs a
-    # subprocess on every clone.
+    """Validate a refname that will be interpolated into a git argv.
+
+    `ref` is a bare argv element of `git checkout`, where "--upload-pack=..."
+    would run a command of the caller's choosing. Deliberately narrower than
+    git's own rules (see GIT_REF), and checked without a subprocess.
+    """
     if not GIT_REF.match(ref) or ".." in ref:
         raise ValueError(f"not a valid git ref: {ref!r}")
     return ref
@@ -165,28 +142,21 @@ def _redact(msg: str, token: str | None) -> str:
     return msg
 
 
-# Environment variables that redirect which repository/index git reads or
-# writes, independent of `-C`/argv. An ambient `GIT_DIR`/`GIT_WORK_TREE` left
-# set by a wrapper script or a prior command can silently point a clone or
-# checkout invocation at a different repository than the one just created.
+# Ambient variables that would override `-C` and redirect git to another
+# repository. `GIT_CONFIG_*` is kept: `_auth_env` extends the caller's count.
 _GIT_ENV_REDIRECT_KEYS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY")
 
 
 def _auth_env(token: str | None) -> dict[str, str]:
     """Environment carrying the clone credential out of band.
 
-    The token must never be an argv element: it would be visible in
-    `ps`/`/proc` to every other user. git reads http.extraheader from
-    GIT_CONFIG_* for this one invocation only, so nothing lands on disk either.
-
-    Also strips `GIT_DIR`/`GIT_WORK_TREE`/`GIT_INDEX_FILE` inherited from the
-    ambient environment, so they cannot override the explicit `-C <target>`
-    every call site here passes.
+    Never an argv element, which every local user can read through `ps`:
+    git reads `http.extraheader` from GIT_CONFIG_* for this invocation only, so
+    nothing lands on disk either. Repository-redirecting variables are stripped.
     """
     env = dict(os.environ)
     for key in _GIT_ENV_REDIRECT_KEYS:
         env.pop(key, None)
-    # Prevent git from hanging on a terminal credential prompt
     env["GIT_TERMINAL_PROMPT"] = "0"
     if not token:
         return env
@@ -196,7 +166,6 @@ def _auth_env(token: str | None) -> dict[str, str]:
         raise RuntimeError("git >= 2.31 is required for token-authenticated clone")
 
     basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
-    # Preserve any existing GIT_CONFIG_COUNT set by the caller
     try:
         count = int(env.get("GIT_CONFIG_COUNT", "0") or "0")
     except ValueError:
@@ -208,13 +177,58 @@ def _auth_env(token: str | None) -> dict[str, str]:
     return env
 
 
+def _git(
+    args: list[str], token: str | None, timeout: float = GIT_TIMEOUT
+) -> subprocess.CompletedProcess[str]:
+    """Run one hardened git command; the token travels in the environment only."""
+    return subprocess.run(
+        ["git", *GIT_HARDENING_ARGS, *args],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        encoding="utf8",
+        errors="replace",
+        timeout=timeout,
+        env=_auth_env(token),
+    )
+
+
+def _checkout_existing(target: Path, ref: str, token: str | None) -> None:
+    """Move an existing clone to `ref`, fetching it first in case it is shallow."""
+    try:
+        # "--" makes an option-shaped ref a refspec error even if GIT_REF is
+        # ever loosened. `checkout` gets none: there it would mean "pathspec".
+        fetch_ok = _git(["-C", str(target), "fetch", "--depth", "1", "origin", "--", ref], token)
+        fetched = fetch_ok.returncode == 0
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("git fetch timed out") from None
+    except (OSError, subprocess.SubprocessError) as e:
+        raise RuntimeError(f"git fetch failed: {e}") from None
+    try:
+        proc = _git(["-C", str(target), "checkout", ref], token)
+        if proc.returncode != 0 and fetched:
+            # A shallow fetch leaves the commit in FETCH_HEAD only. Used only
+            # after a fetch that just succeeded, so it cannot be stale.
+            detached = _git(["-C", str(target), "checkout", "--detach", "FETCH_HEAD"], token)
+            if detached.returncode == 0:
+                proc = detached
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("git checkout timed out") from None
+    except (OSError, subprocess.SubprocessError) as e:
+        raise RuntimeError(f"git checkout failed: {e}") from None
+    # Otherwise the wrong commit would be indexed with no error.
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"git checkout {ref!r} in existing clone failed: "
+            f"{_redact((proc.stderr or '').strip(), token)}"
+        )
+
+
 def clone(
     spec: str, dest: Path, ref: str | None = None, depth: int = 0, token: str | None = None
 ) -> Path:
     """Clone a GitHub repo into dest/<repo>. depth=0 means full history."""
     owner, repo = parse_spec(spec)
-    # Validate before anything else runs: ensure a hostile ref is refused
-    # without git ever being spawned.
+    # Before anything runs: a hostile ref is refused without git being spawned.
     if ref:
         parse_ref(ref)
     token = token or os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
@@ -222,135 +236,35 @@ def clone(
     url = f"{server_url}/{owner}/{repo}.git"
     target = Path(dest) / repo
 
-    # Detect an existing checkout and reuse it
     if target.is_dir() and (target / ".git").exists():
         if ref:
-            # Fetch ref before checkout in case existing checkout is shallow or missing ref
-            fetch_ok = False
-            try:
-                # The "--" is belt-and-braces over parse_ref: git fetch treats
-                # everything after it as a refspec, so even if GIT_REF is ever
-                # loosened an option-shaped ref lands as `fatal: invalid refspec`
-                # instead of being honoured as a flag. `git checkout` below gets
-                # no "--" on purpose — there it means "what follows is a
-                # pathspec", so `git checkout -- main` tries to restore a *file*
-                # named main and never switches ref. Only parse_ref guards that
-                # call.
-                fetch_proc = subprocess.run(
-                    [
-                        "git",
-                        *GIT_HARDENING_ARGS,
-                        "-C",
-                        str(target),
-                        "fetch",
-                        "--depth",
-                        "1",
-                        "origin",
-                        "--",
-                        ref,
-                    ],
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    encoding="utf8",
-                    errors="replace",
-                    timeout=GIT_TIMEOUT,
-                    env=_auth_env(token),
-                )
-                fetch_ok = fetch_proc.returncode == 0
-            except subprocess.TimeoutExpired:
-                raise RuntimeError("git fetch timed out") from None
-            except (OSError, subprocess.SubprocessError) as e:
-                raise RuntimeError(f"git fetch failed: {e}") from None
-
-            try:
-                proc = subprocess.run(
-                    ["git", *GIT_HARDENING_ARGS, "-C", str(target), "checkout", ref],
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    encoding="utf8",
-                    errors="replace",
-                    timeout=GIT_TIMEOUT,
-                    env=_auth_env(token),
-                )
-                if proc.returncode != 0 and fetch_ok:
-                    # In a shallow clone, git fetch origin <ref> puts commit in FETCH_HEAD
-                    # without creating a local branch or remote tracking ref. Try checking
-                    # out FETCH_HEAD — but only when we know the fetch just succeeded,
-                    # otherwise FETCH_HEAD may be stale from a prior run on a different ref.
-                    proc_detach = subprocess.run(
-                        [
-                            "git",
-                            *GIT_HARDENING_ARGS,
-                            "-C",
-                            str(target),
-                            "checkout",
-                            "--detach",
-                            "FETCH_HEAD",
-                        ],
-                        stdin=subprocess.DEVNULL,
-                        capture_output=True,
-                        encoding="utf8",
-                        errors="replace",
-                        timeout=GIT_TIMEOUT,
-                        env=_auth_env(token),
-                    )
-                    if proc_detach.returncode == 0:
-                        proc = proc_detach
-            except subprocess.TimeoutExpired:
-                raise RuntimeError("git checkout timed out") from None
-            except (OSError, subprocess.SubprocessError) as e:
-                raise RuntimeError(f"git checkout failed: {e}") from None
-            # A cached clone can be shallow or simply not carry `ref`; a silently
-            # ignored failure here indexes whatever was already checked out (the
-            # wrong commit) with no error, so surface it like the clone path does.
-            if proc.returncode != 0:
-                raise RuntimeError(
-                    f"git checkout {ref!r} in existing clone failed: "
-                    f"{_redact((proc.stderr or '').strip(), token)}"
-                )
+            _checkout_existing(target, ref, token)
         return target
     if target.is_dir() and any(target.iterdir()):
         raise RuntimeError(f"destination directory '{target}' exists and is not an empty directory")
     if target.exists() and not target.is_dir():
         raise RuntimeError(f"destination path '{target}' exists and is not a directory")
 
-    cmd = ["git", *GIT_HARDENING_ARGS, "clone", "--quiet"]
+    cmd = ["clone", "--quiet"]
     if depth:
         cmd += ["--depth", str(depth)]
     if ref:
         cmd += ["--branch", ref]
     cmd += [url, str(target)]
     try:
-        proc = subprocess.run(
-            cmd,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            encoding="utf8",
-            errors="replace",
-            timeout=CLONE_TIMEOUT,
-            env=_auth_env(token),
-        )
+        proc = _git(cmd, token, timeout=CLONE_TIMEOUT)
     except subprocess.TimeoutExpired:
         raise RuntimeError("git clone timed out") from None
     except (OSError, subprocess.SubprocessError) as e:
         raise RuntimeError(f"git clone failed: {e}") from None
     if proc.returncode != 0:
-        # Redact both the raw token and the base64 basic credential
         raise RuntimeError(f"git clone failed: {_redact((proc.stderr or '').strip(), token)}")
     return target
 
 
 def head_sha(path: Path) -> str:
     try:
-        out = subprocess.run(
-            ["git", *GIT_HARDENING_ARGS, "-C", str(path), "rev-parse", "HEAD"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            encoding="utf8",
-            errors="replace",
-            timeout=GIT_TIMEOUT,
-            env=_auth_env(None),
-        )
+        out = _git(["-C", str(path), "rev-parse", "HEAD"], None)
     except (subprocess.TimeoutExpired, OSError, subprocess.SubprocessError):
         return "unknown"
     return out.stdout.strip()[:12] if out.returncode == 0 else "unknown"
@@ -381,13 +295,27 @@ def index_github(
     max_memory_mb: float = 0.0,
     max_build_seconds: float = 0.0,
     limit_policy: str | None = None,
+    force: bool = False,
+    allow_symlink: bool = False,
 ) -> dict[str, Any]:
-    """Clone a GitHub repo, build its graph, write artifacts to outdir."""
+    """Clone a GitHub repo, build its graph, write artifacts to outdir.
+
+    Raises:
+        ValueError: `outdir` is not safe to replace (see
+            `integrity.validate_outdir`, which `force` and `allow_symlink` are
+            passed to), or holds the clone that `keep_clone` asks to keep.
+    """
     from .chunks import iter_chunks
     from .export import atomic_write, dump_all, make_path
     from .graph import build
+    from .integrity import validate_outdir
 
     owner, repo = parse_spec(spec)
+    # dump_all replaces the whole directory, so it is checked before any clone.
+    clone_dir = Path(keep_clone, repo).resolve() if keep_clone else None
+    target = validate_outdir(outdir, repo_root=clone_dir, allow_symlink=allow_symlink, force=force)
+    if clone_dir is not None and clone_dir.is_relative_to(target):
+        raise ValueError(f"Output directory {target} would replace the kept clone at {clone_dir}")
     workdir = Path(keep_clone) if keep_clone else Path(tempfile.mkdtemp(prefix="r2g-"))
     workdir.mkdir(parents=True, exist_ok=True)
     try:
@@ -411,15 +339,11 @@ def index_github(
             max_build_seconds=max_build_seconds,
         )
         g.name = f"{owner}/{repo}"
-        # The clone is deleted below, so there is no local tree for
-        # index-status/doctor to compare against: record the remote instead.
+        # The clone is deleted below, so record the remote for index-status.
         g.source_remote = f"github:{owner}/{repo}@{sha}"
-        chunks = (
-            None if no_chunks else iter_chunks(g, max_chunks=max_chunks)
-        )  # a generator, streamed to disk by dump_all
+        chunks = None if no_chunks else iter_chunks(g, max_chunks=max_chunks)
         outdir = Path(outdir)
-        # Same cleaning as cli.parse_formats: tolerate "jsonl, html" (spaces,
-        # empty items) so a format the caller asked for is not silently dropped.
+        # Same cleaning as cli.parse_formats: tolerate "jsonl, html".
         fmts = {f.strip() for f in formats.split(",") if f.strip()}
         written, n_chunks = dump_all(g, chunks, outdir, fmts, viz_nodes)
         meta = {

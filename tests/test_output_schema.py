@@ -11,8 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from repo2graph.bugreport import CATEGORIES, build_report, format_report
 from repo2graph.cli import main
+from repo2graph.config import STANDING_LIMITS, confidence_report, render
+from repo2graph.doctor import CATEGORIES, build_report, format_report
 from repo2graph.edgemeta import (
     EDGE_SCHEMA_VERSION,
     METHOD_FILESYSTEM,
@@ -25,7 +26,6 @@ from repo2graph.edgemeta import (
     file_of,
     normalize,
 )
-from repo2graph.limits import STANDING_LIMITS, confidence_report, render
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -735,7 +735,7 @@ def test_bundle_scrubs_paths_out_of_free_text_notes(indexed, monkeypatch):
 
 
 def test_scrub_redacts_path_shapes_but_leaves_prose_alone():
-    from repo2graph.bugreport import _scrub
+    from repo2graph.doctor import _scrub
 
     assert "secret" not in _scrub(r"cannot read C:\Users\me\proj\secret.py")
     assert "secret" not in _scrub("cannot read /home/me/proj/secret.py")

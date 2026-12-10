@@ -73,7 +73,7 @@ repo2graph build /path/to/project -o .r2g --git-history 200
 | `--git-history` | `0` | Commits to read for `CO_CHANGE` arrows. Capped at 5000. |
 | `--git-authors` | off | With `--git-history`, record on each file node who changed it in those commits: `authors: [{"name", "commits"}]`, at most five, most commits first. Display names after `.mailmap`, never email addresses. Off by default because the index is often committed or uploaded, and names are personal data. |
 | `--reference-edges` | off | Also record `READS`/`WRITES` of module-level variables and class fields and `REFERENCES` to types named in annotations, for Python and JS/TS. Module- and class-level assignments become `variable`/`constant`/`field` symbols. Precision limits: docs/architecture.md, *Reference edges*. Also `reference-edges = true` in `.repo2graph.toml`. |
-| `--framework-edges` | off | Also record `ROUTES_TO` from each decorator-declared HTTP route to its handler, `INJECTS` for FastAPI `Depends`/`Security`, and `MODELS` between ORM models, for Python and JS/TS. Adds a `route` node per endpoint, named `<METHOD> <path>` with the controller's mount prefix joined on. Decorator-declared routing only (FastAPI, Flask, Starlette, Sanic, NestJS) -- a route registered by a call, like Express `app.get("/x", handler)` or Django `urlpatterns`, gets no edge. Limits: docs/architecture.md, *Framework edges*. Also `framework-edges = true` in `.repo2graph.toml`. |
+| `--framework-edges` | off | Also record `ROUTES_TO` from each decorator-declared HTTP route to its handler, `INJECTS` for FastAPI `Depends`/`Security`, and `MODELS` between ORM models, for Python and JS/TS, and `USES_FIXTURE` from a pytest test or fixture to the fixtures it receives. Adds a `route` node per endpoint, named `<METHOD> <path>` with the controller's mount prefix joined on. Decorator-declared routing only (FastAPI, Flask, Starlette, Sanic, NestJS) -- a route registered by a call, like Express `app.get("/x", handler)` or Django `urlpatterns`, gets no edge. Limits: docs/architecture.md, *Framework edges*. Also `framework-edges = true` in `.repo2graph.toml`. |
 | `--scip` | unset | Path to a [SCIP](https://github.com/sourcegraph/scip) index (e.g. from `scip-python index` run at the repository root). For the files it covers, each call site and base class it names gets an exact `CALLS`/`INHERITS` edge (`method`/`resolution_kind` `scip`, confidence 1.0) or a `CALLS_EXTERNAL` edge; call sites it does not name, and files it does not cover, keep their name-resolved edges. `stats.json` then reports coverage (`scip_documents`, `scip_files_covered`, `scip_call_sites_resolved`, `scip_call_sites_heuristic`, `scip_calls_ambiguous`, ...). A missing, oversized (over 256 MiB) or malformed index is a warning plus a `scip_index_rejected` event on stderr and `scip_error` in `stats.json`, never a failed build. Never auto-detected: an `index.scip` shipped in a repository is ignored unless asked for. Also `scip = "index.scip"` in the config file (relative to, and confined to, the repository; `build` only — `rag <source-dir>` and the MCP auto-build never read an index). Regenerate the index when the code changes: a stale one only falls back to name resolution where a name no longer sits on the line it recorded. Details: docs/architecture.md, *Exact resolution from SCIP*. |
 | `--cochange-min` | `3` | Minimum co-edits across git history required to emit a `CO_CHANGE` edge. |
 | `--max-files` | `0` (all) | Stop after N files, for very large projects. |
@@ -141,8 +141,8 @@ default `--limit-policy warn`, every cut is recorded in `stats.json`.
 Every build writes `agent/parse.cache.json`: each file's sha256 alongside the
 symbols and imports parsed out of it. With `--incremental`, the next build into
 the same `--out` re-reads every file but only *re-parses* the ones whose hash or
-language changed. Parsing is what dominates a build, so on a repo where a handful
-of files moved this is close to free.
+language changed. When nothing changed at all, it keeps the index as it is and reports
+`"unchanged": true`.
 
 The result is byte-for-byte identical to a full rebuild, and that is a property
 of the design rather than a hope. A file's symbol table depends on its own bytes
@@ -173,12 +173,12 @@ byte-identical between a full and an incremental build:
 headers repeat some lines, and on this repository that costs 43%.
 
 **When a full rebuild is still required.** The cache is keyed on file content, so
-it cannot see a change in how content is *interpreted*. Rerun without the flag
-after upgrading repo2graph, after a `tree-sitter-language-pack` upgrade that
-changes a grammar, or if you ever suspect the cache. Doing so costs only time —
+it cannot see every change in how content is *interpreted*. Rerun without the flag
+after upgrading repo2graph, or if you ever suspect the cache. Doing so costs only time —
 a full build overwrites the cache and puts you back on a known-good footing.
-Cache entries written by a different cache format are ignored automatically, as
-is a cache that is missing, unreadable or corrupt; each of those degrades to a
+A cache written by a different cache format, by other grammar versions or under
+other parse options is ignored automatically, as is one that is missing,
+unreadable, corrupt or from another machine; each of those degrades to a
 full build rather than to a wrong one.
 
 ### `--watch`
@@ -222,7 +222,8 @@ Keys are spelled like the flags they stand in for: `include`, `exclude`,
 `exclude-dir`, `secret-keywords` and `secret-dirs` take lists of strings;
 `git-history` and `max-call-candidates` integers; `viz-nodes` an integer or
 `"all"`; `max-file-mb` a number; `secret-policy` one of the `--secret-policy`
-choices; `chunk-large-files`, `include-vendor`, `git-authors` and `reference-edges` `true`/`false`;
+choices; `chunk-large-files`, `include-vendor`, `git-authors`, `reference-edges` and
+`framework-edges` `true`/`false`;
 `scip` a path relative to the repository root that must stay inside it (read by `build` only). A list given
 on the command line replaces the file's list rather than adding to it, and a
 flag typed at its default value (`--git-history 0`) still beats the file. An
@@ -277,7 +278,7 @@ functions around each answer come along too.
 | --- | --- | --- |
 | `-o`, `--out` | `.r2g` | Index folder to read. |
 | `--index` | unset | Search this index; repeat it to search several repositories at once (replaces `-o`). Results are merged by rank, held to one budget, and each names its repository: `billing:invoice.py`, `[cite: billing:invoice.py:1-2]`. A missing index is skipped with a warning. Not with `--vectors`. |
-| `-k` | `8` | Pieces the text search starts with. |
+| `-k` | `8` | Pieces the text search starts with. At the default, spare budget adds more; any other value is exact. |
 | `--hops` | `1` | Steps to walk along the arrows. |
 | `--budget` | `24000` | Character budget for the **chunk text only**. |
 | `--retrieve-budget-chars` | — | Alias of `--budget` whose name says what it caps: retrieved chunk text, in characters. |
@@ -291,7 +292,7 @@ functions around each answer come along too.
 | `--embed-model` | the `embed` default | Model used to embed the query for `--vectors`; must match the index. |
 | `--embed-backend` | `sentence-transformers` | Which embedder embeds your question for `--vectors`. Must match the backend the index was embedded with. `static` is a model2vec table — no transformer forward pass, no torch — and needs the `rag-static` extra. The recorded model id is prefixed per backend, so an index embedded with one backend is refused by the other rather than silently fused. |
 | `--rerank` / `--rerank-model` | off / `cross-encoder/ms-marco-MiniLM-L-6-v2` | Re-order the top 50 candidates with a local cross-encoder before they are picked. Same meaning as on `rag`. |
-| `--store` | `memory` | Which graph backend reads `nodes.jsonl` / `edges.jsonl`. `memory` is the default and holds the whole graph resident, as every release has. `sqlite` keeps it on disk in `<index>/graph.sqlite`, built from the index on first use and reused until the index's `build_id` changes, so nothing but SQLite's page cache stays resident -- the half of memory that scales with repository size (252,801 nodes and 602,800 edges on the 50,000-file benchmark). Both backends return the same records in the same order and produce byte-identical output; the database is a local cache, is never published with the index, and can be deleted at any time. Note that chunk *text* is still read into memory either way, so this lowers the ceiling rather than removing it. |
+| `--store` | automatic | How the index is read. By default `query` and `rag` use `<index>/graph.sqlite` when it is current, reading only what the question needs, and otherwise load the whole index. `build` and `github` save that cache for larger indexes (not in CI). `sqlite` always uses it, building it on first use; `memory` never does. All three give byte-identical output. The database is a local cache: never published with the index, rebuilt when the artifacts change, and safe to delete. |
 
 ## `rag` — pack cited context for an LLM
 
@@ -299,30 +300,16 @@ functions around each answer come along too.
 repo2graph rag "how does the context pack stay inside its budget" -o .r2g
 ```
 
-Picks the best matching pieces, follows the arrows out to their neighbours, puts
-the repo map on top, and stamps every block with an exact citation header:
+Picks the best matching pieces, follows the arrows out to their neighbours, and
+stamps every block with an exact citation header:
 
 ```
-# Repo map: repo2graph
-
-files: 41  nodes: 644  edges: 2160
-languages: python=15, yml=11, md=7, json=2, toml=2, txt=1
-
-## Most depended-on files
-- repo2graph/export.py (in=6)
-- repo2graph/parse.py (in=6)
-...
-
----
-
 ### [cite: repo2graph/cli.py:22-28] `parse_formats` (CALLS out of cmd_build)
-# file: repo2graph/cli.py
-# function: parse_formats  (lines 22-28, python)
-# called by: repo2graph/cli.py::cmd_build, repo2graph/cli.py::cmd_github
-# calls (outside the repo): strip, split, sorted, set, SystemExit, join
 def parse_formats(spec: str) -> set[str]:
 ...
 ```
+
+Budget left over goes to further matches, then to the repo map.
 
 The `(CALLS out of cmd_build)` part is the *reason* the block is in the pack:
 either `seed` (the search found it) or the arrow that dragged it in.
@@ -353,7 +340,7 @@ repo2graph rag psf/requests "how are redirects followed"    # download, index, a
 | `--embed-backend` | `sentence-transformers` | Which embedder embeds your question for `--vectors`. Must match the backend the index was embedded with. `static` is a model2vec table — no transformer forward pass, no torch — and needs the `rag-static` extra. The recorded model id is prefixed per backend, so an index embedded with one backend is refused by the other rather than silently fused. |
 | `--rerank` | off | Re-order the top 50 candidates with a cross-encoder that reads your question and each chunk together, before the budget is spent; it breaks the near-ties word matching leaves. Runs locally and needs the `rag` extra (the model, ~90 MB, downloads on first use). If it cannot load or fails, you get the answer you would have got without it, plus one `rag_rerank_disabled` line on stderr saying why. |
 | `--rerank-model` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | Which sentence-transformers CrossEncoder `--rerank` uses. Append `@<commit>` to pin the revision. |
-| `--store` | `memory` | Which graph backend reads `nodes.jsonl` / `edges.jsonl`. `memory` is the default and holds the whole graph resident, as every release has. `sqlite` keeps it on disk in `<index>/graph.sqlite`, built from the index on first use and reused until the index's `build_id` changes, so nothing but SQLite's page cache stays resident -- the half of memory that scales with repository size (252,801 nodes and 602,800 edges on the 50,000-file benchmark). Both backends return the same records in the same order and produce byte-identical output; the database is a local cache, is never published with the index, and can be deleted at any time. Note that chunk *text* is still read into memory either way, so this lowers the ceiling rather than removing it. |
+| `--store` | automatic | How the index is read. By default `query` and `rag` use `<index>/graph.sqlite` when it is current, reading only what the question needs, and otherwise load the whole index. `build` and `github` save that cache for larger indexes (not in CI). `sqlite` always uses it, building it on first use; `memory` never does. All three give byte-identical output. The database is a local cache: never published with the index, rebuilt when the artifacts change, and safe to delete. |
 | `--no-expand` | off | Text search only, no arrow walking. |
 | `--expansion` | `rag-default` | Which arrows to walk. `navigation`: calls and imports, both ways. `impact-analysis`: callers, importers, subclasses and co-changed files (co-change links files, so use `--hops 2` or more from a function). `strict`: only edges the resolver was certain of, never git history. `rag-default` is the behaviour with no flag. |
 | `--edge-type` | preset's | Walk only this edge type (`CALLS`, `IMPORTS`, `INHERITS`, `DEFINES`, `CO_CHANGE`, `TESTS`). Repeatable; overrides the preset's types. Each neighbour's `why` says which edge admitted it. |
@@ -380,7 +367,7 @@ repo2graph rag "how does export write the manifest" -o .r2g --format json \
   | jq '{used: .used_chars, budget: .budget_chars, cut: .truncated}'
 ```
 
-A neighbour that did not fit whole is **compressed** to its header and first
+A neighbour that did not fit whole is **compressed** to its first
 line. Its cite then names the lines it shows, not the whole symbol or file —
 ``### [cite: pkg/mod.py:12-12] `Foo.bar` [excerpt of 12-40] (CALLS out of run)``
 — and its `chunks` record carries `excerpt_of: [12, 40]` with `start_line` /
@@ -526,13 +513,16 @@ others do:
 
 ## Environment variables
 
-Every variable the tool reads. There is no hidden configuration file: this table
-and the flags above are the whole surface.
+Every variable the tool reads, beyond the provider API keys `rag --answer` uses.
+With the flags above and the repository's own [config file](#config-file), this
+is the whole configuration surface.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `REPO2GRAPH_DEBUG` | unset | `1` re-raises unexpected internal errors instead of swallowing them. Same as `--debug`. |
 | `REPO2GRAPH_CACHE_DIR` | alongside the index | Moves the SQLite query cache out of the index directory. Set it when the index lives on a read-only or network volume. The path must be a usable directory — a file standing where a directory must go is a hard error naming the variable, not a silent fallback. |
+| `REPO2GRAPH_NO_RUST` | unset | `1` ignores the optional native extension and uses the pure-Python paths. |
+| `NEO4J_USER` / `NEO4J_PASSWORD` | `neo4j` / unset | Credentials for `build --neo4j-uri`. |
 | `REPO2GRAPH_MCP_AUTH_TOKEN` | unset | Bearer token for the MCP SSE transport, equivalent to `--auth-token`. See [docs/mcp.md](mcp.md). |
 | `REPO2GRAPH_ALLOW_INSECURE_OLLAMA` | unset | **A security control, not a convenience.** `1` disables the SSRF guard on `OLLAMA_HOST`, allowing `rag --answer` to post your code pack to a loopback, link-local, private-range or otherwise blocked address. Set it only when such a host is genuinely your own Ollama server. Leaving it unset is what keeps a crafted `OLLAMA_HOST` from turning `--answer` into a request against your internal network. |
 | `OLLAMA_HOST` | unset | Where `rag --answer --provider ollama` sends the pack; it is that provider's required credential slot, so there is no default. Must be an `http(s)` URL or `host:port` (a schemeless `127.0.0.1:11434` is accepted and gets `http://`). Plain HTTP to a non-loopback host warns: the code and the answer cross the network unencrypted. |
@@ -991,7 +981,7 @@ workflow.
     artifact-name: repo-graph
 ```
 
-`@v5` follows every 5.x release. Pin an exact version (`@v5.0.0`) if you would
+`@v5` follows every 5.x release. Pin an exact version (`@v5.1.0`) if you would
 rather upgrade by hand.
 
 The action never calls an LLM: `--answer` is deliberately not exposed. It packs
@@ -1012,7 +1002,12 @@ first N lines of a file would. It has:
   threshold);
 - a "Graph delta" section condensed from `human/CHANGELOG.md` when a previous
   build's CHANGELOG is present next to this one — just the new/removed node
-  and edge counts and the new-hotspot lines, not the full item lists.
+  and edge counts and the new-hotspot lines, not the full item lists;
+- on a `pull_request` run, a pull request section from `repo2graph diff
+  --pr-mode`: the symbols the change touches, their callers, and the test files
+  that reach them. It needs the base commit in the checkout (`fetch-depth: 2` or
+  `0`), needs `path` to be the top of the checkout, adds no permission and posts
+  no comment. Turn it off with `pr-summary: false`.
 
 Any piece it can't compute (a missing field, a non-git checkout, no
 CHANGELOG.md) degrades to "N/A" or an omitted row/section rather than failing
@@ -1045,7 +1040,7 @@ the step.
 | `commit-branch` | `""` | Push the map to this orphan branch. Blank pushes nothing. |
 | `commit-force` | `false` | Whether to force-push when pushing to `commit-branch`. Force-push is only permitted for dedicated graph branches (branches containing 'graph'). |
 | `token` | `""` | Token that can read `repo` when the target is private. Note: cross-repo indexing stores the target repository's graph and chunk excerpts in the caller's workflow artifacts. |
-| `version` | `""` | pip spec to install repo2graph from, e.g. `repo2graph==5.0.0`. Blank installs the action checkout you pinned with `uses:`, which is what every run did before. |
+| `version` | `""` | pip spec to install repo2graph from, e.g. `repo2graph==5.1.0`. Blank installs the action checkout you pinned with `uses:`, which is what every run did before. |
 | `include-secrets` | `false` | Set to `true` to index secret/credential files. By default, sensitive files (.env, keys, certs) are excluded. |
 | `secret-policy` | `redact-match` | Policy for inline content secrets: `redact-match`, `exclude-file`, `warn-only`, `off`. |
 | `incremental` | `false` | Set to `true` to enable incremental graph builds using the parse cache. |
@@ -1058,6 +1053,7 @@ the step.
 | `limit-policy` | `fail` | Policy when graph limits are reached: `fail`, `truncate`, `warn`. |
 | `secret-keywords` | `""` | Additional keywords to exclude as secret file/path (space- or newline-separated). |
 | `secret-dirs` | `""` | Additional directory names to exclude as secret path (space- or newline-separated). |
+| `pr-summary` | `true` | On a `pull_request` run, add the changed symbols, their callers and the tests that reach them to the job summary. |
 | `smoke-check` | `true` | Fail build if discovery is not `git` or symbol count is 0 (`true` or `false`). |
 
 ### Pinning the package instead of the checkout
@@ -1070,7 +1066,7 @@ Publishing with attested provenance:
 ```yaml
 - uses: Srinivasan-78/repo2graph@v5
   with:
-    version: repo2graph==5.0.0
+    version: repo2graph==5.1.0
 ```
 
 Any pip spec works (`repo2graph>=1.4,<2`, a `git+https://…@<ref>` URL, a local

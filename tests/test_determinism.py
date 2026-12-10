@@ -291,7 +291,7 @@ def test_every_exclusion_glob_matches_its_representative_paths():
     where a monorepo keeps all of it. Each group declares the paths it must
     cover; this runs them through the real matcher.
     """
-    from repo2graph.exclusions import GROUPS
+    from repo2graph.config import GROUPS
 
     for group in GROUPS.values():
         assert group.representative, f"group {group.name!r} declares no representative paths"
@@ -303,7 +303,7 @@ def test_every_exclusion_glob_matches_its_representative_paths():
 
 def test_exclusion_groups_do_not_match_ordinary_source():
     """The other half: a group that excludes hand-written code is a footgun."""
-    from repo2graph.exclusions import GROUPS, globs_for
+    from repo2graph.config import GROUPS, globs_for
 
     everything = globs_for(["all"])
     for rel in (
@@ -321,7 +321,7 @@ def test_exclusion_groups_do_not_match_ordinary_source():
 
 
 def test_globs_for_expands_all_and_rejects_an_unknown_group():
-    from repo2graph.exclusions import GROUPS, globs_for
+    from repo2graph.config import GROUPS, globs_for
 
     every = globs_for(["all"])
     for group in GROUPS.values():
@@ -432,7 +432,7 @@ def test_exclude_group_help_prints_every_group_and_exits_zero(capsys):
         main(["build", ".", "-o", "unused", "--exclude-group", "help"])
     assert exc.value.code == 0
     out = capsys.readouterr().out
-    from repo2graph.exclusions import GROUP_NAMES, describe
+    from repo2graph.config import GROUP_NAMES, describe
 
     desc = describe()
     for name in GROUP_NAMES:

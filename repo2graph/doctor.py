@@ -2,19 +2,21 @@
 
 Inspects Python version, platform encoding, git CLI, tree-sitter grammars,
 whether the MCP server's SDK preflight would pass, directory write permissions,
-and whether an existing index's artifacts are intact.
-
-Index freshness is deliberately not checked here: `status.compute_freshness()`
-owns that answer and `repo2graph index-status` reports it, so keeping a second
-presentation of "is this stale" out of doctor avoids the two drifting apart.
+and whether an existing index's artifacts are intact. Freshness is left to
+`index-status` (`status.compute_freshness`), so the two cannot disagree.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import locale
+import platform
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -88,13 +90,8 @@ def check_python() -> CheckResult:
     """Check Python interpreter version (requires >= 3.11, tested <= 3.14)."""
     vi = sys.version_info
     ver_str = f"{vi[0]}.{vi[1]}.{vi[2]}"
-    # Compare `vi[:2]`, never `vi`. `sys.version_info` is a 5-tuple, so
-    # `(3, 13, 15, "final", 0) <= (3, 13)` is False -- a longer tuple sorts
-    # *after* its own prefix -- which sent every 3.13.x install down the
-    # "newer than tested" branch and warned the majority of users that their
-    # supported interpreter was untested. The existing tests missed it because
-    # they patched `sys.version_info` with 3-tuples, where the prefix rule
-    # never bites.
+    # Compare `vi[:2]`, never `vi`: a 5-tuple sorts after its own prefix, so
+    # `(3, 13, 15, "final", 0) <= (3, 13)` is False.
     minor = vi[:2]
     if (3, 11) <= minor <= (3, 14):
         return CheckResult("Python Version", "ok", f"Python {ver_str} (>= 3.11, <= 3.14)")
@@ -121,16 +118,8 @@ def check_platform_support() -> CheckResult:
     details = [f"OS: {system} {platform.release()} ({platform.machine()})"]
 
     if system == "Linux":
-        # Check for Alpine / musl
-        is_musl = False
-        if Path("/etc/alpine-release").exists():
-            is_musl = True
-        else:
-            lib, _ = platform.libc_ver()
-            if "musl" in lib.lower():
-                is_musl = True
-
-        if is_musl:
+        lib, ver = platform.libc_ver()
+        if Path("/etc/alpine-release").exists() or "musl" in lib.lower():
             details.append("C library: musl libc (Alpine Linux)")
             return CheckResult(
                 "Platform Support",
@@ -144,7 +133,6 @@ def check_platform_support() -> CheckResult:
                 ),
             )
 
-        lib, ver = platform.libc_ver()
         if lib == "glibc" and ver:
             details.append(f"C library: glibc {ver}")
             try:
@@ -240,13 +228,8 @@ def check_git(path: Path | None = None) -> CheckResult:
 def check_tree_sitter() -> CheckResult:
     """Check that grammars actually *load*, not merely that they are configured.
 
-    This used to report `len(LANG_CFG)` grammars "configured" and return "ok".
-    `LANG_CFG` is a dict literal in `parse.py`, so the count was a property of the
-    source code and the check could not fail for the thing it was named after: with
-    every grammar unloadable, doctor still said ok and `build` still exited 0 with an
-    empty graph. `parser_for()` swallows LookupError/ValueError/ImportError/
-    AttributeError and returns None, so "no grammar" and "nothing to parse" are
-    indistinguishable downstream unless something actually asks for a parser.
+    `parser_for()` returns None for a grammar that fails to load, so without
+    asking for each parser an unusable install looks like an empty repository.
     """
     try:
         from .parse import LANG_CFG, parser_for
@@ -307,19 +290,11 @@ def check_tree_sitter() -> CheckResult:
 def check_mcp_server() -> CheckResult:
     """Check that `repo2graph-mcp` could actually start, without launching it.
 
-    An MCP client reports a server that fails its SDK preflight as "server failed
-    to start" or simply shows no tools -- `server._require_sdk()` raises SystemExit
-    with an accurate message, and the client swallows it. That makes a wrong or
-    absent `mcp` SDK one of the setup failures users cannot diagnose from inside
-    their editor, which is the case for answering it here.
-
-    The version gate is imported from `mcp/server.py` rather than restated, so a
-    doctor that says "ok" and a server that refuses to start cannot disagree.
-
-    This deliberately does **not** read the client's own configuration
-    (`~/.claude.json`, Cursor's `mcp.json`). Those live outside the repository,
-    belong to other tools, and `doctor --json` is explicitly meant to be safe to
-    paste into a bug report -- see `.github/SECURITY.md`.
+    An MCP client swallows the server's SDK preflight error, so a wrong `mcp`
+    SDK cannot be diagnosed from inside an editor. The version gate is imported
+    from `mcp/server.py`, not restated, so the two cannot disagree. Never reads
+    a client's own config (`~/.claude.json` etc.): `doctor --json` must stay
+    safe to paste into a bug report.
     """
     name = "MCP Server"
     try:
@@ -398,9 +373,9 @@ def check_permissions(path: Path | str) -> CheckResult:
 
     try:
         target.mkdir(parents=True, exist_ok=True)
-        probe_file = target / ".r2g_write_test"
-        probe_file.write_text("ok", encoding="utf-8")
-        probe_file.unlink()
+        # A random name: a fixed one could be a planted link to somewhere else.
+        with tempfile.NamedTemporaryFile(dir=target, prefix=".r2g_write_test_"):
+            pass
         return CheckResult("Permissions", "ok", f"write access verified for {target}")
     except OSError as exc:
         return CheckResult(
@@ -449,7 +424,7 @@ def check_artifact_integrity(path: Path | str) -> CheckResult:
                 remediation="Rebuild index with: repo2graph build",
             )
         return CheckResult("Artifact Integrity", "ok", "index artifacts are intact")
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         return CheckResult(
             "Artifact Integrity",
             "fail",
@@ -492,3 +467,342 @@ def run_doctor(path: str | Path = ".") -> DoctorReport:
     report.checks.append(check_permissions(target_path))
     report.checks.append(check_artifact_integrity(target_path))
     return report
+
+
+# --- `repo2graph bug-report`: a bundle that is useful to a maintainer and safe to post.
+
+# Each is reachable from a .github/ISSUE_TEMPLATE/ form (incorrect_edge.yml or
+# bug_report.yml's dropdown); tests/test_bugreport.py asserts the pairing.
+CATEGORIES: dict[str, str] = {
+    "incorrect-relationship": "An edge exists that should not, or points at the wrong target",
+    "missing-relationship": "An edge that should exist does not",
+    "stale-index": "The index does not match the working tree, or will not refresh",
+    "parser-failure": "A file in a supported language failed to parse, or produced no symbols",
+    "answer-unhelpful": "`rag`/`query`/an MCP tool returned an answer that did not help",
+}
+
+# What each category needs beyond the common bundle, for the user to add by hand.
+_CATEGORY_ASKS: dict[str, tuple[str, ...]] = {
+    "incorrect-relationship": (
+        "the output of `repo2graph explain edge <src-id> <dst-id> -o <out>`",
+        "what you expected the edge to be, and why",
+    ),
+    "missing-relationship": (
+        "the two node ids that should be connected (`repo2graph explain node <id> -o <out>`)",
+        "the line of code that should have produced the edge, if you can share it",
+        "whether the call is dynamic -- see docs/architecture.md, which makes most of these expected",
+    ),
+    "stale-index": (
+        "the output of `repo2graph index-status -o <out>`",
+        "whether the index was built by CI, the Action, or by hand",
+    ),
+    "parser-failure": (
+        "the language and the file extension",
+        "a *minimal* snippet that reproduces it, if the code can be shared",
+        "the output of `repo2graph doctor .` (grammar versions)",
+    ),
+    "answer-unhelpful": (
+        "the exact question you asked",
+        "what you expected to be cited that was not",
+        "the `--budget` you used, if not the default",
+    ),
+}
+
+
+# A quoted string holding a separator: how an OSError quotes its path, spaces
+# and all. Matched first, so no fragment of a spaced filename survives.
+_QUOTED_PATH = re.compile(r"'[^'\n]*[\\/][^'\n]*'" + r'|"[^"\n]*[\\/][^"\n]*"')
+# Any whitespace-delimited token with a separator in it.
+_PATHISH_TOKEN = re.compile(r"\S*[\\/]\S*")
+
+
+def _scrub(text: str) -> str:
+    """Redact anything path-shaped out of free-text prose bound for the bundle.
+
+    Notes and summaries are written elsewhere and often interpolate an
+    exception, which carries the absolute path that failed. Scrubbing here,
+    not in each producer, keeps the guarantee for prose added later.
+    """
+    return _PATHISH_TOKEN.sub("<path redacted>", _QUOTED_PATH.sub("<path redacted>", text))
+
+
+def _scrub_all(items: Any) -> Any:
+    """`_scrub` over a list of strings, preserving order."""
+    return [_scrub(str(i)) for i in (items or [])]
+
+
+def _fingerprint(value: str) -> str:
+    """A short, stable, non-reversible tag for a path we will not print.
+
+    Eight hex characters: enough to tell a report's few paths apart, too few
+    to brute-force a filesystem from.
+    """
+    return hashlib.sha256(value.encode("utf8", "surrogateescape")).hexdigest()[:8]
+
+
+def _safe_environment() -> dict[str, Any]:
+    """Versions and platform. No environment variable values, ever."""
+    import importlib.metadata
+
+    try:
+        from . import __version__
+    except ImportError:
+        __version__ = "unknown"
+
+    versions: dict[str, Any] = {"repo2graph": __version__, "python": sys.version.split()[0]}
+    for dist in (
+        "tree-sitter",
+        "tree-sitter-language-pack",
+        "mcp",
+        "numpy",
+        "sentence-transformers",
+    ):
+        try:
+            versions[dist] = importlib.metadata.version(dist)
+        except (importlib.metadata.PackageNotFoundError, OSError, ValueError):
+            versions[dist] = None
+
+    return {
+        "versions": versions,
+        "platform": {
+            # platform.platform() can embed a hostname on some systems;
+            # system/release/machine cannot, and answer the same question.
+            "system": platform.system(),
+            "release": platform.release(),
+            "machine": platform.machine(),
+            "python_implementation": platform.python_implementation(),
+            "stdout_encoding": getattr(sys.stdout, "encoding", None),
+            "filesystem_encoding": sys.getfilesystemencoding(),
+        },
+    }
+
+
+def _index_summary(out: Path, repo: Path | None, include_paths: bool) -> dict[str, Any]:
+    """Shape and health of the index, with provenance narrowed to what helps."""
+    try:
+        from .status import index_status
+
+        report = index_status(out, repo=repo)
+    except Exception as exc:  # noqa: BLE001 - resilience boundary: bugreport gathering must survive index inspection failure
+        from .events import reraise_if_debug
+
+        reraise_if_debug(exc)
+        return {"available": False, "error": _scrub(f"{type(exc).__name__}: {exc}")}
+
+    src = report["source"]
+    # The commit stays (it makes a report reproducible); remote URL, repo name
+    # and branch are dropped -- a branch name can leak a plan.
+    return {
+        "available": True,
+        "commit": src.get("commit"),
+        "dirty_at_build": bool(src.get("dirty")),
+        "index": {
+            "tool_version": report["index"].get("tool_version"),
+            "schema_version": report["index"].get("schema_version"),
+            "age_seconds": report["index"].get("age_seconds"),
+            "size_bytes": report["index"].get("size_bytes"),
+            "has_vectors": report["index"].get("has_vectors"),
+        },
+        "contents": report["contents"],
+        "discovery": report["discovery"],
+        "parsing": report["parsing"],
+        "freshness": {
+            "status": report["freshness"]["status"],
+            "reasons": _scrub_all(report["freshness"]["reasons"]),
+            "notes": _scrub_all(report["freshness"]["notes"]),
+            "counts": report["freshness"]["counts"],
+            # Fingerprints unless paths were opted in.
+            "changed": (
+                {k: report["freshness"][k] for k in ("added", "removed", "modified")}
+                if include_paths
+                else {
+                    k: [_fingerprint(p) for p in report["freshness"][k]]
+                    for k in ("added", "removed", "modified")
+                }
+            ),
+        },
+    }
+
+
+def _edge_quality(out: Path) -> dict[str, Any]:
+    """How much of the graph is confident, and how it was extracted. Counts only."""
+    from .edgemeta import EDGE_SCHEMA_VERSION
+
+    edges_file = (
+        (out / "agent" / "edges.jsonl") if (out / "agent").is_dir() else (out / "edges.jsonl")
+    )
+    if not edges_file.exists():
+        return {"available": False}
+
+    by_type: dict[str, int] = {}
+    by_method: dict[str, int] = {}
+    confidence_buckets = {"1.0": 0, "0.5-0.99": 0, "0.25-0.49": 0, "<0.25": 0}
+    with_evidence = 0
+    ambiguous = 0
+    total = 0
+    try:
+        with open(edges_file, encoding="utf8", errors="surrogateescape", newline="\n") as fh:
+            for line in fh:
+                if not line.strip():
+                    continue
+                try:
+                    e = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(e, dict):
+                    continue
+                total += 1
+                etype, method = str(e.get("type", "?")), str(e.get("method"))
+                by_type[etype] = by_type.get(etype, 0) + 1
+                by_method[method] = by_method.get(method, 0) + 1
+                if e.get("evidence"):
+                    with_evidence += 1
+                if e.get("ambiguous"):
+                    ambiguous += 1
+                conf = e.get("confidence")
+                if isinstance(conf, (int, float)):
+                    if conf >= 1.0:
+                        confidence_buckets["1.0"] += 1
+                    elif conf >= 0.5:
+                        confidence_buckets["0.5-0.99"] += 1
+                    elif conf >= 0.25:
+                        confidence_buckets["0.25-0.49"] += 1
+                    else:
+                        confidence_buckets["<0.25"] += 1
+    except OSError as exc:
+        return {"available": False, "error": _scrub(str(exc))}
+
+    return {
+        "available": True,
+        "edge_schema_version": EDGE_SCHEMA_VERSION,
+        "total": total,
+        "by_type": by_type,
+        "by_method": by_method,
+        "confidence": confidence_buckets,
+        "with_evidence": with_evidence,
+        "ambiguous": ambiguous,
+    }
+
+
+def _doctor_summary() -> dict[str, Any]:
+    """Every check's name, status and scrubbed summary. No detail lines.
+
+    Detail lines are where doctor prints paths, so they are dropped wholesale
+    rather than filtered in step with another module's output.
+    """
+    try:
+        report = run_doctor(".")
+    except Exception as exc:  # noqa: BLE001 - resilience boundary: bugreport gathering must survive doctor check failure
+        from .events import reraise_if_debug
+
+        reraise_if_debug(exc)
+        return {"available": False, "error": _scrub(f"{type(exc).__name__}: {exc}")}
+    return {
+        "available": True,
+        "ok": report.ok,
+        "checks": [
+            {"name": c.name, "status": c.status, "summary": _scrub(c.summary)}
+            for c in report.checks
+            if c.status != "ok"
+        ],
+        "passing": [c.name for c in report.checks if c.status == "ok"],
+    }
+
+
+def build_report(
+    out: Path | str = ".r2g",
+    *,
+    repo: Path | str | None = None,
+    category: str | None = None,
+    include_paths: bool = False,
+) -> dict[str, Any]:
+    """Assemble the bundle. Never reads a source file."""
+    out = Path(out)
+    repo_path = Path(repo) if repo is not None else None
+
+    report: dict[str, Any] = {
+        "bundle": "repo2graph/bug-report-1",
+        "category": category,
+        "privacy": {
+            "paths_included": include_paths,
+            "contains_source_code": False,
+            "contains_env_values": False,
+            "contains_remote_url": False,
+        },
+        "environment": _safe_environment(),
+        "doctor": _doctor_summary(),
+        "index": _index_summary(out, repo_path, include_paths),
+        "edges": _edge_quality(out),
+    }
+    if category and category in _CATEGORY_ASKS:
+        report["please_also_attach"] = list(_CATEGORY_ASKS[category])
+    return report
+
+
+def format_report(report: dict[str, Any]) -> str:
+    """The markdown a user pastes into an issue."""
+    env = report["environment"]
+    lines = [
+        "<!-- repo2graph bug-report bundle. No source code, no environment",
+        "     variable values, no remote URL, no absolute paths. -->",
+        "",
+        "### repo2graph bug report",
+        "",
+    ]
+    if report.get("category"):
+        lines += [
+            f"**Category:** `{report['category']}` -- {CATEGORIES.get(report['category'], '')}",
+            "",
+        ]
+
+    lines += ["**Environment**", "", "```json", json.dumps(env, indent=2), "```", ""]
+
+    doc = report["doctor"]
+    lines.append("**Diagnostics**")
+    lines.append("")
+    if not doc.get("available"):
+        lines.append(f"- doctor could not run: {doc.get('error')}")
+    elif not doc["checks"]:
+        lines.append(f"- all {len(doc['passing'])} checks passed")
+    else:
+        for c in doc["checks"]:
+            lines.append(f"- **{c['status'].upper()}** {c['name']}: {c['summary']}")
+    lines.append("")
+
+    idx = report["index"]
+    lines.append("**Index**")
+    lines.append("")
+    if not idx.get("available"):
+        lines.append(f"- no readable index: {idx.get('error')}")
+    else:
+        lines += [
+            "```json",
+            json.dumps({k: v for k, v in idx.items() if k != "available"}, indent=2),
+            "```",
+        ]
+    lines.append("")
+
+    edges = report["edges"]
+    if edges.get("available"):
+        lines += [
+            "**Edge quality**",
+            "",
+            "```json",
+            json.dumps({k: v for k, v in edges.items() if k != "available"}, indent=2),
+            "```",
+            "",
+        ]
+
+    if report.get("please_also_attach"):
+        lines.append("**Please also attach, by hand:**")
+        lines.append("")
+        for ask in report["please_also_attach"]:
+            lines.append(f"- [ ] {ask}")
+        lines.append("")
+
+    if not report["privacy"]["paths_included"]:
+        lines.append(
+            "_File paths are omitted from this bundle. Re-run with `--include-paths` "
+            "to include repo-relative paths if your repository is public._"
+        )
+    return "\n".join(lines)

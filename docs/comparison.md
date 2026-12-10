@@ -30,7 +30,7 @@ checked on 2026-09-28; they move fast, so follow the links before relying on a d
 
 - **The token ceiling is enforced, not advisory.** The whole returned pack is measured, clamped
   and re-measured before it leaves the MCP server (`MCP_MAX_BUDGET_TOKENS = 12000` in
-  `repo2graph/mcp/guardrails.py`, clamped in the handler). An agent cannot flood its own context
+  `repo2graph/mcp/common.py`, clamped in the handler). An agent cannot flood its own context
   through this tool.
 - **Every block carries a citation**, so a wrong answer shows you where it went wrong.
 - **It runs headless in CI.** The GitHub Action builds and publishes an index with no model
@@ -102,7 +102,7 @@ path-between-two-concepts queries repo2graph has no equivalent for.
 
 **Where repo2graph wins:** it is a retrieval layer, not a map. The budget is enforced on the whole
 rendered pack rather than advisory (`MCP_MAX_BUDGET_TOKENS = 12000` in
-`repo2graph/mcp/guardrails.py`, clamped in the handler and re-measured before returning),
+`repo2graph/mcp/common.py`, clamped in the handler and re-measured before returning),
 `CO_CHANGE` adds a signal no AST can produce, and the entire path — build, query, pack, MCP —
 makes zero network calls with no account anywhere. The one exception, `rag --answer`, is opt-in,
 names its provider and hostname on stderr before sending a byte, and drops secret-ish paths from
@@ -179,7 +179,7 @@ of an interactive graph. repo2graph hands a coding agent the source that answers
   `repo_neighbours` returns a symbol's callers, callees, base classes and defining file with line
   numbers, `repo_blast_radius` walks what depends on it, and `repo_search` returns the cited source
   for a question, inside a budget the server enforces (`MCP_MAX_BUDGET_TOKENS = 12000` in
-  `repo2graph/mcp/guardrails.py`).
+  `repo2graph/mcp/common.py`).
 - **It lives in the terminal and the editor you already use**, not in a separate application: a
   one-line `claude mcp add`, a CLI, or a step in CI.
 - **It needs no build setup**, for 19 languages, at the price of name-based rather than type-based

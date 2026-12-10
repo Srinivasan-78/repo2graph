@@ -1,12 +1,43 @@
-import importlib.metadata
+import importlib
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from .chunks import build_chunks, iter_chunks
-from .graph import Graph, build
-from .viz import write_html
+if TYPE_CHECKING:
+    from .chunks import build_chunks, iter_chunks
+    from .graph import Graph, build
+    from .viz import write_html
 
 __all__ = ["Graph", "build", "build_chunks", "iter_chunks", "write_html"]
+
+# Imported on first use (PEP 562): `graph` alone costs a tree-sitter import,
+# which `repo2graph --version` and every query would otherwise pay.
+_LAZY = {
+    "Graph": "graph",
+    "build": "graph",
+    "build_chunks": "chunks",
+    "iter_chunks": "chunks",
+    "write_html": "viz",
+}
+# Submodules `import repo2graph` used to load, so `repo2graph.graph` still resolves.
+_SUBMODULES = frozenset(
+    "bindings chunks cochange config derived discovery edgemeta events export graph imports "
+    "integrity parse parsepool scip security viz".split()
+)
+
+
+def __getattr__(name: str) -> Any:
+    if name in _LAZY:
+        value = getattr(importlib.import_module(f"{__name__}.{_LAZY[name]}"), name)
+        globals()[name] = value
+        return value
+    if name in _SUBMODULES:
+        return importlib.import_module(f"{__name__}.{name}")
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted({*globals(), *__all__, *_SUBMODULES})
+
 
 # Static fallback: kept in sync with pyproject.toml's [project] version by
 # scripts/bump_version.py (see scripts/version_surfaces.py's SURFACES table)
@@ -14,7 +45,7 @@ __all__ = ["Graph", "build", "build_chunks", "iter_chunks", "write_html"]
 # quoted __version__ literal in this file (tests/test_compat.py asserts
 # exactly that) -- _resolve_version() below never assigns a second one, only
 # the result of a function call.
-__version__ = "5.0.0"
+__version__ = "5.1.0"
 
 
 def _parse_toml(content: str) -> dict[str, Any] | None:
@@ -55,6 +86,23 @@ def _pyproject_version(pyproject: Path) -> str | None:
     return None
 
 
+def _sibling_dist_info_version(site: Path) -> str | None:
+    """The version of the one `repo2graph-X.Y.Z.dist-info` beside this package.
+
+    What `importlib.metadata` would answer for a plain install, without its
+    import cost. Anything but exactly one plain version is left to it.
+    """
+    import re
+
+    found = [p.name for p in site.glob("repo2graph-*.dist-info")]
+    m = (
+        re.fullmatch(r"repo2graph-(\d+(?:\.\d+)*)\.dist-info", found[0])
+        if len(found) == 1
+        else None
+    )
+    return m.group(1) if m else None
+
+
 def _resolve_version() -> str:
     """Source checkout beats a stale installed dist-info (issue #340).
 
@@ -75,6 +123,10 @@ def _resolve_version() -> str:
     v = _pyproject_version(checkout_root / "pyproject.toml")
     if v is not None:
         return v
+    if (v := _sibling_dist_info_version(checkout_root)) is not None:
+        return v
+    import importlib.metadata
+
     try:
         return importlib.metadata.version("repo2graph")
     except (importlib.metadata.PackageNotFoundError, OSError, ValueError):

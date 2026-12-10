@@ -3,12 +3,28 @@
 from __future__ import annotations
 
 import re
+import sys
 from collections import defaultdict
-from collections.abc import Iterable
-from pathlib import Path
-from typing import Any
+from collections.abc import Callable, Iterable, Mapping
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Any, NamedTuple
 
-from .parse import JAVA_IMPORT_RE, PY_FROM_IMPORT_RE, PY_IMPORT_RE, RUBY_REQUIRE_RE
+from .bindings import BINDING_LANGS, SELF_NAMES
+from .parse import (
+    JAVA_IMPORT_RE,
+    PY_FROM_IMPORT_RE,
+    PY_IMPORT_RE,
+    RUBY_REQUIRE_RE,
+    ImportDetail,
+    ParsedFile,
+    Symbol,
+    symbol_key,
+    symbol_parent_key,
+)
+
+if TYPE_CHECKING:
+    from .graph import Graph
+
 
 _IMPORT_RE = {
     # `from` branch splits module (group 1) from the imported-names list (group
@@ -137,276 +153,254 @@ def _go_dir_by_tail(ctx: dict[str, Any]) -> dict[str, list[str]]:
     return table
 
 
-def resolve_import(  # noqa: C901 - complexity 57; see CQ-01/CQ-03
+def _relative_base(src_dir: Path, target: str) -> str:
+    """`./x` / `../x` against the importing file's directory, `..` collapsed."""
+    base = Path(src_dir, target).as_posix()
+    base = re.sub(r"/\./", "/", base)
+    while "/../" in base:
+        collapsed = re.sub(r"[^/]+/\.\./", "", base, count=1)
+        if collapsed == base:  # nothing left to step out of, as in `/../x`
+            break
+        base = collapsed
+    return base
+
+
+def _nested(ctx: dict[str, Any], filename: str, suffix: str = "") -> list[str]:
+    """The first file called `filename` in some directory, whose path ends with `suffix`."""
+    for p in ctx["by_name"].get(filename, ()):
+        if "/" in p and p.endswith(suffix):
+            return [p]
+    return []
+
+
+def _python_cands(target: str, src_dir: Path, files: set[str], ctx: dict[str, Any]) -> list[str]:
+    dots = len(target) - len(target.lstrip("."))
+    if dots:  # relative import: walk up (dots - 1) packages from the source dir
+        base_dir = src_dir
+        for _ in range(dots - 1):
+            base_dir = base_dir.parent
+        rest = target[dots:].replace(".", "/")
+        base = (base_dir / rest).as_posix() if rest else base_dir.as_posix()
+        return [f"{base}.py", f"{base}/__init__.py"]
+    base = target.replace(".", "/")
+    # `from pkg import name` (#161): `name` is a submodule if such a file exists,
+    # else a symbol of `pkg` itself, so the parent comes after every exact match.
+    stems = [base]
+    if "/" in base:
+        stems.append(base.rsplit("/", 1)[0])
+    # Import roots: the repository, the importing directory, `src/`, then each
+    # ancestor directory (a package nested below the root runs from its own).
+    prefixes = ["", f"{src_dir.as_posix()}/", "src/"]
+    for parent in src_dir.parents:
+        # A package is never itself an import root.
+        if f"{parent.as_posix()}/__init__.py".removeprefix("./") in files:
+            continue
+        prefixes += [f"{parent.as_posix()}/", f"{parent.as_posix()}/src/"]
+    cands = [
+        f"{prefix}{stem}{end}"
+        for stem in stems
+        for prefix in prefixes
+        for end in (".py", "/__init__.py")
+    ]
+    for stem in stems:
+        parts = stem.split("/")
+        if len(parts) > 1:
+            # A dotted path has to agree on its last two segments: `x.cli.main`
+            # is not whichever `main.py` sorts first.
+            cands += _nested(ctx, f"{parts[-1]}.py", "/".join(parts[-2:]) + ".py")
+        elif stem not in sys.stdlib_module_names:
+            cands += _nested(ctx, f"{stem}.py")
+    return cands
+
+
+_JS_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".d.ts", ".vue", ".svelte")
+
+
+def _js_cands(target: str, src_dir: Path) -> list[str]:
+    if not target.startswith("."):
+        return [f"src/{target}.ts", f"src/{target}.js"]
+    base = _relative_base(src_dir, target)
+    stems = [base]
+    for js in (".js", ".jsx", ".mjs", ".cjs"):
+        if base.endswith(js):  # TS sources are imported with .js specifiers
+            stems.append(base[: -len(js)])
+    return [c for s in stems for ext in _JS_EXTENSIONS for c in (s + ext, f"{s}/index{ext}")] + [
+        base
+    ]
+
+
+def _go_cands(target: str, ctx: dict[str, Any]) -> list[str]:
+    module = ctx.get("go_module")
+    if not module:
+        return _go_dir_by_tail(ctx).get(target.split("/")[-1], [])[:1]
+    if target != module and not target.startswith(module + "/"):
+        return []  # outside the known module path: a third-party package
+    files = ctx["by_dir"].get(target[len(module) :].strip("/"), [])
+    return [p for p in files if p.endswith(".go") and not p.endswith("_test.go")][:1]
+
+
+def _hcl_cands(target: str, src_dir: Path, ctx: dict[str, Any]) -> list[str]:
+    """A local module is a directory: its `main.tf`, else its first `.tf`."""
+    if not target.startswith("."):
+        return []
+    base = _relative_base(src_dir, target).removeprefix("./").rstrip("/")
+    tf = [p for p in ctx["by_dir"].get(base, []) if p.endswith(".tf")]
+    return [f"{base}/main.tf", *tf[:1]]
+
+
+def _rust_stem(stem: str) -> list[str]:
+    return [f"{stem}.rs", f"{stem}/mod.rs"]
+
+
+def _rust_under(base_dir: Path, parts: list[str]) -> list[str]:
+    """`parts` below a directory: the module file, then its parent's (an item in it)."""
+    cands = _rust_stem((base_dir / "/".join(parts)).as_posix())
+    if len(parts) > 1:
+        cands += _rust_stem((base_dir / "/".join(parts[:-1])).as_posix())
+    return cands
+
+
+def _rust_cands(target: str, src_dir: Path, ctx: dict[str, Any]) -> list[str]:
+    parts = target.rstrip(":").split("::")
+    crate_name = ctx.get("rust_crate")
+    if parts[0] == "self":
+        return _rust_under(src_dir, parts[1:]) if parts[1:] else []
+    if parts[0] == "super":
+        base_dir = src_dir
+        while parts and parts[0] == "super":
+            base_dir, parts = base_dir.parent, parts[1:]
+        return _rust_under(base_dir, parts) if parts else _rust_stem(base_dir.as_posix())
+    in_crate = parts[0] == "crate" or bool(crate_name and parts[0] == crate_name)
+    if in_crate:
+        parts = parts[1:]
+        if not parts:
+            return []
+    rel = "/".join(parts)
+    cands = _rust_stem(f"src/{rel}") + _rust_stem(rel)
+    if not in_crate:
+        cands += [str(src_dir / f"{rel}.rs"), str(src_dir / f"{rel}/mod.rs")]
+    if len(parts) > 1:
+        parent = "/".join(parts[:-1])
+        cands += _rust_stem(f"src/{parent}") + _rust_stem(parent)
+    if not in_crate:
+        for tail in parts[-1:-3:-1]:
+            cands += _nested(ctx, f"{tail}.rs")
+    return cands
+
+
+def _csharp_cands(target: str, ctx: dict[str, Any]) -> list[str]:
+    parts = target.split(".")
+    cands = []
+    for stem in ["/".join(parts)] + (["/".join(parts[:-1])] if len(parts) > 1 else []):
+        cands += [f"{stem}.cs", f"src/{stem}.cs"]
+    for tail in parts[-1:-3:-1]:
+        cands += _nested(ctx, f"{tail}.cs")
+    return cands
+
+
+def _php_cands(target: str, ctx: dict[str, Any]) -> list[str]:
+    clean = target.replace("\\", "/").strip("/")
+    cands = []
+    for stem in [clean] + ([clean.rsplit("/", 1)[0]] if "/" in clean else []):
+        cands += [f"{stem}.php", f"src/{stem}.php"]
+        if stem.startswith("App/"):  # PSR-4's usual root
+            cands += [f"app/{stem[4:]}.php", f"src/{stem[4:]}.php"]
+    return cands + _nested(ctx, f"{clean.split('/')[-1]}.php")
+
+
+def _jvm_cands(target: str, ctx: dict[str, Any], ext: str, source_root: str) -> list[str]:
+    """Kotlin and Scala: the type's own file, then its package's."""
+    parts = target.split(".")
+    cands = []
+    for stem in ["/".join(parts)] + (["/".join(parts[:-1])] if len(parts) > 1 else []):
+        cands += [f"{stem}.{ext}", f"{source_root}/{stem}.{ext}", f"src/{stem}.{ext}"]
+    for tail in parts[-1:-3:-1]:
+        cands += ctx["by_name"].get(f"{tail}.{ext}", [])[:1]
+    return cands
+
+
+def _swift_cands(target: str, ctx: dict[str, Any]) -> list[str]:
+    clean = target.split(".")[0]
+    in_module = [p for p in ctx["by_dir"].get(f"Sources/{clean}", []) if p.endswith(".swift")]
+    return [
+        f"{target}.swift",
+        f"{clean}.swift",
+        f"Sources/{clean}/{clean}.swift",
+        f"Sources/{clean}.swift",
+        f"Sources/{clean}/main.swift",
+        *in_module[:1],
+        *_nested(ctx, f"{target.split('.')[-1]}.swift"),
+    ]
+
+
+def _ruby_cands(target: str, src_dir: Path, ctx: dict[str, Any]) -> list[str]:
+    if target.startswith("."):
+        base = _relative_base(src_dir, target)
+        return [f"{base}.rb", base]
+    stem = target.removesuffix(".rb")
+    return [
+        str(src_dir / f"{stem}.rb"),
+        f"lib/{stem}.rb",
+        f"{stem}.rb",
+        f"src/{stem}.rb",
+        *_nested(ctx, f"{stem.split('/')[-1]}.rb"),
+    ]
+
+
+def _bash_cands(target: str, src_dir: Path, ctx: dict[str, Any]) -> list[str]:
+    if target.startswith((".", "/")):
+        return [_relative_base(src_dir, target)]
+    return [
+        str(src_dir / target),
+        target,
+        f"bin/{target}",
+        f"scripts/{target}",
+        *_nested(ctx, target.split("/")[-1]),
+    ]
+
+
+def resolve_import(
     target: str, from_path: str, lang: str, file_index: set[str], ctx: dict[str, Any] | None = None
 ) -> str | None:
     """Map an import target to an in-repo file path when possible."""
     if ctx is None:
         ctx = path_index(file_index)
-    by_name, by_dir = ctx["by_name"], ctx["by_dir"]
     src_dir = Path(from_path).parent
     cands: list[str] = []
     if lang == "python":
-        dots = len(target) - len(target.lstrip("."))
-        if dots:  # relative import: walk up (dots - 1) packages from the source dir
-            base_dir = src_dir
-            for _ in range(dots - 1):
-                base_dir = base_dir.parent
-            rest = target[dots:].replace(".", "/")
-            base = (base_dir / rest).as_posix() if rest else base_dir.as_posix()
-            cands = [f"{base}.py", f"{base}/__init__.py"]
-        else:
-            base = target.replace(".", "/")
-            cands = [f"{base}.py", f"{base}/__init__.py"]
-            cands += [(src_dir / c).as_posix() for c in list(cands)]
-            # also try src/ and package-rooted layouts
-            cands += [f"src/{c}" for c in [f"{base}.py", f"{base}/__init__.py"]]
-            tail = base.split("/")[-1]
-            cands += [p for p in by_name.get(f"{tail}.py", []) if "/" in p][:1]
-            # `from pkg import name` (#161): if `name` isn't a submodule file
-            # (or package), it's a symbol defined directly in `pkg` -- either
-            # `pkg.py` (pkg is itself a module, e.g. `from pkg.alpha import
-            # handle`) or `pkg/__init__.py` (pkg is a package). Try both last,
-            # only after every submodule-file candidate above.
-            if "/" in base:
-                parent = base.rsplit("/", 1)[0]
-                parent_cands = [f"{parent}.py", f"{parent}/__init__.py"]
-                cands += parent_cands
-                cands += [(src_dir / c).as_posix() for c in parent_cands]
-                cands += [f"src/{c}" for c in parent_cands]
-                parent_tail = parent.split("/")[-1]
-                cands += [p for p in by_name.get(f"{parent_tail}.py", []) if "/" in p][:1]
+        cands = _python_cands(target, src_dir, file_index, ctx)
     elif lang in ("javascript", "typescript", "tsx"):
-        if target.startswith("."):
-            base = Path(src_dir, target).as_posix()
-            base = re.sub(r"/\./", "/", base)
-            while "/../" in base:
-                base = re.sub(r"[^/]+/\.\./", "", base, count=1)
-            stems = [base]
-            for js in (".js", ".jsx", ".mjs", ".cjs"):
-                if base.endswith(js):  # TS sources are imported with .js specifiers
-                    stems.append(base[: -len(js)])
-            for stem in stems:
-                for ext in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".d.ts", ".vue", ".svelte"):
-                    cands += [stem + ext, f"{stem}/index{ext}"]
-            cands.append(base)
-        else:
-            cands = [f"src/{target}.ts", f"src/{target}.js"]
+        cands = _js_cands(target, src_dir)
     elif lang == "go":
-        module = ctx.get("go_module")
-        if module and (target == module or target.startswith(module + "/")):
-            pkg_dir = target[len(module) :].strip("/")
-            cands = [
-                p
-                for p in by_dir.get(pkg_dir, [])
-                if p.endswith(".go") and not p.endswith("_test.go")
-            ][:1]
-        elif module:
-            cands = []  # module path known: anything outside it is a third-party package
-        else:
-            cands = _go_dir_by_tail(ctx).get(target.split("/")[-1], [])[:1]
+        cands = _go_cands(target, ctx)
     elif lang in ("c", "cpp", "objc"):
-        cands = by_name.get(target.split("/")[-1], [])[:1]
+        cands = ctx["by_name"].get(target.split("/")[-1], [])[:1]
     elif lang == "hcl":
-        # A local module is a directory: its `main.tf`, else its first `.tf`.
-        if target.startswith("."):
-            base = Path(src_dir, target).as_posix()
-            base = re.sub(r"/\./", "/", base)
-            while "/../" in base:
-                base = re.sub(r"[^/]+/\.\./", "", base, count=1)
-            base = base.removeprefix("./").rstrip("/")
-            cands = [f"{base}/main.tf"]
-            cands += [p for p in by_dir.get(base, []) if p.endswith(".tf")][:1]
+        cands = _hcl_cands(target, src_dir, ctx)
     elif lang == "java":
         rel = target.replace(".", "/") + ".java"
-        cands = [rel]
-        cands += [p for p in by_name.get(rel.split("/")[-1], []) if p.endswith(rel)][:1]
+        named = ctx["by_name"].get(rel.split("/")[-1], [])
+        cands = [rel, *[p for p in named if p.endswith(rel)][:1]]
     elif lang == "rust":
-        clean = target.rstrip(":")
-        parts = clean.split("::")
-        crate_name = ctx.get("rust_crate")
-        if parts[0] == "crate" or (crate_name and parts[0] == crate_name):
-            sub = parts[1:]
-            if sub:
-                rel = "/".join(sub)
-                cands = [
-                    f"src/{rel}.rs",
-                    f"src/{rel}/mod.rs",
-                    f"{rel}.rs",
-                    f"{rel}/mod.rs",
-                ]
-                if len(sub) > 1:
-                    parent = "/".join(sub[:-1])
-                    cands += [
-                        f"src/{parent}.rs",
-                        f"src/{parent}/mod.rs",
-                        f"{parent}.rs",
-                        f"{parent}/mod.rs",
-                    ]
-        elif parts[0] == "super":
-            base_dir = src_dir
-            idx = 0
-            while idx < len(parts) and parts[idx] == "super":
-                base_dir = base_dir.parent
-                idx += 1
-            rest = "/".join(parts[idx:])
-            if rest:
-                base = (base_dir / rest).as_posix()
-                cands = [f"{base}.rs", f"{base}/mod.rs"]
-                if len(parts[idx:]) > 1:
-                    p_base = (base_dir / "/".join(parts[idx:-1])).as_posix()
-                    cands += [f"{p_base}.rs", f"{p_base}/mod.rs"]
-            else:
-                cands = [f"{base_dir.as_posix()}.rs", f"{base_dir.as_posix()}/mod.rs"]
-        elif parts[0] == "self":
-            rest = "/".join(parts[1:])
-            if rest:
-                base = (src_dir / rest).as_posix()
-                cands = [f"{base}.rs", f"{base}/mod.rs"]
-                if len(parts[1:]) > 1:
-                    p_base = (src_dir / "/".join(parts[1:-1])).as_posix()
-                    cands += [f"{p_base}.rs", f"{p_base}/mod.rs"]
-        else:
-            rel = "/".join(parts)
-            cands = [
-                f"src/{rel}.rs",
-                f"src/{rel}/mod.rs",
-                f"{rel}.rs",
-                f"{rel}/mod.rs",
-                str(src_dir / f"{rel}.rs"),
-                str(src_dir / f"{rel}/mod.rs"),
-            ]
-            if len(parts) > 1:
-                parent = "/".join(parts[:-1])
-                cands += [
-                    f"src/{parent}.rs",
-                    f"src/{parent}/mod.rs",
-                    f"{parent}.rs",
-                    f"{parent}/mod.rs",
-                ]
-            tail = parts[-1]
-            cands += [p for p in by_name.get(f"{tail}.rs", []) if "/" in p][:1]
-            if len(parts) > 1:
-                p_tail = parts[-2]
-                cands += [p for p in by_name.get(f"{p_tail}.rs", []) if "/" in p][:1]
+        cands = _rust_cands(target, src_dir, ctx)
     elif lang == "csharp":
-        parts = target.split(".")
-        rel = target.replace(".", "/")
-        cands = [f"{rel}.cs", f"src/{rel}.cs"]
-        if len(parts) > 1:
-            parent = rel.rsplit("/", 1)[0]
-            cands += [f"{parent}.cs", f"src/{parent}.cs"]
-        tail = parts[-1]
-        cands += [p for p in by_name.get(f"{tail}.cs", []) if "/" in p][:1]
-        if len(parts) > 1:
-            p_tail = parts[-2]
-            cands += [p for p in by_name.get(f"{p_tail}.cs", []) if "/" in p][:1]
+        cands = _csharp_cands(target, ctx)
     elif lang == "php":
-        clean = target.replace("\\", "/").strip("/")
-        parts = clean.split("/")
-        cands = [f"{clean}.php", f"src/{clean}.php"]
-        if clean.startswith("App/"):
-            rest = clean[4:]
-            cands += [f"app/{rest}.php", f"src/{rest}.php"]
-        if len(parts) > 1:
-            parent = clean.rsplit("/", 1)[0]
-            cands += [f"{parent}.php", f"src/{parent}.php"]
-            if parent.startswith("App/"):
-                rest = parent[4:]
-                cands += [f"app/{rest}.php", f"src/{rest}.php"]
-        tail = parts[-1]
-        cands += [p for p in by_name.get(f"{tail}.php", []) if "/" in p][:1]
+        cands = _php_cands(target, ctx)
     elif lang == "kotlin":
-        parts = target.split(".")
-        rel = target.replace(".", "/")
-        cands = [
-            f"{rel}.kt",
-            f"src/main/kotlin/{rel}.kt",
-            f"src/{rel}.kt",
-        ]
-        if len(parts) > 1:
-            parent = rel.rsplit("/", 1)[0]
-            cands += [
-                f"{parent}.kt",
-                f"src/main/kotlin/{parent}.kt",
-                f"src/{parent}.kt",
-            ]
-        tail = parts[-1]
-        cands += [p for p in by_name.get(f"{tail}.kt", []) if p.endswith(f"{tail}.kt")][:1]
-        if len(parts) > 1:
-            p_tail = parts[-2]
-            cands += [p for p in by_name.get(f"{p_tail}.kt", []) if p.endswith(f"{p_tail}.kt")][:1]
+        cands = _jvm_cands(target, ctx, "kt", "src/main/kotlin")
     elif lang == "scala":
-        parts = target.split(".")
-        rel = target.replace(".", "/")
-        cands = [
-            f"{rel}.scala",
-            f"src/main/scala/{rel}.scala",
-            f"src/{rel}.scala",
-        ]
-        if len(parts) > 1:
-            parent = rel.rsplit("/", 1)[0]
-            cands += [
-                f"{parent}.scala",
-                f"src/main/scala/{parent}.scala",
-                f"src/{parent}.scala",
-            ]
-        tail = parts[-1]
-        cands += [p for p in by_name.get(f"{tail}.scala", []) if p.endswith(f"{tail}.scala")][:1]
-        if len(parts) > 1:
-            p_tail = parts[-2]
-            cands += [
-                p for p in by_name.get(f"{p_tail}.scala", []) if p.endswith(f"{p_tail}.scala")
-            ][:1]
+        cands = _jvm_cands(target, ctx, "scala", "src/main/scala")
     elif lang == "swift":
-        clean = target.split(".")[0]
-        cands = [
-            f"{target}.swift",
-            f"{clean}.swift",
-            f"Sources/{clean}/{clean}.swift",
-            f"Sources/{clean}.swift",
-            f"Sources/{clean}/main.swift",
-        ]
-        mod_files = [p for p in by_dir.get(f"Sources/{clean}", []) if p.endswith(".swift")]
-        if mod_files:
-            cands.append(mod_files[0])
-        tail = target.split(".")[-1]
-        cands += [p for p in by_name.get(f"{tail}.swift", []) if "/" in p][:1]
+        cands = _swift_cands(target, ctx)
     elif lang == "ruby":
-        if target.startswith("."):
-            base = Path(src_dir, target).as_posix()
-            base = re.sub(r"/\./", "/", base)
-            while "/../" in base:
-                base = re.sub(r"[^/]+/\.\./", "", base, count=1)
-            cands = [f"{base}.rb", base]
-        else:
-            stem = target[: -len(".rb")] if target.endswith(".rb") else target
-            cands = [
-                str(src_dir / f"{stem}.rb"),
-                f"lib/{stem}.rb",
-                f"{stem}.rb",
-                f"src/{stem}.rb",
-            ]
-            tail = stem.split("/")[-1]
-            cands += [p for p in by_name.get(f"{tail}.rb", []) if "/" in p][:1]
+        cands = _ruby_cands(target, src_dir, ctx)
     elif lang in ("bash", "sh"):
-        if target.startswith((".", "/")):
-            base = Path(src_dir, target).as_posix()
-            base = re.sub(r"/\./", "/", base)
-            while "/../" in base:
-                base = re.sub(r"[^/]+/\.\./", "", base, count=1)
-            cands = [base]
-        else:
-            cands = [
-                str(src_dir / target),
-                target,
-                f"bin/{target}",
-                f"scripts/{target}",
-            ]
-            tail = target.split("/")[-1]
-            cands += [p for p in by_name.get(tail, []) if "/" in p][:1]
+        cands = _bash_cands(target, src_dir, ctx)
     for c in cands:
-        c = Path(c).as_posix().removeprefix("./")
+        # Normalising through Path is the slow part, so only where it can matter.
+        if c.startswith(".") or c.endswith("/") or "//" in c or "/." in c or "\\" in c:
+            c = Path(c).as_posix().removeprefix("./")
         if c in file_index:
             return c
     return None
@@ -435,3 +429,565 @@ def repo_context(root: Path) -> dict[str, Any]:
                     ctx["rust_crate"] = crate_name.replace("-", "_")
                     break
     return ctx
+
+
+# --- Call targets the source itself proves: typed receivers and imported names.
+
+KIND_TYPED = "receiver_typed"
+# Declared as a `Protocol`, so several unrelated classes may be what runs.
+KIND_PROTOCOL = "protocol_member"
+KIND_MODULE = "module_member"
+KIND_OUTSIDE = "external_receiver"
+
+CLASS_KINDS = frozenset(
+    {"class", "interface", "struct", "enum", "protocol", "trait", "object", "type"}
+)
+_FUNC_KINDS = frozenset({"function", "method"})
+_DOTTED = re.compile(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\Z")
+# Builtin types whose instances a literal or annotation can name.
+_BUILTIN_TYPES = frozenset(
+    {
+        "bool", "bytearray", "bytes", "complex", "dict", "float", "frozenset", "int", "list",
+        "memoryview", "range", "set", "str", "tuple",
+    }
+)  # fmt: skip
+# `typing` names that stand for a real container; the rest are not types.
+_TYPING = {
+    "Dict": "dict", "List": "list", "Set": "set", "Tuple": "tuple", "FrozenSet": "frozenset",
+    "Text": "str", "DefaultDict": "defaultdict", "OrderedDict": "OrderedDict", "Deque": "deque",
+    "Counter": "Counter", "Mapping": "Mapping", "MutableMapping": "MutableMapping",
+    "Sequence": "Sequence", "MutableSequence": "MutableSequence", "IO": "IO", "TextIO": "TextIO",
+    "BinaryIO": "BinaryIO", "Pattern": "Pattern", "Match": "Match",
+}  # fmt: skip
+_TYPING_MODULES = ("typing", "typing_extensions", "types", "_typeshed")
+# Lower-case callables that are classes, so calling one yields an instance of it.
+_LOWER_CLASSES = _BUILTIN_TYPES | {"defaultdict", "deque", "open"}
+# Decorators that leave the return annotation true of the call's value.
+_PLAIN_DECORATORS = frozenset(
+    {"staticmethod", "classmethod", "abstractmethod", "cache", "lru_cache", "override", "wraps"}
+)
+_PROPERTY_DECORATORS = frozenset({"property", "cached_property"})
+MAX_DEPTH = 8
+
+
+class Value(NamedTuple):
+    """What a name or expression denotes."""
+
+    kind: str  # "class" | "inst" | "func" | "mod" | "ext" | "extinst"
+    ref: str  # node id, file path, or the outside name
+    # inst/extinst: the class is certain, not merely declared.
+    # ext: one attribute may still be read off it (`os.environ`).
+    exact: bool = True
+
+
+class Verdict(NamedTuple):
+    """Where a call goes: nodes of this repository, or (no targets) outside it."""
+
+    targets: tuple[str, ...]
+    kind: str
+
+
+# Names and attributes followed to resolve one receiver, so a long chain of
+# re-exports cannot exhaust the stack.
+MAX_DEPTH = 40
+
+
+class ReceiverResolver:
+    """Resolves calls from captured bindings; one per build."""
+
+    def __init__(
+        self,
+        g: Graph,
+        parsed: Mapping[str, ParsedFile],
+        file_index: set[str],
+        ctx: dict[str, Any],
+        members: Mapping[str, Mapping[str, list[str]]],
+        match_bases: Callable[[str, str], tuple[list[str], list[str]]],
+    ) -> None:
+        self.g = g
+        self.parsed = parsed
+        self.files = file_index
+        self.ctx = ctx
+        self.members = members
+        self.match_bases = match_bases
+        self._by_key: dict[str, dict[str, Symbol]] = {}
+        self._defs: dict[str, dict[str, list[Symbol]]] = {}
+        self._imports: dict[str, dict[str, list[ImportDetail]]] = {}
+        self._stars: dict[str, list[ImportDetail]] = {}
+        self._names: dict[tuple[str, str], Value | None] = {}
+        self._modules: dict[tuple[str, str], str | None] = {}
+        self._outside: dict[str, bool] = {}
+        self._members: dict[tuple[str, str], Value | None] = {}
+        self._depth = 0
+        self._chains: dict[str, tuple[list[str], bool]] = {}
+        self._subs: dict[str, list[str]] | None = None
+        self._sub_names: dict[str, set[str]] = {}
+        self._subs_memo: dict[str, list[str]] = {}
+        # Every name an absolute import could reach this repository under.
+        self._tops = {part for p in file_index for part in PurePosixPath(p).with_suffix("").parts}
+
+    # ---- per-file tables ----
+    def _load(self, rel: str) -> None:
+        if rel in self._defs:
+            return
+        defs: dict[str, list[Symbol]] = defaultdict(list)
+        imports: dict[str, list[ImportDetail]] = defaultdict(list)
+        stars: list[ImportDetail] = []
+        keys: dict[str, Symbol] = {}
+        pf = self.parsed.get(rel)
+        if pf is not None:
+            for s in pf.symbols:
+                keys[symbol_key(s)] = s
+                if s.qualname == s.name:
+                    defs[s.name].append(s)
+            python = pf.lang == "python"
+            for d in pf.import_details:
+                if python:
+                    if d.name == "*":
+                        stars.append(d)
+                    elif d.alias or d.name:
+                        bound = d.alias or (d.name or "")
+                        imports[bound.split(".", 1)[0]].append(d)
+                elif d.raw.startswith("export") and d.name is None:
+                    stars.append(d)
+                elif d.alias or d.name:
+                    imports[d.alias or (d.name or "")].append(d)
+        self._defs[rel], self._imports[rel], self._stars[rel] = defs, imports, stars
+        self._by_key[rel] = keys
+
+    def _symbol(self, sid: str) -> tuple[str, Symbol] | None:
+        rel, _, key = sid[4:].partition("::")
+        self._load(rel)
+        sym = self._by_key[rel].get(key)
+        return (rel, sym) if sym is not None else None
+
+    def _class_of(self, rel: str, sym: Symbol) -> str | None:
+        """The class whose method (or a function nested in one) `sym` is."""
+        self._load(rel)
+        keys = self._by_key[rel]
+        cur: Symbol | None = sym
+        for _ in range(MAX_DEPTH):
+            if cur is None or cur.kind not in _FUNC_KINDS:
+                break
+            cur = keys.get(symbol_parent_key(cur) or "")
+        if cur is None or cur.kind not in CLASS_KINDS:
+            return None
+        return f"sym:{rel}::{symbol_key(cur)}"
+
+    # ---- modules ----
+    def module_file(self, rel: str, dotted: str) -> str | None:
+        """The file a Python module path names, when the import rules prove it.
+
+        Stricter than `resolve_import`: a relative path is exact, and an
+        absolute one must sit under a directory that is an import root of `rel`
+        (an ancestor that is not itself a package, or its `src/`).
+        """
+        src_dir = rel.rpartition("/")[0]
+        key = (src_dir, dotted)
+        if key not in self._modules:
+            self._modules[key] = self._find_module(src_dir, dotted)
+        return self._modules[key]
+
+    def _find_module(self, src_dir: str, dotted: str) -> str | None:
+        rest = dotted.lstrip(".")
+        dots = len(dotted) - len(rest)
+        base = rest.replace(".", "/")
+        roots: list[str] = []
+        if dots:
+            parts = src_dir.split("/") if src_dir else []
+            if dots - 1 > len(parts):
+                return None
+            roots.append("/".join(parts[: len(parts) - (dots - 1)]))
+        else:
+            here = src_dir
+            while True:
+                if f"{here}/__init__.py".lstrip("/") not in self.files:
+                    roots += [here, f"{here}/src".lstrip("/")]
+                if not here:
+                    break
+                here = here.rpartition("/")[0]
+        for root in roots:
+            stem = "/".join(p for p in (root, base) if p)
+            for cand in (f"{stem}.py", f"{stem}/__init__.py") if base else (f"{stem}/__init__.py",):
+                if cand.lstrip("/") in self.files:
+                    return cand.lstrip("/")
+        return None
+
+    def _is_outside(self, module: str) -> bool:
+        """No file or directory of this repository could be this module."""
+        top = module.split(".", 1)[0]
+        if top not in self._outside:
+            self._outside[top] = bool(top) and top not in self._tops
+        return self._outside[top]
+
+    # ---- names ----
+    def name(self, rel: str, name: str) -> Value | None:
+        """What `name` denotes in `rel`'s own namespace: a definition or an import."""
+        key = (rel, name)
+        if key not in self._names:
+            if self._depth >= MAX_DEPTH:
+                return None
+            self._names[key] = None  # a re-export cycle resolves to nothing
+            self._depth += 1
+            self._names[key] = self._find_name(rel, name)
+            self._depth -= 1
+        return self._names[key]
+
+    def _find_name(self, rel: str, name: str) -> Value | None:
+        self._load(rel)
+        defs = self._defs[rel].get(name, [])
+        imports = self._imports[rel].get(name, [])
+        if defs:
+            if imports or len(defs) > 1:
+                return None  # a fallback or a conditional definition: either one
+            sid = f"sym:{rel}::{symbol_key(defs[0])}"
+            if defs[0].kind in CLASS_KINDS:
+                return Value("class", sid)
+            return Value("func", sid) if defs[0].kind in _FUNC_KINDS else None
+        pf = self.parsed.get(rel)
+        if pf is None:
+            return None
+        resolve = self._py_import if pf.lang == "python" else self._js_import
+        if imports:
+            found = {resolve(rel, d) for d in imports}
+            return found.pop() if len(found) == 1 else None
+        stars = [resolve(rel, d) for d in self._stars[rel]]
+        through = {
+            v for s in stars if s is not None and s.kind == "mod" if (v := self.name(s.ref, name))
+        }
+        if len(through) == 1:
+            return through.pop()
+        if pf.lang == "python" and name in _BUILTIN_TYPES and not stars:
+            return Value("ext", name, False)
+        return None
+
+    def _py_import(self, rel: str, d: ImportDetail) -> Value | None:
+        if d.raw.startswith("import"):
+            module = d.module if d.alias else d.module.split(".", 1)[0]
+            path = self.module_file(rel, module)
+            if path is not None:
+                return Value("mod", path)
+            return Value("ext", module) if self._is_outside(module) else None
+        path = self.module_file(rel, d.module)
+        if d.name == "*":
+            return Value("mod", path) if path is not None else None
+        sub = f"{d.module}{d.name}" if d.module.endswith(".") else f"{d.module}.{d.name}"
+        if path is not None and (value := self.name(path, d.name or "")) is not None:
+            return value
+        if (sub_path := self.module_file(rel, sub)) is not None:
+            return Value("mod", sub_path)
+        if path is None and not d.module.startswith(".") and self._is_outside(d.module):
+            return Value("ext", sub)
+        return None
+
+    def _js_import(self, rel: str, d: ImportDetail) -> Value | None:
+        # Only a relative specifier names a file for certain; a bare one may be
+        # a package or a tsconfig path alias.
+        if not d.module.startswith("."):
+            return None
+        path = resolve_import(d.module, rel, self.parsed[rel].lang, self.files, self.ctx)
+        if path is None:
+            return None
+        if d.name is None or d.name == "*":
+            return Value("mod", path)
+        return self.name(path, d.alias or "" if d.name == "default" else d.name)
+
+    # ---- expressions ----
+    def step(self, value: Value, attr: str) -> Value | None:
+        """`value.attr`."""
+        if value.kind == "mod":
+            got = self.name(value.ref, attr)
+            if got is None and value.ref.endswith("__init__.py"):
+                path = self.module_file(value.ref, f".{attr}")
+                got = Value("mod", path) if path is not None else None
+            return got
+        if value.kind in ("class", "inst"):
+            return self._member(value, attr)
+        if value.kind == "ext" and value.exact:
+            return Value("ext", f"{value.ref}.{attr}", False)
+        return None
+
+    def _member(self, value: Value, attr: str) -> Value | None:
+        """`attr` of a class or instance."""
+        key = (value.ref, attr)
+        if key not in self._members:
+            if self._depth >= MAX_DEPTH:
+                return None
+            self._members[key] = None  # `self.x = self.x.next` resolves to nothing
+            self._depth += 1
+            self._members[key] = self._find_member(value, attr)
+            self._depth -= 1
+        return self._members[key]
+
+    def _find_member(self, value: Value, attr: str) -> Value | None:
+        for cid in self._chain(value.ref)[0]:
+            found = self._methods(cid, attr)
+            if found:
+                fn = self._symbol(found[0])
+                if len(found) != 1 or fn is None:
+                    return None
+                if fn[1].kind == "class":
+                    return Value("class", found[0])
+                if self._decorators(fn[1]) & _PROPERTY_DECORATORS:
+                    return self._returned(*fn, cid)
+                return Value("func", found[0])
+            owner = self._symbol(cid)
+            if owner is not None and attr in owner[1].attr_types:
+                return self._hint(owner[0], cid, owner[1].attr_types[attr])
+        return None
+
+    @staticmethod
+    def _decorators(sym: Symbol) -> set[str]:
+        return {cd["name"] for cd in sym.call_details if cd.get("kind") == "decorator"}
+
+    def _returned(self, rel: str, sym: Symbol, cls: str | None) -> Value | None:
+        if sym.returns == "Self":
+            return Value("inst", cls, False) if cls else None
+        return self._instance(rel, sym.returns) if sym.returns else None
+
+    def _called(self, value: Value) -> Value | None:
+        """The value of calling `value`."""
+        if value.kind == "class":
+            return Value("inst", value.ref)
+        if value.kind == "func":
+            fn = self._symbol(value.ref)
+            if fn is None or self._decorators(fn[1]) - _PLAIN_DECORATORS:
+                return None
+            return self._returned(*fn, self._class_of(*fn))
+        if value.kind == "ext":
+            last = value.ref.rsplit(".", 1)[-1]
+            if last in _LOWER_CLASSES or (last[:1].isupper() and not last.isupper()):
+                if value.ref.split(".", 1)[0] not in _TYPING_MODULES:
+                    return Value("extinst", last)
+        return None
+
+    def _instance(self, rel: str, annotation: str) -> Value | None:
+        """An instance of the class `annotation` names in `rel`."""
+        value = self._path(rel, None, annotation)
+        if value is None:
+            return None
+        if value.kind == "class":
+            return Value("inst", value.ref, False)
+        if value.kind == "ext":
+            top, _, last = value.ref.rpartition(".")
+            if top.split(".", 1)[0] in _TYPING_MODULES:
+                last = _TYPING.get(last, "")
+            return Value("extinst", last, False) if last else None
+        return None
+
+    def _path(self, rel: str, cls: str | None, dotted: str) -> Value | None:
+        root, *rest = dotted.split(".")
+        value: Value | None
+        if root in SELF_NAMES:
+            value = Value("class" if root == "cls" else "inst", cls, False) if cls else None
+        else:
+            value = self.name(rel, root)
+        for attr in rest:
+            if value is None:
+                return None
+            value = self.step(value, attr)
+        return value
+
+    def _hint(self, rel: str, cls: str | None, hint: str) -> Value | None:
+        kind, _, text = hint.partition(":")
+        if kind == "ann":
+            return self._instance(rel, text)
+        value = self._path(rel, cls, text) if text else None
+        return self._called(value) if kind == "new" and value is not None else value
+
+    # ---- classes ----
+    def _kind(self, sid: str) -> str:
+        return str(self.g.nodes.get(sid, {}).get("kind", ""))
+
+    def _is_protocol(self, cid: str) -> bool:
+        found = self._symbol(cid)
+        return found is not None and "Protocol" in {_last(b) for b in found[1].bases}
+
+    def _scope(self, cid: str) -> Mapping[str, list[str]]:
+        node = self.g.nodes.get(cid, {})
+        return self.members.get(f"sym:{node.get('path')}::{node.get('qualname')}", {})
+
+    def _methods(self, cid: str, name: str) -> list[str]:
+        return [m for m in self._scope(cid).get(name, ()) if self._is_callable(m)]
+
+    def _may_hold(self, cid: str, name: str) -> bool:
+        """Whether an instance could answer to `name` some way other than a method."""
+        found = self._symbol(cid)
+        return bool(self._methods(cid, "__getattr__")) or (
+            found is not None and name in found[1].attr_types
+        )
+
+    def _found(self, cid: str, name: str) -> list[str]:
+        """The methods a lookup of `name` on `cid` finds, its own or inherited."""
+        return next((m for c in self._chain(cid)[0] if (m := self._methods(c, name))), [])
+
+    def _is_callable(self, sid: str) -> bool:
+        return self._kind(sid) in _FUNC_KINDS or self._kind(sid) == "class"
+
+    def _chain(self, cid: str) -> tuple[list[str], bool]:
+        """(`cid` and its in-repository ancestors nearest first, all of them found)."""
+        if cid in self._chains:
+            return self._chains[cid]
+        order, complete = [cid], True
+        for cur in order:  # grows while iterating
+            found = self._symbol(cur)
+            for base in found[1].bases if found is not None else ():
+                matched = self.match_bases(found[0], base)[0] if found is not None else []
+                complete &= bool(matched)
+                order += [m for m in matched if m not in order]
+            if len(order) > 64:
+                break
+        self._chains[cid] = (order, complete)
+        return order, complete
+
+    def _subclasses(self, cid: str) -> list[str]:
+        """Every in-repository class below `cid`."""
+        if self._subs is None:
+            subs: dict[str, list[str]] = defaultdict(list)
+            self._subs = subs
+            for rel, pf in self.parsed.items():
+                for s in pf.symbols:
+                    for base in s.bases:
+                        sid = f"sym:{rel}::{symbol_key(s)}"
+                        for parent in self.match_bases(rel, base)[0]:
+                            subs[parent].append(sid)
+                        self._sub_names.setdefault(_last(base), set()).add(sid)
+        subclasses = self._subs
+        out = [cid]
+        for cur in out:  # grows while iterating
+            out += [s for s in subclasses.get(cur, ()) if s not in out]
+        return out[1:]
+
+    def _substitutes(self, cid: str) -> list[str]:
+        """Classes whose instances may stand in for a declared `cid`.
+
+        Its subclasses; for a `Protocol`, also every class with all its methods.
+        """
+        if cid not in self._subs_memo:
+            out = self._subclasses(cid)
+            if self._is_protocol(cid):
+                wanted = {n for n, _ids in self._scope(cid).items() if self._methods(cid, n)}
+                for scope, named in self.members.items():
+                    if scope == cid or scope in out or wanted.isdisjoint(named):
+                        continue
+                    if self._kind(scope) == "class" and all(self._found(scope, n) for n in wanted):
+                        out.append(scope)
+            self._subs_memo[cid] = out
+        return self._subs_memo[cid]
+
+    def _subclass_defines(self, outside: str, name: str) -> bool:
+        """Whether an in-repository subclass of an outside class defines `name`."""
+        self._subclasses("")  # builds the tables
+        for sid in self._sub_names.get(outside, ()):
+            if any(self._methods(c, name) for c in (sid, *self._subclasses(sid))):
+                return True
+        return False
+
+    def symbol_named(self, rel: str, dotted: str) -> str | None:
+        """The class or function a dotted name denotes in `rel`, or None."""
+        value = self._path(rel, None, dotted)
+        return value.ref if value is not None and value.kind in ("class", "func") else None
+
+    def base(self, rel: str, base: str) -> Value | None:
+        """The class a base-class expression names, or the outside name it is."""
+        pf = self.parsed.get(rel)
+        text = re.split(r"[\[<(]", base, maxsplit=1)[0].strip()
+        if pf is None or pf.lang not in BINDING_LANGS or not _DOTTED.match(text):
+            return None
+        root, *rest = text.split(".")
+        value = self.name(rel, root)
+        for attr in rest:
+            # Never through a class: that would ask for *its* bases, and may not end.
+            if value is None or value.kind not in ("mod", "ext"):
+                return None
+            value = self.step(value, attr)
+        return value if value is not None and value.kind in ("class", "ext") else None
+
+    # ---- verdicts ----
+    def resolve(self, rel: str, sym: Symbol, cd: Mapping[str, Any]) -> Verdict | None:
+        """Where one call goes, or None when the source does not say."""
+        if cd.get("local"):
+            return None
+        receiver = cd.get("receiver")
+        if receiver == "none":
+            return self._bare(rel, cd["name"])
+        if receiver != "other":
+            return None
+        head = str(cd.get("receiver_head", "")).rstrip("!")
+        if head.startswith("(") and head.endswith(")"):
+            head = head[1:-1].strip()
+        cls = self._class_of(rel, sym)
+        owner = self._symbol(cls) if cls else None
+        if owner is not None and _last(head) in {_last(b) for b in owner[1].bases}:
+            return None  # `Base.method(self)`: a super call spelled out
+        hint = cd.get("receiver_type")
+        dotted = _DOTTED.match(head) is not None
+        value: Value | None
+        if hint:
+            value = self._hint(rel, cls, hint)
+            for attr in head.split(".")[1:] if dotted else ():
+                value = self.step(value, attr) if value is not None else None
+        else:
+            value = self._path(rel, cls, head) if dotted else None
+        return self._method(value, cd["name"]) if value is not None else None
+
+    def _bare(self, rel: str, name: str) -> Verdict | None:
+        if not self._imports_name(rel, name):
+            return None
+        value = self.name(rel, name)
+        if value is None:
+            return None
+        if value.kind in ("class", "func"):
+            aliased = any(d.alias for d in self._imports[rel].get(name, ()))
+            return Verdict((value.ref,), "import_alias" if aliased else "imported_symbol")
+        return Verdict((), KIND_OUTSIDE) if value.kind == "ext" else None
+
+    def _imports_name(self, rel: str, name: str) -> bool:
+        """`name` comes from an import; a same-file definition is the tiers' to find."""
+        self._load(rel)
+        if self._defs[rel].get(name):
+            return False
+        return bool(self._imports[rel].get(name) or self._stars[rel]) and (
+            name not in _BUILTIN_TYPES
+        )
+
+    def _method(self, value: Value, name: str) -> Verdict | None:
+        if value.kind == "mod":
+            got = self.step(value, name)
+            if got is None:
+                return None
+            if got.kind in ("class", "func"):
+                return Verdict((got.ref,), KIND_MODULE)
+            return Verdict((), KIND_OUTSIDE) if got.kind == "ext" else None
+        if value.kind == "ext":
+            return Verdict((), KIND_OUTSIDE)
+        if value.kind == "extinst":
+            if not value.exact and self._subclass_defines(value.ref, name):
+                return None
+            return Verdict((), KIND_OUTSIDE)
+        if value.kind in ("class", "inst"):
+            return self._class_method(value, name)
+        return None
+
+    def _class_method(self, value: Value, name: str) -> Verdict | None:
+        chain, _complete = self._chain(value.ref)
+        found = self._found(value.ref, name)
+        below: list[str] = []
+        if not value.exact and (found or self.g.nodes[value.ref].get("kind") != "class"):
+            # Declared, not constructed: a subclass's override may be what runs.
+            below = [m for c in self._substitutes(value.ref) for m in self._found(c, name)]
+        targets = tuple(dict.fromkeys([*found, *below]))
+        if targets:
+            return Verdict(targets, KIND_PROTOCOL if self._is_protocol(value.ref) else KIND_TYPED)
+        if not value.exact and any(
+            self._found(c, name) for c in self._substitutes(value.ref)
+        ):  # an isinstance-narrowed call, most likely
+            return None
+        python = self.g.nodes[value.ref].get("lang") == "python"
+        if not python or any(self._may_hold(c, name) for c in chain):
+            return None
+        return Verdict((), KIND_OUTSIDE)
+
+
+def _last(base: str) -> str:
+    return re.split(r"[\[<(]", base, maxsplit=1)[0].rsplit(".", 1)[-1].strip()

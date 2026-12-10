@@ -255,7 +255,7 @@ def test_rag_source_auto_build_applies_the_config(tmp_path, capsys):
 
 
 def test_mcp_auto_build_applies_the_config(tmp_path, monkeypatch):
-    from repo2graph.mcp import indexes
+    from repo2graph.mcp import common as indexes
 
     repo = _repo(tmp_path)
     (repo / "vaultcfg").mkdir()
@@ -279,7 +279,7 @@ def test_mcp_auto_build_applies_the_config(tmp_path, monkeypatch):
 
 
 def test_mcp_auto_build_rejects_a_bad_config_as_a_value_error(tmp_path):
-    from repo2graph.mcp import indexes
+    from repo2graph.mcp import common as indexes
 
     repo = _repo(tmp_path)
     _pyproject(repo, "nope = 1\n")

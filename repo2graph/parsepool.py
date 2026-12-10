@@ -29,7 +29,6 @@ truncated.
 
 from __future__ import annotations
 
-import concurrent.futures
 import ctypes
 import os
 import signal
@@ -37,12 +36,14 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Sequence
-from concurrent.futures.process import BrokenProcessPool
 from ctypes import wintypes
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-#: Default wall-clock budget for reading and parsing one file, in seconds.
-PARSE_TIMEOUT_S = 10.0
+from .cli_common import PARSE_TIMEOUT_S as PARSE_TIMEOUT_S
+
+if TYPE_CHECKING:
+    from concurrent.futures import Future, ProcessPoolExecutor
+
 #: Memory budget in MB per worker process across platforms.
 WORKER_MEMORY_MB = 2048
 #: Files at most this large may be parsed in the calling process when the build
@@ -348,112 +349,179 @@ def _kill(pid: int) -> None:
         pass  # already gone
 
 
-def _round(  # noqa: C901 - complexity 25; see CQ-01/CQ-03
+class _Round:
+    """One pool over `todo`, watched until it finishes, breaks or wedges.
+
+    After `run()`, by item index:
+
+    `finished` maps to `(result, seconds)`.
+    `overrun` had its worker killed for exceeding `timeout`.
+    `crashed` had its worker killed for exceeding `WORKER_MEMORY_MB`.
+    `lost` was in flight when the pool broke for any other reason (an unhandled
+    crash, an OS kill): one of them did it.
+    Items in none of these did not get to run and can simply be retried.
+    """
+
+    def __init__(
+        self,
+        fn: Callable[[Any], Any],
+        items: Sequence[Any],
+        todo: list[int],
+        jobs: int,
+        timeout: float,
+        initializer: Callable[[Any], None],
+    ) -> None:
+        import concurrent.futures
+
+        ctx = _context()
+        chunk = max(1, len(todo) // (jobs * 8))
+        self._fn = fn
+        self._batches = [
+            [(i, items[i]) for i in todo[k : k + chunk]] for k in range(0, len(todo), chunk)
+        ]
+        self._timeout = timeout
+        self._watch = ctx.Array("d", _FIELDS * jobs)
+        # Accessed as concurrent.futures.ProcessPoolExecutor so tests can substitute it.
+        # Not a `with`: its exit joins the workers, which is exactly what must not
+        # happen when one of them is wedged.
+        self._pool: ProcessPoolExecutor = concurrent.futures.ProcessPoolExecutor(
+            max_workers=jobs,
+            mp_context=ctx,
+            initializer=initializer,
+            initargs=((self._watch, WORKER_MEMORY_MB),),
+        )
+        self._pending: set[Future[Any]] = set()
+        self._broken = False
+        self.finished: dict[int, tuple[Any, float]] = {}
+        self.overrun: set[int] = set()
+        self.crashed: set[int] = set()
+        self.lost: set[int] = set()
+
+    def run(self) -> None:
+        """Raises PoolUnavailable when the workers never got going."""
+        stall_after = max(STALL_S, 3 * self._timeout)
+        stalled = False
+        try:
+            stalled = self._supervise(stall_after)
+        finally:
+            # On a break or an error (a strict-policy ParseError out of a
+            # worker), drop what has not started rather than parse it for nothing.
+            for fut in self._pending:
+                fut.cancel()
+            if stalled or self._broken:
+                for proc in list(getattr(self._pool, "_processes", {}).values()):
+                    proc.kill()
+            self._pool.shutdown(wait=not stalled, cancel_futures=True)
+        if stalled:
+            raise PoolUnavailable(f"parse workers made no progress for {stall_after:g}s")
+
+    def _supervise(self, stall_after: float) -> bool:
+        """Until every batch is done or the pool breaks; True if it stalled instead."""
+        from concurrent.futures.process import BrokenProcessPool
+
+        try:
+            for batch in self._batches:
+                self._pending.add(self._pool.submit(run_batch, self._fn, batch))
+        except BrokenProcessPool:
+            self._broken = True  # a worker died while the rest were still being queued
+        progress = time.monotonic()
+        claimed = 0
+        while True:
+            if self._pending and not self._broken and self._collect():
+                progress = time.monotonic()
+            running = _running(self._watch)
+            now = time.monotonic()
+            started_up = _claimed(self._watch)
+            if started_up > claimed:  # a slow start-up is not a wedge
+                claimed, progress = started_up, now
+            if running:
+                progress = max(progress, max(start for _, _, start in running))
+            self._kill_over_time(running, now)
+            self._kill_over_memory(running)
+            if self._broken and not self.overrun and not self.crashed:
+                # Nothing was killed for time or memory, so a worker died on its own
+                # and one of the files in flight did it. (After a kill the
+                # other in-flight files are just collateral: retried as usual.)
+                self.lost = {idx for _, idx, _ in running if idx not in self.finished}
+            if self._broken or not self._pending:
+                return False
+            if not running and now - progress > stall_after:
+                # Work is queued, nothing finishes and no worker is on a file:
+                # the workers never got going (e.g. wedged at start-up). No
+                # per-file deadline can see that, so give up on the pool.
+                return True
+
+    def _collect(self) -> bool:
+        """Wait one poll for finished batches; True if there were any."""
+        import concurrent.futures
+        from concurrent.futures.process import BrokenProcessPool
+
+        poll = min(0.25, self._timeout / 4) if self._timeout > 0 else 0.25
+        done, self._pending = concurrent.futures.wait(
+            self._pending, timeout=poll, return_when=concurrent.futures.FIRST_COMPLETED
+        )
+        for fut in done:
+            try:
+                for idx, res, elapsed in fut.result():
+                    self.finished[idx] = (res, elapsed)
+            except (BrokenProcessPool, MemoryError):
+                self._broken = True
+        return bool(done)
+
+    def _kill_over_time(self, running: list[tuple[int, int, float]], now: float) -> None:
+        if self._timeout <= 0:
+            return
+        for pid, idx, start in running:
+            if now - start > self._timeout and idx not in self.finished:
+                _kill(pid)
+                self.overrun.add(idx)
+                self._broken = True
+
+    def _kill_over_memory(self, running: list[tuple[int, int, float]]) -> None:
+        if WORKER_MEMORY_MB <= 0 or self._broken:
+            return
+        limit_bytes = WORKER_MEMORY_MB * 1024 * 1024
+        for pid, idx, _ in running:
+            if idx in self.finished or idx in self.crashed:
+                continue
+            rss = _rss_bytes(pid)
+            if rss is not None and rss > limit_bytes:
+                _kill(pid)
+                self.crashed.add(idx)
+                self._broken = True
+
+
+def _round(
     fn: Callable[[Any], Any],
     items: Sequence[Any],
     todo: list[int],
     jobs: int,
     timeout: float,
     initializer: Callable[[Any], None],
-) -> tuple[dict[int, tuple[Any, float]], set[int], set[int], set[int]]:
-    """One pool over `todo`. Returns (finished, overrun, lost, crashed).
+) -> _Round:
+    """One finished `_Round` over `todo`."""
+    this = _Round(fn, items, todo, jobs, timeout, initializer)
+    this.run()
+    return this
 
-    `overrun` are the items whose worker was killed for exceeding `timeout`.
-    `crashed` are the items whose worker was killed for exceeding `WORKER_MEMORY_MB`.
-    `lost` are the items workers were in the middle of when the pool broke for
-    any other reason (an unhandled crash, an OS kill): one of them did it. Items in
-    none of these sets and not finished did not get to run and can simply be retried.
+
+def _refuse_to_nest() -> None:
+    """Exit if this process is itself a worker that is still starting up.
+
+    A spawned worker re-imports the parent's main script first. A script that
+    builds at module level, with no `__main__` guard, therefore runs the whole
+    build again in every worker before that worker takes its first file. The
+    nested pool cannot start, so each of them would parse the repository
+    in-process -- and write its artifacts -- while the real build waits.
+    SystemExit, because callers treat any Exception as "parse in-process".
     """
-    ctx = _context()
-    watch = ctx.Array("d", _FIELDS * jobs)
-    chunk = max(1, len(todo) // (jobs * 8))
-    batches = [[(i, items[i]) for i in todo[k : k + chunk]] for k in range(0, len(todo), chunk)]
-    finished: dict[int, tuple[Any, float]] = {}
-    overrun: set[int] = set()
-    crashed: set[int] = set()
-    lost: set[int] = set()
-    poll = min(0.25, timeout / 4) if timeout > 0 else 0.25
-    stall_after = max(STALL_S, 3 * timeout)
-    stalled = False
-    # Accessed as concurrent.futures.ProcessPoolExecutor so tests can substitute it.
-    # Not a `with`: its exit joins the workers, which is exactly what must not
-    # happen when one of them is wedged.
-    pool = concurrent.futures.ProcessPoolExecutor(
-        max_workers=jobs,
-        mp_context=ctx,
-        initializer=initializer,
-        initargs=((watch, WORKER_MEMORY_MB),),
-    )
-    pending: set[concurrent.futures.Future[Any]] = set()
-    broken = False
-    try:
-        try:
-            for b in batches:
-                pending.add(pool.submit(run_batch, fn, b))
-        except BrokenProcessPool:
-            broken = True  # a worker died while the rest were still being queued
-        progress = time.monotonic()
-        claimed = 0
-        while True:
-            if pending and not broken:
-                done, pending = concurrent.futures.wait(
-                    pending, timeout=poll, return_when=concurrent.futures.FIRST_COMPLETED
-                )
-                if done:
-                    progress = time.monotonic()
-                for fut in done:
-                    try:
-                        for idx, res, elapsed in fut.result():
-                            finished[idx] = (res, elapsed)
-                    except (BrokenProcessPool, MemoryError):
-                        broken = True
-            running = _running(watch)
-            now = time.monotonic()
-            started_up = _claimed(watch)
-            if started_up > claimed:  # a slow start-up is not a wedge
-                claimed, progress = started_up, now
-            if running:
-                progress = max(progress, max(start for _, _, start in running))
-            if timeout > 0:
-                for pid, idx, start in running:
-                    if now - start > timeout and idx not in finished:
-                        _kill(pid)
-                        overrun.add(idx)
-                        broken = True
-            if WORKER_MEMORY_MB > 0 and not broken:
-                limit_bytes = WORKER_MEMORY_MB * 1024 * 1024
-                for pid, idx, _ in running:
-                    if idx in finished or idx in overrun or idx in crashed:
-                        continue
-                    rss = _rss_bytes(pid)
-                    if rss is not None and rss > limit_bytes:
-                        _kill(pid)
-                        crashed.add(idx)
-                        broken = True
-            if broken and not overrun and not crashed:
-                # Nothing was killed for time or memory, so a worker died on its own
-                # and one of the files in flight did it. (After a kill the
-                # other in-flight files are just collateral: retried as usual.)
-                lost = {idx for _, idx, _ in running if idx not in finished}
-            if pending and not broken and not running and now - progress > stall_after:
-                # Work is queued, nothing finishes and no worker is on a file:
-                # the workers never got going (e.g. wedged at start-up). No
-                # per-file deadline can see that, so give up on the pool.
-                stalled = True
-            if broken or stalled or not pending:
-                break
-    finally:
-        # On a break or an error (a strict-policy ParseError out of a
-        # worker), drop what has not started rather than parse it for nothing.
-        for fut in pending:
-            fut.cancel()
-        if stalled or broken:
-            for proc in list(getattr(pool, "_processes", {}).values()):
-                proc.kill()
-        pool.shutdown(wait=not stalled, cancel_futures=True)
-    if stalled:
-        raise PoolUnavailable(f"parse workers made no progress for {stall_after:g}s")
-    return finished, overrun, lost, crashed
+    import multiprocessing
+
+    if getattr(multiprocessing.current_process(), "_inheriting", False):
+        raise SystemExit(
+            "repo2graph: build() was called while a parse worker was importing the main "
+            'script; put the call under `if __name__ == "__main__":`'
+        )
 
 
 def supervised_map(
@@ -477,20 +545,21 @@ def supervised_map(
         PoolUnavailable: the pool broke without finishing or blaming anything,
             i.e. it cannot run here at all; the caller falls back to serial.
     """
+    _refuse_to_nest()
     out: dict[int, tuple[Any, float] | str] = {}
     todo = list(range(len(items)))
     while todo:
-        finished, overrun, lost, crashed = _round(fn, items, todo, jobs, timeout, initializer)
-        out.update(finished)
-        out.update(dict.fromkeys(overrun, TIMEOUT))
-        out.update(dict.fromkeys(crashed, CRASH))
-        for idx in sorted(lost):
-            alone, over, died, mem_died = _round(fn, items, [idx], 1, timeout, initializer)
-            if idx in alone:
-                out[idx] = alone[idx]
-            elif idx in over:
+        pool = _round(fn, items, todo, jobs, timeout, initializer)
+        out.update(pool.finished)
+        out.update(dict.fromkeys(pool.overrun, TIMEOUT))
+        out.update(dict.fromkeys(pool.crashed, CRASH))
+        for idx in sorted(pool.lost):
+            alone = _round(fn, items, [idx], 1, timeout, initializer)
+            if idx in alone.finished:
+                out[idx] = alone.finished[idx]
+            elif idx in alone.overrun:
                 out[idx] = TIMEOUT
-            elif died or mem_died:
+            elif alone.lost or alone.crashed:
                 out[idx] = CRASH
             # else: the solo pool never ran it either; the next round retries it
         rest = [i for i in todo if i not in out]

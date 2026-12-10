@@ -13,6 +13,40 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ## [Unreleased]
 
+### Added
+
+- **`build --incremental` skips the build when nothing changed**, and reports `"unchanged": true`.
+- **`query` and `rag` read only what a question needs**, from a local `graph.sqlite` that `build`
+  saves for larger indexes. Answers are byte-identical to the JSONL path.
+- **Receiver typing for Python and TypeScript calls.** `x = Foo(); x.run()` resolves to `Foo.run`.
+- **Optional Rust exporters** for GraphML, Cypher, JSONL and BM25, byte-identical to Python.
+- The Action's `pr-summary` input adds affected tests to the job summary (on by default for
+  `pull_request`; no comment, no new permission).
+- `repo_search` takes `repo_map`.
+
+### Changed
+
+- **Context packs spend their budget on code.** The generated `# called by:` header lines are gone
+  from packs (JSON keeps `callers`/`callees`), spare budget goes to further matches, and the repo
+  map is added only when there is room.
+- **`repo_search` defaults to 4,000 tokens**, from 6,000.
+- With no writable home directory, the MCP server refuses an index built by an earlier process:
+  the constant fallback machine key could be forged. Use a writable `HOME` or
+  `--allow-foreign-index`.
+- Internal modules were merged (72 to 45). The stable API in `docs/python-api.md` is unchanged.
+
+### Fixed
+
+- `rag owner/repo -o DIR` and `demo --out DIR` could replace a directory that was not an index.
+- A credential containing `@` was only partly redacted, in URLs and in file contents.
+- The build lock wrote through a planted symlink, and the machine key was briefly readable by others.
+- `graphdiff` ran `git diff` unhardened and dropped changed files with spaces in their names.
+- `from pkg.cli import main` could resolve to an unrelated nested `main.py`.
+- `USES_FIXTURE` edge order depended on the hash seed.
+- Malformed indexes and deeply nested sources crashed several commands instead of being reported.
+
+## [5.1.0] — 2026-11-27
+
 ### Fixed
 
 - **A failed read no longer closes a file descriptor twice.** `graph._safe_read_bytes`
@@ -3040,7 +3074,8 @@ A whole-repository audit landed as one batch:
 - First release: tree-sitter parsing into a code graph, JSONL/GraphML/Cypher
   exports, an interactive HTML map, retrieval chunks, and a GitHub Action.
 
-[Unreleased]: https://github.com/Srinivasan-78/repo2graph/compare/v5.0.0...HEAD
+[Unreleased]: https://github.com/Srinivasan-78/repo2graph/compare/v5.1.0...HEAD
+[5.1.0]: https://github.com/Srinivasan-78/repo2graph/compare/v5.0.0...v5.1.0
 [5.0.0]: https://github.com/Srinivasan-78/repo2graph/compare/v4.1.0...v5.0.0
 [4.1.0]: https://github.com/Srinivasan-78/repo2graph/compare/v4.0.0...v4.1.0
 [4.0.0]: https://github.com/Srinivasan-78/repo2graph/compare/v3.0.0...v4.0.0

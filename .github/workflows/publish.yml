@@ -402,15 +402,15 @@ jobs:
           python -m twine check dist/*
 
       - name: Publish to PyPI
-        # skip-existing: this workflow's own `release` job publishes a GitHub
-        # Release for the tag, which matches this workflow's `release:
-        # types: [published]` trigger and re-runs the whole pipeline for a tag
-        # already published a few minutes earlier. Without this, the re-run's
-        # upload always 400s ("File already exists") since PyPI rejects
-        # re-uploading identical filenames -- same idempotency idiom this file
-        # already uses for the release PR and the tag (see "Create PR if not
-        # already existing" and the `git rev-parse -q --verify refs/tags/...`
-        # check above).
+        # skip-existing: this workflow is workflow_dispatch-only and no longer
+        # re-triggers itself, but a release can still be re-run by hand after a
+        # later job (mcp-registry, release, npm) failed with the upload already
+        # done, and PyPI rejects re-uploading an identical filename with a 400
+        # ("File already exists"). Same idempotency idiom as the release-PR
+        # lookup and the `git rev-parse -q --verify refs/tags/...` check above.
+        # Comment length is fixed on purpose: zizmor.yml pins later lines of
+        # this file by number (see tests/test_prod_igy.py), so an edit here
+        # must not move them.
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
         with:
           skip-existing: true
@@ -569,22 +569,9 @@ jobs:
           git push -f origin "refs/tags/$major"
           echo "Advanced floating tag $major to $TAG" >> "$GITHUB_STEP_SUMMARY"
 
-      # REL-01: `main` is the repository's default branch, so every visitor,
-      # every `git clone`, the rendered README and the PyPI documentation
-      # links all resolve to whatever it points at. Nothing advanced it after
-      # a release, so it sat at 2.2.0 while 5.0.0 was on PyPI -- three
-      # versions live at once, and the stale one was the one with all the
-      # traffic. Doing it here makes "default branch" and "latest release" the
-      # same commit by construction instead of by someone remembering to merge
-      # back, which is the part that failed.
-      #
-      # Fast-forward only, and deliberately not `-f`: if the default branch
-      # holds a commit the tag does not, that is a real divergence for a human
-      # to resolve and a force push would silently discard it. This fails
-      # loudly instead. It also fails loudly if the release identity is not
-      # permitted to push to the default branch -- which is the correct
-      # outcome, because a silently skipped sync is exactly how REL-01
-      # happened.
+      # Make the default branch the released commit, so README, clones and
+      # PyPI doc links never trail the latest release. Fast-forward only: a
+      # divergent default branch fails loudly for a human to resolve.
       - name: Sync default branch to the released tag
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
@@ -627,10 +614,8 @@ jobs:
   # --------------------------------------------------------------------------
   # npm: the npx launcher, from the same tag as PyPI (#399)
   # --------------------------------------------------------------------------
-  # After `pypi` and beside `release`, never before either: a failed npm publish
-  # must not block or half-complete the PyPI release the launcher bootstraps.
-  # The runner's own Node/npm is enough -- the launcher has no build step --
-  # so there is no setup action to pin.
+  # After `pypi`, beside `release`: a failed npm publish must not block or
+  # half-complete the PyPI release. The launcher has no build step.
   npm:
     needs: [prepare-release, pypi]
     runs-on: ubuntu-latest
@@ -665,19 +650,13 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
-          # Idempotent like the PyPI step's skip-existing: this workflow re-runs
-          # for a release it has already published.
+          # Idempotent, like the PyPI step's skip-existing, for manual re-runs.
           if npm view "repo2graph-mcp@$VERSION" version > /dev/null 2>&1; then
             echo "repo2graph-mcp $VERSION is already on npm"
             exit 0
           fi
-          # A hard failure, not a warning. This job's entire purpose is to
-          # publish, and `release` deliberately does not depend on it so that a
-          # failed npm publish cannot half-complete the PyPI release -- which
-          # means a `::warning::` here was invisible in practice: the release
-          # went green, the GitHub Release was created, and the launcher that
-          # users reach through `npx` stayed on the previous version with
-          # nothing to say so. Red job, completed release, obvious cause.
+          # A hard failure: `release` does not depend on this job, so a warning
+          # here would leave npx users on the old version with nothing red.
           if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
             echo "::error::NPM_TOKEN is not set; repo2graph-mcp $VERSION cannot be published to npm"
             exit 1

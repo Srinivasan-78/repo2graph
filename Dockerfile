@@ -1,5 +1,5 @@
 # Stage 1: Build
-FROM python:3.12-slim AS builder
+FROM python:3.15-slim AS builder
 
 WORKDIR /build
 
@@ -7,16 +7,12 @@ WORKDIR /build
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
-# Copy source and install. `.[mcp]` only, not `.[rag]`: the rag extra pulls in
-# torch+CUDA, which has no business in an image whose job is `build`/`query`/
-# `repo2graph-mcp`. Anyone who actually needs dense retrieval in a container
-# can add the extra themselves; a "published" image should not default to
-# that weight and attack surface for everyone else.
+# `.[mcp]` only: `rag` pulls in torch+CUDA, which the default image should not carry.
 COPY . .
 RUN pip install --no-cache-dir ".[mcp]"
 
 # Stage 2: Runtime
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 # Prevent Python from writing .pyc files which breaks on read-only rootfs
 ENV PYTHONDONTWRITEBYTECODE=1
@@ -24,14 +20,8 @@ ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 ENV PATH="/opt/venv/bin:$PATH"
 
-# git, because repo2graph shells out to it rather than reimplementing it:
-# `parse.discover` prefers `git ls-files` and only falls back to `os.walk`,
-# which does not honour .gitignore, so without git the image indexes a
-# different set of files than every other way of running the same build.
-# `--git-history` (CO_CHANGE) and `repo2graph github` need it outright, and
-# `doctor`'s own remediation for this image would read "Install Git so
-# repo2graph can discover files with git ls-files and compute CO_CHANGE edges".
-# --no-install-recommends keeps this to git and its libraries.
+# git: discovery uses `git ls-files` (honouring .gitignore), and --git-history and
+# `repo2graph github` need it.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git \
     && rm -rf /var/lib/apt/lists/*
@@ -46,12 +36,8 @@ COPY --from=builder /opt/venv /opt/venv
 WORKDIR /repo
 USER 10000:10000
 
-# The documented run mounts a host checkout at /repo and runs as 10000:10000,
-# so /repo is owned by whoever owns it on the host and git refuses it with
-# "detected dubious ownership". Trusted for /repo only, and in the system
-# config written at build time: the documented run is --read-only, so there is
-# no writable HOME, and repo2graph strips GIT_CONFIG_* from every git it
-# spawns so an ambient value cannot redirect which repository is read.
+# The host checkout mounted at /repo is owned by another uid, so git would refuse
+# it. Set in the system config because the documented run is --read-only.
 USER root
 RUN git config --system --add safe.directory /repo
 USER 10000:10000

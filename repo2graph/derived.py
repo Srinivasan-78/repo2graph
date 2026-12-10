@@ -6,14 +6,16 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
-from .edgemeta import METHOD_CALL_GRAPH, counts_as_call
+from .bindings import VALUE_KINDS
+from .edgemeta import METHOD_CALL_GRAPH, counts_as_call, is_test_path
 from .edgemeta import evidence as make_evidence
 from .parse import ParsedFile, symbol_key, symbol_parent_key
-from .refcapture import VALUE_KINDS
-from .testpaths import is_test_path
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from .graph import Graph
+    from .imports import ReceiverResolver
 
 REFERENCE_EDGES = {"read": "READS", "write": "WRITES", "type": "REFERENCES"}
 TYPE_KINDS = frozenset({"class", "interface", "type", "enum", "struct", "protocol", "trait"})
@@ -281,7 +283,7 @@ def add_framework_edges(
     `GET /users/:id` -- the path a client actually calls, and the only form
     worth citing back to someone.
     """
-    from .frameworks import join_path
+    from .bindings import join_path
 
     for key in ("routes", "injects", "models", "unresolved"):
         g.stats[f"framework_edges_{key}"] += 0
@@ -324,7 +326,8 @@ def add_framework_edges(
             for fact in sym.frameworks:
                 kind = fact["kind"]
                 if kind == "route":
-                    _add_route(g, rel, sid, fact, join_path(prefix, fact["path"]))
+                    mounted = join_path(prefix, fact.get("prefix", ""))
+                    _add_route(g, rel, sid, fact, join_path(mounted, fact["path"]))
                 elif kind == "inject":
                     _add_inject(g, rel, sid, fact, imported_files, import_aliases, named_in)
                 elif kind == "model":
@@ -333,7 +336,60 @@ def add_framework_edges(
                 _add_model(g, rel, sid, group, imported_files, import_aliases, named_in)
 
 
-def _add_route(g: Graph, rel: str, sid: str, fact: dict[str, Any], full: str) -> None:
+def add_url_pattern_edges(
+    g: Graph,
+    root: Path,
+    parsed: dict[str, ParsedFile],
+    receivers: ReceiverResolver,
+    read: Callable[[Path], bytes],
+) -> None:
+    """`ROUTES_TO` from Django's `urlpatterns`, with `include()` prefixes joined on.
+
+    Read from the source again rather than captured at parse time: the list is
+    module-level, so no symbol owns it. The method is `ANY`: a URL pattern does
+    not say which verbs its view answers.
+    """
+    from .bindings import extract_url_patterns, join_path
+
+    patterns: dict[str, list[dict[str, Any]]] = {}
+    for rel, pf in parsed.items():
+        # Only a file importing Django's own `path` declares one.
+        if pf.lang == "python" and any(
+            d.module in ("django.urls", "django.conf.urls") for d in pf.import_details
+        ):
+            try:
+                patterns[rel] = extract_url_patterns(read(root / rel))
+            except OSError:
+                continue
+    included = {
+        target
+        for rel, facts in patterns.items()
+        for f in facts
+        if f["include"] and (target := receivers.module_file(rel, f["include"])) is not None
+    }
+
+    def emit(rel: str, prefix: str, trail: tuple[str, ...]) -> None:
+        for fact in patterns.get(rel, ()):
+            full = join_path(prefix, fact["path"])
+            if fact["include"]:
+                target = receivers.module_file(rel, fact["include"])
+                if target is not None and target not in trail and len(trail) < 8:
+                    emit(target, full, (*trail, target))
+                continue
+            sid = receivers.symbol_named(rel, fact["handler"])
+            if sid is None:
+                g.stats["framework_edges_unresolved"] += 1
+            else:
+                _add_route(g, rel, sid, fact, full, "urlpattern")
+
+    for rel in patterns:
+        if rel not in included:
+            emit(rel, "", (rel,))
+
+
+def _add_route(
+    g: Graph, rel: str, sid: str, fact: dict[str, Any], full: str, how: str = "decorator"
+) -> None:
     rid = f"route:{fact['method']} {full}"
     g.add_node(
         rid,
@@ -349,7 +405,7 @@ def _add_route(g: Graph, rel: str, sid: str, fact: dict[str, Any], full: str) ->
         sid,
         "ROUTES_TO",
         confidence=1.0,
-        resolution_kind="decorator",
+        resolution_kind=how,
         method=METHOD_FRAMEWORK,
         evidence=make_evidence(rel, fact.get("line")),
     )

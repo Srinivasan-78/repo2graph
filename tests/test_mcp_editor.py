@@ -384,7 +384,7 @@ def _touch_after_build(path: Path) -> None:
 
 
 def test_without_a_ttl_every_call_rechecks_the_tree(mini_repo, mini_index, monkeypatch):
-    from repo2graph.mcp import nodes
+    from repo2graph.mcp import common as nodes
 
     monkeypatch.setitem(nodes.STALENESS_TTL, "seconds", 0.0)
     idx = mcp_module().open_index(mini_index, repo=mini_repo)
@@ -394,7 +394,7 @@ def test_without_a_ttl_every_call_rechecks_the_tree(mini_repo, mini_index, monke
 
 
 def test_a_ttl_reuses_the_check_until_it_expires(mini_repo, mini_index, monkeypatch):
-    from repo2graph.mcp import nodes
+    from repo2graph.mcp import common as nodes
 
     monkeypatch.setitem(nodes.STALENESS_TTL, "seconds", 60.0)
     calls = []
@@ -426,7 +426,7 @@ def test_a_ttl_reuses_the_check_until_it_expires(mini_repo, mini_index, monkeypa
 
 
 def test_the_server_flag_sets_the_ttl(mini_repo, monkeypatch):
-    from repo2graph.mcp import nodes
+    from repo2graph.mcp import common as nodes
 
     mcp = mcp_module()
     monkeypatch.setitem(nodes.STALENESS_TTL, "seconds", 0.0)
@@ -439,7 +439,7 @@ def test_the_server_flag_sets_the_ttl(mini_repo, monkeypatch):
 
 @pytest.mark.parametrize("bad", ["-1", "nan", "inf", "301", "soon"])
 def test_the_server_refuses_a_ttl_that_is_not_a_bounded_duration(mini_repo, monkeypatch, bad):
-    from repo2graph.mcp import nodes
+    from repo2graph.mcp import common as nodes
 
     mcp = mcp_module()
     monkeypatch.setitem(nodes.STALENESS_TTL, "seconds", 0.0)

@@ -16,20 +16,13 @@ from .integrity import GIT_HARDENING_ARGS, _clean_git_env
 if TYPE_CHECKING:
     from .graph import Graph
 
-# A request for millions of commits makes git walk the whole history and emit
-# every path in it. Co-change signal saturates long before this, so cap the
-# window and record when we did.
+# Co-change signal saturates long before this many commits.
 MAX_COCHANGE_COMMITS = 5000
-# Independent of MAX_COCHANGE_COMMITS: that bounds how many commits
-# are requested, but a single commit -- e.g. a vendor import touching
-# hundreds of thousands of files -- can still emit an unbounded blob of paths
-# within that commit count. Enforced during the read: `add_cochange` streams the
-# pipe and stops at this many bytes, then terminates git.
+# Bytes of `git log` output read: one vendor-import commit can emit an unbounded
+# path list within any commit count. Enforced while streaming, then git is killed.
 MAX_COCHANGE_BYTES = 10 * 1024 * 1024  # 10 MB
 # Wall clock for the whole `git log` read.
 COCHANGE_TIMEOUT = 120
-# One read() per block. Big enough that a 10 MB cap is ~160 reads, small enough
-# that the buffer never jumps far past the cap.
 _COCHANGE_READ_BLOCK = 64 * 1024
 # How long to wait for a killed child (and the thread reading it) to go away.
 _COCHANGE_REAP_TIMEOUT = 10
@@ -38,9 +31,8 @@ _COCHANGE_REAP_TIMEOUT = 10
 def _read_capped(stream: IO[bytes], limit: int) -> tuple[bytes, bool]:
     """Read at most `limit` bytes from `stream`, and report whether there were more.
 
-    Reads one byte past the cap deliberately: that byte is the only way to tell
-    "the output was exactly `limit` bytes" from "the output was larger and we
-    stopped early" without reading the rest of it.
+    Reads one byte past the cap: the only way to tell "exactly `limit`" from
+    "larger" without reading the rest.
     """
     buf = bytearray()
     while len(buf) <= limit:
@@ -54,10 +46,8 @@ def _read_capped(stream: IO[bytes], limit: int) -> tuple[bytes, bool]:
 def _reap_child(proc: subprocess.Popen[bytes], reader: threading.Thread | None = None) -> None:
     """Kill a child, let go of its pipe and collect its exit status.
 
-    Order matters. The child is killed *first*: a reader parked in read() only
-    comes back when the write end disappears, and closing the read end out from
-    under it is unsafe on both platforms. Every step is best-effort -- a build
-    must not fail because a doomed `git log` was slow to die.
+    Killed first: a reader parked in read() returns only when the write end
+    goes, and closing the read end under it is unsafe. Every step is best-effort.
     """
     try:
         if proc.poll() is None:
@@ -85,45 +75,12 @@ _COMMIT_HASH = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 MAX_FILE_AUTHORS = 5
 
 
-def add_cochange(  # noqa: C901 - complexity 23; see CQ-01/CQ-03
-    g: Graph,
-    root: Path,
-    commits: int,
-    file_index: set[str],
-    min_pairs: int = 3,
-    authors: bool = False,
-) -> None:
-    """CO_CHANGE edges from files edited together in the last N commits.
-
-    Formula and semantics:
-    - History depth: Scans up to `commits` commits (capped at MAX_COCHANGE_COMMITS = 5000).
-    - Merge handling: `--no-merges` skips merge commits to avoid false co-change correlations.
-    - Noise filter: Commits touching > 25 files are skipped as bulk refactors/noise.
-    - Path filtering: Only paths matching `file_index` (current indexed tree) are paired.
-    - Pair counting: Each commit touching 2..25 files increments pair count by +1 for all pairs.
-    - Threshold: Emits an edge if pair count >= `min_pairs` (default: 3, configurable).
-    """
-    # "requested" is what --git-history asked for; "sampled" is overwritten
-    # below with the number of commits git actually returned -- a shallow clone
-    # with one commit must not report 50.
-    g.stats["cochange_requested_commits"] = commits
-    g.stats["cochange_sampled_commits"] = 0
-    g.stats["cochange_min_pairs"] = min_pairs
-    if commits > MAX_COCHANGE_COMMITS:
-        g.stats["cochange_history_capped"] = commits
-        commits = MAX_COCHANGE_COMMITS
+def _read_git_log(root: Path, commits: int, authors: bool) -> tuple[bytes, bool] | None:
+    """`(output, capped)` of a bounded `git log --name-only`, or None on any failure."""
     try:
-        # Popen, not run(capture_output=True): run() reads the child's stdout to
-        # EOF before it returns, so a byte cap applied to its result bounds only
-        # the decode and the pair counting -- the blob is already resident by
-        # then. Streaming the pipe is what makes MAX_COCHANGE_BYTES a
-        # memory bound rather than a post-hoc trim.
-        #
-        # -c core.quotepath=false: without it git backslash-escapes any
-        # non-ASCII path ("caf\303\251.py"), which never matches file_index and
-        # the CO_CHANGE edge silently vanishes. No text=True: decode the bytes
-        # as UTF-8 ourselves, so a non-ASCII path cannot raise UnicodeDecodeError.
-        # stdin=DEVNULL: prevents git from inheriting server stdin.
+        # Popen, not run(): run() reads to EOF before returning, so only
+        # streaming makes MAX_COCHANGE_BYTES a memory bound. No text=True: the
+        # bytes are decoded as UTF-8 by the caller, never by the console codec.
         proc = subprocess.Popen(
             [
                 "git",
@@ -133,9 +90,8 @@ def add_cochange(  # noqa: C901 - complexity 23; see CQ-01/CQ-03
                 "log",
                 f"-n{commits}",
                 "--name-only",
-                # %aN: the author's display name after .mailmap. Never %ae:
-                # an email address is personal data, and these artifacts get
-                # committed and uploaded (#394).
+                # %aN (display name after .mailmap), never %ae: an email address
+                # is personal data, and these artifacts are published (#394).
                 "--pretty=format:%H%x00%aN" if authors else "--pretty=format:%H",
                 "--no-merges",
             ],
@@ -145,11 +101,10 @@ def add_cochange(  # noqa: C901 - complexity 23; see CQ-01/CQ-03
             env=_clean_git_env(),
         )
     except (OSError, subprocess.SubprocessError):
-        return
+        return None
 
-    # The read runs in a thread so the timeout can be enforced on a blocking
-    # read(): select() does not work on pipes on Windows, and this is how
-    # Popen.communicate(timeout=...) does it there too.
+    # Read in a thread so the timeout applies to a blocking read(): select()
+    # does not work on Windows pipes.
     read: list[tuple[bytes, bool]] = []
 
     def _drain() -> None:
@@ -167,26 +122,48 @@ def add_cochange(  # noqa: C901 - complexity 23; see CQ-01/CQ-03
         _reap_child(proc, reader)
     except (OSError, subprocess.SubprocessError):
         pass
-    # A timeout is silent, exactly as the TimeoutExpired from the old
-    # run(timeout=120) was: no co-change edges, no error, the build goes on.
+    # A timeout is silent: no co-change edges, and the build goes on.
     if timed_out or not read:
-        return
+        return None
     stdout, capped = read[0]
-    # Capping kills git mid-write, so its exit status then says "killed" and
-    # means nothing. Only a read that reached EOF can report a real git failure.
+    # Capping kills git, so only a read that reached EOF has a meaningful status.
     if not capped and proc.returncode not in (0, None):
+        return None
+    return stdout, capped
+
+
+def add_cochange(
+    g: Graph,
+    root: Path,
+    commits: int,
+    file_index: set[str],
+    min_pairs: int = 3,
+    authors: bool = False,
+) -> None:
+    """CO_CHANGE edges from files edited together in the last N commits.
+
+    Formula and semantics:
+    - History depth: Scans up to `commits` commits (capped at MAX_COCHANGE_COMMITS = 5000).
+    - Merge handling: `--no-merges` skips merge commits to avoid false co-change correlations.
+    - Noise filter: Commits touching > 25 files are skipped as bulk refactors/noise.
+    - Path filtering: Only paths matching `file_index` (current indexed tree) are paired.
+    - Pair counting: Each commit touching 2..25 files increments pair count by +1 for all pairs.
+    - Threshold: Emits an edge if pair count >= `min_pairs` (default: 3, configurable).
+    """
+    # "sampled" is what git actually returned: a shallow clone must not report 50.
+    g.stats["cochange_requested_commits"] = commits
+    g.stats["cochange_sampled_commits"] = 0
+    g.stats["cochange_min_pairs"] = min_pairs
+    if commits > MAX_COCHANGE_COMMITS:
+        g.stats["cochange_history_capped"] = commits
+        commits = MAX_COCHANGE_COMMITS
+    result = _read_git_log(root, commits, authors)
+    if result is None:
         return
-    # MAX_COCHANGE_COMMITS bounds how many commits are requested, not
-    # how many bytes a single commit's file list can emit.
+    stdout, capped = result
     if capped:
         g.stats["cochange_output_capped"] = len(stdout)
-        # Drop the trailing partial commit: git log delimits commits with a blank
-        # line ("\n\n" or "\r\n\r\n").
-        # Track the end offset rather than the last match object: the previous
-        # `for m in ...: pass` form read as a dead loop (B007 flags it, since
-        # `m` is used after the loop rather than in it) and the intent -- "cut
-        # at the last complete delimiter" -- was carried entirely by the
-        # `pass`. No match means no complete commit, hence `b""`, as before.
+        # Drop the trailing partial commit; commits are blank-line delimited.
         last_end = 0
         for m in re.finditer(rb"(\r?\n){2}", stdout):
             last_end = m.end()
@@ -196,9 +173,7 @@ def add_cochange(  # noqa: C901 - complexity 23; see CQ-01/CQ-03
     sampled = 0
     author = ""
     file_authors: dict[str, Counter[str]] = defaultdict(Counter)
-    # split("\n"), not splitlines(): with core.quotepath=false git emits paths
-    # containing U+2028/U+2029/U+0085 raw, and splitlines() would cut such a path
-    # in two so it never matches file_index.
+    # split("\n"), not splitlines(): raw paths may contain U+2028/U+2029/U+0085.
     for line in [*stdout.decode("utf8", "surrogateescape").split("\n"), ""]:
         line = line.rstrip("\r")
         if not line:
@@ -235,10 +210,8 @@ def add_cochange(  # noqa: C901 - complexity 23; see CQ-01/CQ-03
                 sampled_commits=commits,
                 min_pairs=min_pairs,
                 method=METHOD_GIT_LOG,
-                # Correlational, never causal: these two files changed in the
-                # same commits. Confidence is the share of the sampled commits
-                # that touched both, so a pair co-edited 3 times in 500
-                # commits does not read the same as one co-edited 200 times.
+                # Correlational, never causal: the share of sampled commits
+                # that touched both files.
                 confidence=round(n / commits, 3) if commits else 0.0,
                 evidence=None,
             )

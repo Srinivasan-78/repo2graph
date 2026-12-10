@@ -13,8 +13,8 @@ import types
 import pytest
 
 from repo2graph.cli import main
+from repo2graph.embed import CROSS_ENCODER_CANDIDATES, default_reranker, rerank
 from repo2graph.query import Index
-from repo2graph.rerank import CROSS_ENCODER_CANDIDATES, default_reranker, rerank
 
 QUERY = "how is a session token refreshed"
 
@@ -78,16 +78,16 @@ def test_rerank_reorders_seeds_but_keeps_the_score_scale(out):
     assert sorted(s for s, _ in moved) == sorted(s for s, _ in ranked)  # same values, new order
     assert [s for s, _ in moved] == sorted((s for s, _ in moved), reverse=True)
     assert idx.chunks[moved[0][1]]["node_id"] == "sym:auth/tokens.py::issue"
-    # 600 characters hold one seed: the budget is spent on whichever ranks first.
-    plain = idx.pack_context(QUERY, budget_chars=600, expand_graph=False)
+    # 280 characters hold one seed: the budget is spent on whichever ranks first.
+    plain = idx.pack_context(QUERY, budget_chars=280, expand_graph=False)
     packed = idx.pack_context(
-        QUERY, budget_chars=600, expand_graph=False, rerank=Prefers("f'token-")
+        QUERY, budget_chars=280, expand_graph=False, rerank=Prefers("f'token-")
     )
     assert [c["node_id"] for c in plain["chunks"]] == [
         "sym:telemetry/session_stats.py::session_token_refresh_counter"
     ]
     assert [c["node_id"] for c in packed["chunks"]] == ["sym:auth/tokens.py::issue"]
-    assert packed["budget_chars"] == plain["budget_chars"] == 600
+    assert packed["budget_chars"] == plain["budget_chars"] == 280
 
 
 def test_only_the_candidate_window_is_reordered():

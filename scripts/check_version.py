@@ -1,20 +1,10 @@
 #!/usr/bin/env python3
 """Fail when any recorded version disagrees with `pyproject.toml`.
 
-`pyproject.toml` is the source of truth. Everything else -- the `__init__.py`
-fallback, `server.json`'s two copies, `uv.lock`'s record of the project, and
-every documented `@vN` tag and `repo2graph==X.Y.Z` pin -- follows it. The full
-list lives in `version_surfaces.py` and is shared with `bump_version.py`, so a
-surface cannot be one script's business and not the other's.
-
-`publish.yml` already checks this, but it checks it at release time, when the
-cost of being wrong is a burnt version number that PyPI will not let you reuse.
-This runs on every commit (pre-commit) and on every pull request (ci.yml's
-`version-surfaces` step), where the cost is re-typing one string.
-
-A surface whose pattern matches nothing is an error, not a pass: a doc reworded
-so the pattern stops matching is a check that has silently become a no-op, which
-is how the documented `@v1` survived the 2.0.0 release.
+The surfaces are listed in `version_surfaces.py`, shared with `bump_version.py`.
+Runs in pre-commit and CI so drift is caught before release time, when a burnt
+version number cannot be reused. A surface whose pattern matches nothing is an
+error: it would otherwise be a check that silently became a no-op.
 """
 
 import pathlib

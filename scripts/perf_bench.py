@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build-performance benchmarks and their regression gate (#304, #88).
+"""Build-performance benchmarks and their regression gate.
 
 `benchmark_runner.py` measures retrieval *quality*. This measures cost, on
 synthetic repositories shaped to stress one thing each:
@@ -8,21 +8,24 @@ synthetic repositories shaped to stress one thing each:
   medium           500 files                    -- a typical service
   many-small       3,000 one-function files     -- per-file overhead
   deep-tree        300 files, 30 directories deep
-  call-heavy       400 files sharing call names -- call resolution (#456 P2)
+  call-heavy       400 files sharing call names -- call resolution
   git-history      120 files, 150 commits       -- --git-history 150
 
 For each it records the full-build wall clock, write time, peak RSS (from
 `build`'s own report), output size, an unchanged `--incremental` rebuild and
 its speed-up, index load time, query latency, and MCP cold and warm call
-latency. `--check` compares against `benchmarks/perf/baseline.json` and
-fails on a slowdown past the tolerance; `--update-baseline` rewrites it.
+latency. `build_seconds` is the first build of files just written, so on Windows
+it is mostly the antivirus scanning them; `warm_build_seconds` is a full rebuild
+afterwards, and is the one to compare code changes with. `--check` compares against `benchmarks/perf/baseline.json` and
+fails on a slowdown past the tolerance; `--update-baseline` rewrites it (default
+fixture set at scale 1 only, so the baseline is never partial).
 
 `--scale N` multiplies every fixture's file count; `--only large --scale 1`
-builds the 50,000-file repository #88 asks for.
+builds a 50,000-file repository.
 
     python scripts/perf_bench.py                       # all fixtures, print JSON
     python scripts/perf_bench.py --check               # gate against the baseline
-    python scripts/perf_bench.py --only large          # the 50k-file run (#88)
+    python scripts/perf_bench.py --only large          # the 50k-file run
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ import argparse
 import json
 import os
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -45,8 +49,26 @@ BASELINE = ROOT / "benchmarks" / "perf" / "baseline.json"
 # Time limits are scaled by how much slower this machine is than the one that
 # wrote the baseline (`calibrate`), then allowed 2x on top for noise. Memory
 # and output size do not depend on the machine, so they are held tighter.
-TOLERANCE = {"build_seconds": 2.0, "query_ms": 3.0, "peak_rss_mb": 1.5, "output_bytes": 1.25}
-GATED_FLOOR = {"build_seconds": 1.0, "query_ms": 25.0}  # ignore noise below these
+TOLERANCE = {
+    "build_seconds": 2.0,
+    "warm_build_seconds": 2.0,
+    "query_ms": 3.0,
+    "query_p50_ms": 3.0,
+    "mcp_p50_ms": 3.0,
+    "peak_rss_mb": 1.5,
+    "output_bytes": 1.25,
+}
+# Ignore noise below these. The medians are steadier than the single-pass
+# `query_ms`, so they are held to a floor a real regression can reach.
+GATED_FLOOR = {
+    "build_seconds": 1.0,
+    "warm_build_seconds": 1.0,
+    "query_ms": 25.0,
+    "query_p50_ms": 10.0,
+    "mcp_p50_ms": 10.0,
+}
+WARM_BUILDS = 2
+LATENCY_ROUNDS = 5
 
 
 def _py(i: int, calls: list[str] | None = None) -> str:
@@ -142,7 +164,7 @@ FIXTURES: dict[str, Callable[[Path, float], list[str]]] = {
     "deep-tree": make_deep,
     "call-heavy": make_call_heavy,
     "git-history": make_git_history,
-    "large": make_large,  # #88; not in the default set, which CI runs
+    "large": make_large,  # not in the default set, which CI runs
 }
 DEFAULT_SET = [n for n in FIXTURES if n != "large"]
 
@@ -161,10 +183,25 @@ def _build(src: Path, out: Path, extra: list[str]) -> dict[str, Any]:
         *extra,
     ]
     started = time.perf_counter()
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=True, encoding="utf8")
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf8")
+    if proc.returncode:
+        raise SystemExit(f"build failed ({proc.returncode}): {' '.join(cmd)}\n{proc.stderr}")
     report = json.loads(proc.stdout)
     report["wall_seconds"] = round(time.perf_counter() - started, 3)
     return report
+
+
+def _median_ms(call: Callable[[str], Any], queries: list[str]) -> float:
+    """Median milliseconds of `call` over `queries`, after one unmeasured pass."""
+    for q in queries:
+        call(q)
+    times = []
+    for _ in range(LATENCY_ROUNDS):
+        for q in queries:
+            t = time.perf_counter()
+            call(q)
+            times.append((time.perf_counter() - t) * 1000)
+    return round(statistics.median(times), 2)
 
 
 def measure(name: str, scale: float) -> dict[str, Any]:
@@ -177,6 +214,7 @@ def measure(name: str, scale: float) -> dict[str, Any]:
         src.mkdir()
         extra = FIXTURES[name](src, scale)
         full = _build(src, out, extra)
+        warm = min(_build(src, work / "warm", extra)["wall_seconds"] for _ in range(WARM_BUILDS))
         again = _build(src, out, [*extra, "--incremental"])
         perf = full["performance"]
 
@@ -194,12 +232,17 @@ def measure(name: str, scale: float) -> dict[str, Any]:
         t = time.perf_counter()
         dispatch(idx, "repo_search", {"query": "entry service"})
         mcp_warm_ms = (time.perf_counter() - t) * 1000
+        query_p50_ms = _median_ms(
+            lambda q: idx.pack_context(q, budget_tokens=4000, exclude_secrets=True), queries
+        )
+        mcp_p50_ms = _median_ms(lambda q: dispatch(idx, "repo_search", {"query": q}), queries)
 
         return {
             "files": full["stats"].get("files", 0),
             "nodes": full["stats"].get("nodes", 0),
             "edges": full["stats"].get("edges", 0),
             "build_seconds": round(full["wall_seconds"], 3),
+            "warm_build_seconds": warm,
             "write_seconds": perf["write_seconds"],
             "peak_rss_mb": perf["peak_rss_mb"],
             "output_bytes": perf["output_bytes"],
@@ -212,12 +255,14 @@ def measure(name: str, scale: float) -> dict[str, Any]:
             "query_ms": round(query_ms, 1),
             "mcp_cold_ms": round(mcp_cold_ms, 1),
             "mcp_warm_ms": round(mcp_warm_ms, 1),
+            "query_p50_ms": query_p50_ms,
+            "mcp_p50_ms": mcp_p50_ms,
         }
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
 
-TIMED = ("build_seconds", "query_ms")
+TIMED = ("build_seconds", "warm_build_seconds", "query_ms", "query_p50_ms", "mcp_p50_ms")
 
 
 def calibrate() -> float:
@@ -238,15 +283,25 @@ def calibrate() -> float:
 
 
 def regressions(
-    results: dict[str, dict], baseline: dict[str, dict], machine: float = 1.0
+    results: dict[str, dict],
+    baseline: dict[str, dict],
+    machine: float = 1.0,
+    *,
+    cold: bool = True,
 ) -> list[str]:
-    """Metrics past their tolerance; time limits are scaled by `machine`."""
+    """Metrics past their tolerance; time limits are scaled by `machine`.
+
+    A metric missing from either side is not gated. `cold=False` leaves out the
+    first-build time, which on Windows measures the antivirus.
+    """
     out = []
     for name, got in results.items():
         base = baseline.get(name)
         if not base or name.startswith("_"):
             continue
         for metric, factor in TOLERANCE.items():
+            if metric == "build_seconds" and not cold:
+                continue
             b, g = base.get(metric), got.get(metric)
             if not isinstance(b, (int, float)) or not isinstance(g, (int, float)) or b <= 0:
                 continue
@@ -268,6 +323,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--update-baseline", action="store_true")
     p.add_argument("--output", type=Path, help="also write the results JSON here")
     args = p.parse_args(argv)
+    # A baseline must cover every gated fixture at the scale CI runs; anything
+    # less would drop fixtures from the gate, which skips names it lacks.
+    if args.update_baseline and (
+        args.scale != 1.0 or (args.only and set(args.only) != set(DEFAULT_SET))
+    ):
+        p.error("--update-baseline needs the default fixture set at --scale 1")
 
     results: dict[str, Any] = {"_machine": {"calibration_seconds": calibrate()}}
     for name in args.only or DEFAULT_SET:
@@ -290,7 +351,7 @@ def main(argv: list[str] | None = None) -> int:
         machine = (
             max(1.0, results["_machine"]["calibration_seconds"] / base_cal) if base_cal else 1.0
         )
-        found = regressions(results, baseline, machine)
+        found = regressions(results, baseline, machine, cold=sys.platform != "win32")
         for line in found:
             print(f"REGRESSION {line}", file=sys.stderr)
         return 1 if found else 0
