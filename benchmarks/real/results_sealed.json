@@ -1,9 +1,9 @@
 {
  "note": "Summaries leave out jinja, which had been used in tuning; rows include it.",
  "repo2graph_version": "5.1.0",
- "repo2graph_commit": "8e16a4f51a5e79d7703e86fdab872a919cf288d2",
+ "repo2graph_commit": "63acc8d2c174c5e957e98e22026d8829cb137c9f",
  "repo2graph_dirty": false,
- "package_sha256": "3de7c1d10592458c7969387d67d67a7f68af74e350d2131a4c7d21cef500b076",
+ "package_sha256": "90c0ec96d0d42272472fea0909f80c8f7fd3f618254a45879020ca736c897f66",
  "sealed_sha256": {
   "repos.json": "a8552f51a093bd0b48021db501cf3613884b187932fc7b4bfe507f38b41b670d",
   "tasks_lexical.json": "b88f4de862b8495afefa51b15a5b4dde3c07a8d6185b0c46f2379a1b94310560",
@@ -19,7 +19,7 @@
    "tasks_fully_answered": 15,
    "tasks_any_evidence": 19,
    "tasks": 35,
-   "mean_tokens_used": 1989
+   "mean_tokens_used": 1988
   },
   {
    "budget": 2000,
@@ -54,12 +54,12 @@
   {
    "budget": 8000,
    "method": "repo2graph",
-   "evidence_recall": 0.7273,
-   "strict_recall": 0.7643,
-   "tasks_fully_answered": 25,
-   "tasks_any_evidence": 27,
+   "evidence_recall": 0.7045,
+   "strict_recall": 0.7455,
+   "tasks_fully_answered": 24,
+   "tasks_any_evidence": 26,
    "tasks": 35,
-   "mean_tokens_used": 7980
+   "mean_tokens_used": 7986
   },
   {
    "budget": 8000,
@@ -81,7 +81,7 @@
    "tasks_fully_answered": 14,
    "tasks_any_evidence": 23,
    "tasks": 35,
-   "mean_tokens_used": 1990
+   "mean_tokens_used": 1988
   },
   {
    "budget": 2000,
@@ -101,7 +101,7 @@
    "tasks_fully_answered": 17,
    "tasks_any_evidence": 26,
    "tasks": 35,
-   "mean_tokens_used": 3989
+   "mean_tokens_used": 3990
   },
   {
    "budget": 4000,
@@ -121,7 +121,7 @@
    "tasks_fully_answered": 21,
    "tasks_any_evidence": 27,
    "tasks": 35,
-   "mean_tokens_used": 7989
+   "mean_tokens_used": 7988
   },
   {
    "budget": 8000,
@@ -2122,7 +2122,7 @@
    "evidence": 1,
    "gold_lines_found": 0,
    "gold_lines": 27,
-   "tokens": 3984
+   "tokens": 3973
   },
   {
    "set": "lexical",
@@ -2144,11 +2144,11 @@
    "type": "close",
    "budget": 8000,
    "method": "repo2graph",
-   "found": 1,
+   "found": 0,
    "evidence": 1,
-   "gold_lines_found": 27,
+   "gold_lines_found": 0,
    "gold_lines": 27,
-   "tokens": 7805
+   "tokens": 8000
   },
   {
    "set": "lexical",
@@ -2174,7 +2174,7 @@
    "evidence": 1,
    "gold_lines_found": 33,
    "gold_lines": 33,
-   "tokens": 1987
+   "tokens": 1971
   },
   {
    "set": "lexical",
@@ -2200,7 +2200,7 @@
    "evidence": 1,
    "gold_lines_found": 33,
    "gold_lines": 33,
-   "tokens": 3993
+   "tokens": 3992
   },
   {
    "set": "lexical",
@@ -2226,7 +2226,7 @@
    "evidence": 1,
    "gold_lines_found": 33,
    "gold_lines": 33,
-   "tokens": 7994
+   "tokens": 7997
   },
   {
    "set": "lexical",
@@ -2408,7 +2408,7 @@
    "evidence": 2,
    "gold_lines_found": 19,
    "gold_lines": 65,
-   "tokens": 1968
+   "tokens": 1936
   },
   {
    "set": "lexical",
@@ -2460,7 +2460,7 @@
    "evidence": 2,
    "gold_lines_found": 19,
    "gold_lines": 65,
-   "tokens": 7960
+   "tokens": 7983
   },
   {
    "set": "lexical",
@@ -5528,7 +5528,7 @@
    "evidence": 2,
    "gold_lines_found": 0,
    "gold_lines": 34,
-   "tokens": 1978
+   "tokens": 1934
   },
   {
    "set": "structural",
@@ -5554,7 +5554,7 @@
    "evidence": 2,
    "gold_lines_found": 0,
    "gold_lines": 34,
-   "tokens": 3981
+   "tokens": 3984
   },
   {
    "set": "structural",
@@ -5580,7 +5580,7 @@
    "evidence": 2,
    "gold_lines_found": 0,
    "gold_lines": 34,
-   "tokens": 7996
+   "tokens": 7961
   },
   {
    "set": "structural",

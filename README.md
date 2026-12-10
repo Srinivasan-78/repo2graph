@@ -66,7 +66,7 @@ Single-file questions:
 |---:|---:|---:|
 | 2,000 tokens | **50%** | 32% |
 | 4,000 tokens | **61%** | 43% |
-| 8,000 tokens | **73%** | 48% |
+| 8,000 tokens | **70%** | 48% |
 
 Cross-file questions:
 
