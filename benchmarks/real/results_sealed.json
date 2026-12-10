@@ -1,7 +1,9 @@
 {
  "note": "Summaries leave out jinja, which had been used in tuning; rows include it.",
- "package_version": "5.1.0",
- "package_sha256": "ac68f3563e46c32593a017d94eab53dd93a99a7ce1736e0139a9cf9f891d7bdf",
+ "repo2graph_version": "5.1.0",
+ "repo2graph_commit": "8e16a4f51a5e79d7703e86fdab872a919cf288d2",
+ "repo2graph_dirty": false,
+ "package_sha256": "3de7c1d10592458c7969387d67d67a7f68af74e350d2131a4c7d21cef500b076",
  "sealed_sha256": {
   "repos.json": "a8552f51a093bd0b48021db501cf3613884b187932fc7b4bfe507f38b41b670d",
   "tasks_lexical.json": "b88f4de862b8495afefa51b15a5b4dde3c07a8d6185b0c46f2379a1b94310560",
