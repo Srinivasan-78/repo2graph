@@ -561,7 +561,8 @@ class Bindings:
             if self.lookup(owner, detail["name"]) != FREE:
                 detail["local"] = True
             return
-        fn = node.child_by_field_name("function")
+        # A decorator without arguments is an attribute, not a call.
+        fn = node.child_by_field_name("function") or (node if node.type == "attribute" else None)
         recv = fn.child_by_field_name("object") if fn is not None else None
         while recv is not None and recv.type in ("parenthesized_expression", "non_null_expression"):
             recv = recv.named_children[0] if recv.named_children else None

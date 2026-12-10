@@ -345,9 +345,8 @@ def test_repeated_directory_wildcards_do_not_backtrack():
         "x = " + "[" * 5000 + "]" * 5000,
         "max-file-mb = " + "9" * 400,
         "max-file-mb = inf",
-        'exclude = ["' + "**/a/" * 12 + 'b"]',
     ],
-    ids=["nested", "huge", "infinite", "wildcards"],
+    ids=["nested", "huge", "infinite"],
 )
 def test_a_bad_config_is_a_config_error(tmp_path, text):
     (tmp_path / ".repo2graph.toml").write_text(text + "\n", encoding="utf8")

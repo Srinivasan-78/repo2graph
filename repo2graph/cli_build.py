@@ -393,8 +393,12 @@ def _peak_rss_mb() -> float | None:
 
 def cmd_github(args: argparse.Namespace) -> int:
     _require_history_for_authors(args)
-    from .fetch import index_github
+    from .fetch import index_github, parse_spec
 
+    try:
+        parse_spec(args.repo)
+    except ValueError as exc:
+        raise SystemExit(f"error: {exc}") from None
     parse_formats(args.formats)  # fail before the clone, not after
     exclude_globs = _effective_exclude(args)  # and `--exclude-group help` before it too
     outdir = _validated_outdir(args)

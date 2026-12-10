@@ -480,9 +480,6 @@ class RepoConfig:
         return f"{src} {key}"
 
 
-MAX_WILDCARDS = 5
-
-
 def _validate(table: Any, where: str) -> dict[str, Any]:
     if not isinstance(table, dict):
         raise ConfigError(f"{where}: expected a table of settings")
@@ -501,11 +498,6 @@ def _validate(table: Any, where: str) -> dict[str, Any]:
             raise ConfigError(f"{where}: key {key!r}: number out of range") from None
         if isinstance(value, float) and not math.isfinite(value):
             raise ConfigError(f"{where}: key {key!r}: expected a finite number, got {raw!r}")
-        if dest in ("include", "exclude"):
-            for pattern in value or ():
-                # Each wildcard multiplies the ways a path can fail to match.
-                if len(re.findall(r"\*+", pattern.replace("**/**/", "**/"))) > MAX_WILDCARDS:
-                    raise ConfigError(f"{where}: key {key!r}: too many wildcards in {pattern!r}")
     return out
 
 

@@ -440,7 +440,7 @@ jump to each neighbour rather than read about it:
 | `node` | The node asked about: `{node_id, type, name, qualname, kind, path, start_line, end_line, lang}`. |
 | `neighbours` | One object per row: `edge` (`CALLS`, `DEFINES`, ...), `direction` (`in`/`out`), the neighbour's own fields as in `node`, `via` (the node the edge was followed from), `at` (where the edge is written, `path:line`, or `null`), `confidence`, `candidate_count` and `count` (each `null` when the edge has none). |
 | `cochange` | Files historically edited with the node's file, `{node_id, path, count}`, most frequent first, at most `limit`. A symbol has no `CO_CHANGE` edge of its own -- history is per file -- so this is how a symbol's caller gets it in the same call. |
-| `truncated` | `true` when `limit` cut the listing. |
+| `truncated` | `true` when `limit` cut the listing, or an unpaged reply is only a sample. |
 | `next_cursor` | Paged calls only: the token for the next page, or `null` on the last. It is a field rather than the trailing `next_cursor:` line, which would stop the reply parsing as JSON; `_meta.nextCursor` carries it too. |
 
 Notes the server adds (an argument it defaulted, the stale-index warning)
