@@ -4,6 +4,7 @@
 <!-- mcp-name: io.github.Srinivasan-78/repo2graph -->
 
 **AI coding agents hallucinate about your codebase: they answer confidently about code they never read.**
+Every answer cites file and line, and the benchmark against grep shows where grep wins.
 
 - **Cited:** every block of source it returns is headed `[cite: path:start-end]`.
 - **Bounded:** replies fit a token ceiling the tool enforces, at most 12,000 tokens over MCP.
