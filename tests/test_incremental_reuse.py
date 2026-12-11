@@ -12,8 +12,8 @@ import pytest
 from repo2graph import security, status
 from repo2graph.chunks import iter_chunks
 from repo2graph.cli import main
-from repo2graph.export import dump_all, load_parse_cache
-from repo2graph.graph import CleanTexts
+from repo2graph.export import dump_all, load_parse_cache, write_cypher, write_graphml
+from repo2graph.graph import CleanTexts, Graph
 from repo2graph.graph import build as build_graph
 from repo2graph.parse import BuildConfig
 from repo2graph.store import SqliteGraphStore, open_graph_store
@@ -308,3 +308,23 @@ def test_the_server_reuses_nothing_from_an_index_it_did_not_sign(index, tmp_path
     cache.write_bytes(cache.read_bytes().replace(b'"name": "ok"', b'"name": "evil"'))
     build_index(repo, out)
     assert "evil" not in (out / "agent/nodes.jsonl").read_text(encoding="utf8")
+
+
+# ---------- caches inside the exporters ----------
+
+
+def test_equal_values_that_print_differently_are_not_mixed_up(tmp_path):
+    g = Graph(tmp_path, "g")
+    for nid in "ab":
+        g.nodes[nid] = {"id": nid, "type": "file", "name": nid, "path": nid}
+    for value in (0.0, -0.0, 0, False, 1, 1.0, True):
+        g.edges.append({"src": "a", "dst": "b", "type": "T", "v": value})
+    write_graphml(g, tmp_path / "g.graphml")
+    write_cypher(g, tmp_path / "g.cypher")
+    values = ["0.0", "-0.0", "0", "false", "1", "1.0", "true"]
+    xml = (tmp_path / "g.graphml").read_text(encoding="utf8")
+    edges = xml[xml.index("<edge ") :]
+    assert re.findall(r">(-?[01][.0]*|true|false)</data>", edges) == values
+    assert (
+        re.findall(r"`?v`?: ([^}]+)}", (tmp_path / "g.cypher").read_text(encoding="utf8")) == values
+    )

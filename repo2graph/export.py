@@ -615,8 +615,6 @@ def write_graphml(g: Graph, path: Path) -> None:
         '  <key id="d_edgegraphics" for="edge" yfiles.type="edgegraphics" />\n',
     ]
 
-    # Cached: an edge's attributes repeat the same few values. Typed, as 1 == 1.0 == True.
-    @functools.lru_cache(maxsize=1 << 16, typed=True)
     def data_line(scope: str, name: str, value: Any) -> str:
         key = keys.get((scope, name))
         if key is None:
@@ -633,6 +631,10 @@ def write_graphml(g: Graph, path: Path) -> None:
             f'      <data key="{key}">{text}</data>\n' if text else f'      <data key="{key}" />\n'
         )
 
+    # Cached: an edge's attributes repeat the same few values. Typed, as 1 == 1.0 == True,
+    # and never for a falsy value, as 0.0 == -0.0.
+    cached_line = functools.lru_cache(maxsize=1 << 16, typed=True)(data_line)
+
     @functools.lru_cache(maxsize=1 << 16)
     def xml_id(nid: str) -> str:
         return _xml_attr(_xml_safe(nid))
@@ -646,7 +648,7 @@ def write_graphml(g: Graph, path: Path) -> None:
         colour = NODE_COLORS.get(attrs.get("type") or "", OTHER_COLOR)
         shape = "ellipse" if attrs.get("type") == "symbol" else "roundrectangle"
         body.append(f'    <node id="{xml_id(nid)}">\n')
-        body.extend([data_line("node", k, v) for k, v in attrs.items()])
+        body.extend([(cached_line if v else data_line)("node", k, v) for k, v in attrs.items()])
         body.append(
             '      <data key="d_nodegraphics">\n'
             "        <y:ShapeNode>\n"
@@ -664,7 +666,7 @@ def write_graphml(g: Graph, path: Path) -> None:
         attrs = _flat(e)
         del attrs["src"], attrs["dst"]
         body.append(f'    <edge source="{xml_id(e["src"])}" target="{xml_id(e["dst"])}">\n')
-        body.extend([data_line("edge", k, v) for k, v in attrs.items()])
+        body.extend([(cached_line if v else data_line)("edge", k, v) for k, v in attrs.items()])
         body.append(_EDGE_GRAPHICS)
 
     graph_open = f'  <graph id="{_xml_attr(_xml_safe(str(g.name)))}" edgedefault="directed"'
@@ -730,16 +732,17 @@ def write_cypher(g: Graph, path: Path) -> None:
         props = ", ".join(f"{_cy_key(k)}: {_cy(v)}" for k, v in n.items() if k != "type")
         lines.append(f"MERGE (n:R2G:{lab} {{id: {_cy(nid)}}}) SET n += {{{props}}};")
 
-    # Cached: an edge's properties repeat the same few values. Typed, as 1 == 1.0 == True.
-    @functools.lru_cache(maxsize=1 << 16, typed=True)
     def prop(key: str, value: Any) -> str:
         return f"{_cy_key(key)}: {_cy(value)}"
+
+    # Cached as in write_graphml.
+    cached_prop = functools.lru_cache(maxsize=1 << 16, typed=True)(prop)
 
     for e in g.edges:
         rel_type = _cy_label(e["type"])
         props = ", ".join(
             [
-                prop(k, v if isinstance(v, SCALAR) else json.dumps(v))
+                (cached_prop if v else prop)(k, v if isinstance(v, SCALAR) else json.dumps(v))
                 for k, v in e.items()
                 if k not in ("src", "dst", "type")
             ]
