@@ -21,7 +21,7 @@ the same artifacts.
 
 ## Install
 
-Nothing, if you use [uv](https://docs.astral.sh/uv/) — `uvx` fetches and runs the server on demand,
+Nothing, if you have [uv](https://docs.astral.sh/uv/getting-started/installation/) — its `uvx` fetches and runs the server on demand,
 which is what the config blocks below do:
 
 ```bash
@@ -36,23 +36,8 @@ pip install "repo2graph[mcp]"
 
 Or from a checkout, if you want to change it: `pip install -e ".[mcp]"`.
 
-Prefer `npx`? A thin `repo2graph-mcp` launcher package exists at
-[`npm/`](../npm/README.md) in this repository — it resolves `uvx` (falling back to an installed
-`repo2graph-mcp`, then `pipx`) and hands off to it, so the server itself stays this same Python
-package, not a port. **It is not yet published to the npm registry**, so the `npx` form below does
-not work yet; use the `uvx` command above until it is. See [`npm/README.md`](../npm/README.md) for
-the resolution order and what it does when none of `uvx`/`repo2graph-mcp`/`pipx` is on `PATH`.
-
-```json
-{
-  "mcpServers": {
-    "repo2graph": {
-      "command": "npx",
-      "args": ["-y", "repo2graph-mcp", "/path/to/project"]
-    }
-  }
-}
-```
+There is no `npx` package yet: do not run `npx repo2graph-mcp`, because that name is not registered
+on npm and anyone could claim it. [`npm/`](../npm/README.md) holds the launcher it will be.
 
 The extra pins `mcp>=2.0,<3.0`. `serve()` speaks only the 2.x `Server`
 registration API (`on_list_tools=`/`on_call_tool=`) -- the earlier 1.x

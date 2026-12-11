@@ -9,6 +9,7 @@ import ipaddress
 import os
 import re
 import sys
+import time
 from pathlib import Path
 from typing import Any, Protocol, cast
 
@@ -487,6 +488,12 @@ def require_sse_auth(host: str, auth_token: str | None) -> None:
     )
 
 
+# Wrong tokens one address may send before its tokens are refused, and for how long.
+AUTH_MAX_FAILURES = 5
+AUTH_LOCKOUT_S = 60.0
+AUTH_MAX_CLIENTS = 1024  # addresses remembered
+
+
 def create_sse_app(
     mcp_server: Any, auth_token: str | None = None, bind_host: str | None = None
 ) -> Any:
@@ -536,6 +543,8 @@ def create_sse_app(
             def __init__(self, inner: Any, token: str) -> None:
                 self.inner = inner
                 self.token = token
+                # client address -> (wrong tokens, when the last one came)
+                self.failures: dict[str, tuple[int, float]] = {}
 
             async def __call__(self, scope: Any, receive: Any, send: Any) -> Any:
                 if scope["type"] != "http":
@@ -551,13 +560,38 @@ def create_sse_app(
                 # The scheme is case-insensitive (RFC 7235); the token is not.
                 scheme, _, token = raw.partition(b" ")
                 presented = token.strip() if scheme.lower() == b"bearer" else b""
+                # Only a token that was sent counts: clients probe without one first.
+                client = str((scope.get("client") or ("unknown",))[0])
+                count, last = self.failures.get(client, (0, 0.0))
+                waited = time.monotonic() - last
+                if waited >= AUTH_LOCKOUT_S:
+                    count = 0
+                if presented and count >= AUTH_MAX_FAILURES:
+                    # Before the comparison, so a locked-out client learns nothing.
+                    resp = Response(
+                        "Too Many Requests",
+                        status_code=429,
+                        headers={"Retry-After": str(int(AUTH_LOCKOUT_S - waited) + 1)},
+                    )
+                    return await resp(scope, receive, send)
                 if not hmac.compare_digest(presented, self.token.encode("utf-8")):
+                    if presented:
+                        self.failures.pop(client, None)
+                        while len(self.failures) >= AUTH_MAX_CLIENTS:
+                            del self.failures[next(iter(self.failures))]
+                        self.failures[client] = (count + 1, time.monotonic())
+                        if count + 1 == AUTH_MAX_FAILURES:
+                            diagnostic(
+                                f"warning: {client} sent {AUTH_MAX_FAILURES} wrong auth tokens; "
+                                f"refusing its tokens for {AUTH_LOCKOUT_S:.0f} s"
+                            )
                     resp = Response(
                         "Unauthorized",
                         status_code=401,
                         headers={"WWW-Authenticate": "Bearer"},
                     )
                     return await resp(scope, receive, send)
+                self.failures.pop(client, None)
                 return await self.inner(scope, receive, send)
 
         return AuthMiddleware(app, token=auth_token)

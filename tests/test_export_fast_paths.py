@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -218,3 +219,36 @@ def test_the_write_digest_table_stays_bounded(tmp_path):
         with atomic_write(tmp_path / f"f{i}.txt", "w", encoding="utf8") as fh:
             fh.write(str(i))
     assert len(export._WRITE_DIGESTS) <= export._WRITE_DIGESTS_MAX
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        '"',
+        "'",
+        "\\",
+        '\\"',
+        "\\u0022",
+        "\\\\u0027",
+        '"}) DETACH DELETE n //',
+        "a\nb\r\t\0",
+        "\u2028é😀",
+        "`",
+    ],
+)
+def test_a_cypher_string_holds_exactly_its_value(value):
+    """Read back by Cypher's own rules: a double-quoted string and its escapes."""
+    text = _cy(value)
+    escape = r'\\(?:[\\\'"bfnrt]|u[0-9a-f]{4})'
+    assert re.fullmatch(rf'"(?:[^"\\\x00-\x1f]|{escape})*"', text)
+
+    def decode(m):
+        e = m.group(0)[1:]
+        return (
+            chr(int(e[1:], 16))
+            if e[0] == "u"
+            else dict(zip("bfnrt", "\b\f\n\r\t", strict=True)).get(e, e)
+        )
+
+    decoded = re.sub(escape, decode, text[1:-1])
+    assert decoded.encode("utf-16", "surrogatepass").decode("utf-16") == value
