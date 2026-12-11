@@ -473,7 +473,9 @@ def index_status(out: Path | str, repo: Path | str | None = None) -> dict[str, A
             "files_parsed": int(stats.get("parsed") or 0),
             "nodes": int(stats.get("nodes") or 0),
             "edges": int(stats.get("edges") or 0),
-            "symbols": int(stats.get("symbol:function") or 0) + int(stats.get("symbol:class") or 0),
+            "symbols": sum(
+                v for k, v in stats.items() if k.startswith("symbol:") and isinstance(v, int)
+            ),
             "symbols_by_kind": {
                 key.split(":", 1)[1]: int(value)
                 for key, value in sorted(stats.items())

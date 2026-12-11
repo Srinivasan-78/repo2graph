@@ -20,6 +20,7 @@ from .parse import (
     Symbol,
     symbol_key,
     symbol_parent_key,
+    without_comments,
 )
 
 if TYPE_CHECKING:
@@ -58,7 +59,7 @@ _IMPORT_RE = {
 
 def import_targets(raw: str, lang: str) -> list[str]:
     if lang == "python":
-        m = _IMPORT_RE["python"].match(raw.strip())
+        m = _IMPORT_RE["python"].match(without_comments(raw.strip()))
         if not m:
             return []
         module = m.group(1)
@@ -489,7 +490,7 @@ class Verdict(NamedTuple):
 
 # Names and attributes followed to resolve one receiver, so a long chain of
 # re-exports cannot exhaust the stack.
-MAX_DEPTH = 40
+MAX_CHAIN = 40
 
 
 class ReceiverResolver:
@@ -625,7 +626,7 @@ class ReceiverResolver:
         """What `name` denotes in `rel`'s own namespace: a definition or an import."""
         key = (rel, name)
         if key not in self._names:
-            if self._depth >= MAX_DEPTH:
+            if self._depth >= MAX_CHAIN:
                 return None
             self._names[key] = None  # a re-export cycle resolves to nothing
             self._depth += 1
@@ -711,7 +712,7 @@ class ReceiverResolver:
         """`attr` of a class or instance."""
         key = (value.ref, attr)
         if key not in self._members:
-            if self._depth >= MAX_DEPTH:
+            if self._depth >= MAX_CHAIN:
                 return None
             self._members[key] = None  # `self.x = self.x.next` resolves to nothing
             self._depth += 1

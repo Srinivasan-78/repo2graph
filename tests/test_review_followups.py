@@ -1,0 +1,158 @@
+"""The defects the last review of PR 558 left for later."""
+
+from __future__ import annotations
+
+import itertools
+import json
+import time
+
+import pytest
+
+import repo2graph.export as export
+from repo2graph import cli
+from repo2graph.chunks import iter_chunks
+from repo2graph.config import load as load_config
+from repo2graph.discovery import _glob_parts, _glob_re, _glob_walk, matches_any
+from repo2graph.discovery import _many_wildcards as many_wildcards
+from repo2graph.export import dump_all
+from repo2graph.graph import build
+from repo2graph.imports import import_targets
+from repo2graph.mcp.retrieval import tool_repo_neighbours
+from repo2graph.parse import component_script, parse_import_details
+from repo2graph.query import Index
+
+
+def _graph(root, files):
+    src = root / "src"
+    src.mkdir()
+    for name, text in files.items():
+        (src / name).write_text(text, encoding="utf8", newline="\n")
+    return build(src, jobs=1)
+
+
+def _calls(g):
+    return {(e["src"], e["dst"]) for e in g.edges if e["type"] in ("CALLS", "CALLS_EXTERNAL")}
+
+
+@pytest.mark.parametrize("pattern", ["*a*a*a*a*b", "**a**a**a**a**b", "**/a/**/a/**/a/**/a/**/b"])
+def test_a_pattern_with_many_wildcards_does_not_backtrack(pattern):
+    started = time.perf_counter()
+    assert not matches_any("a" * 400, [pattern])
+    assert not matches_any("a/" * 200 + "a", [pattern])
+    assert time.perf_counter() - started < 2
+
+
+def test_walking_a_glob_agrees_with_its_regex():
+    """`_glob_walk` replaces the regex past three wildcards, so it must mean the same."""
+    import re
+
+    from repo2graph.discovery import _GLOB_FLAGS, _WILD
+
+    pieces = ["**/", "**", "*", "a", "b/", "?", "[ab]", "a.b"]
+    paths = ["".join(p) for n in range(1, 6) for p in itertools.product("ab/", repeat=n)]
+    paths += ["a.b", "a/a.b", "b/a.b/a", "a//b"]
+    for n in (1, 2, 3):
+        for combo in itertools.product(pieces, repeat=n):
+            pattern = "".join(combo)
+            parts = tuple(
+                p if p in _WILD else re.compile(p, _GLOB_FLAGS) for p in _glob_parts(pattern)
+            )
+            rx = _glob_re(pattern)
+            for path in paths:
+                assert _glob_walk(parts, path) == bool(rx.match(path)), (pattern, path)
+
+
+def test_an_ordinary_config_with_several_wildcards_is_accepted(tmp_path):
+    pattern = "**/test*/**/fixtures/**/*.snap.*"
+    (tmp_path / ".repo2graph.toml").write_text(f'exclude = ["{pattern}"]\n', encoding="utf8")
+    load_config(tmp_path)
+    assert many_wildcards(pattern)
+    assert matches_any("x/tests/y/fixtures/z/a.snap.js", [pattern])
+    assert not matches_any("x/tests/y/fixtures/z/a.js", [pattern])
+
+
+@pytest.mark.parametrize("text", ["<script>", "<script>x</script", "<script"])
+def test_unclosed_script_tags_are_read_in_linear_time(text):
+    started = time.perf_counter()
+    component_script((text * 100_000).encode())
+    assert time.perf_counter() - started < 5
+
+
+def test_script_blocks_keep_their_lines_and_language():
+    raw = b"<template/>\n<SCRIPT lang='ts'>\nlet a = 1\n</SCRIPT >\n<script>\nlet b\n</script>\n"
+    lang, code = component_script(raw)
+    assert lang == "typescript"
+    assert [line.strip() for line in code.decode().split("\n")][:7] == [
+        "", "", "let a = 1", "", "", "let b", "",
+    ]  # fmt: skip
+
+
+def test_a_rebuild_that_fails_midway_leaves_the_build_ids_agreeing(tmp_path, monkeypatch):
+    staging, target = tmp_path / "staging", tmp_path / "target"
+    for d, text in ((staging, "new"), (target, "old")):
+        (d / "agent").mkdir(parents=True)
+        (d / "agent" / "manifest.json").write_text(text)
+        (d / "local.json").write_text(text)
+    real = export._rename
+
+    def busy(src, dst):
+        if src == staging / "agent":
+            raise PermissionError("in use")
+        real(src, dst)
+
+    monkeypatch.setattr(export, "_rename", busy)
+    with pytest.raises(PermissionError):
+        export._swap_entries(staging, target)
+    assert (target / "local.json").read_text() == "old"
+    assert (target / "agent" / "manifest.json").read_text() == "old"
+
+
+def test_a_comment_inside_an_import_hides_nothing():
+    raw = "from .billing import (\n    charge,  # noqa, really\n    refund,\n)"
+    assert [d.name for d in parse_import_details(raw, "python")] == ["charge", "refund"]
+    raw = "from pkg import (\n    a,  # why\n    b,\n)"
+    assert import_targets(raw, "python") == ["pkg.a", "pkg.b"]
+
+
+def test_a_default_import_beside_named_ones_is_kept():
+    raw = "import D, {\n  x, // why\n  y as z,\n} from './a'"
+    got = {(d.name, d.alias) for d in parse_import_details(raw, "javascript")}
+    assert got == {("x", None), ("y", "z"), ("default", "D")}
+
+
+def test_a_route_decorator_is_not_a_call_to_a_method_of_the_same_name(tmp_path):
+    api = (
+        "from fastapi import FastAPI\n\napp = FastAPI()\n\n\n"
+        "class Gateway:\n    def post(self):\n        return 1\n\n\n"
+        "@app.post('/x')\ndef handler():\n    return 2\n"
+    )
+    assert ("sym:api.py::handler", "sym:api.py::Gateway.post") not in _calls(
+        _graph(tmp_path, {"api.py": api})
+    )
+
+
+def test_a_decorator_from_this_repository_is_still_a_call(tmp_path):
+    reg = (
+        "class Registry:\n    def add(self, fn):\n        return fn\n\n\n"
+        "class Other:\n    def add(self, fn):\n        return fn\n\n\n"
+        "reg = Registry()\n\n\n@reg.add\ndef task():\n    return 1\n"
+    )
+    calls = _calls(_graph(tmp_path, {"reg.py": reg}))
+    assert ("sym:reg.py::task", "sym:reg.py::Registry.add") in calls
+    assert ("sym:reg.py::task", "sym:reg.py::Other.add") not in calls
+
+
+@pytest.mark.parametrize("callers, sampled", [(3, False), (12, True)])
+def test_a_sampled_neighbour_list_says_so(tmp_path, callers, sampled):
+    files = {"m.py": "def target():\n    return 1\n"}
+    for i in range(callers):
+        files[f"c{i}.py"] = f"from m import target\n\n\ndef call{i}():\n    return target()\n"
+    g = _graph(tmp_path, files)
+    dump_all(g, iter_chunks(g), tmp_path / "out", {"jsonl"})
+    reply = tool_repo_neighbours(Index(tmp_path / "out"), "sym:m.py::target", format="json")
+    assert json.loads(str(reply)[str(reply).index("{") :])["truncated"] is sampled
+
+
+def test_github_reports_a_bad_repository_name():
+    with pytest.raises(SystemExit, match="error:"):
+        cli.main(["github", "bad spec"])

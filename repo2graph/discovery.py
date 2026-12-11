@@ -106,8 +106,13 @@ def _walk_files(root: Path, skip_dirs: Iterable[str] | None = None) -> list[Path
     return files
 
 
-@lru_cache(maxsize=512)
-def _glob_re(pattern: str) -> re.Pattern[str]:
+_WILD = ("(?:[^/]+/)*", ".*", "[^/]*")
+# On Windows, path matching is case-insensitive so globs don't silently no-op (W13).
+_GLOB_FLAGS = re.IGNORECASE if os.name == "nt" else 0
+
+
+def _glob_parts(pattern: str) -> list[str]:
+    """A glob as regex pieces, each wildcard (`_WILD`) a piece of its own."""
     pat = pattern.strip("/")
     out = [] if "/" in pat else ["(?:[^/]+/)*"]
     i = 0
@@ -138,13 +143,57 @@ def _glob_re(pattern: str) -> re.Pattern[str]:
         else:
             out.append(re.escape(pat[i]))
             i += 1
-    # On Windows, path matching is case-insensitive so globs don't silently no-op (W13).
-    flags = re.IGNORECASE if os.name == "nt" else 0
-    return re.compile("".join(out) + r"\Z", flags)
+    return out
+
+
+@lru_cache(maxsize=512)
+def _glob_re(pattern: str) -> re.Pattern[str]:
+    return re.compile("".join(_glob_parts(pattern)) + r"\Z", _GLOB_FLAGS)
+
+
+@lru_cache(maxsize=512)
+def _many_wildcards(pattern: str) -> tuple[str | re.Pattern[str], ...] | None:
+    """The pieces `_glob_walk` needs, or None when a regex is safe.
+
+    Each wildcard multiplies the ways a regex can fail, so past three of them
+    one long path can take minutes.
+    """
+    parts = _glob_parts(pattern)
+    if sum(p in _WILD for p in parts) <= 3:
+        return None
+    return tuple(p if p in _WILD else re.compile(p, _GLOB_FLAGS) for p in parts)
+
+
+def _glob_walk(parts: tuple[str | re.Pattern[str], ...], rel: str) -> bool:
+    """Match piece by piece, tracking every offset reachable so far: never backtracks."""
+    n = len(rel)
+    at = {0}
+    for part in parts:
+        if isinstance(part, re.Pattern):
+            at = {m.end() for i in at if (m := part.match(rel, i))}
+        elif part == ".*":
+            at = set(range(min(at), n + 1))
+        elif part == "[^/]*":
+            for i in sorted(at):
+                while i < n and rel[i] != "/" and i + 1 not in at:
+                    i += 1
+                    at.add(i)
+        else:  # whole directories
+            for i in range(n):
+                if i in at and rel[i] != "/" and (end := rel.find("/", i)) != -1:
+                    at.add(end + 1)
+        if not at:
+            return False
+    return n in at
+
+
+def _glob_match(pattern: str, rel: str) -> bool:
+    parts = _many_wildcards(pattern)
+    return bool(_glob_re(pattern).match(rel)) if parts is None else _glob_walk(parts, rel)
 
 
 def matches_any(rel: str, patterns: Iterable[str]) -> bool:
-    return any(_glob_re(p).match(rel) for p in patterns)
+    return any(_glob_match(p, rel) for p in patterns)
 
 
 def is_lfs_pointer(header: bytes) -> bool:

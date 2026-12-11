@@ -137,7 +137,8 @@ def sniff_header_lang(raw: bytes) -> str:
 
 # The end tag may carry whitespace or junk before its `>` (`</script\t\n x>`);
 # HTML still closes the block there, so the code must stop there too.
-_SCRIPT_RE = re.compile(r"<script\b([^>]*)>(.*?)</script\b[^>]*>", re.S | re.I)
+_SCRIPT_OPEN_RE = re.compile(r"<script\b", re.I)
+_SCRIPT_CLOSE_RE = re.compile(r"</script\b", re.I)
 _TS_LANG_ATTR_RE = re.compile(r"""\blang\s*=\s*["']?(tsx|ts|typescript)\b""", re.I)
 
 
@@ -151,11 +152,17 @@ def component_script(raw: bytes) -> tuple[str, bytes]:
     text = raw.decode("utf-8", "replace")
     parts: list[str] = []
     lang, pos = "javascript", 0
-    for m in _SCRIPT_RE.finditer(text):
-        parts.append("\n" * text.count("\n", pos, m.start(2)))
-        parts.append(m.group(2))
-        pos = m.end(2)
-        attr = _TS_LANG_ATTR_RE.search(m.group(1))
+    # Found step by step: one regex for the whole block is quadratic on a file
+    # of unclosed tags.
+    while tag := _SCRIPT_OPEN_RE.search(text, pos):
+        start = text.find(">", tag.end()) + 1
+        close = _SCRIPT_CLOSE_RE.search(text, start) if start else None
+        if close is None or text.find(">", close.end()) == -1:
+            break
+        parts.append("\n" * text.count("\n", pos, start))
+        parts.append(text[start : close.start()])
+        pos = close.start()
+        attr = _TS_LANG_ATTR_RE.search(text, tag.end(), start)
         if attr:
             lang = "tsx" if attr.group(1).lower() == "tsx" else "typescript"
     parts.append("\n" * text.count("\n", pos))
@@ -1521,7 +1528,8 @@ def _named_imports(
 _JS_MODULE_RE = re.compile(r"""(?:from\s+)?['"]([^'"]+)['"]""")
 _JS_NAMED_RE = re.compile(r"\{([^}]+)\}")
 _JS_NAMESPACE_RE = re.compile(r"\*\s+as\s+(\w+)")
-_JS_DEFAULT_RE = re.compile(r"^import\s+(\w+)\s+from")
+_JS_DEFAULT_RE = re.compile(r"^import\s+(\w+)(?:\s*,|\s+from)")
+_JS_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
 _GO_IMPORT_RE = re.compile(r"""(?:(\w+|\.)\s+)?['"]([^'"]+)['"]""")
 _USING_PREFIX_RE = re.compile(r"^(?:using|use)\s+(?:function\s+|const\s+|static\s+)?")
 _CS_ALIAS_RE = re.compile(r"^(\w+)\s*=\s*([\w.\\]+)$")
@@ -1535,14 +1543,20 @@ _SWIFT_IMPORT_RE = re.compile(
 _BASH_SOURCE_RE = re.compile(r"""^(?:source|\.)\s+['"]?([^'"\s]+)['"]?""")
 
 
+def without_comments(raw: str) -> str:
+    """A Python import statement without the comments between its names."""
+    return re.sub(r"#[^\n]*", "", raw)
+
+
 def _python_import_details(raw: str) -> list[ImportDetail] | None:
+    statement, raw = raw, without_comments(raw)
     m = PY_FROM_IMPORT_RE.match(raw)
     if m:
         names = m.group(2).replace("(", " ").replace(")", " ")
-        return _named_imports(raw, names, m.group(1) or "")
+        return _named_imports(statement, names, m.group(1) or "")
     m = PY_IMPORT_RE.match(raw)
     if m:
-        return _named_imports(raw, m.group(1), "", module_is_name=True)
+        return _named_imports(statement, m.group(1), "", module_is_name=True)
     return None
 
 
@@ -1550,7 +1564,8 @@ def _js_import_details(raw: str) -> list[ImportDetail]:
     m = _JS_MODULE_RE.search(raw)
     module = m.group(1) if m else ""
     named = _JS_NAMED_RE.search(raw)
-    details = _named_imports(raw, named.group(1), module) if named else []
+    names = _JS_COMMENT_RE.sub("", named.group(1)) if named else ""
+    details = _named_imports(raw, names, module)
     ns = _JS_NAMESPACE_RE.search(raw)
     if ns:
         details.append(ImportDetail(raw=raw, module=module, name="*", alias=ns.group(1)))
@@ -1786,16 +1801,19 @@ def _resolve_kind(
     return kind, name
 
 
-def _add_decorator_call(src: bytes, sym: Symbol, dec: Node, text: str) -> None:
+def _add_decorator_call(src: bytes, sym: Symbol, dec: Node, text: str, binds: Bindings) -> None:
     sym.calls.append(text)
     sym.call_details.append(
-        {
+        detail := {
             "name": text,
             "kind": "decorator",
             "line": dec.start_point[0] + 1,
             **_decorator_receiver(src, dec),
         }
     )
+    expr = dec.named_children[0] if dec.named_children else None
+    if binds.python and expr is not None and detail["receiver"] == "other":
+        binds.call(sym, detail, expr)
 
 
 def _add_routes(src: bytes, sym: Symbol, dec: Node, lang: str) -> None:
@@ -1805,7 +1823,9 @@ def _add_routes(src: bytes, sym: Symbol, dec: Node, lang: str) -> None:
         sym.frameworks.append({"kind": "mount", "path": prefix, "line": dec.start_point[0] + 1})
 
 
-def _add_decorators(src: bytes, node: Node, sym: Symbol, lang: str, want_fw: bool) -> None:
+def _add_decorators(
+    src: bytes, node: Node, sym: Symbol, lang: str, want_fw: bool, binds: Bindings
+) -> None:
     """Record `node`'s decorators/annotations as decorator calls (and routes, if wanted)."""
     # The two branches must stay exclusive: a decorated Python function's
     # prev_sibling is its decorator, which would otherwise be recorded twice.
@@ -1818,7 +1838,7 @@ def _add_decorators(src: bytes, node: Node, sym: Symbol, lang: str, want_fw: boo
                 or _text(src, child).strip().lstrip("@").split("(")[0].strip()
             )
             if dec_text:
-                _add_decorator_call(src, sym, child, dec_text)
+                _add_decorator_call(src, sym, child, dec_text, binds)
             if want_fw:
                 _add_routes(src, sym, child, lang)
         return
@@ -1827,7 +1847,7 @@ def _add_decorators(src: bytes, node: Node, sym: Symbol, lang: str, want_fw: boo
     if prev is not None and prev.type in ("annotation", "decorator"):
         ann_text = _text(src, prev).strip().lstrip("@").split("(")[0].strip()
         if ann_text:
-            _add_decorator_call(src, sym, prev, ann_text)
+            _add_decorator_call(src, sym, prev, ann_text, binds)
     if not want_fw:
         return
     # Routes come from every stacked decorator (NestJS `@UseGuards` above
@@ -1972,7 +1992,7 @@ def parse_source(
                 sym, sym_scope = _new_symbol(
                     source, node, lang, kind, clean_identifier(name), scope, owner, used_keys
                 )
-                _add_decorators(source, node, sym, lang, want_fw)
+                _add_decorators(source, node, sym, lang, want_fw, binds)
                 if want_fw:
                     # `Depends(...)` sits in the parameters, an ORM relation in the body.
                     sym.frameworks.extend(injected_dependencies(source, node))
@@ -2058,7 +2078,7 @@ class ChunkedParsedFile(ParsedFile):
 # Bump whenever extraction output or a cache entry's shape changes: an older
 # cache is ignored wholesale, never half-read, so an incremental build can never
 # differ from a full one. The per-version history is in git.
-PARSE_CACHE_FORMAT = 10
+PARSE_CACHE_FORMAT = 11
 
 
 def cache_entry(

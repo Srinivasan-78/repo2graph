@@ -44,6 +44,11 @@ makes keeping it current a release-blocking step rather than a good intention.
 - `from pkg.cli import main` could resolve to an unrelated nested `main.py`.
 - `USES_FIXTURE` edge order depended on the hash seed.
 - Malformed indexes and deeply nested sources crashed several commands instead of being reported.
+- A glob with many wildcards, or a `.vue`/`.svelte` file of unclosed `<script>` tags, could hang a build.
+- A comment inside a parenthesised Python import hid the names after it, and `import D, { x }` lost `D`.
+- `@app.post(...)` could be linked to an unrelated method called `post`.
+- `repo_neighbours` in JSON reports `truncated` when it returns only a sample.
+- `index-status` counts every kind of symbol, and `github` reports a bad repository name cleanly.
 
 ## [5.1.0] — 2026-11-27
 

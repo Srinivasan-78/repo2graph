@@ -1521,12 +1521,14 @@ def _merge_staging_into(staging: Path, target: Path) -> None:
 
 
 def _swap_entries(staging: Path, target: Path) -> None:
-    """Replace each entry of `target` that `staging` holds, `AGENT_DIR` last.
+    """Replace each entry of `target` that `staging` holds, `AGENT_DIR`
+    second to last and the build id that vouches for it last.
 
     Each old entry is moved aside before its replacement arrives, so one that
     is in use fails with the old index still in place.
     """
-    for entry in sorted(staging.iterdir(), key=lambda p: (p.name == AGENT_DIR, p.name)):
+    late = {AGENT_DIR: 1, LOCAL_FILE: 2}
+    for entry in sorted(staging.iterdir(), key=lambda p: (late.get(p.name, 0), p.name)):
         dest, old = target / entry.name, target / f".{entry.name}.old.{os.getpid()}"
         had = dest.exists()
         if had:

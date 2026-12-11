@@ -298,13 +298,25 @@ def tool_repo_neighbours(
         )
     rows: list[tuple[str, str, str, str]] = []
     truncated = False
-    for dst, etype, direction, src in index.expand(
-        [node_id],
-        hops=_clamp(hops, 1, 0, MCP_MAX_HOPS),
-        edge_types=frozenset(DEFAULT_EDGE_TYPES | {"CONTAINS", "CO_CHANGE"}),
-        edge_dirs=ALL_EDGE_DIRS,
-        min_confidence=floor,
-    ):
+    depth = _clamp(hops, 1, 0, MCP_MAX_HOPS)
+    types = frozenset(DEFAULT_EDGE_TYPES | {"CONTAINS", "CO_CHANGE"})
+    found = index.expand(
+        [node_id], hops=depth, edge_types=types, edge_dirs=ALL_EDGE_DIRS, min_confidence=floor
+    )
+    # `expand` takes at most six edges per node; asking for one more tells
+    # whether this node's were all of them.
+    direct = sum(src == node_id for *_, src in found)
+    sampled = direct < len(
+        index.expand(
+            [node_id],
+            hops=min(depth, 1),
+            edge_types=types,
+            per_hop=direct + 1,
+            edge_dirs=ALL_EDGE_DIRS,
+            min_confidence=floor,
+        )
+    )
+    for dst, etype, direction, src in found:
         target = index.store.node(dst) or {}
         if index._is_secret_path(target.get("path") or ""):
             continue
@@ -324,7 +336,7 @@ def tool_repo_neighbours(
                 break
             rows.append((dst, "TESTS", direction, node_id))
     if as_json:
-        return note + _neighbours_json(index, node_id, rows, limit, truncated)
+        return note + _neighbours_json(index, node_id, rows, limit, truncated or sampled)
     lines = [f"neighbours of {_label(index, node_id)}:"]
     lines += [_neighbour_line(index, row) for row in rows]
     if truncated:
