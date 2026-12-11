@@ -121,6 +121,18 @@ UNTYPED_RECEIVER_BUILTIN_METHODS = frozenset(
         # I/O, streams, regex, concurrency
         "read", "write", "close", "flush", "start", "stop", "end",
         "group", "groups", "seek", "tell", "poll", "terminate", "kill",
+        "run", "send", "recv", "wait", "cancel", "result", "submit", "release",
+        "acquire", "match", "search", "sub", "finditer", "findall", "fullmatch",
+        # paths and files
+        "open", "exists", "is_file", "is_dir", "mkdir", "rmdir", "unlink", "touch",
+        "resolve", "rename", "stat", "chmod", "glob", "rglob", "iterdir", "joinpath",
+        "with_suffix", "with_name", "relative_to", "as_posix", "read_text",
+        "write_text", "read_bytes", "write_bytes", "readline", "readlines",
+        "writelines", "truncate",
+        # databases, sockets, argument parsing, logging
+        "execute", "executemany", "fetchone", "fetchall", "commit", "rollback",
+        "cursor", "connect", "bind", "listen", "accept", "parse_args",
+        "add_argument", "debug", "info", "warning", "error", "exception", "log",
         # promises / objects
         "then", "catch", "finally", "equals", "hashCode",
         # JVM / Kotlin / Swift collections and strings

@@ -37,13 +37,14 @@ uvx repo2graph build . -o .r2g                        # index your own code
 uvx repo2graph rag "how does routing work" -o .r2g    # a cited, budget-bounded context pack
 ```
 
-Give an agent the same thing over MCP:
+Give your coding agent the same thing. Run this once in your project: it indexes the code and
+connects Claude Code, plus Cursor and VS Code if you use them there.
 
 ```bash
-claude mcp add repo2graph -- uvx --from "repo2graph[mcp]" repo2graph-mcp .
+uvx repo2graph setup
 ```
 
-Cursor, Claude Desktop and other clients: [docs/mcp.md](docs/mcp.md). Step-by-step with expected
+Claude Desktop and other clients: [docs/mcp.md](docs/mcp.md). Step-by-step with expected
 output: [`demo` in docs/cli.md](docs/cli.md#demo--the-first-command-to-run). What it produces on
 thirteen well-known repositories — Django, FastAPI, React, Kubernetes, Linux and others, each at a
 pinned commit with the command to reproduce it: [examples/](examples/README.md).

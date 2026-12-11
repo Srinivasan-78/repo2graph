@@ -69,6 +69,7 @@ _HOMES: dict[str, tuple[str, ...]] = {
         "_watch_and_rebuild",
         "cmd_build",
         "cmd_github",
+        "cmd_setup",
         # The library calls the build commands make, patched here by callers.
         "BuildConfig",
         "Graph",
@@ -891,6 +892,19 @@ def _add_diagnostic_commands(sub: _Subparsers) -> None:
         help="print each answer in full instead of the first few lines",
     )
     dm.set_defaults(func=_command("cmd_demo"))
+
+    st = sub.add_parser("setup", help="index a project and connect the coding agents used in it")
+    st.add_argument(
+        "path", nargs="?", default=".", help="project to set up (default: current directory)"
+    )
+    st.add_argument(
+        "--client",
+        action="append",
+        choices=("claude", "cursor", "vscode"),
+        help="agent to connect; repeatable (default: Claude Code, plus Cursor and VS Code "
+        "when the project has a .cursor or .vscode folder)",
+    )
+    st.set_defaults(func=_command("cmd_setup"))
 
     d = sub.add_parser(
         "doctor",

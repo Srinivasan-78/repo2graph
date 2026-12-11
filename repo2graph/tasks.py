@@ -168,6 +168,45 @@ def build_index(repo: Path, out: Path) -> None:
             fh.write(AUTO_BUILD_GITIGNORE)
 
 
+#: Shortest gap between background refreshes of one index, so a tree that never
+#: settles is not rebuilt on every tool call.
+REFRESH_GAP_S = 10.0
+# index directory -> when its refresh may next start (inf while one runs).
+_next_refresh: dict[Path, float] = {}
+_refresh_lock = threading.Lock()
+
+
+def refresh_in_background(repo: Path, out: Path) -> bool:
+    """Rebuild a stale index on a thread; True when one is running or just ran.
+
+    Only an index this module built itself: rebuilding one the user made would
+    drop the formats they asked for.
+    """
+    out = out.resolve()
+    try:
+        if (out / ".gitignore").read_text(encoding="utf8") != AUTO_BUILD_GITIGNORE:
+            return False
+    except (OSError, UnicodeDecodeError):
+        return False
+    with _refresh_lock:
+        if time.monotonic() < _next_refresh.get(out, 0.0):
+            return True
+        _next_refresh[out] = float("inf")
+
+    def run() -> None:
+        from .events import diagnostic
+
+        try:
+            build_index(repo, out)
+        except Exception as exc:  # noqa: BLE001 - the old index still serves; say why it is old
+            diagnostic(f"repo2graph: could not refresh {out}: {exc}")
+        finally:
+            _next_refresh[out] = time.monotonic() + REFRESH_GAP_S
+
+    threading.Thread(target=run, name="r2g-refresh", daemon=True).start()
+    return True
+
+
 # Rough parse rate (files/second), for an eta of the right order of magnitude.
 FILES_PER_SECOND = 120.0
 # Progress never reports beyond this until the build actually completes.

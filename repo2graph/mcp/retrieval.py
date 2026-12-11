@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
 import weakref
@@ -10,6 +11,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from ..edgemeta import cite as edge_cite
+from ..edgemeta import is_test_path
 from ..query import (
     ALL_EDGE_DIRS,
     DEFAULT_EDGE_TYPES,
@@ -24,6 +26,7 @@ from .common import (
     CURSOR_RESERVE_TOKENS,
     DEFAULT_PATH_EDGE_TYPES,
     EMPTY_RESULT,
+    JSON_COMPACT,
     MCP_BUDGET_TOKENS,
     MCP_FIND_LIMIT,
     MCP_IMPACT_HOPS,
@@ -88,6 +91,7 @@ def tool_repo_search(
     max_neighbours: Any = None,
     cursor: Any = None,
     repo_map: Any = None,
+    detail: Any = None,
 ) -> str:
     """Cited markdown for `query`, bounded by budget_tokens.
 
@@ -102,6 +106,13 @@ def tool_repo_search(
             "repo_search needs a non-empty `query`: a question, search terms or a "
             "symbol name (e.g. 'pack_context' or 'how does export work')."
         )
+    if detail == "outline":
+        lines = index.outline(
+            query,
+            extra_secret_keywords=SECRET_RULES["keywords"] or None,
+            extra_secret_dirs=SECRET_RULES["dirs"] or None,
+        )
+        return "\n".join(lines) or "No matches. Try other words."
     paged = cursor is not None
     offset = 0
     digest = identity = ""
@@ -181,6 +192,9 @@ def _min_confidence(value: Any) -> float:
     return min(max(conf, 0.0), 1.0) if conf == conf else 0.0
 
 
+#: Candidates named when a plain name fits several symbols.
+MAX_CANDIDATES = 5
+
 #: `repo_neighbours` output formats. Markdown is the agent-facing default; JSON
 #: is the same rows with their fields, for a program such as an editor (#400).
 NEIGHBOUR_FORMATS = ("markdown", "json")
@@ -256,7 +270,7 @@ def _neighbours_json(
             "truncated": truncated,
             **extra,
         },
-        indent=2,
+        separators=JSON_COMPACT,
     )
 
 
@@ -281,12 +295,9 @@ def tool_repo_neighbours(
             "repo_neighbours needs a `node_id`. Ids look like file:<path>, "
             "sym:<path>::<qualname> or dir:<path>; repo_search results cite them."
         )
-    node = index.store.node(node_id)
-    if node is None:
-        return ToolError(
-            f"node not found: {node_id!r}. Ids look like "
-            f"file:<path>, sym:<path>::<qualname> or dir:<path>."
-        )
+    node_id = resolve_node(index, node_id)
+    if isinstance(node_id, ToolError):
+        return node_id
     note = _defaulted_notes(hops=(hops, 1), limit=(limit, MCP_NEIGHBOUR_LIMIT))
     as_json, format_note = _neighbour_format(format)
     note += format_note
@@ -419,7 +430,7 @@ def _paged_neighbours(
         if len(body) >= limit:
             break
         line = (
-            json.dumps(_neighbour_record(index, row), indent=2)
+            json.dumps(_neighbour_record(index, row), separators=JSON_COMPACT)
             if as_json
             else _neighbour_line(index, row)
         )
@@ -539,6 +550,58 @@ def _innermost_first(node: dict[str, Any]) -> tuple[int, int, int]:
     return (0, end - start, -start)
 
 
+def _visible(index: Index, ids: Iterable[str]) -> list[str]:
+    """The symbols and files among `ids` that may be shown."""
+    nodes = ((i, index.store.node(i) or {}) for i in ids)
+    return [
+        i
+        for i, n in nodes
+        if n.get("type") in ("symbol", "file") and not index._is_secret_path(n.get("path") or "")
+    ]
+
+
+def _similar(index: Index, name: str) -> list[str]:
+    """Indexed names close to a misspelt one."""
+    names = _aux(index)["exact"]
+    close = difflib.get_close_matches(name, names, n=8, cutoff=0.75)
+    return [n for n in close if _visible(index, names[n])][:3]
+
+
+def resolve_node(index: Index, given: str) -> str:
+    """The node id `given` means: an id, a symbol name, or a file path.
+
+    A `ToolError` saying what to pass instead when it means none, or several.
+    """
+    for node_id in (given, f"sym:{given}", f"file:{given}"):
+        if index.store.has(node_id):
+            return node_id
+    lookup = _aux(index)
+    last = given.removeprefix("sym:").rpartition("::")[2]
+    name = last.rpartition(".")[2]
+    found = _visible(
+        index,
+        lookup["exact"].get(name)
+        or lookup["ci"].get(name.lower())
+        or lookup["last_seg"].get(name, ()),
+    )
+    if last != name:  # `Class.method`
+        found = [i for i in found if i.endswith(last)]
+    code = [i for i in found if not is_test_path((index.store.node(i) or {}).get("path") or "")]
+    found = code or found
+    if len(found) == 1:
+        return found[0]
+    if found:
+        shown = ", ".join(found[:MAX_CANDIDATES])
+        more = f" and {len(found) - MAX_CANDIDATES} more" if len(found) > MAX_CANDIDATES else ""
+        return ToolError(f"node not found: {given!r} is several things; pass one of {shown}{more}.")
+    close = _similar(index, name)
+    hint = f" Did you mean {', '.join(close)}?" if close else " Try repo_search."
+    return ToolError(
+        f"node not found: {given!r}. Ids look like file:<path>, "
+        f"sym:<path>::<qualname> or dir:<path>.{hint}"
+    )
+
+
 def tool_repo_find_symbol(
     index: Index,
     name: str,
@@ -627,7 +690,11 @@ def tool_repo_find_symbol(
         }
         for node_id, node in matched[:lim]
     ]
-    return note + json.dumps(results, indent=2)
+    if not candidates and name.strip() and (close := _similar(index, name.strip())):
+        note += (
+            f"_note: nothing is called {name.strip()[:80]!r}; close names: {', '.join(close)}._\n\n"
+        )
+    return note + json.dumps(results, separators=JSON_COMPACT)
 
 
 def tool_repo_read(
@@ -678,12 +745,14 @@ def tool_repo_read(
         if cursor > want_end:
             break
 
-    if not covering or cursor <= want_end:
+    if not covering:
         return ToolError(
             f"not indexed: {norm}:{want_start}-{want_end} is not fully covered by any "
             f"chunk (the file may not be indexed, the path may be excluded, or the "
             f"span may fall in an under-40-character residual that emits no chunk)."
         )
+    if cursor <= want_end:
+        note += f"_note: lines {cursor}-{want_end} are not indexed._\n\n"
 
     pieces = []
     for c in covering:
@@ -824,12 +893,10 @@ def tool_repo_path_between(
     to_id = _str(to_id, MCP_MAX_NODE_ID_CHARS)
     if not from_id.strip() or not to_id.strip():
         return ToolError("repo_path_between needs a non-empty `from_id` and `to_id`.")
-    missing = [nid for nid in (from_id, to_id) if not index.store.has(nid)]
-    if missing:
-        return ToolError(
-            f"node(s) not found: {', '.join(repr(m) for m in missing)}. Ids look like "
-            f"file:<path>, sym:<path>::<qualname> or dir:<path>."
-        )
+    from_id, to_id = resolve_node(index, from_id), resolve_node(index, to_id)
+    for node_id in (from_id, to_id):
+        if isinstance(node_id, ToolError):
+            return node_id
     if _path_secret(index, from_id) or _path_secret(index, to_id):
         return ToolError("repo_path_between refuses a secret-excluded node id.")
 
@@ -857,7 +924,7 @@ def tool_repo_path_between(
                 "message": f"no path found within {hops} hops"
                 + (" (search truncated before exhausting the graph)" if truncated else ""),
             },
-            indent=2,
+            separators=JSON_COMPACT,
         )
 
     fwd = _reconstruct(parents_f, meet, from_id, paths_limit * 4)
@@ -920,7 +987,7 @@ def tool_repo_path_between(
             "truncated": truncated,
             "min_confidence": [round(_min_conf(e), 3) for _n, e in combined],
         },
-        indent=2,
+        separators=JSON_COMPACT,
     )
 
 
@@ -965,11 +1032,9 @@ def tool_repo_blast_radius(
     node_id = _str(node_id, MCP_MAX_NODE_ID_CHARS)
     if not node_id.strip():
         return ToolError("repo_blast_radius needs a non-empty `node_id`.")
-    if not index.store.has(node_id):
-        return ToolError(
-            f"node not found: {node_id!r}. Ids look like file:<path>, "
-            f"sym:<path>::<qualname> or dir:<path>."
-        )
+    node_id = resolve_node(index, node_id)
+    if isinstance(node_id, ToolError):
+        return node_id
     if _path_secret(index, node_id):
         return ToolError("repo_blast_radius refuses a secret-excluded node id.")
 
@@ -1057,5 +1122,5 @@ def tool_repo_blast_radius(
                 "truncated": truncated,
             },
         },
-        indent=2,
+        separators=JSON_COMPACT,
     )

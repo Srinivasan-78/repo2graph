@@ -248,6 +248,11 @@ def _dispatch_tool(
         and not isinstance(text, ToolError)
     ):
         note = _staleness_note(index)
+        if note and repo is not None:
+            from ..tasks import refresh_in_background
+
+            if refresh_in_background(Path(repo), Path(index_dir)):
+                note = REFRESHING_NOTE
         if note:
             # `note + text` is a plain str; keep a page's cursor for _meta.nextCursor.
             cursor = getattr(text, "next_cursor", None)
@@ -257,6 +262,11 @@ def _dispatch_tool(
                 text.next_cursor = cursor
     return text
 
+
+REFRESHING_NOTE = (
+    "_note: files changed since this index was built; it is being refreshed now, so line "
+    "numbers here may be a little off._\n\n"
+)
 
 _STALENESS_NOTED_TOOLS = frozenset(
     {

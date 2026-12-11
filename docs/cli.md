@@ -1,11 +1,12 @@
 # CLI reference
 
 Every flag `repo2graph` takes, and what it actually counts. See the
-[README](architecture.md) for the five-minute version, or
+[README](../README.md) for the five-minute version, or
 [docs/architecture.md](architecture.md) for the two-minute one.
 
 ```
 repo2graph demo              index a bundled example repo and answer 5 questions
+repo2graph setup   [path]    index a project and connect your coding agents
 repo2graph build   <repo>    parse a folder into a graph + RAG chunks
 repo2graph github  <repo>    clone a GitHub project, then build
 repo2graph query   <question>  fast local search over a built index
@@ -55,6 +56,25 @@ Each answer prints its citation table — `path:start-end`, the symbol, and
 *why* the block is in the pack (`seed`, or the edge that reached it) —
 followed by the head of the first cited block. The five questions themselves
 are listed in [the README](../README.md#five-questions-to-start-with).
+
+## `setup` — connect your coding agents
+
+```bash
+repo2graph setup [path] [--client claude|cursor|vscode]
+```
+
+Indexes the project into `.r2g` (unless an index is already there) and adds repo2graph to the
+agents' own config files, keeping whatever else is in them:
+
+| Client | File | Added by default |
+|---|---|---|
+| Claude Code | `.mcp.json` | always |
+| Cursor | `.cursor/mcp.json` | when the project has a `.cursor` folder |
+| VS Code | `.vscode/mcp.json` | when the project has a `.vscode` folder |
+
+`--client` picks clients explicitly and can be repeated. Running it again changes nothing. A
+config file that is a symlink, or not plain JSON, is left alone and reported. The added entries
+start the server with `uvx`, so [uv](https://docs.astral.sh/uv/) must be installed.
 
 ## `build` — make the map
 

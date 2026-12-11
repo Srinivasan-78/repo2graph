@@ -28,7 +28,9 @@ from ..tasks import AUTO_BUILD_GITIGNORE, SECRET_RULES, build_index
 
 INDEX_DIRNAME = ".r2g"
 
-MCP_BUDGET_TOKENS = 4000
+# JSON replies carry no padding: the reader is a model paying per token.
+JSON_COMPACT = (",", ":")
+MCP_BUDGET_TOKENS = 6000
 MCP_MAX_BUDGET_TOKENS = 12000
 
 MCP_NEIGHBOUR_LIMIT = 20

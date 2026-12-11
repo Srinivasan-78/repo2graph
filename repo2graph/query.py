@@ -311,6 +311,7 @@ def edge_dirs_for(shape: str) -> dict[str, tuple[str, ...]] | None:
 # retrieve()'s default budget, shared with explain.explain_retrieval. Not shared
 # with pack_context's equal default: the two budget models mean different things
 # (.github/CONTRIBUTING.md, "Two budget models coexist").
+OUTLINE_LINES = 15
 RETRIEVE_BUDGET_CHARS = 24000
 
 # The default token estimate; it under-counts dense code and CJK, hence
@@ -1477,6 +1478,29 @@ class Index:
             key=lambda si: (-si[0], si[1]),
         )
         return head + ranked[RERANK_CANDIDATES:]
+
+    def outline(
+        self,
+        query: str,
+        limit: int = OUTLINE_LINES,
+        *,
+        extra_secret_keywords: tuple[str, ...] | list[str] | None = None,
+        extra_secret_dirs: tuple[str, ...] | list[str] | None = None,
+    ) -> list[str]:
+        """`path:start-end name: first line` for the best matches, best first."""
+        asks_tests = asks_about_tests(query)
+        ranked = self._rerank_by_answerability(query, self.score_rrf(query), asks_tests)
+        window = ranked[: limit * 3]
+        if not asks_tests:
+            window = self._demote_test_seeds(window)
+        secret = _secret_filter(True, extra_secret_keywords, extra_secret_dirs)
+        out = []
+        for c in self._pick_seeds(window, limit, None, secret)[0]:
+            lines = _without_header(c.get("text") or "").split("\n")
+            first = next((ln.strip() for ln in lines if ln.strip()), "")
+            name = c.get("qualname") or c.get("kind") or ""
+            out.append(f"{c['path']}:{c['start_line']}-{c['end_line']} {name}: {first[:100]}")
+        return out
 
     def _pick_seeds(
         self,

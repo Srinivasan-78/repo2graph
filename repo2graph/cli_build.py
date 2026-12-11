@@ -13,7 +13,7 @@ from typing import Any
 from .chunks import iter_chunks
 from .cli_common import PARSE_TIMEOUT_S, _effective_exclude, _emit, _with_repo_config, parse_formats
 from .events import diagnostic
-from .export import dump_all, load_parse_cache_report, register_written
+from .export import atomic_write, dump_all, load_parse_cache_report, register_written
 from .export import path as artifact_path
 from .export import rel as artifact_rel
 from .graph import Graph, build
@@ -429,4 +429,66 @@ def cmd_github(args: argparse.Namespace) -> int:
         )
     _emit(json.dumps(meta, indent=2))
     _save_query_cache(outdir)
+    return 0
+
+
+# Where each client reads its MCP servers: (file, top-level key, the project
+# folder as that client spells it).
+SETUP_CLIENTS = {
+    "claude": (".mcp.json", "mcpServers", "."),
+    "cursor": (".cursor/mcp.json", "mcpServers", "${workspaceFolder}"),
+    "vscode": (".vscode/mcp.json", "servers", "${workspaceFolder}"),
+}
+
+
+def _add_mcp_server(file: Path, key: str, folder: str) -> str:
+    """Add repo2graph to a client's config file; returns what happened."""
+    if file.is_symlink() or file.parent.is_symlink():
+        return "skipped: it is a symlink"
+    config: Any = {}
+    if file.exists():
+        try:
+            config = json.loads(file.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError, RecursionError):
+            return "skipped: not plain JSON, so add repo2graph to it by hand"
+    servers = config.setdefault(key, {}) if isinstance(config, dict) else None
+    if not isinstance(servers, dict):
+        return "skipped: not plain JSON, so add repo2graph to it by hand"
+    if "repo2graph" in servers:
+        return "already has repo2graph"
+    servers["repo2graph"] = {
+        "type": "stdio",
+        "command": "uvx",
+        "args": ["--from", "repo2graph[mcp]", "repo2graph-mcp", folder],
+    }
+    with atomic_write(file, "w", encoding="utf8", newline="\n") as fh:
+        fh.write(json.dumps(config, indent=2, ensure_ascii=False) + "\n")
+    return "added"
+
+
+def cmd_setup(args: argparse.Namespace) -> int:
+    """Index a project and connect the coding agents used in it."""
+    from .tasks import build_index
+
+    root = Path(args.path)
+    if not root.is_dir():
+        raise SystemExit(f"error: not a directory: {root}")
+    clients = args.client or [
+        name
+        for name, (file, _, _) in SETUP_CLIENTS.items()
+        if name == "claude" or (root / file).parent.is_dir()
+    ]
+    out = root / ".r2g"
+    if artifact_path(out, "manifest.json").is_file():
+        _emit(f"index   {out}: already there")
+    else:
+        try:
+            build_index(root, out)
+        except ValueError as exc:
+            raise SystemExit(f"error: {exc}") from None
+        _emit(f"index   {out}: built")
+    for name in clients:
+        file, key, folder = SETUP_CLIENTS[name]
+        _emit(f"{name:7} {file}: {_add_mcp_server(root / file, key, folder)}")
+    _emit("\nRestart your agent, then ask it about this code.")
     return 0
