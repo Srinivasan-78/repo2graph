@@ -1,11 +1,12 @@
 # CLI reference
 
 Every flag `repo2graph` takes, and what it actually counts. See the
-[README](architecture.md) for the five-minute version, or
+[README](../README.md) for the five-minute version, or
 [docs/architecture.md](architecture.md) for the two-minute one.
 
 ```
 repo2graph demo              index a bundled example repo and answer 5 questions
+repo2graph setup   [path]    index a project and connect your coding agents
 repo2graph build   <repo>    parse a folder into a graph + RAG chunks
 repo2graph github  <repo>    clone a GitHub project, then build
 repo2graph query   <question>  fast local search over a built index
@@ -56,6 +57,25 @@ Each answer prints its citation table — `path:start-end`, the symbol, and
 followed by the head of the first cited block. The five questions themselves
 are listed in [the README](../README.md#five-questions-to-start-with).
 
+## `setup` — connect your coding agents
+
+```bash
+repo2graph setup [path] [--client claude|cursor|vscode]
+```
+
+Indexes the project into `.r2g` (unless an index is already there) and adds repo2graph to the
+agents' own config files, keeping whatever else is in them:
+
+| Client | File | Added by default |
+|---|---|---|
+| Claude Code | `.mcp.json` | always |
+| Cursor | `.cursor/mcp.json` | when the project has a `.cursor` folder |
+| VS Code | `.vscode/mcp.json` | when the project has a `.vscode` folder |
+
+`--client` picks clients explicitly and can be repeated. Running it again changes nothing. A
+config file that is a symlink, or not plain JSON, is left alone and reported. The added entries
+start the server with `uvx`, so [uv](https://docs.astral.sh/uv/) must be installed.
+
 ## `build` — make the map
 
 ```bash
@@ -94,7 +114,7 @@ repo2graph build /path/to/project -o .r2g --git-history 200
 | `--exclude-dir` | none | Additional directory name to skip. Repeatable (e.g. `--exclude-dir generated --exclude-dir tmp`). |
 | `--exclude-group` | none | Exclude a named group of paths: `generated`, `vendor`, `build`, `dependencies`, `sensitive`, or `all`. Repeatable, composable with `--exclude`. `--exclude-group help` prints what each covers and builds nothing. See **[docs/architecture.md](architecture.md#what-gets-excluded-and-by-which-layer)**. |
 | `--chunk-large-files` | off | Instead of skipping, split files larger than `--max-file-mb` into parseable chunks. |
-| `--incremental` | off | Reuse parse results for files whose content hash is unchanged. |
+| `--incremental` | off | Reuse parse and secret-scan results for unchanged content. |
 | `--watch` | off | After building, keep watching and rebuild incrementally when the tree changes. `--watch-interval` (default 1 s, raised on large trees) and `--watch-quiet` (default 1 s of stillness before rebuilding). |
 | `--neo4j-uri` | unset | After building, push `graph.cypher` to this Neo4j HTTP endpoint, e.g. `http://localhost:7474` (Memgraph serves the same API). Needs `cypher` in `--formats`. Credentials come from `NEO4J_USER` (default `neo4j`) and `NEO4J_PASSWORD`, never a flag. Statements go in batches of 500; every one is a `MERGE` behind a uniqueness constraint, so pushing again is safe, and a failure says how many were applied. |
 | `--neo4j-database` | `neo4j` | Database to push into. |
@@ -537,7 +557,9 @@ re-encoding stdout on Windows.
 1. **Text search first.** BM25, the standard word-matching score, with one twist:
    if a word in your question is exactly the name of a function or class, that
    piece's score is multiplied. Asking about `parse_formats` finds
-   `parse_formats`, not the prose that happens to mention it.
+   `parse_formats`, not the prose that happens to mention it. `rag` and the MCP
+   server's `repo_search` also count other forms of a word, at a lower weight, so
+   a question about "links" finds `link`.
 2. **Optional fusion.** Run `repo2graph embed` (or bring your own vectors) and
    `Index.score_rrf()` blends the two rankings with reciprocal rank fusion. No
    extra library is needed to *read* the vectors, and with no vectors it is
@@ -547,7 +569,13 @@ re-encoding stdout on Windows.
    `DEFINES` inwards (the file or function that holds this one), `INHERITS`
    outwards (the base classes) and `IMPORTS` outwards (the modules it borrows
    from).
-4. **Then the budget.** Blocks are added best-first until the budget is used up.
+4. **Then the budget.** The best matches go in first, then their neighbours, then
+   further matches, and the repo map only if room is left.
+
+Results are cleaned and re-ranked on the way: tests and machine-written files (minified bundles,
+generated code) lose near-ties to real source unless the question is about them, a copy of code
+already shown is skipped, and definitions that answer the question's shape are preferred.
+`--rerank` adds an optional AI re-ranker on top.
 
 <a id="answer-sends-your-code-elsewhere"></a>
 

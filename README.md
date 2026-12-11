@@ -37,13 +37,14 @@ uvx repo2graph build . -o .r2g                        # index your own code
 uvx repo2graph rag "how does routing work" -o .r2g    # a cited, budget-bounded context pack
 ```
 
-Give an agent the same thing over MCP:
+Give your coding agent the same thing. Run this once in your project: it indexes the code and
+connects Claude Code, plus Cursor and VS Code if you use them there.
 
 ```bash
-claude mcp add repo2graph -- uvx --from "repo2graph[mcp]" repo2graph-mcp .
+uvx repo2graph setup
 ```
 
-Cursor, Claude Desktop and other clients: [docs/mcp.md](docs/mcp.md). Step-by-step with expected
+Claude Desktop and other clients: [docs/mcp.md](docs/mcp.md). Step-by-step with expected
 output: [`demo` in docs/cli.md](docs/cli.md#demo--the-first-command-to-run). What it produces on
 thirteen well-known repositories — Django, FastAPI, React, Kubernetes, Linux and others, each at a
 pinned commit with the command to reproduce it: [examples/](examples/README.md).
@@ -54,35 +55,39 @@ through the same MCP server.
 
 ## Is it better than grep?
 
-**Yes, on both kinds of question.** On 70 questions about seven projects it was never tuned on,
-held to the same token budget, repo2graph found more of the code that answers the question than
-grep did:
+**Yes, on average, for both kinds of question.** On 168 questions about twelve projects it was never
+tuned on, held to the same token budget, this is how much of the code that answers the question
+each one found:
 
 Single-file questions:
 
-<!-- bench-table: results_sealed.json summary wide=evidence_recall methods=repo2graph,ripgrep -->
+<!-- bench-table: results_sealed3.json summary wide=evidence_recall methods=repo2graph,ripgrep -->
 
 | Budget | repo2graph | grep, then read around hits |
 |---:|---:|---:|
-| 2,000 tokens | **50%** | 32% |
-| 4,000 tokens | **61%** | 43% |
-| 8,000 tokens | **70%** | 48% |
+| 2,000 tokens | **56%** | 47% |
+| 4,000 tokens | **65%** | 50% |
+| 6,000 tokens | **66%** | 54% |
+| 8,000 tokens | **67%** | 56% |
 
 Cross-file questions:
 
-<!-- bench-table: results_sealed.json structural_summary wide=evidence_recall methods=repo2graph,ripgrep -->
+<!-- bench-table: results_sealed3.json structural_summary wide=evidence_recall methods=repo2graph,ripgrep -->
 
 | Budget | repo2graph | grep, then read around hits |
 |---:|---:|---:|
-| 2,000 tokens | **53%** | 26% |
-| 4,000 tokens | **60%** | 40% |
-| 8,000 tokens | **69%** | 41% |
+| 2,000 tokens | **45%** | 21% |
+| 4,000 tokens | **59%** | 32% |
+| 6,000 tokens | **64%** | 35% |
+| 8,000 tokens | **64%** | 39% |
 
-It is better on average, not on every question: grep won 3 to 5 of the 35 in each comparison. With
-35 questions per column the size of each lead is uncertain by about 15 to 20 points. The questions
-were written by a model, from source, and frozen before either tool ran on them. An eighth project
-(jinja) is in [`results_sealed.json`](benchmarks/real/results_sealed.json) but not in the table,
-because it had been used in tuning.
+The lead is statistically clear at every budget. The single-file lead depends on the questions: on
+an earlier set of 60 ([`results_sealed2.json`](benchmarks/real/results_sealed2.json)), the previous
+version was level with grep. Neither does well when a question shares no words with the code:
+repo2graph found 14% of those answers at 8,000 tokens, grep 2%.
+
+The questions were written by a model, from source, and frozen before either tool ran on them
+([raw rows](benchmarks/real/results_sealed3.json)).
 
 The rest of this section measures **5.1.0**, before that work, on an earlier question set
 ([method and diagnosis](benchmarks/real/README.md); raw rows in

@@ -1,0 +1,1364 @@
+{
+ "tasks": [
+  {
+   "id": "s3-str-tornado-01",
+   "repo": "tornado",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "names_symbol": false,
+   "query": "once a request's headers are in, how is the matching url pattern found and the get or post method then run",
+   "evidence": [
+    {
+     "path": "routing.py",
+     "symbol": "RuleRouter.find_handler",
+     "lines": [
+      358,
+      374
+     ]
+    },
+    {
+     "path": "web.py",
+     "symbol": "RequestHandler._execute",
+     "lines": [
+      1746,
+      1805
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-tornado-02",
+   "repo": "tornado",
+   "kind": "structural",
+   "relation": "delegation",
+   "names_symbol": false,
+   "query": "how does a server split itself into several child processes, and what brings back one that dies",
+   "evidence": [
+    {
+     "path": "tcpserver.py",
+     "symbol": "TCPServer.start",
+     "lines": [
+      264,
+      304
+     ]
+    },
+    {
+     "path": "process.py",
+     "symbol": "fork_processes",
+     "lines": [
+      83,
+      176
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-tornado-03",
+   "repo": "tornado",
+   "kind": "structural",
+   "relation": "inheritance",
+   "names_symbol": true,
+   "query": "how do CaresResolver and OverrideResolver each implement resolve",
+   "evidence": [
+    {
+     "path": "platform/caresresolver.py",
+     "symbol": "CaresResolver.resolve",
+     "lines": [
+      63,
+      94
+     ]
+    },
+    {
+     "path": "netutil.py",
+     "symbol": "OverrideResolver.resolve",
+     "lines": [
+      569,
+      578
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-tornado-04",
+   "repo": "tornado",
+   "kind": "structural",
+   "relation": "callers",
+   "names_symbol": true,
+   "query": "which places call is_valid_ip on an address before using it",
+   "evidence": [
+    {
+     "path": "httpserver.py",
+     "symbol": "_HTTPRequestContext._apply_xheaders",
+     "lines": [
+      344,
+      364
+     ]
+    },
+    {
+     "path": "platform/caresresolver.py",
+     "symbol": "CaresResolver.resolve",
+     "lines": [
+      63,
+      94
+     ]
+    },
+    {
+     "path": "simple_httpclient.py",
+     "symbol": "_HTTPConnection.run",
+     "lines": [
+      290,
+      449
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-marshmallow-01",
+   "repo": "marshmallow",
+   "kind": "structural",
+   "relation": "delegation",
+   "names_symbol": false,
+   "query": "a nested field is given its schema as a string; how is the class behind that string found",
+   "evidence": [
+    {
+     "path": "fields.py",
+     "symbol": "Nested.schema",
+     "lines": [
+      583,
+      637
+     ]
+    },
+    {
+     "path": "class_registry.py",
+     "symbol": "get_class",
+     "lines": [
+      72,
+      94
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-marshmallow-02",
+   "repo": "marshmallow",
+   "kind": "structural",
+   "relation": "callers",
+   "names_symbol": true,
+   "query": "what calls set_value during loading, and how does it build nested dicts from a dotted key",
+   "evidence": [
+    {
+     "path": "schema.py",
+     "symbol": "Schema._deserialize",
+     "lines": [
+      577,
+      689
+     ]
+    },
+    {
+     "path": "utils.py",
+     "symbol": "set_value",
+     "lines": [
+      301,
+      321
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-marshmallow-03",
+   "repo": "marshmallow",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "names_symbol": false,
+   "query": "when dumping, how is the value for a field read off the object, including names with dots in them",
+   "evidence": [
+    {
+     "path": "fields.py",
+     "symbol": "Field.get_value",
+     "lines": [
+      258,
+      268
+     ]
+    },
+    {
+     "path": "schema.py",
+     "symbol": "Schema.get_attribute",
+     "lines": [
+      473,
+      481
+     ]
+    },
+    {
+     "path": "utils.py",
+     "symbol": "get_value",
+     "lines": [
+      265,
+      279
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-marshmallow-04",
+   "repo": "marshmallow",
+   "kind": "structural",
+   "relation": "callers",
+   "names_symbol": true,
+   "query": "who calls class_registry.register, and what does it store for a new class",
+   "evidence": [
+    {
+     "path": "schema.py",
+     "symbol": "SchemaMeta.__init__",
+     "lines": [
+      143,
+      147
+     ]
+    },
+    {
+     "path": "class_registry.py",
+     "symbol": "register",
+     "lines": [
+      29,
+      69
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-rich-01",
+   "repo": "rich",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "names_symbol": false,
+   "query": "a screen is split side by side with different proportions; what works out how wide each part gets",
+   "evidence": [
+    {
+     "path": "layout.py",
+     "symbol": "RowSplitter.divide",
+     "lines": [
+      109,
+      118
+     ]
+    },
+    {
+     "path": "_ratio.py",
+     "symbol": "ratio_resolve",
+     "lines": [
+      20,
+      78
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-rich-02",
+   "repo": "rich",
+   "kind": "structural",
+   "relation": "delegation",
+   "names_symbol": false,
+   "query": "something prints while a live display is running; how does it come out above the display instead of breaking it",
+   "evidence": [
+    {
+     "path": "live.py",
+     "symbol": "Live._enable_redirect_io",
+     "lines": [
+      177,
+      185
+     ]
+    },
+    {
+     "path": "file_proxy.py",
+     "symbol": "FileProxy.write",
+     "lines": [
+      28,
+      48
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-rich-03",
+   "repo": "rich",
+   "kind": "structural",
+   "relation": "callers",
+   "names_symbol": true,
+   "query": "who calls set_cell_size, and how does it cut a string that has wide characters",
+   "evidence": [
+    {
+     "path": "segment.py",
+     "symbol": "Segment.adjust_line_length",
+     "lines": [
+      326,
+      368
+     ]
+    },
+    {
+     "path": "text.py",
+     "symbol": "Text.truncate",
+     "lines": [
+      860,
+      885
+     ]
+    },
+    {
+     "path": "cells.py",
+     "symbol": "set_cell_size",
+     "lines": [
+      96,
+      128
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-rich-04",
+   "repo": "rich",
+   "kind": "structural",
+   "relation": "callees",
+   "names_symbol": true,
+   "query": "calling Status.update with a new spinner: what does it run in Live and Spinner",
+   "evidence": [
+    {
+     "path": "status.py",
+     "symbol": "Status.update",
+     "lines": [
+      53,
+      83
+     ]
+    },
+    {
+     "path": "live.py",
+     "symbol": "Live.update",
+     "lines": [
+      206,
+      218
+     ]
+    },
+    {
+     "path": "spinner.py",
+     "symbol": "Spinner.update",
+     "lines": [
+      95,
+      114
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-watchdog-01",
+   "repo": "watchdog",
+   "kind": "structural",
+   "relation": "implementations",
+   "names_symbol": true,
+   "query": "how do the inotify, kqueue and polling emitters each implement queue_events",
+   "evidence": [
+    {
+     "path": "observers/inotify.py",
+     "symbol": "InotifyEmitter.queue_events",
+     "lines": [
+      126,
+      195
+     ]
+    },
+    {
+     "path": "observers/kqueue.py",
+     "symbol": "KqueueEmitter.queue_events",
+     "lines": [
+      604,
+      640
+     ]
+    },
+    {
+     "path": "observers/polling.py",
+     "symbol": "PollingEmitter.queue_events",
+     "lines": [
+      74,
+      114
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-watchdog-02",
+   "repo": "watchdog",
+   "kind": "structural",
+   "relation": "callers",
+   "names_symbol": true,
+   "query": "what calls match_any_paths to decide if an event is passed on",
+   "evidence": [
+    {
+     "path": "events.py",
+     "symbol": "PatternMatchingEventHandler.dispatch",
+     "lines": [
+      342,
+      365
+     ]
+    },
+    {
+     "path": "utils/patterns.py",
+     "symbol": "match_any_paths",
+     "lines": [
+      81,
+      99
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-watchdog-03",
+   "repo": "watchdog",
+   "kind": "structural",
+   "relation": "delegation",
+   "names_symbol": false,
+   "query": "how does a burst of changes lead to only one restart of the command",
+   "evidence": [
+    {
+     "path": "tricks/__init__.py",
+     "symbol": "AutoRestartTrick.start",
+     "lines": [
+      197,
+      204
+     ]
+    },
+    {
+     "path": "utils/event_debouncer.py",
+     "symbol": "EventDebouncer.run",
+     "lines": [
+      49,
+      66
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-watchdog-04",
+   "repo": "watchdog",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "names_symbol": false,
+   "query": "with no help from the operating system, how are changes found by listing the folder again and again",
+   "evidence": [
+    {
+     "path": "observers/polling.py",
+     "symbol": "PollingEmitter.queue_events",
+     "lines": [
+      74,
+      114
+     ]
+    },
+    {
+     "path": "utils/dirsnapshot.py",
+     "symbol": "DirectorySnapshot.walk",
+     "lines": [
+      318,
+      342
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-pypdf-01",
+   "repo": "pypdf",
+   "kind": "structural",
+   "relation": "delegation",
+   "names_symbol": false,
+   "query": "bytes inside a document were packed with several codecs one after another; where are they unpacked when I ask for them",
+   "evidence": [
+    {
+     "path": "generic/_data_structures.py",
+     "symbol": "EncodedStreamObject.get_data",
+     "lines": [
+      1101,
+      1116
+     ]
+    },
+    {
+     "path": "filters.py",
+     "symbol": "decode_stream_data",
+     "lines": [
+      595,
+      653
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-pypdf-02",
+   "repo": "pypdf",
+   "kind": "structural",
+   "relation": "callers",
+   "names_symbol": true,
+   "query": "who calls _xobj_to_image to get a picture out of a page or a stream",
+   "evidence": [
+    {
+     "path": "_page.py",
+     "symbol": "PageObject._get_image",
+     "lines": [
+      632,
+      669
+     ]
+    },
+    {
+     "path": "generic/_data_structures.py",
+     "symbol": "StreamObject.decode_as_image",
+     "lines": [
+      1065,
+      1089
+     ]
+    },
+    {
+     "path": "filters.py",
+     "symbol": "_xobj_to_image",
+     "lines": [
+      656,
+      815
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-pypdf-03",
+   "repo": "pypdf",
+   "kind": "structural",
+   "relation": "callees",
+   "names_symbol": true,
+   "query": "what does PdfReader.decrypt hand the password to, and what does that do with it",
+   "evidence": [
+    {
+     "path": "_reader.py",
+     "symbol": "PdfReader.decrypt",
+     "lines": [
+      1152,
+      1175
+     ]
+    },
+    {
+     "path": "_encryption.py",
+     "symbol": "Encryption.verify",
+     "lines": [
+      964,
+      970
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-pypdf-04",
+   "repo": "pypdf",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "names_symbol": false,
+   "query": "how does a page get the number printed on it, such as iv, from its position in the file",
+   "evidence": [
+    {
+     "path": "_doc_common.py",
+     "symbol": "PdfDocCommon.page_labels",
+     "lines": [
+      1069,
+      1076
+     ]
+    },
+    {
+     "path": "_page_labels.py",
+     "symbol": "index2label",
+     "lines": [
+      162,
+      208
+     ]
+    },
+    {
+     "path": "_page_labels.py",
+     "symbol": "get_label_from_nums",
+     "lines": [
+      126,
+      159
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-luxon-01",
+   "repo": "luxon",
+   "kind": "structural",
+   "relation": "implementations",
+   "names_symbol": false,
+   "query": "how does each kind of time zone, named, fixed and the computer's own, say how far it is from utc",
+   "evidence": [
+    {
+     "path": "zones/IANAZone.js",
+     "symbol": "IANAZone.offset",
+     "lines": [
+      180,
+      211
+     ]
+    },
+    {
+     "path": "zones/fixedOffsetZone.js",
+     "symbol": "FixedOffsetZone.offset",
+     "lines": [
+      127,
+      129
+     ]
+    },
+    {
+     "path": "zones/systemZone.js",
+     "symbol": "SystemZone.offset",
+     "lines": [
+      48,
+      50
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-luxon-02",
+   "repo": "luxon",
+   "kind": "structural",
+   "relation": "callers",
+   "names_symbol": true,
+   "query": "which zone classes call parseZoneInfo to get a name, and how does it find the name",
+   "evidence": [
+    {
+     "path": "zones/IANAZone.js",
+     "symbol": "IANAZone.offsetName",
+     "lines": [
+      158,
+      160
+     ]
+    },
+    {
+     "path": "zones/systemZone.js",
+     "symbol": "SystemZone.offsetName",
+     "lines": [
+      38,
+      40
+     ]
+    },
+    {
+     "path": "impl/util.js",
+     "symbol": "parseZoneInfo",
+     "lines": [
+      232,
+      253
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-luxon-03",
+   "repo": "luxon",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "names_symbol": false,
+   "query": "taking one date away from another and asking for months and days: what works out each unit",
+   "evidence": [
+    {
+     "path": "datetime.js",
+     "symbol": "DateTime.diff",
+     "lines": [
+      2109,
+      2123
+     ]
+    },
+    {
+     "path": "impl/diff.js",
+     "symbol": "highOrderDiffs",
+     "lines": [
+      9,
+      65
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-luxon-04",
+   "repo": "luxon",
+   "kind": "structural",
+   "relation": "delegation",
+   "names_symbol": true,
+   "query": "what does DateTime.fromFormat hand the parsing to, and how do the matches become date fields",
+   "evidence": [
+    {
+     "path": "datetime.js",
+     "symbol": "DateTime.fromFormat",
+     "lines": [
+      949,
+      966
+     ]
+    },
+    {
+     "path": "impl/tokenParser.js",
+     "symbol": "dateTimeFromMatches",
+     "lines": [
+      322,
+      400
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-nodemailer-01",
+   "repo": "nodemailer",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "names_symbol": false,
+   "query": "an email has plain text, html and files: what arranges them into a tree of parts, and what writes each part out",
+   "evidence": [
+    {
+     "path": "mail-composer/index.js",
+     "symbol": "MailComposer.compile",
+     "lines": [
+      24,
+      77
+     ]
+    },
+    {
+     "path": "mime-node/index.js",
+     "symbol": "MimeNode.stream",
+     "lines": [
+      679,
+      818
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-nodemailer-02",
+   "repo": "nodemailer",
+   "kind": "structural",
+   "relation": "callers",
+   "names_symbol": true,
+   "query": "where is an XOAuth2 object made when logging in, for a single connection and for a pool",
+   "evidence": [
+    {
+     "path": "smtp-transport/index.js",
+     "symbol": "SMTPTransport.getAuth",
+     "lines": [
+      74,
+      128
+     ]
+    },
+    {
+     "path": "smtp-pool/pool-resource.js",
+     "symbol": "PoolResource.constructor",
+     "lines": [
+      15,
+      59
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-nodemailer-03",
+   "repo": "nodemailer",
+   "kind": "structural",
+   "relation": "callers",
+   "names_symbol": true,
+   "query": "who calls resolveContent on a message, and where is it really implemented",
+   "evidence": [
+    {
+     "path": "mailer/index.js",
+     "symbol": "Mail._convertDataImages",
+     "lines": [
+      389,
+      418
+     ]
+    },
+    {
+     "path": "mailer/mail-message.js",
+     "symbol": "MailMessage.resolveContent",
+     "lines": [
+      45,
+      47
+     ]
+    },
+    {
+     "path": "shared/index.js",
+     "symbol": "module.exports.resolveContent",
+     "lines": [
+      483,
+      541
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-nodemailer-04",
+   "repo": "nodemailer",
+   "kind": "structural",
+   "relation": "delegation",
+   "names_symbol": false,
+   "query": "I have to go through a web proxy; what opens the tunnel before the mail server is spoken to",
+   "evidence": [
+    {
+     "path": "mailer/index.js",
+     "symbol": "Mail.setupProxy",
+     "lines": [
+      299,
+      387
+     ]
+    },
+    {
+     "path": "smtp-connection/http-proxy-client.js",
+     "symbol": "httpProxyClient",
+     "lines": [
+      23,
+      141
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-ioredis-01",
+   "repo": "ioredis",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "names_symbol": false,
+   "query": "the main server is replaced by a standby; how does the client hear about it and let go of the old one",
+   "evidence": [
+    {
+     "path": "connectors/SentinelConnector/index.ts",
+     "symbol": "SentinelConnector.initFailoverDetector",
+     "lines": [
+      334,
+      376
+     ]
+    },
+    {
+     "path": "connectors/SentinelConnector/FailoverDetector.ts",
+     "symbol": "FailoverDetector.subscribe",
+     "lines": [
+      28,
+      53
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-ioredis-02",
+   "repo": "ioredis",
+   "kind": "structural",
+   "relation": "callers",
+   "names_symbol": true,
+   "query": "which functions call parseURL to turn a connection string into options",
+   "evidence": [
+    {
+     "path": "cluster/util.ts",
+     "symbol": "normalizeNodeOptions",
+     "lines": [
+      42,
+      72
+     ]
+    },
+    {
+     "path": "Redis.ts",
+     "symbol": "Redis.parseOptions",
+     "lines": [
+      712,
+      747
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-ioredis-03",
+   "repo": "ioredis",
+   "kind": "structural",
+   "relation": "delegation",
+   "names_symbol": false,
+   "query": "several commands sent in the same tick can be grouped together on their own; where is that decided and where are they collected",
+   "evidence": [
+    {
+     "path": "utils/Commander.ts",
+     "symbol": "generateFunction",
+     "lines": [
+      124,
+      168
+     ]
+    },
+    {
+     "path": "autoPipelining.ts",
+     "symbol": "shouldUseAutoPipelining",
+     "lines": [
+      79,
+      91
+     ]
+    },
+    {
+     "path": "autoPipelining.ts",
+     "symbol": "executeWithAutoPipelining",
+     "lines": [
+      114,
+      197
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-ioredis-04",
+   "repo": "ioredis",
+   "kind": "structural",
+   "relation": "inheritance",
+   "names_symbol": true,
+   "query": "how do StandaloneConnector and SentinelConnector each implement connect",
+   "evidence": [
+    {
+     "path": "connectors/StandaloneConnector.ts",
+     "symbol": "StandaloneConnector.connect",
+     "lines": [
+      20,
+      78
+     ]
+    },
+    {
+     "path": "connectors/SentinelConnector/index.ts",
+     "symbol": "SentinelConnector.connect",
+     "lines": [
+      109,
+      207
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-graphql-01",
+   "repo": "graphql",
+   "kind": "structural",
+   "relation": "callers",
+   "names_symbol": true,
+   "query": "which places call collectFields, for a normal run, a subscription and a validation rule",
+   "evidence": [
+    {
+     "path": "execution/execute.ts",
+     "symbol": "executeOperation",
+     "lines": [
+      356,
+      394
+     ]
+    },
+    {
+     "path": "execution/subscribe.ts",
+     "symbol": "executeSubscription",
+     "lines": [
+      196,
+      262
+     ]
+    },
+    {
+     "path": "validation/rules/SingleFieldSubscriptionsRule.ts",
+     "symbol": "SingleFieldSubscriptionsRule",
+     "lines": [
+      24,
+      82
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-graphql-02",
+   "repo": "graphql",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "names_symbol": false,
+   "query": "I misspell a field and it guesses what I meant; what notices the mistake and where does the guess come from",
+   "evidence": [
+    {
+     "path": "validation/rules/FieldsOnCorrectTypeRule.ts",
+     "symbol": "FieldsOnCorrectTypeRule",
+     "lines": [
+      32,
+      68
+     ]
+    },
+    {
+     "path": "jsutils/suggestionList.ts",
+     "symbol": "suggestionList",
+     "lines": [
+      7,
+      26
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-graphql-03",
+   "repo": "graphql",
+   "kind": "structural",
+   "relation": "delegation",
+   "names_symbol": false,
+   "query": "for live updates, what turns each event from the source into a full reply for the person listening",
+   "evidence": [
+    {
+     "path": "execution/subscribe.ts",
+     "symbol": "subscribe",
+     "lines": [
+      52,
+      81
+     ]
+    },
+    {
+     "path": "execution/mapAsyncIterator.ts",
+     "symbol": "mapAsyncIterator",
+     "lines": [
+      7,
+      57
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-graphql-04",
+   "repo": "graphql",
+   "kind": "structural",
+   "relation": "callees",
+   "names_symbol": true,
+   "query": "how does validate use visitInParallel to run every rule in one walk over the document",
+   "evidence": [
+    {
+     "path": "validation/validate.ts",
+     "symbol": "validate",
+     "lines": [
+      38,
+      86
+     ]
+    },
+    {
+     "path": "language/visitor.ts",
+     "symbol": "visitInParallel",
+     "lines": [
+      313,
+      372
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-casbin-01",
+   "repo": "casbin",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "names_symbol": false,
+   "query": "adding one rule: what saves it to storage, and what puts it in the list held in memory",
+   "evidence": [
+    {
+     "path": "internal_api.go",
+     "symbol": "Enforcer.addPolicyWithoutNotify",
+     "lines": [
+      38,
+      69
+     ]
+    },
+    {
+     "path": "model/policy.go",
+     "symbol": "Model.AddPolicy",
+     "lines": [
+      223,
+      251
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-casbin-02",
+   "repo": "casbin",
+   "kind": "structural",
+   "relation": "callers",
+   "names_symbol": true,
+   "query": "who calls RemoveComments on a matcher or a definition before using it",
+   "evidence": [
+    {
+     "path": "enforcer.go",
+     "symbol": "Enforcer.enforce",
+     "lines": [
+      607,
+      828
+     ]
+    },
+    {
+     "path": "model/model.go",
+     "symbol": "Model.AddDef",
+     "lines": [
+      70,
+      106
+     ]
+    },
+    {
+     "path": "management_api.go",
+     "symbol": "Enforcer.GetFilteredNamedPolicyWithMatcher",
+     "lines": [
+      120,
+      195
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-casbin-03",
+   "repo": "casbin",
+   "kind": "structural",
+   "relation": "delegation",
+   "names_symbol": false,
+   "query": "asking the same access question twice: where is the earlier answer looked up, and when is it too old to use",
+   "evidence": [
+    {
+     "path": "enforcer_cached.go",
+     "symbol": "CachedEnforcer.Enforce",
+     "lines": [
+      65,
+      88
+     ]
+    },
+    {
+     "path": "persist/cache/default-cache.go",
+     "symbol": "DefaultCache.Get",
+     "lines": [
+      40,
+      50
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-casbin-04",
+   "repo": "casbin",
+   "kind": "structural",
+   "relation": "inheritance",
+   "names_symbol": true,
+   "query": "SyncedEnforcer embeds Enforcer; how does LoadPolicy differ between the two",
+   "evidence": [
+    {
+     "path": "enforcer_synced.go",
+     "symbol": "SyncedEnforcer.LoadPolicy",
+     "lines": [
+      117,
+      131
+     ]
+    },
+    {
+     "path": "enforcer.go",
+     "symbol": "Enforcer.LoadPolicy",
+     "lines": [
+      325,
+      335
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-jsoup-01",
+   "repo": "jsoup",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "names_symbol": false,
+   "query": "cleaning untrusted html: what goes over the input piece by piece, and what decides whether a tag may stay",
+   "evidence": [
+    {
+     "path": "safety/Cleaner.java",
+     "symbol": "Cleaner.CleaningVisitor.head",
+     "lines": [
+      137,
+      162
+     ]
+    },
+    {
+     "path": "safety/Safelist.java",
+     "symbol": "Safelist.isSafeTag",
+     "lines": [
+      510,
+      512
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-jsoup-02",
+   "repo": "jsoup",
+   "kind": "structural",
+   "relation": "inheritance",
+   "names_symbol": true,
+   "query": "how do HtmlTreeBuilder and XmlTreeBuilder each process a token",
+   "evidence": [
+    {
+     "path": "parser/HtmlTreeBuilder.java",
+     "symbol": "HtmlTreeBuilder.process",
+     "lines": [
+      165,
+      168
+     ]
+    },
+    {
+     "path": "parser/XmlTreeBuilder.java",
+     "symbol": "XmlTreeBuilder.process",
+     "lines": [
+      65,
+      91
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-jsoup-03",
+   "repo": "jsoup",
+   "kind": "structural",
+   "relation": "callers",
+   "names_symbol": true,
+   "query": "where is applyCookiesToRequest called while setting up a connection, and what does it add",
+   "evidence": [
+    {
+     "path": "helper/HttpConnection.java",
+     "symbol": "HttpConnection.Response.createConnection",
+     "lines": [
+      1076,
+      1102
+     ]
+    },
+    {
+     "path": "helper/CookieUtil.java",
+     "symbol": "CookieUtil.applyCookiesToRequest",
+     "lines": [
+      38,
+      68
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-jsoup-04",
+   "repo": "jsoup",
+   "kind": "structural",
+   "relation": "delegation",
+   "names_symbol": false,
+   "query": "given a css selector as text, what turns it into something that can be tested and what then finds the elements",
+   "evidence": [
+    {
+     "path": "select/QueryParser.java",
+     "symbol": "QueryParser.parse",
+     "lines": [
+      43,
+      50
+     ]
+    },
+    {
+     "path": "select/Collector.java",
+     "symbol": "Collector.collect",
+     "lines": [
+      24,
+      30
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-commonmark-01",
+   "repo": "commonmark",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "names_symbol": false,
+   "query": "a link that would run code when clicked should lose its address; what removes it and where is the check",
+   "evidence": [
+    {
+     "path": "Extension/CommonMark/Renderer/Inline/LinkRenderer.php",
+     "symbol": "LinkRenderer.render",
+     "lines": [
+      41,
+      61
+     ]
+    },
+    {
+     "path": "Util/RegexHelper.php",
+     "symbol": "RegexHelper.isLinkPotentiallyUnsafe",
+     "lines": [
+      239,
+      242
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-commonmark-02",
+   "repo": "commonmark",
+   "kind": "structural",
+   "relation": "implementations",
+   "names_symbol": true,
+   "query": "how do AsIsNormalizerStrategy and RelativeNormalizerStrategy each implement addItem",
+   "evidence": [
+    {
+     "path": "Extension/TableOfContents/Normalizer/AsIsNormalizerStrategy.php",
+     "symbol": "AsIsNormalizerStrategy.addItem",
+     "lines": [
+      36,
+      71
+     ]
+    },
+    {
+     "path": "Extension/TableOfContents/Normalizer/RelativeNormalizerStrategy.php",
+     "symbol": "RelativeNormalizerStrategy.addItem",
+     "lines": [
+      37,
+      66
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-commonmark-03",
+   "repo": "commonmark",
+   "kind": "structural",
+   "relation": "callers",
+   "names_symbol": true,
+   "query": "who calls processDelimiters, and at what point in parsing",
+   "evidence": [
+    {
+     "path": "Parser/InlineParserEngine.php",
+     "symbol": "InlineParserEngine.parse",
+     "lines": [
+      57,
+      110
+     ]
+    },
+    {
+     "path": "Extension/CommonMark/Parser/Inline/CloseBracketParser.php",
+     "symbol": "CloseBracketParser.parse",
+     "lines": [
+      47,
+      121
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-str-commonmark-04",
+   "repo": "commonmark",
+   "kind": "structural",
+   "relation": "delegation",
+   "names_symbol": false,
+   "query": "settings sit between two lines of dashes at the top of a file; what takes them off, and what reads them",
+   "evidence": [
+    {
+     "path": "Extension/FrontMatter/Listener/FrontMatterPreParser.php",
+     "symbol": "FrontMatterPreParser.__invoke",
+     "lines": [
+      28,
+      36
+     ]
+    },
+    {
+     "path": "Extension/FrontMatter/FrontMatterParser.php",
+     "symbol": "FrontMatterParser.parse",
+     "lines": [
+      36,
+      63
+     ]
+    },
+    {
+     "path": "Extension/FrontMatter/Data/SymfonyYamlFrontMatterParser.php",
+     "symbol": "SymfonyYamlFrontMatterParser.parse",
+     "lines": [
+      26,
+      38
+     ]
+    }
+   ]
+  }
+ ]
+}

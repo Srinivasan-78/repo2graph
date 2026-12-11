@@ -15,6 +15,16 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Added
 
+- **`repo2graph setup`** indexes a project and connects Claude Code, Cursor and VS Code to it.
+- **An index the MCP server built keeps itself current**, refreshing in the background.
+- **MCP tools take plain names.** `repo_neighbours("pack_context")` works; a wrong or ambiguous
+  name is answered with the ones that fit.
+- **`repo_search` `detail: "outline"`** lists where things are for about a tenth of the tokens.
+- `repo_read` returns the lines it has when part of a range is not indexed.
+- **`repo_neighbours` answers "what calls this" first.** It used to list six links in file order,
+  often all of them the function's own helpers; now callers and callees lead, the surest first,
+  and JSON replies carry `counts`.
+- The repo map leaves out tests.
 - **`build --incremental` skips the build when nothing changed**, and reports `"unchanged": true`.
 - **`query` and `rag` read only what a question needs**, from a local `graph.sqlite` that `build`
   saves for larger indexes. Answers are byte-identical to the JSONL path.
@@ -26,10 +36,20 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Changed
 
+- **Rebuilds are about twice as fast**: after a one-file edit, 8.0 s to 4.2 s on a 260-file repo (3.5 s
+  with `--formats jsonl,overview`). Text already scanned for secrets on this machine is not scanned
+  again; changed text always is.
+- **Search finds more of the answer in the same budget.** It prefers compact code to oversized chunks,
+  finds a word inside a longer one (`keep` in `set_keepalive`), and no longer packs a whole class to
+  show one method.
+- Packs skip copies of code already shown, and machine-written files lose near-ties to real source.
+- **Search matches other forms of a word**, so a question about "links" finds `link`. `rag` and
+  `repo_search` only; `query` ranks as before.
+- **The MCP tool list costs half the tokens** (about 2,700 to 1,400), and JSON replies are no
+  longer indented.
 - **Context packs spend their budget on code.** The generated `# called by:` header lines are gone
   from packs (JSON keeps `callers`/`callees`), spare budget goes to further matches, and the repo
   map is added only when there is room.
-- **`repo_search` defaults to 4,000 tokens**, from 6,000.
 - With no writable home directory, the MCP server refuses an index built by an earlier process:
   the constant fallback machine key could be forged. Use a writable `HOME` or
   `--allow-foreign-index`.
@@ -37,6 +57,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- A call such as `path.write_text()` was linked with full confidence to any lone method of that
+  name in the repository.
 - `rag owner/repo -o DIR` and `demo --out DIR` could replace a directory that was not an index.
 - A credential containing `@` was only partly redacted, in URLs and in file contents.
 - The build lock wrote through a planted symlink, and the machine key was briefly readable by others.

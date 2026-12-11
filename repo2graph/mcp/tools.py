@@ -19,6 +19,7 @@ from ..query import Index
 from .common import (
     BUDGET_DEFAULTED,
     EMPTY_RESULT,
+    JSON_COMPACT,
     MCP_FIND_LIMIT,
     MCP_IMPACT_HOPS,
     MCP_IMPACT_LIMIT,
@@ -202,9 +203,9 @@ def tool_cache_stats(cache: ResultCache | None) -> str:
     if cache is None:
         return json.dumps(
             {"enabled": False, "hits": 0, "misses": 0, "size": 0, "max_size": 0, "ttl_s": 0},
-            indent=2,
+            separators=JSON_COMPACT,
         )
-    return json.dumps(cache.stats(), indent=2)
+    return json.dumps(cache.stats(), separators=JSON_COMPACT)
 
 
 def tool_build_status(tasks: Any, task_id: str) -> str:
@@ -218,7 +219,7 @@ def tool_build_status(tasks: Any, task_id: str) -> str:
                     "tasks to report. Start it with --async-build to use "
                     "repo_build_status.",
                 },
-                indent=2,
+                separators=JSON_COMPACT,
             )
         )
     if not task_id.strip():
@@ -230,7 +231,7 @@ def tool_build_status(tasks: Any, task_id: str) -> str:
                     "error": "repo_build_status needs a `task_id`: the id a tool call "
                     "returned when it started a background build.",
                 },
-                indent=2,
+                separators=JSON_COMPACT,
             )
         )
     task = tasks.get(task_id)
@@ -244,10 +245,10 @@ def tool_build_status(tasks: Any, task_id: str) -> str:
                     f"tool call that starts a build and do not survive a "
                     f"server restart.",
                 },
-                indent=2,
+                separators=JSON_COMPACT,
             )
         )
-    return json.dumps(task.snapshot(), indent=2)
+    return json.dumps(task.snapshot(), separators=JSON_COMPACT)
 
 
 def dispatch(
@@ -306,7 +307,7 @@ def dispatch(
             hops=args.get("hops", 1),
             budget_tokens=args.get("budget_tokens"),
             **paging,
-            **({"repo_map": args["repo_map"]} if "repo_map" in args else {}),
+            **{k: args[k] for k in ("repo_map", "detail") if k in args},
             # `neighbours` / `max_neighbours` are deliberately not forwarded nor
             # advertised: citation mode measured worse than the default.
         )

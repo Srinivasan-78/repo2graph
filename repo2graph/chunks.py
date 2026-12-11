@@ -28,6 +28,9 @@ def _process_chunk_content(
     """Apply secret scanning and redaction policy to chunk text."""
     from .security import count_hidden_unicode
 
+    clean = getattr(g, "clean_texts", None)
+    if clean is not None and clean.knows("chunk", text):
+        return text, 0
     hidden = count_hidden_unicode(text)
     if hidden and hasattr(g, "stats"):
         g.stats["hidden_unicode_chars"] += hidden
@@ -38,11 +41,15 @@ def _process_chunk_content(
             if hasattr(g, "stats"):
                 g.stats["skipped_secret_chunks"] += 1
             return None, 0
+        if clean is not None and not hidden:
+            clean.add("chunk", text)
         return text, 0
     elif policy == "redact-match":
         redacted, r_count = _redact(text, policy)
         if r_count > 0 and hasattr(g, "stats"):
             g.stats["redacted_secret_chunks"] += r_count
+        if clean is not None and not hidden and not r_count:
+            clean.add("chunk", text)
         return redacted, r_count
     elif policy == "warn-only":
         from .events import emit

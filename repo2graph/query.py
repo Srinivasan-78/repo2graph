@@ -159,6 +159,36 @@ def stem_variants(term: str) -> list[str]:
     return out
 
 
+# Files nobody wrote by hand: bundles, code generators' output, lock files.
+_MACHINE_WRITTEN_RE = re.compile(
+    r"(?:^|/)(?:__generated__|generated|node_modules|third_party|vendor|dist)/"
+    r"|[._-]generated\.|\.min\.(?:js|css)$|_pb2(?:_grpc)?\.py$|\.pb\.go$"
+    r"|\.lock$|(?:^|/)(?:package-lock|composer\.lock|npm-shrinkwrap)\.?\w*$",
+    re.I,
+)
+
+# A question's "links" should find the code's `link`, and "dispatched" its
+# `dispatch`. Other forms count for less than the word itself.
+WORD_FORM_WEIGHT = 0.3
+MAX_WORD_FORMS = 6
+# "keep" should also find `set_keepalive`, as grep would.
+INNER_WORD_WEIGHT = 0.5
+MAX_INNER_WORDS = 64
+# A chunk with more of the question's different words beats one repeating a few.
+COVERAGE_WEIGHT = 0.5
+# Chunks over this many terms are scaled down: one big one costs several small ones.
+COMPACT_TERMS = 150
+_ENDINGS = (("ies", "y"), ("ing", ""), ("ed", ""), ("es", ""), ("s", ""))
+
+
+def word_form(term: str) -> str:
+    """What different forms of one word share."""
+    for ending, instead in _ENDINGS:
+        if term.endswith(ending) and len(term) - len(ending) >= 3:
+            return term[: -len(ending)] + instead
+    return term
+
+
 # Which directions of an edge are useful when expanding from a node.
 DEFAULT_EDGE_DIRS = {
     "CALLS": ("out", "in"),
@@ -311,6 +341,9 @@ def edge_dirs_for(shape: str) -> dict[str, tuple[str, ...]] | None:
 # retrieve()'s default budget, shared with explain.explain_retrieval. Not shared
 # with pack_context's equal default: the two budget models mean different things
 # (.github/CONTRIBUTING.md, "Two budget models coexist").
+OUTLINE_LINES = 20
+MIN_COPY_CHARS = 80
+MAX_CONTAINER_CHARS = 1200  # of a class or file shown only because it holds a match
 RETRIEVE_BUDGET_CHARS = 24000
 
 # The default token estimate; it under-counts dense code and CJK, hence
@@ -422,11 +455,24 @@ def tokenize(text: str) -> list[str]:
 def _chunk_term_counts(c: Record) -> Counter[str]:
     """BM25 term counts of one chunk: its text, its qualname weighted 3x, and a
     single-character declared name (e.g. a generic type param) weighted 3x."""
-    terms = tokenize(c.get("text") or "") + tokenize(c.get("qualname") or "") * 3
+    from ._native import get_rust_core
+
+    text, qualname = c.get("text") or "", c.get("qualname") or ""
+    if get_rust_core() is not None:
+        counts = Counter(tokenize(text) + tokenize(qualname) * 3)
+    else:
+        # Count first, then expand each distinct token once.
+        counts = Counter()
+        words = Counter(TOKEN_RE.findall(text))
+        for t in TOKEN_RE.findall(qualname):
+            words[t] += 3
+        for t, n in words.items():
+            for term in _token_terms(t):
+                counts[term] += n
     name = c.get("name") or ""
     if len(name) == 1 and IDENT_RE.fullmatch(name):
-        terms += [name.lower()] * 3
-    return Counter(terms)
+        counts[name.lower()] += 3
+    return counts
 
 
 def _first_body_line(lines: list[str]) -> tuple[int, int]:
@@ -512,12 +558,12 @@ def write_bm25(
     chunk_ids = [str(c.get("id") or "") for c in chunks]
     native = _native_export.bm25(chunks)
     lengths: list[int] = native[0] if native else []
-    postings: dict[str, list[tuple[int, int]]] = defaultdict(list)
+    postings: dict[str, list[str]] = defaultdict(list)  # each pair as its JSON
     for i, c in enumerate(() if native else chunks):
         counts = _chunk_term_counts(c)
         lengths.append(sum(counts.values()) or 1)
         for term, n in counts.items():
-            postings[term].append((i, n))
+            postings[term].append(f"[{i}, {n}]")
 
     n = len(chunks)
     avgdl = (sum(lengths) / n) if n else BM25_AVG_LEN
@@ -538,9 +584,8 @@ def write_bm25(
         if native:
             _native_export.emit(fh, native[1])
         for term in sorted(postings):
-            rec = {"t": term, "p": postings[term]}
-            line = json.dumps(rec, ensure_ascii=False)
-            fh.write(line + "\n")
+            # A term is [a-z0-9_], so it needs no escaping.
+            fh.write(f'{{"t": "{term}", "p": [{", ".join(postings[term])}]}}\n')
 
 
 def _contained_in(p: Path, directory: Path) -> bool:
@@ -1002,7 +1047,7 @@ class Index:
         return scored
 
     def _demote_test_seeds(self, ranked: list[tuple[float, int]]) -> list[tuple[float, int]]:
-        """Re-rank a seed window so test files lose near-ties to real source.
+        """Re-rank a seed window so test and machine-written files lose near-ties to real source.
 
         pack_context only, and only when the question is not about tests;
         `retrieve()` never sees it. A stable sort, so chunks the penalty does not
@@ -1011,8 +1056,14 @@ class Index:
         if not ranked:
             return ranked
         rescored = [
-            (s * TEST_SEED_PENALTY if is_test_path(self.chunks[i].get("path") or "") else s, i)
+            (
+                s * TEST_SEED_PENALTY
+                if is_test_path(path) or _MACHINE_WRITTEN_RE.search(path)
+                else s,
+                i,
+            )
             for s, i in ranked
+            for path in (self.chunks[i].get("path") or "",)
         ]
         rescored.sort(key=lambda si: si[0], reverse=True)
         return rescored
@@ -1121,12 +1172,78 @@ class Index:
             return ranked
         return self.score(query)
 
+    @functools.cached_property
+    def _vocabulary(self) -> list[str]:
+        return sorted(self.postings)
+
+    @functools.cached_property
+    def _word_forms(self) -> dict[str, list[str]]:
+        """word_form -> the index's words that share it, the commonest first."""
+        forms: dict[str, list[str]] = defaultdict(list)
+        for term in self.postings:
+            if len(term) > 3 and term.isalpha():
+                forms[word_form(term)].append(term)
+        return forms
+
+    def _score_word_forms(self, query: str) -> list[tuple[float, int]]:
+        """`score`, plus a lighter score for other forms of the query's words."""
+        ranked = self.score(query)
+        asked = {t for t in tokenize(query) if len(t) > 3 and t not in QUERY_STOPWORDS}
+        others: list[str] = []
+        for term in sorted(asked):
+            forms = [t for t in self._word_forms.get(word_form(term), ()) if t not in asked]
+            others += sorted(forms, key=lambda t: (-self.df[t], t))[:MAX_WORD_FORMS]
+        total = {i: s for s, i in ranked}
+        for s, i in self.score(" ".join(others)) if others else ():
+            total[i] = total.get(i, 0.0) + WORD_FORM_WEIGHT * s
+        terms = sorted(self.query_content_terms(query))
+        for term in terms:
+            self._add_inner_words(term, asked, total)
+        covered = self._coverage(terms)
+        scaled = (
+            (
+                s
+                * (1 + COVERAGE_WEIGHT * covered.get(i, 0.0))
+                / math.sqrt(max(1.0, self.lengths[i] / COMPACT_TERMS)),
+                i,
+            )
+            for i, s in total.items()
+        )
+        return sorted(scaled, key=lambda si: (-si[0], si[1]))
+
+    def _add_inner_words(self, term: str, asked: set[str], total: dict[int, float]) -> None:
+        """Add to `total` the score of words that contain `term`, taken as one word."""
+        if len(term) < 4:
+            return
+        words = [t for t in self._vocabulary if term in t and t not in asked and t != term]
+        if len(words) > MAX_INNER_WORDS:
+            words = sorted(words, key=lambda t: (-self.df[t], t))[:MAX_INNER_WORDS]
+        counts: Counter[int] = Counter()
+        for word in words:
+            for i, n in self.postings[word]:
+                counts[i] += n
+        idf = math.log(1 + self.N / (1 + len(counts)))
+        for i, n in counts.items():
+            length = (1.0 - BM25_B) + BM25_B * self.lengths[i] / self.avgdl
+            total[i] = total.get(i, 0.0) + INNER_WORD_WEIGHT * idf * n / (n + BM25_K1 * length)
+
+    def _coverage(self, terms: list[str]) -> dict[int, float]:
+        """chunk -> the share of `terms`, by rarity, that it holds."""
+        idf = {t: math.log(1 + self.N / (1 + self.df[t])) for t in terms if t in self.postings}
+        whole = sum(idf.values())
+        out: dict[int, float] = defaultdict(float)
+        for term, weight in idf.items():
+            for i, _n in self.postings[term]:
+                out[i] += weight / whole
+        return out
+
     def score_rrf(
         self,
         query: str,
         vectors: Mapping[Any, Vector] | None = None,
         embedder: Embedder | None = None,
         weights: tuple[float, float] = (1.0, 1.0),
+        word_forms: bool = False,
     ) -> list[tuple[float, int]]:
         """Score chunks combining lexical BM25 and dense vector rankings via RRF.
 
@@ -1135,11 +1252,12 @@ class Index:
             vectors: Optional mapping of chunk indices to precomputed vectors.
             embedder: Optional active embedder instance.
             weights: Optional tuple of (w_bm25, w_vec) multipliers for reciprocal ranks.
+            word_forms: Match other forms of the question's words too.
 
         Returns:
             Sorted list of (rrf_score, chunk_index) tuples.
         """
-        base = self.score(query)
+        base = self._score_word_forms(query) if word_forms else self.score(query)
         if vectors is None and embedder is None:
             return base
         candidates = [i for _s, i in base[:RRF_CANDIDATES]]
@@ -1448,8 +1566,10 @@ class Index:
         entry = self.manifest.get("entrypoints")
         if isinstance(entry, list):
             lines = ["## Top entry points"]
-            for e in entry[:MAP_ENTRYPOINTS]:
-                if not isinstance(e, dict):
+            for e in entry:
+                if len(lines) > MAP_ENTRYPOINTS:
+                    break
+                if not isinstance(e, dict) or is_test_path(e.get("path") or ""):
                     continue
                 qual = e.get("qualname") or e.get("id") or ""
                 where = e.get("path") or ""
@@ -1477,6 +1597,31 @@ class Index:
             key=lambda si: (-si[0], si[1]),
         )
         return head + ranked[RERANK_CANDIDATES:]
+
+    def outline(
+        self,
+        query: str,
+        limit: int = OUTLINE_LINES,
+        *,
+        extra_secret_keywords: tuple[str, ...] | list[str] | None = None,
+        extra_secret_dirs: tuple[str, ...] | list[str] | None = None,
+    ) -> list[str]:
+        """`path:start-end name: first line` for the best matches, best first."""
+        asks_tests = asks_about_tests(query)
+        ranked = self._rerank_by_answerability(
+            query, self.score_rrf(query, word_forms=True), asks_tests
+        )
+        window = ranked[: limit * 3]
+        if not asks_tests:
+            window = self._demote_test_seeds(window)
+        secret = _secret_filter(True, extra_secret_keywords, extra_secret_dirs)
+        out = []
+        for c in self._pick_seeds(window, limit, None, secret)[0]:
+            lines = _without_header(c.get("text") or "").split("\n")
+            first = next((ln.strip() for ln in lines if ln.strip()), "")
+            name = c.get("qualname") or c.get("kind") or ""
+            out.append(f"{c['path']}:{c['start_line']}-{c['end_line']} {name}: {first[:100]}")
+        return out
 
     def _pick_seeds(
         self,
@@ -1696,7 +1841,7 @@ class Index:
             budget = max(1, int(budget / (1 + token_margin)))
         secret = _secret_filter(exclude_secrets, extra_secret_keywords, extra_secret_dirs)
 
-        ranked = self.score_rrf(query, vectors=vectors, embedder=embedder)
+        ranked = self.score_rrf(query, vectors=vectors, embedder=embedder, word_forms=True)
         # Before any re-rank: weakness is read off the lexical distribution.
         if conditional_expansion and not is_lexical_weak(
             self._lexical_for_weakness(query, ranked, vectors, embedder),
@@ -1747,6 +1892,13 @@ class Index:
 
         more: list[Record] = []
         if fill:
+            # A whole class, shown for one method, would cost several answers.
+            graph_neighbours = [
+                c
+                for c in graph_neighbours
+                if not c["why"].startswith("DEFINES")
+                or len(c.get("text") or "") <= MAX_CONTAINER_CHARS
+            ]
             window = ranked[:FILL_WINDOW]
             if not asks_tests:
                 window = self._demote_test_seeds(window)
@@ -1760,6 +1912,8 @@ class Index:
                 full_map, int(budget * MAP_BUDGET_FRAC) - measure(PACK_SEPARATOR), measure
             )
         head = shown_map.rstrip("\n") + PACK_SEPARATOR if shown_map.strip() else ""
+
+        graph_neighbours, more = _without_copies(seeds, graph_neighbours, more)
 
         def forms(c: Record) -> list[Record]:
             return self._pack_forms(c, redact=secret is not None)
@@ -1864,6 +2018,23 @@ def _expansion_policy(
         # A named type with no direction rule here is followed both ways.
         dirs = {t: dirs.get(t, ("out", "in")) for t in types}
     return types, dirs, min_confidence
+
+
+def _without_copies(seeds: list[Record], *others: list[Record]) -> Iterator[list[Record]]:
+    """Each of `others` without chunks whose code an earlier chunk already shows."""
+
+    def body(c: Record) -> str:
+        return " ".join(_without_header(c.get("text") or "").split())
+
+    seen = {body(c) for c in seeds}
+    for group in others:
+        kept = []
+        for c in group:
+            code = body(c)
+            if code not in seen or len(code) < MIN_COPY_CHARS:
+                kept.append(c)
+            seen.add(code)
+        yield kept
 
 
 def _pack_order(picked: list[tuple[Record, str]]) -> list[tuple[Record, str]]:

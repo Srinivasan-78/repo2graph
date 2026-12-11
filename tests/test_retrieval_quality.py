@@ -6,7 +6,7 @@ import pytest
 
 from repo2graph.cli import main
 from repo2graph.mcp import TOOL_SCHEMAS, dispatch
-from repo2graph.query import Index
+from repo2graph.query import _MACHINE_WRITTEN_RE, Index
 
 
 def _index(tmp_path, files: dict[str, str], formats: str = "jsonl,overview") -> Index:
@@ -117,3 +117,66 @@ def test_a_file_the_parser_named_few_symbols_in_can_give_several_seeds(tmp_path)
     pack = idx.pack_context("how is a request served", budget_tokens=8000)
     assert len(pack["seeds"]) > 1
     assert len(idx.pack_context("how is a request served", k=3)["seeds"]) == 1
+
+
+def test_a_question_finds_other_forms_of_its_words(tmp_path):
+    files = {
+        "headers.py": "def parse_link(header):\n    return header.split(';')\n",
+        "other.py": "def unrelated(value):\n    return value\n",
+    }
+    idx = _index(tmp_path, files)
+    pack = idx.pack_context("where are links parsed from headers")
+    assert pack["seeds"][0]["path"] == "headers.py"
+
+
+def test_the_words_asked_for_outrank_their_other_forms(tmp_path):
+    files = {
+        "a.py": "def link():\n    return 'link link link'\n",
+        "b.py": "def links():\n    return 'links links links'\n",
+    }
+    idx = _index(tmp_path, files)
+    ranked = idx.score_rrf("links", word_forms=True)
+    assert idx.chunks[ranked[0][1]]["path"] == "b.py"
+
+
+def test_the_same_code_is_shown_once(tmp_path):
+    body = "def convert_currency(amount, rate):\n    total = amount * rate\n    return round(total, 2)\n"
+    copies = {f"copy{i}.py": body for i in range(6)}
+    pack = _index(tmp_path, copies).pack_context("convert currency amount rate", k=8)
+    shown = [c for c in pack["chunks"] if c["why"] != "seed"]
+    assert not [c for c in shown if "convert_currency" in c["text"]]
+
+
+@pytest.mark.parametrize(
+    "path, machine",
+    [
+        ("static/app.min.js", True),
+        ("api/order_pb2.py", True),
+        ("src/generated/client.ts", True),
+        ("src/generator.py", False),
+        ("src/distance.py", False),
+        ("app/vendors.py", False),
+    ],
+)
+def test_machine_written_files_are_recognised(path, machine):
+    assert bool(_MACHINE_WRITTEN_RE.search(path)) is machine
+
+
+def test_a_word_is_found_inside_a_longer_one(tmp_path):
+    files = {f"f{i}.py": f"def other{i}():\n    return 'some filler text {i}'\n" for i in range(6)}
+    files["net.py"] = "def set_keepalive(seconds):\n    return seconds\n"
+    idx = _index(tmp_path, files)
+    ranked = idx.score_rrf("keep connection", word_forms=True)
+    assert idx.chunks[ranked[0][1]]["path"] == "net.py"
+    assert not [i for _s, i in idx.score("keep connection") if idx.chunks[i]["path"] == "net.py"]
+
+
+def test_a_big_class_is_not_packed_for_one_method(tmp_path):
+    methods = "".join(
+        f"    def step{i}(self):\n        return 'unrelated filler value {i}'\n\n"
+        for i in range(60)
+    )
+    body = "class Machine:\n" + methods + "    def refund(self, order):\n        return order\n"
+    pack = _index(tmp_path, {"m.py": body}).pack_context("refund order", budget_tokens=4000)
+    assert "Machine.refund" in [c["qualname"] for c in pack["chunks"]]
+    assert "Machine" not in [c["qualname"] for c in pack["chunks"] if c["why"] != "seed"]

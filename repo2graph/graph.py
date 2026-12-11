@@ -121,6 +121,18 @@ UNTYPED_RECEIVER_BUILTIN_METHODS = frozenset(
         # I/O, streams, regex, concurrency
         "read", "write", "close", "flush", "start", "stop", "end",
         "group", "groups", "seek", "tell", "poll", "terminate", "kill",
+        "run", "send", "recv", "wait", "cancel", "result", "submit", "release",
+        "acquire", "match", "search", "sub", "finditer", "findall", "fullmatch",
+        # paths and files
+        "open", "exists", "is_file", "is_dir", "mkdir", "rmdir", "unlink", "touch",
+        "resolve", "rename", "stat", "chmod", "glob", "rglob", "iterdir", "joinpath",
+        "with_suffix", "with_name", "relative_to", "as_posix", "read_text",
+        "write_text", "read_bytes", "write_bytes", "readline", "readlines",
+        "writelines", "truncate",
+        # databases, sockets, argument parsing, logging
+        "execute", "executemany", "fetchone", "fetchall", "commit", "rollback",
+        "cursor", "connect", "bind", "listen", "accept", "parse_args",
+        "add_argument", "debug", "info", "warning", "error", "exception", "log",
         # promises / objects
         "then", "catch", "finally", "equals", "hashCode",
         # JVM / Kotlin / Swift collections and strings
@@ -247,6 +259,35 @@ class GraphLimitExceeded(RuntimeError):
     """Raised when the graph exceeds a configured resource limit."""
 
 
+class CleanTexts:
+    """Texts the secret scan found nothing in, by digest.
+
+    Keyed by the exact text, so a build can never skip scanning text it has not
+    seen. `digests` holds what this build met; `known` what an earlier one did.
+    """
+
+    def __init__(self, known: Iterable[str] = ()) -> None:
+        self.known = frozenset(known)
+        self.digests: set[str] = set()
+
+    @staticmethod
+    def _digest(kind: str, text: str) -> str:
+        raw = f"{kind}\0{text}".encode("utf8", "surrogatepass")
+        return hashlib.blake2b(raw, digest_size=16).hexdigest()
+
+    def add(self, kind: str, text: str) -> None:
+        self.digests.add(self._digest(kind, text))
+
+    def knows(self, kind: str, text: str) -> bool:
+        if not self.known:
+            return False
+        digest = self._digest(kind, text)
+        if digest in self.known:
+            self.digests.add(digest)
+            return True
+        return False
+
+
 class Graph:
     def __init__(
         self,
@@ -287,6 +328,8 @@ class Graph:
         self.file_hashes: dict[str, str] = {}
         # {relative path: cache entry}, for parse.cache.json; every build fills it.
         self.parse_cache: dict[str, Record] = {}
+        # The texts the secret scan found nothing in.
+        self.clean_texts = CleanTexts()
         # Incremental builds only: {"cached": n, "reparsed": m}. Kept out of
         # `stats` so incremental artifacts stay byte-identical to a full build's.
         self.incremental: dict[str, int] | None = None
@@ -623,7 +666,7 @@ def _redact_metadata(text: str, g: Graph) -> str:
     These fields reach every export without the chunk-body scan, so this is the
     one place that covers them. `warn-only` and `off` leave the text alone.
     """
-    if not text:
+    if not text or g.clean_texts.knows("metadata", text):
         return text
     policy = getattr(getattr(g, "config", None), "secret_policy", "redact-match")
     if policy not in ("redact-match", "exclude-file"):
@@ -631,8 +674,10 @@ def _redact_metadata(text: str, g: Graph) -> str:
     from .security import redact_content
 
     redacted, n = redact_content(text, policy="redact-match")
-    if n and hasattr(g, "stats"):
+    if n:
         g.stats["redacted_secret_metadata"] += n
+    else:
+        g.clean_texts.add("metadata", text)
     return redacted
 
 
@@ -709,6 +754,7 @@ def parse_incremental(
     cache: dict[str, Record],
     counts: dict[str, int],
     config: BuildConfig | None = None,
+    hits: dict[str, Record] | None = None,
 ) -> list[ReadResult]:
     """Read every file, but re-parse only the ones whose bytes changed.
 
@@ -722,6 +768,7 @@ def parse_incremental(
         cache: `{relpath: entry}` loaded from a previous build's parse cache.
         counts: Mutated in place with "cached" and "reparsed" tallies.
         config: BuildConfig
+        hits: Mutated in place with the cache entries that were used.
 
     Returns:
         The same list of `(rel, lang, read)` tuples `parse_all` returns, in
@@ -771,6 +818,8 @@ def parse_incremental(
         else:
             results[rel] = (rel, lang, read)
             counts["cached"] = counts.get("cached", 0) + 1
+            if hits is not None and entry is not None:
+                hits[rel] = entry
     counts["reparsed"] = len(stale)
     for rel, lang, read in parse_all(stale, jobs, config=config):
         results[rel] = (rel, lang, read)
@@ -1222,6 +1271,7 @@ def _add_file(
     lang: str | None,
     read: ParseMeasurement,
     config: BuildConfig | None,
+    cached: Record | None = None,
 ) -> ParsedFile | None:
     """Add a file's node and directory chain; return its ParsedFile if it has symbols to index."""
     size, lines, pf, digest = read
@@ -1229,7 +1279,7 @@ def _add_file(
     skipped = pf is not None and pf.parse_skipped
     if not skipped:
         # Never cached: a later build, maybe with a bigger budget, retries it.
-        g.parse_cache[rel] = cache_entry(lang, size, lines, pf, digest)
+        g.parse_cache[rel] = cached or cache_entry(lang, size, lines, pf, digest)
     *parts, name = rel.split("/")
     ext = Path(name).suffix.lower()
     if ext == ".h":
@@ -1922,6 +1972,7 @@ def build(
     max_memory_mb: float = 0.0,
     max_build_seconds: float = 0.0,
     git_authors: bool = False,
+    clean: Iterable[str] = (),
 ) -> Graph:
     """Parse `root` into a Graph.
 
@@ -1938,6 +1989,7 @@ def build(
             files whose sha256 and language both still match are not re-parsed.
             Resolution is recomputed in full either way, so the resulting Graph
             is identical to one built with `cache=None`.
+        clean: Digests from `status.scan_clean`: texts already scanned for secrets.
         max_call_candidates: An ambiguous call name fans out to at most this
             many CALLS edges, each at 1/n confidence. Clamped to >= 1, and the
             clamped value is recorded on the returned Graph so the writers can
@@ -1998,12 +2050,14 @@ def build(
     ctx.update(path_index(file_index))
     # Only ParsedFile, never the raw bytes, which would hold the whole repo in memory.
     parsed: dict[str, ParsedFile] = {}
+    hits: dict[str, Record] = {}
+    g.clean_texts = CleanTexts(clean)
 
     if cache is None:
         results = parse_all(files, resolve_jobs(jobs), config=config)
     else:
         counts: dict[str, int] = {"cached": 0, "reparsed": 0}
-        results = parse_incremental(files, resolve_jobs(jobs), cache, counts, config=config)
+        results = parse_incremental(files, resolve_jobs(jobs), cache, counts, config, hits)
         g.incremental = counts
 
     for rel, lang, read in results:
@@ -2011,7 +2065,7 @@ def build(
             break
         if read is None:  # unreadable file
             continue
-        pf = _add_file(g, repo_id, rel, lang, read, config)
+        pf = _add_file(g, repo_id, rel, lang, read, config, hits.get(rel))
         if pf is None:
             continue
         parsed[rel] = pf

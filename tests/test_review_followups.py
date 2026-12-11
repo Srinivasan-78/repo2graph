@@ -142,7 +142,7 @@ def test_a_decorator_from_this_repository_is_still_a_call(tmp_path):
     assert ("sym:reg.py::task", "sym:reg.py::Other.add") not in calls
 
 
-@pytest.mark.parametrize("callers, sampled", [(3, False), (12, True)])
+@pytest.mark.parametrize("callers, sampled", [(3, False), (30, True)])
 def test_a_sampled_neighbour_list_says_so(tmp_path, callers, sampled):
     files = {"m.py": "def target():\n    return 1\n"}
     for i in range(callers):

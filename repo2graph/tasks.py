@@ -131,14 +131,17 @@ SECRET_RULES: dict[str, list[str]] = {"keywords": [], "dirs": []}
 
 def build_index(repo: Path, out: Path) -> None:
     """Index `repo` into `out`, in-process, silent on stdout."""
+    import argparse
+
     from .chunks import iter_chunks
     from .config import build_options
     from .config import load as load_repo_config
-    from .export import LOCAL_GITIGNORES, atomic_write, dump_all
+    from .export import LOCAL_GITIGNORES, atomic_write, dump_all, load_parse_cache
     from .graph import build
     from .integrity import validate_outdir
     from .lock import BuildLock
     from .parse import BuildConfig
+    from .status import build_key, record, scan_clean
 
     # dump_all's swap deletes whatever is at `out`, which a misconfigured client
     # may have pointed at a real directory. ValueError, not SystemExit: a live
@@ -156,8 +159,20 @@ def build_index(repo: Path, out: Path) -> None:
     # The same lock `repo2graph build` takes: without it two servers (or a
     # server and a CLI build) pointed at one index interleave their swaps.
     with BuildLock(out):
-        graph = build(repo, config=BuildConfig(output_dir=str(out), **config_kw), **build_kw)
+        config = BuildConfig(output_dir=str(out), **config_kw)
+        # Nobody asked for --incremental, so reuse only what this machine signed.
+        key = build_key(argparse.Namespace(**build_kw), config, repo, out, None)
+        cache = load_parse_cache(out, config)
+        clean = scan_clean(out, key)
+        graph = build(
+            repo,
+            config=config,
+            cache=None if clean is None else cache,
+            clean=clean or (),
+            **build_kw,
+        )
         dump_all(graph, iter_chunks(graph), out, AUTO_BUILD_FORMATS)
+        record(out, key, graph, {})
     # Nobody asked for this index, so nobody decided to commit it: chunks.jsonl
     # carries full source text, and `git add -A` would publish it. An explicit
     # `repo2graph build` keeps the narrower ignore file, because committing an
@@ -166,6 +181,45 @@ def build_index(repo: Path, out: Path) -> None:
     if not ignore.exists() or ignore.read_text(encoding="utf8") in LOCAL_GITIGNORES:
         with atomic_write(ignore, "w", encoding="utf8", newline="\n") as fh:
             fh.write(AUTO_BUILD_GITIGNORE)
+
+
+#: Shortest gap between background refreshes of one index, so a tree that never
+#: settles is not rebuilt on every tool call.
+REFRESH_GAP_S = 10.0
+# index directory -> when its refresh may next start (inf while one runs).
+_next_refresh: dict[Path, float] = {}
+_refresh_lock = threading.Lock()
+
+
+def refresh_in_background(repo: Path, out: Path) -> bool:
+    """Rebuild a stale index on a thread; True when one is running or just ran.
+
+    Only an index this module built itself: rebuilding one the user made would
+    drop the formats they asked for.
+    """
+    out = out.resolve()
+    try:
+        if (out / ".gitignore").read_text(encoding="utf8") != AUTO_BUILD_GITIGNORE:
+            return False
+    except (OSError, UnicodeDecodeError):
+        return False
+    with _refresh_lock:
+        if time.monotonic() < _next_refresh.get(out, 0.0):
+            return True
+        _next_refresh[out] = float("inf")
+
+    def run() -> None:
+        from .events import diagnostic
+
+        try:
+            build_index(repo, out)
+        except Exception as exc:  # noqa: BLE001 - the old index still serves; say why it is old
+            diagnostic(f"repo2graph: could not refresh {out}: {exc}")
+        finally:
+            _next_refresh[out] = time.monotonic() + REFRESH_GAP_S
+
+    threading.Thread(target=run, name="r2g-refresh", daemon=True).start()
+    return True
 
 
 # Rough parse rate (files/second), for an eta of the right order of magnitude.

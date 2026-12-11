@@ -13,12 +13,12 @@ from typing import Any
 from .chunks import iter_chunks
 from .cli_common import PARSE_TIMEOUT_S, _effective_exclude, _emit, _with_repo_config, parse_formats
 from .events import diagnostic
-from .export import dump_all, load_parse_cache_report, register_written
+from .export import atomic_write, dump_all, load_parse_cache_report, register_written
 from .export import path as artifact_path
 from .export import rel as artifact_rel
 from .graph import Graph, build
 from .parse import BuildConfig, ParseError
-from .status import build_key
+from .status import build_key, scan_clean
 from .status import check as check_unchanged
 from .status import record as record_build
 
@@ -197,17 +197,23 @@ def cmd_build(args: argparse.Namespace) -> int:
     # CHANGELOG.md diffs against the previous build, so snapshot it before
     # dump_all overwrites it -- and only when a changelog will be written, since
     # previous_state holds a second copy of the graph in memory (#205).
+    from concurrent.futures import ThreadPoolExecutor
+
     from .graphdiff import previous_state, resolve_shas, write_changelog
 
     write_human_changelog = "overview" in formats
     prev_state = None
     short_sha = prev_short_sha = None
     if write_human_changelog:
-        prev_state = previous_state(outdir)
+        # In the background: where a scanner checks new files, opening them is slow.
+        pool = ThreadPoolExecutor(1)
+        prev_state = pool.submit(previous_state, outdir)
+        pool.shutdown(wait=False)
         short_sha, prev_short_sha = resolve_shas(repo_path, outdir)
 
     started = time.monotonic()  # the build alone, as before
     chunk_chars = [0]
+    chunk_list: list[dict[str, Any]] = []
     with _build_lock(outdir, args):
         g = build(
             repo_path,
@@ -220,6 +226,7 @@ def cmd_build(args: argparse.Namespace) -> int:
             cache=cache,
             max_call_candidates=args.max_call_candidates,
             config=config,
+            clean=(scan_clean(outdir, key) if cache else None) or (),
             **_limit_kwargs(args),
         )
         if cache_invalidated:
@@ -229,18 +236,17 @@ def cmd_build(args: argparse.Namespace) -> int:
             None
             if args.no_chunks
             else _counting_text(
-                iter_chunks(g, max_chunks=getattr(args, "max_chunks", 0)), chunk_chars
+                iter_chunks(g, max_chunks=getattr(args, "max_chunks", 0)), chunk_chars, chunk_list
             )
         )
+        prev = prev_state.result() if prev_state else None  # before dump_all replaces it
         written, n_chunks = dump_all(g, chunks, outdir, formats, args.viz_nodes)
 
         # Still under the lock: both rewrite files of the index just published.
         if write_human_changelog:
             from datetime import date
 
-            write_changelog(
-                outdir, g, prev_state, short_sha, prev_short_sha, date.today().isoformat()
-            )
+            write_changelog(outdir, g, prev, short_sha, prev_short_sha, date.today().isoformat())
             cl_rel = artifact_rel("CHANGELOG.md")
             register_written(outdir, [cl_rel])
             if cl_rel not in written:
@@ -253,7 +259,8 @@ def cmd_build(args: argparse.Namespace) -> int:
     if g.incremental is not None:
         report["incremental"] = g.incremental
     report["performance"] = performance
-    return _finish_build(args, report, repo_path, outdir, config)
+    records = {"nodes.jsonl": g.nodes.values(), "edges.jsonl": g.edges, "chunks.jsonl": chunk_list}
+    return _finish_build(args, report, repo_path, outdir, config, (g.build_id, records))
 
 
 def _finish_build(
@@ -262,12 +269,13 @@ def _finish_build(
     repo_path: Path,
     outdir: Path,
     config: BuildConfig,
+    built: tuple[Any, ...] = (),
 ) -> int:
     """What follows a build, or the decision that none was needed: push, report, watch."""
     if getattr(args, "neo4j_uri", None):
         report["neo4j"] = _push_neo4j(args, outdir)
     _emit(json.dumps(report, indent=2))
-    _save_query_cache(outdir)
+    _save_query_cache(outdir, *built)
     if getattr(args, "watch", False):
         _watch_and_rebuild(args, repo_path, outdir, config)
     return 0
@@ -287,8 +295,10 @@ def _push_neo4j(args: argparse.Namespace, outdir: Path) -> dict[str, Any]:
 _CACHE_WORTH_BYTES = 2_000_000
 
 
-def _save_query_cache(out: Path) -> None:
+def _save_query_cache(out: Path, *built: Any) -> None:
     """Save the sqlite cache with the build, so every query is fast.
+
+    `built` is what `refresh_cache` takes to skip parsing the JSONL just written.
 
     Optional, so never fatal. Not in CI, where an index is shipped, not requeried.
     """
@@ -301,7 +311,7 @@ def _save_query_cache(out: Path) -> None:
 
     try:
         if artifact_path(out, "edges.jsonl").stat().st_size >= _CACHE_WORTH_BYTES:
-            refresh_cache(out)
+            refresh_cache(out, *built)
     except (OSError, ValueError, sqlite3.Error):
         pass
 
@@ -332,10 +342,13 @@ def _watch_and_rebuild(
         diagnostic("stopped watching")
 
 
-def _counting_text(chunks: Iterable[dict[str, Any]], total: list[int]) -> Iterator[dict[str, Any]]:
-    """Pass chunks through, adding up their text length into total[0]."""
+def _counting_text(
+    chunks: Iterable[dict[str, Any]], total: list[int], kept: list[dict[str, Any]]
+) -> Iterator[dict[str, Any]]:
+    """Pass chunks through into `kept`, adding up their text length into total[0]."""
     for c in chunks:
         total[0] += len(c.get("text") or "")
+        kept.append(c)
         yield c
 
 
@@ -429,4 +442,66 @@ def cmd_github(args: argparse.Namespace) -> int:
         )
     _emit(json.dumps(meta, indent=2))
     _save_query_cache(outdir)
+    return 0
+
+
+# Where each client reads its MCP servers: (file, top-level key, the project
+# folder as that client spells it).
+SETUP_CLIENTS = {
+    "claude": (".mcp.json", "mcpServers", "."),
+    "cursor": (".cursor/mcp.json", "mcpServers", "${workspaceFolder}"),
+    "vscode": (".vscode/mcp.json", "servers", "${workspaceFolder}"),
+}
+
+
+def _add_mcp_server(file: Path, key: str, folder: str) -> str:
+    """Add repo2graph to a client's config file; returns what happened."""
+    if file.is_symlink() or file.parent.is_symlink():
+        return "skipped: it is a symlink"
+    config: Any = {}
+    if file.exists():
+        try:
+            config = json.loads(file.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError, RecursionError):
+            return "skipped: not plain JSON, so add repo2graph to it by hand"
+    servers = config.setdefault(key, {}) if isinstance(config, dict) else None
+    if not isinstance(servers, dict):
+        return "skipped: not plain JSON, so add repo2graph to it by hand"
+    if "repo2graph" in servers:
+        return "already has repo2graph"
+    servers["repo2graph"] = {
+        "type": "stdio",
+        "command": "uvx",
+        "args": ["--from", "repo2graph[mcp]", "repo2graph-mcp", folder],
+    }
+    with atomic_write(file, "w", encoding="utf8", newline="\n") as fh:
+        fh.write(json.dumps(config, indent=2, ensure_ascii=False) + "\n")
+    return "added"
+
+
+def cmd_setup(args: argparse.Namespace) -> int:
+    """Index a project and connect the coding agents used in it."""
+    from .tasks import build_index
+
+    root = Path(args.path)
+    if not root.is_dir():
+        raise SystemExit(f"error: not a directory: {root}")
+    clients = args.client or [
+        name
+        for name, (file, _, _) in SETUP_CLIENTS.items()
+        if name == "claude" or (root / file).parent.is_dir()
+    ]
+    out = root / ".r2g"
+    if artifact_path(out, "manifest.json").is_file():
+        _emit(f"index   {out}: already there")
+    else:
+        try:
+            build_index(root, out)
+        except ValueError as exc:
+            raise SystemExit(f"error: {exc}") from None
+        _emit(f"index   {out}: built")
+    for name in clients:
+        file, key, folder = SETUP_CLIENTS[name]
+        _emit(f"{name:7} {file}: {_add_mcp_server(root / file, key, folder)}")
+    _emit("\nRestart your agent, then ask it about this code.")
     return 0
