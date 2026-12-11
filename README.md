@@ -9,16 +9,7 @@
 - **Bounded:** replies fit a token ceiling the tool enforces, at most 12,000 tokens over MCP.
 - **Follows the code:** who calls whom, who imports what, and which files keep changing together in git.
 - **Where you already work:** the CLI, an MCP server for Claude Code and Cursor, or a GitHub Action.
-
-It needs no model, no API key, no language server and no database. Building, querying and the
-MCP server make no network calls. Every exception is opt-in and asked for by name; they are
-enumerated once, in
-[SECURITY.md](.github/SECURITY.md#what-never-leaves-your-machine) — that list is the
-authoritative one and is deliberately not duplicated here, because the copy that used to live
-in this paragraph fell two exceptions behind it. Parsers are part of that promise:
-`tree-sitter-language-pack` is pinned below 1.0 so every grammar arrives compiled into the
-installed wheel, rather than being downloaded on first parse — see
-[SECURITY.md](.github/SECURITY.md#why-this-is-safe-for-enterprise-use). Use it from the CLI, as an MCP server in Claude Code or Cursor, or as a GitHub Action.
+- **Local:** no model, no API key, no network calls by default ([details](.github/SECURITY.md#what-never-leaves-your-machine)).
 
 ## Try it
 
