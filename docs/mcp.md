@@ -233,7 +233,7 @@ For cloud agents, remote devboxes, or centralized index servers, connect over HT
 |---|---|---|
 | `repo_map` | none | Languages, hub files and top entry points, prefixed with a staleness note (#383) if the working tree has changed since the index was built. Stable across calls, so it caches. |
 | `repo_search` | `query`, optional `k`, `hops`, `budget_tokens`, `cursor`, `repo_map`, `detail` | Seed chunks plus their graph neighbours, each block headed `[cite: path:start-end]`. `detail: "outline"` instead lists up to 20 matches, best first, one `path:start-end name: first line` each: a few hundred tokens, for an agent that will read selectively. Pass `cursor` to page through further seeds ([Pagination](#pagination-389)). |
-| `repo_neighbours` | `node_id`, optional `hops`, `limit`, `min_confidence`, `cursor`, `format` | One graph hop from a node: callers, callees, base classes and the defining file, with edge direction, then the node's own `TESTS` edges (the tests that reach it through calls). `min_confidence` drops `CALLS`/`TESTS` edges below it; `1.0` keeps only unambiguous ones. Pass `cursor` to page past `limit` ([Pagination](#pagination-389)). `format: "json"` returns the same rows as JSON ([below](#repo_neighbours-json-output-400)). |
+| `repo_neighbours` | `node_id`, optional `hops`, `limit`, `min_confidence`, `cursor`, `format` | A node's callers, callees, base classes, imports, tests (`TESTS`) and definitions, with edge direction, the surest links first. `min_confidence` drops `CALLS`/`TESTS` edges below it; `1.0` keeps only unambiguous ones. Pass `cursor` to page past `limit` ([Pagination](#pagination-389)). `format: "json"` returns the same rows as JSON ([below](#repo_neighbours-json-output-400)). |
 | `repo_find_symbol` | `name`, or `path` and `line`; optional `kind`, `path_prefix`, `limit` | Name -> `node_id`(s), or the symbols enclosing a file position: JSON array of `{node_id, name, qualname, kind, path, start_line, end_line, lang}`. |
 | `repo_read` | `path`, optional `start_line`, `end_line`, `context` | A widened `[cite: path:start-end]` citation window, read from the index rather than the filesystem. |
 | `repo_path_between` | `from_id`, `to_id`, optional `max_hops`, `edge_types`, `max_paths` | Bounded, bidirectional path(s) between two node_ids, with per-edge and minimum confidence. |
@@ -381,9 +381,9 @@ rows, `k` ≤ 50, and at most `budget_tokens` (itself ≤ 12 000) tokens with th
 `next_cursor:` line included. Paging adds pages; it never makes one bigger.
 
 Two deliberate differences from the unpaged answer: an unpaged
-`repo_neighbours` samples at most six edges per node per hop (so a symbol with
-60 callers shows six of them), while paging walks every edge so later pages
-can reach the rest; and an unpaged `repo_search` may pack a later, smaller
+`repo_neighbours` shows up to `limit` direct neighbours, sharing the rows between callers,
+callees, base classes, imports and tests, and ends by counting what it left out, while paging
+walks every edge in one fixed order; and an unpaged `repo_search` may pack a later, smaller
 seed after skipping one that did not fit, while a page stops at that seed.
 
 The token is self-contained and signed (HMAC under a key drawn when the server
@@ -450,7 +450,8 @@ jump to each neighbour rather than read about it:
 | `node` | The node asked about: `{node_id, type, name, qualname, kind, path, start_line, end_line, lang}`. |
 | `neighbours` | One object per row: `edge` (`CALLS`, `DEFINES`, ...), `direction` (`in`/`out`), the neighbour's own fields as in `node`, `via` (the node the edge was followed from), `at` (where the edge is written, `path:line`, or `null`), `confidence`, `candidate_count` and `count` (each `null` when the edge has none). |
 | `cochange` | Files historically edited with the node's file, `{node_id, path, count}`, most frequent first, at most `limit`. A symbol has no `CO_CHANGE` edge of its own -- history is per file -- so this is how a symbol's caller gets it in the same call. |
-| `truncated` | `true` when `limit` cut the listing, or an unpaged reply is only a sample. |
+| `truncated` | `true` when there are more neighbours than rows. |
+| `counts` | Unpaged calls only: how many direct neighbours there are of each kind, e.g. `{"CALLS in": 146}`. |
 | `next_cursor` | Paged calls only: the token for the next page, or `null` on the last. It is a field rather than the trailing `next_cursor:` line, which would stop the reply parsing as JSON; `_meta.nextCursor` carries it too. |
 
 Notes the server adds (an argument it defaulted, the stale-index warning)
@@ -487,8 +488,8 @@ cannot be read, the tool redacts rather than guessing.
 surface) plus the text, bounded to 20 000 characters and cut at a line
 boundary if it would exceed that.
 
-A span only partly covered returns the covered lines from its start, with a `_note:` saying
-which are missing. One not covered at all answers **"not indexed"** rather than falling
+A span only partly covered returns each covered stretch under its own citation, with a
+`_note:` saying the rest is missing. One not covered at all answers **"not indexed"** rather than falling
 back to disk -- this includes the `file_residual` under-40-character case
 ([the invariants](../.github/CONTRIBUTING.md#architecture--os-compatibility-invariants)) and, more generally, any `file_residual` chunk at all: such a
 chunk concatenates the *non-contiguous* spans left over after every symbol was

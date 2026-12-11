@@ -307,54 +307,102 @@ def tool_repo_neighbours(
         return _paged_neighbours(
             index, node_id, _clamp(hops, 1, 0, MCP_MAX_HOPS), limit, floor, cursor, note, as_json
         )
-    rows: list[tuple[str, str, str, str]] = []
-    truncated = False
+    groups = _first_hop(index, node_id, floor)
     depth = _clamp(hops, 1, 0, MCP_MAX_HOPS)
-    types = frozenset(DEFAULT_EDGE_TYPES | {"CONTAINS", "CO_CHANGE"})
-    found = index.expand(
-        [node_id], hops=depth, edge_types=types, edge_dirs=ALL_EDGE_DIRS, min_confidence=floor
-    )
-    # `expand` takes at most six edges per node; asking for one more tells
-    # whether this node's were all of them.
-    direct = sum(src == node_id for *_, src in found)
-    sampled = direct < len(
-        index.expand(
-            [node_id],
-            hops=min(depth, 1),
-            edge_types=types,
-            per_hop=direct + 1,
-            edge_dirs=ALL_EDGE_DIRS,
-            min_confidence=floor,
-        )
-    )
-    for dst, etype, direction, src in found:
-        target = index.store.node(dst) or {}
-        if index._is_secret_path(target.get("path") or ""):
-            continue
-        if len(rows) >= limit:
-            truncated = True
-            break
-        rows.append((dst, etype, direction, src))
-    # TESTS comes from the node's own adjacency, not `expand`, which visits each
-    # neighbour once (a test that also calls the symbol shows only as CALLS in)
-    # and whose per-hop cap would hide the rest.
-    if not truncated:
-        for dst, direction, _conf in _tests_of(index, node_id, floor):
-            if index._is_secret_path((index.store.node(dst) or {}).get("path") or ""):
-                continue
-            if len(rows) >= limit:
-                truncated = True
-                break
-            rows.append((dst, "TESTS", direction, node_id))
+    total = sum(map(len, groups.values())) if depth else 0
+    rows = _fair_share(groups, limit) if depth else []
+    if depth > 1 and len(rows) < limit:
+        direct = {row[0] for rows_ in groups.values() for row in rows_}
+        further = [
+            row
+            for row in index.expand(
+                [node_id],
+                hops=depth,
+                edge_types=_NEIGHBOUR_EDGES,
+                edge_dirs=ALL_EDGE_DIRS,
+                min_confidence=floor,
+            )
+            if row[3] != node_id and row[0] not in direct
+        ]
+        further = [r for r in further if not _path_secret(index, r[0])]
+        total += len(further)
+        rows += further[: limit - len(rows)]
     if as_json:
-        return note + _neighbours_json(index, node_id, rows, limit, truncated or sampled)
+        counts = {name: len(found) for name, found in groups.items()} if depth else {}
+        return note + _neighbours_json(
+            index, node_id, rows, limit, len(rows) < total, counts=counts
+        )
     lines = [f"neighbours of {_label(index, node_id)}:"]
     lines += [_neighbour_line(index, row) for row in rows]
-    if truncated:
-        lines.append(f"... (truncated at {limit} neighbours)")
+    if len(rows) < total:
+        counts_text = ", ".join(f"{name} {len(found)}" for name, found in groups.items())
+        lines.append(
+            f"... (truncated at {limit} neighbours) In all: {counts_text}. "
+            'Pass cursor="" to list them.'
+        )
     if len(lines) == 1:
         lines.append("- (none)")
     return note + "\n".join(lines)
+
+
+_NEIGHBOUR_EDGES = frozenset(DEFAULT_EDGE_TYPES | {"CONTAINS", "CO_CHANGE"})
+# What a reader asks about first. A function's own nested helpers come last.
+_NEIGHBOUR_ORDER = (
+    "CALLS in",
+    "CALLS out",
+    "INHERITS in",
+    "INHERITS out",
+    "IMPORTS in",
+    "IMPORTS out",
+    "TESTS in",
+    "TESTS out",
+)
+
+
+def _first_hop(
+    index: Index, node_id: str, floor: float
+) -> dict[str, list[tuple[str, str, str, str]]]:
+    """Every direct neighbour that may be shown, by "EDGE direction", the surest first."""
+    found = index.expand(
+        [node_id],
+        hops=1,
+        edge_types=_NEIGHBOUR_EDGES,
+        per_hop=MCP_MAX_PAGED_NEIGHBOURS,
+        edge_dirs=ALL_EDGE_DIRS,
+        min_confidence=floor,
+    )
+    # TESTS comes from the node's own adjacency: `expand` visits each neighbour
+    # once, so a test that also calls the symbol would show only as CALLS in.
+    found += [(dst, "TESTS", way, node_id) for dst, way, _ in _tests_of(index, node_id, floor)]
+    groups: dict[str, list[tuple[str, str, str, str]]] = {name: [] for name in _NEIGHBOUR_ORDER}
+    for row in found:
+        if not _path_secret(index, row[0]):
+            groups.setdefault(f"{row[1]} {row[2]}", []).append(row)
+
+    def unsure(row: tuple[str, str, str, str]) -> tuple[float, bool]:
+        edge = _edge_record(index, node_id, row[0], row[1]) or {}
+        path = (index.store.node(row[0]) or {}).get("path") or ""
+        confidence = edge.get("confidence", 1.0)
+        sure = confidence if isinstance(confidence, (int, float)) else 0.0
+        return -float(sure), row[1] != "TESTS" and is_test_path(path)
+
+    return {name: sorted(rows, key=unsure) for name, rows in groups.items() if rows}
+
+
+def _fair_share(
+    groups: dict[str, list[tuple[str, str, str, str]]], limit: int
+) -> list[tuple[str, str, str, str]]:
+    """Up to `limit` rows, taking turns between groups so none crowds the rest out."""
+    share = dict.fromkeys(groups, 0)
+    left = limit
+    while left:
+        open_ = [name for name, rows in groups.items() if share[name] < len(rows)]
+        if not open_:
+            break
+        for name in open_[:left]:
+            share[name] += 1
+        left -= min(left, len(open_))
+    return [row for name, rows in groups.items() for row in rows[: share[name]]]
 
 
 def _tests_of(index: Index, node_id: str, floor: float) -> list[tuple[str, str, float]]:
@@ -730,39 +778,35 @@ def tool_repo_read(
     want_end = end + ctx
 
     chunks = _aux(index)["by_path"].get(norm) or []
-    covering: list[dict[str, Any]] = []
+    # (first line, last line, text) of each indexed stretch of the range.
+    parts: list[tuple[int, int, str]] = []
     cursor = want_start
     for c in chunks:
         c_start, c_end = c.get("start_line"), c.get("end_line")
-        if not isinstance(c_start, int) or not isinstance(c_end, int):
+        if not isinstance(c_start, int) or not isinstance(c_end, int) or c_end < cursor:
             continue
-        if c_end < cursor:
-            continue
-        if c_start > cursor:
+        lo, hi = max(cursor, c_start), min(want_end, c_end)
+        if lo > want_end:
             break
-        covering.append(c)
-        cursor = c_end + 1
-        if cursor > want_end:
-            break
+        lines = "\n".join(c["lines"][lo - c_start : hi - c_start + 1])
+        if parts and parts[-1][1] == lo - 1:
+            first, _, before = parts.pop()
+            parts.append((first, hi, f"{before}\n{lines}"))
+        else:
+            parts.append((lo, hi, lines))
+        cursor = hi + 1
 
-    if not covering:
+    if not parts:
         return ToolError(
             f"not indexed: {norm}:{want_start}-{want_end} is not fully covered by any "
             f"chunk (the file may not be indexed, the path may be excluded, or the "
             f"span may fall in an under-40-character residual that emits no chunk)."
         )
-    if cursor <= want_end:
-        note += f"_note: lines {cursor}-{want_end} are not indexed._\n\n"
-
-    pieces = []
-    for c in covering:
-        c_start, c_end = c["start_line"], c["end_line"]
-        seg_lo, seg_hi = max(want_start, c_start), min(want_end, c_end)
-        if seg_lo > seg_hi:
-            continue
-        pieces.append("\n".join(c["lines"][seg_lo - c_start : seg_hi - c_start + 1]))
-    hi = min(cursor - 1, want_end)
-    text = "\n".join(pieces)
+    if sum(hi - lo + 1 for lo, hi, _ in parts) < want_end - want_start + 1:
+        note += (
+            "_note: the index holds only the lines shown; read the file itself for the rest._\n\n"
+        )
+    text = "\n\n".join(f"### [cite: {norm}:{lo}-{hi}]\n\n{body}" for lo, hi, body in parts)
 
     # Serve-time redaction, as `Index._served` does for search: an index built
     # with `--secret-policy off`/`warn-only` stores unredacted text. If the
@@ -783,7 +827,7 @@ def tool_repo_read(
             f"ceiling; truncated at a line boundary. Narrow the range._\n\n"
         )
 
-    return note + f"### [cite: {norm}:{want_start}-{hi}]\n\n{text}"
+    return note + text
 
 
 # --- MCP graph-traversal tools: paths between symbols and reverse closures.

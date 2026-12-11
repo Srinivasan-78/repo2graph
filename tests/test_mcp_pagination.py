@@ -194,16 +194,18 @@ def test_only_the_first_search_page_carries_the_map(fan_index):
 def test_no_cursor_is_byte_identical_to_the_unpaged_answer(fan_index):
     index = Index(fan_index)
     out = dispatch(index, "repo_neighbours", {"node_id": HUB, "limit": 50})
-    # The pre-#389 answer, written out: six sampled edges, no cursor line.
+    # Callers first, the file that defines it given its one row, no cursor line.
     expected = "\n".join(
         [
             "neighbours of `hub_target` (pkg/fan.py:1) [sym:pkg/fan.py::hub_target]:",
-            "- DEFINES in: `fan.py` (pkg/fan.py) [file:pkg/fan.py]  -- at pkg/fan.py:1",
             *(
                 f"- CALLS in: `caller_{i:02d}` (pkg/fan.py:{5 * i + 5}) "
                 f"[sym:pkg/fan.py::caller_{i:02d}]  -- at pkg/fan.py:{5 * i + 7}"
-                for i in range(5)
+                for i in range(49)
             ),
+            "- DEFINES in: `fan.py` (pkg/fan.py) [file:pkg/fan.py]  -- at pkg/fan.py:1",
+            "... (truncated at 50 neighbours) In all: CALLS in 60, DEFINES in 1. "
+            'Pass cursor="" to list them.',
         ]
     )
     assert out == expected

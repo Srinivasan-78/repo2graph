@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
 from . import _native as _native_export
-from .edgemeta import EDGE_SCHEMA_VERSION, METHOD_SCIP, counts_as_call
+from .edgemeta import EDGE_SCHEMA_VERSION, METHOD_SCIP, counts_as_call, is_test_path
 from .events import diagnostic
 from .security import escape_hidden_unicode, sanitize_url
 from .viz import (
@@ -754,12 +754,12 @@ def write_overview(g: Graph, path: Path, top: int = 25) -> None:
             outdeg[e["src"]] += 1
     files = [n for n in g.nodes.values() if n["type"] == "file"]
     langs = Counter(n.get("lang") for n in files)
-    hubs = sorted(
-        (n for n in g.nodes.values() if n["type"] == "file"), key=lambda n: -indeg[n["id"]]
-    )[:top]
-    key_syms = sorted(
-        (n for n in g.nodes.values() if n["type"] == "symbol"), key=lambda n: -indeg[n["id"]]
-    )[:top]
+    # Test helpers are used a lot and say nothing about the code's layout.
+    code = [n for n in g.nodes.values() if not is_test_path(n.get("path") or "")]
+    hubs = sorted((n for n in code if n["type"] == "file"), key=lambda n: -indeg[n["id"]])[:top]
+    key_syms = sorted((n for n in code if n["type"] == "symbol"), key=lambda n: -indeg[n["id"]])[
+        :top
+    ]
     out = [
         f"# Repo map: {g.name}",
         "",
@@ -1200,7 +1200,8 @@ def write_manifest(
                 "kind": n["kind"],
                 "reach": n.get("reach"),
             }
-            for n in entry[:25]
+            # Tests are entry points too, but not what a reader is looking for.
+            for n in sorted(entry, key=lambda n: is_test_path(n["path"]))[:25]
         ],
         "entrypoint_rule": (
             "a function or method that no CALLS edge points at and that is "

@@ -557,7 +557,9 @@ re-encoding stdout on Windows.
 1. **Text search first.** BM25, the standard word-matching score, with one twist:
    if a word in your question is exactly the name of a function or class, that
    piece's score is multiplied. Asking about `parse_formats` finds
-   `parse_formats`, not the prose that happens to mention it.
+   `parse_formats`, not the prose that happens to mention it. `rag` and the MCP
+   server's `repo_search` also count other forms of a word, at a lower weight, so
+   a question about "links" finds `link`.
 2. **Optional fusion.** Run `repo2graph embed` (or bring your own vectors) and
    `Index.score_rrf()` blends the two rankings with reciprocal rank fusion. No
    extra library is needed to *read* the vectors, and with no vectors it is
@@ -567,7 +569,8 @@ re-encoding stdout on Windows.
    `DEFINES` inwards (the file or function that holds this one), `INHERITS`
    outwards (the base classes) and `IMPORTS` outwards (the modules it borrows
    from).
-4. **Then the budget.** Blocks are added best-first until the budget is used up.
+4. **Then the budget.** The best matches go in first, then their neighbours, then
+   further matches, and the repo map only if room is left.
 
 <a id="answer-sends-your-code-elsewhere"></a>
 

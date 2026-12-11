@@ -108,7 +108,7 @@ def test_a_read_past_the_end_returns_what_there_is(index):
     reply = dispatch(index, "repo_read", {"path": "orders.py", "start_line": 4, "end_line": 5})
     assert "def checkout" in reply and "_note" not in reply
     reply = dispatch(index, "repo_read", {"path": "orders.py", "start_line": 8, "end_line": 400})
-    assert "def settle" in reply and "are not indexed" in reply
+    assert "def settle" in reply and "holds only the lines shown" in reply
 
 
 def test_a_standard_library_method_is_not_a_confident_call(tmp_path):
@@ -230,3 +230,32 @@ def test_setup_takes_named_clients(project):
 def test_setup_refuses_a_missing_folder(tmp_path):
     with pytest.raises(SystemExit, match="not a directory"):
         cli.main(["setup", str(Path(tmp_path) / "nope")])
+
+
+def test_what_calls_this_is_answered_before_anything_else(tmp_path):
+    """Six links in file order once listed a function's own helpers and none of its callers."""
+    src = tmp_path / "src"
+    src.mkdir()
+    helpers = "".join(f"    def helper{i}():\n        return {i}\n\n" for i in range(12))
+    (src / "a.py").write_text(f"def hub():\n{helpers}    return helper0()\n", encoding="utf8")
+    (src / "b.py").write_text("from a import hub\n\n\ndef caller():\n    return hub()\n")
+    tasks.build_index(src, src / ".r2g")
+    reply = dispatch(Index(src / ".r2g"), "repo_neighbours", {"node_id": "hub", "limit": 4})
+    rows = reply.splitlines()
+    assert rows[1].startswith("- CALLS in: `caller`")
+    assert rows[2].startswith("- CALLS out: `hub.helper0`")
+    assert "DEFINES out 1" in rows[-1]
+
+
+def test_the_repo_map_is_about_the_code_not_its_tests(tmp_path):
+    src = tmp_path / "src"
+    (src / "tests").mkdir(parents=True)
+    (src / "core.py").write_text("def run():\n    return 1\n", encoding="utf8")
+    (src / "tests" / "test_core.py").write_text(
+        "def shared():\n    return 1\n\n\n"
+        + "".join(f"def test_{i}():\n    shared()\n\n\n" for i in range(5)),
+        encoding="utf8",
+    )
+    tasks.build_index(src, src / ".r2g")
+    overview = dispatch(Index(src / ".r2g"), "repo_map", {})
+    assert "core.py" in overview and "test_core.py" not in overview

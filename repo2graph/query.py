@@ -1490,8 +1490,10 @@ class Index:
         entry = self.manifest.get("entrypoints")
         if isinstance(entry, list):
             lines = ["## Top entry points"]
-            for e in entry[:MAP_ENTRYPOINTS]:
-                if not isinstance(e, dict):
+            for e in entry:
+                if len(lines) > MAP_ENTRYPOINTS:
+                    break
+                if not isinstance(e, dict) or is_test_path(e.get("path") or ""):
                     continue
                 qual = e.get("qualname") or e.get("id") or ""
                 where = e.get("path") or ""

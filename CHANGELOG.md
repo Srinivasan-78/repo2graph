@@ -21,6 +21,10 @@ makes keeping it current a release-blocking step rather than a good intention.
   name is answered with the ones that fit.
 - **`repo_search` `detail: "outline"`** lists where things are for about a tenth of the tokens.
 - `repo_read` returns the lines it has when part of a range is not indexed.
+- **`repo_neighbours` answers "what calls this" first.** It used to list six links in file order,
+  often all of them the function's own helpers; now callers and callees lead, the surest first,
+  and JSON replies carry `counts`.
+- The repo map leaves out tests.
 - **`build --incremental` skips the build when nothing changed**, and reports `"unchanged": true`.
 - **`query` and `rag` read only what a question needs**, from a local `graph.sqlite` that `build`
   saves for larger indexes. Answers are byte-identical to the JSONL path.
