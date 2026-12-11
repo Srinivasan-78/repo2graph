@@ -55,38 +55,39 @@ through the same MCP server.
 
 ## Is it better than grep?
 
-**Yes for questions that span files. For questions answered in one file, about the same.** On 120
-questions about ten projects it was never tuned on, held to the same token budget, this is how much
-of the code that answers the question each one found:
+**Yes, on average, for both kinds of question.** On 168 questions about twelve projects it was never
+tuned on, held to the same token budget, this is how much of the code that answers the question
+each one found:
+
+Single-file questions:
+
+<!-- bench-table: results_sealed3.json summary wide=evidence_recall methods=repo2graph,ripgrep -->
+
+| Budget | repo2graph | grep, then read around hits |
+|---:|---:|---:|
+| 2,000 tokens | **56%** | 47% |
+| 4,000 tokens | **65%** | 50% |
+| 6,000 tokens | **66%** | 54% |
+| 8,000 tokens | **67%** | 56% |
 
 Cross-file questions:
 
-<!-- bench-table: results_sealed2.json structural_summary wide=evidence_recall methods=repo2graph,ripgrep -->
+<!-- bench-table: results_sealed3.json structural_summary wide=evidence_recall methods=repo2graph,ripgrep -->
 
 | Budget | repo2graph | grep, then read around hits |
 |---:|---:|---:|
 | 2,000 tokens | **45%** | 21% |
-| 4,000 tokens | **54%** | 33% |
-| 6,000 tokens | **60%** | 40% |
-| 8,000 tokens | **61%** | 44% |
+| 4,000 tokens | **59%** | 32% |
+| 6,000 tokens | **64%** | 35% |
+| 8,000 tokens | **64%** | 39% |
 
-Single-file questions:
+The lead is statistically clear at every budget. The single-file lead depends on the questions: on
+an earlier set of 60 ([`results_sealed2.json`](benchmarks/real/results_sealed2.json)), the previous
+version was level with grep. Neither does well when a question shares no words with the code:
+repo2graph found 14% of those answers at 8,000 tokens, grep 2%.
 
-<!-- bench-table: results_sealed2.json summary wide=evidence_recall methods=repo2graph,ripgrep -->
-
-| Budget | repo2graph | grep, then read around hits |
-|---:|---:|---:|
-| 2,000 tokens | **60%** | 55% |
-| 4,000 tokens | **65%** | 62% |
-| 6,000 tokens | 65% | **66%** |
-| 8,000 tokens | 66% | **73%** |
-
-The cross-file lead is clear at every budget. The single-file differences are too small to call, and
-grep was ahead at 8,000 tokens. An earlier, smaller set
-([`results_sealed.json`](benchmarks/real/results_sealed.json), 70 questions) had repo2graph ahead on
-both kinds; the newer one did not repeat the single-file lead. Both sets were written by a model,
-from source, and frozen before either tool ran on them
-([raw rows](benchmarks/real/results_sealed2.json)).
+The questions were written by a model, from source, and frozen before either tool ran on them
+([raw rows](benchmarks/real/results_sealed3.json)).
 
 The rest of this section measures **5.1.0**, before that work, on an earlier question set
 ([method and diagnosis](benchmarks/real/README.md); raw rows in

@@ -1,0 +1,2132 @@
+{
+ "tasks": [
+  {
+   "id": "s3-lex-tornado-01",
+   "repo": "tornado",
+   "kind": "concept",
+   "wording": "close",
+   "query": "where is the xsrf cookie checked against the token submitted with a POST",
+   "evidence": [
+    {
+     "path": "web.py",
+     "symbol": "RequestHandler.check_xsrf_cookie",
+     "lines": [
+      1575,
+      1611
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-tornado-02",
+   "repo": "tornado",
+   "kind": "concept",
+   "wording": "close",
+   "query": "how does PeriodicCallback work out its next timeout when jitter is set or the clock moved backwards",
+   "evidence": [
+    {
+     "path": "ioloop.py",
+     "symbol": "PeriodicCallback._update_next",
+     "lines": [
+      950,
+      978
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-tornado-03",
+   "repo": "tornado",
+   "kind": "concept",
+   "wording": "close",
+   "query": "how does the stream find the delimiter or regex in its read buffer",
+   "evidence": [
+    {
+     "path": "iostream.py",
+     "symbol": "BaseIOStream._find_read_pos",
+     "lines": [
+      901,
+      938
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-tornado-04",
+   "repo": "tornado",
+   "kind": "concept",
+   "wording": "close",
+   "query": "parse the Range header of a request into start and end",
+   "evidence": [
+    {
+     "path": "httputil.py",
+     "symbol": "_parse_request_range",
+     "lines": [
+      675,
+      723
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-tornado-05",
+   "repo": "tornado",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "take the visitor's real ip from the headers a load balancer adds",
+   "evidence": [
+    {
+     "path": "httpserver.py",
+     "symbol": "_HTTPRequestContext._apply_xheaders",
+     "lines": [
+      344,
+      364
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-tornado-06",
+   "repo": "tornado",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "how does a connection attempt move on to the second address family when the first one is slow",
+   "evidence": [
+    {
+     "path": "tcpclient.py",
+     "symbol": "_Connector.start",
+     "lines": [
+      104,
+      113
+     ]
+    },
+    {
+     "path": "tcpclient.py",
+     "symbol": "_Connector.on_timeout",
+     "lines": [
+      170,
+      173
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-tornado-07",
+   "repo": "tornado",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "pick the language for a visitor from what their browser says it prefers",
+   "evidence": [
+    {
+     "path": "web.py",
+     "symbol": "RequestHandler.get_browser_locale",
+     "lines": [
+      1364,
+      1389
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-tornado-08",
+   "repo": "tornado",
+   "kind": "concept",
+   "wording": "different",
+   "query": "I save an edit to one of my source files and the program comes up again by itself; what notices that and does it",
+   "evidence": [
+    {
+     "path": "autoreload.py",
+     "symbol": "_check_file",
+     "lines": [
+      188,
+      198
+     ]
+    },
+    {
+     "path": "autoreload.py",
+     "symbol": "_reload",
+     "lines": [
+      201,
+      237
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-tornado-09",
+   "repo": "tornado",
+   "kind": "concept",
+   "wording": "different",
+   "query": "how is it decided whether runs of blanks and line ends in a page file are kept or shrunk",
+   "evidence": [
+    {
+     "path": "template.py",
+     "symbol": "filter_whitespace",
+     "lines": [
+      227,
+      249
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-tornado-10",
+   "repo": "tornado",
+   "kind": "concept",
+   "wording": "different",
+   "query": "someone queueing for a lock gives up; when is their place in line thrown away",
+   "evidence": [
+    {
+     "path": "locks.py",
+     "symbol": "_TimeoutGarbageCollector._garbage_collect",
+     "lines": [
+      45,
+      50
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-marshmallow-01",
+   "repo": "marshmallow",
+   "kind": "concept",
+   "wording": "close",
+   "query": "how are two error messages merged when one is a list and the other is a dict",
+   "evidence": [
+    {
+     "path": "error_store.py",
+     "symbol": "merge_errors",
+     "lines": [
+      28,
+      60
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-marshmallow-02",
+   "repo": "marshmallow",
+   "kind": "concept",
+   "wording": "close",
+   "query": "resolve the hooks that decorated methods add to a schema class",
+   "evidence": [
+    {
+     "path": "schema.py",
+     "symbol": "SchemaMeta.resolve_hooks",
+     "lines": [
+      149,
+      188
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-marshmallow-03",
+   "repo": "marshmallow",
+   "kind": "concept",
+   "wording": "close",
+   "query": "how does TimeDelta use its precision when serializing",
+   "evidence": [
+    {
+     "path": "fields.py",
+     "symbol": "TimeDelta._serialize",
+     "lines": [
+      1519,
+      1530
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-marshmallow-04",
+   "repo": "marshmallow",
+   "kind": "concept",
+   "wording": "close",
+   "query": "validate the user part and domain part of an email address",
+   "evidence": [
+    {
+     "path": "validate.py",
+     "symbol": "Email.__call__",
+     "lines": [
+      258,
+      280
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-marshmallow-05",
+   "repo": "marshmallow",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "how is an iso date string with an offset at the end turned into a datetime",
+   "evidence": [
+    {
+     "path": "utils.py",
+     "symbol": "from_iso_datetime",
+     "lines": [
+      146,
+      168
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-marshmallow-06",
+   "repo": "marshmallow",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "what happens to keys in the input that the schema has no field for",
+   "evidence": [
+    {
+     "path": "schema.py",
+     "symbol": "Schema._deserialize",
+     "lines": [
+      577,
+      689
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-marshmallow-07",
+   "repo": "marshmallow",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "why am I told there are multiple classes when I refer to a schema by its name",
+   "evidence": [
+    {
+     "path": "class_registry.py",
+     "symbol": "get_class",
+     "lines": [
+      72,
+      94
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-marshmallow-08",
+   "repo": "marshmallow",
+   "kind": "concept",
+   "wording": "different",
+   "query": "two settings end up writing to the same key in the result; where is that noticed and refused",
+   "evidence": [
+    {
+     "path": "schema.py",
+     "symbol": "Schema._init_fields",
+     "lines": [
+      949,
+      1022
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-marshmallow-09",
+   "repo": "marshmallow",
+   "kind": "concept",
+   "wording": "different",
+   "query": "how does it pick a way to write out a property that nobody gave a type to",
+   "evidence": [
+    {
+     "path": "fields.py",
+     "symbol": "Inferred._serialize",
+     "lines": [
+      2107,
+      2117
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-marshmallow-10",
+   "repo": "marshmallow",
+   "kind": "concept",
+   "wording": "different",
+   "query": "one element of an array is bad; how do I find out which position it was in",
+   "evidence": [
+    {
+     "path": "fields.py",
+     "symbol": "List._deserialize",
+     "lines": [
+      789,
+      804
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-rich-01",
+   "repo": "rich",
+   "kind": "concept",
+   "wording": "close",
+   "query": "chop text into lines that fit a cell width",
+   "evidence": [
+    {
+     "path": "cells.py",
+     "symbol": "chop_cells",
+     "lines": [
+      131,
+      165
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-rich-02",
+   "repo": "rich",
+   "kind": "concept",
+   "wording": "close",
+   "query": "how does a table collapse its column widths to get under the max width",
+   "evidence": [
+    {
+     "path": "table.py",
+     "symbol": "Table._collapse_widths",
+     "lines": [
+      588,
+      624
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-rich-03",
+   "repo": "rich",
+   "kind": "concept",
+   "wording": "close",
+   "query": "parse a style definition string",
+   "evidence": [
+    {
+     "path": "style.py",
+     "symbol": "Style.parse",
+     "lines": [
+      498,
+      561
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-rich-04",
+   "repo": "rich",
+   "kind": "concept",
+   "wording": "close",
+   "query": "downgrade a truecolor to fewer colors",
+   "evidence": [
+    {
+     "path": "color.py",
+     "symbol": "Color.downgrade",
+     "lines": [
+      513,
+      568
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-rich-05",
+   "repo": "rich",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "how is the estimated time left on a task worked out from its recent speed",
+   "evidence": [
+    {
+     "path": "progress.py",
+     "symbol": "Task.time_remaining",
+     "lines": [
+      1043,
+      1054
+     ]
+    },
+    {
+     "path": "progress.py",
+     "symbol": "Task.speed",
+     "lines": [
+      1025,
+      1040
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-rich-06",
+   "repo": "rich",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "turn a line of terminal output with ansi escape sequences into coloured text",
+   "evidence": [
+    {
+     "path": "ansi.py",
+     "symbol": "AnsiDecoder.decode_line",
+     "lines": [
+      138,
+      211
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-rich-07",
+   "repo": "rich",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "keep square brackets in my text from being read as markup",
+   "evidence": [
+    {
+     "path": "markup.py",
+     "symbol": "escape",
+     "lines": [
+      48,
+      70
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-rich-08",
+   "repo": "rich",
+   "kind": "concept",
+   "wording": "different",
+   "query": "does a Chinese letter or a smiley take up one place or two on the screen",
+   "evidence": [
+    {
+     "path": "cells.py",
+     "symbol": "get_character_cell_size",
+     "lines": [
+      68,
+      93
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-rich-09",
+   "repo": "rich",
+   "kind": "concept",
+   "wording": "different",
+   "query": "show how big a download is as something like 3.2 kB",
+   "evidence": [
+    {
+     "path": "filesize.py",
+     "symbol": "decimal",
+     "lines": [
+      52,
+      88
+     ]
+    },
+    {
+     "path": "filesize.py",
+     "symbol": "_to_str",
+     "lines": [
+      18,
+      40
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-rich-10",
+   "repo": "rich",
+   "kind": "concept",
+   "wording": "different",
+   "query": "printing a thing that holds itself must not go on forever; how is that handled",
+   "evidence": [
+    {
+     "path": "pretty.py",
+     "symbol": "traverse",
+     "lines": [
+      580,
+      875
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-watchdog-01",
+   "repo": "watchdog",
+   "kind": "concept",
+   "wording": "close",
+   "query": "how does the trick stop its process with the stop signal and then kill it after kill_after seconds",
+   "evidence": [
+    {
+     "path": "tricks/__init__.py",
+     "symbol": "AutoRestartTrick._stop_process",
+     "lines": [
+      234,
+      264
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-watchdog-02",
+   "repo": "watchdog",
+   "kind": "concept",
+   "wording": "close",
+   "query": "match a path against included patterns and excluded patterns, case sensitive or not",
+   "evidence": [
+    {
+     "path": "utils/patterns.py",
+     "symbol": "_match_path",
+     "lines": [
+      24,
+      45
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-watchdog-03",
+   "repo": "watchdog",
+   "kind": "concept",
+   "wording": "close",
+   "query": "generate moved events for everything within a moved directory",
+   "evidence": [
+    {
+     "path": "events.py",
+     "symbol": "generate_sub_moved_events",
+     "lines": [
+      498,
+      522
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-watchdog-04",
+   "repo": "watchdog",
+   "kind": "concept",
+   "wording": "close",
+   "query": "how does the delayed queue wait for the delay before it returns an element",
+   "evidence": [
+    {
+     "path": "utils/delayed_queue.py",
+     "symbol": "DelayedQueue.get",
+     "lines": [
+      39,
+      66
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-watchdog-05",
+   "repo": "watchdog",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "which observer do I get on my operating system, and what if importing it fails",
+   "evidence": [
+    {
+     "path": "observers/__init__.py",
+     "symbol": "_get_observer_cls",
+     "lines": [
+      53,
+      86
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-watchdog-06",
+   "repo": "watchdog",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "tell a renamed file from one that was deleted and another created, by comparing two snapshots",
+   "evidence": [
+    {
+     "path": "utils/dirsnapshot.py",
+     "symbol": "DirectorySnapshotDiff.__init__",
+     "lines": [
+      70,
+      134
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-watchdog-07",
+   "repo": "watchdog",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "if I ask to watch the same folder twice, is a second emitter made",
+   "evidence": [
+    {
+     "path": "observers/api.py",
+     "symbol": "BaseObserver.schedule",
+     "lines": [
+      270,
+      315
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-watchdog-08",
+   "repo": "watchdog",
+   "kind": "concept",
+   "wording": "different",
+   "query": "the same notification comes in twice in a row and I should only hear of it once",
+   "evidence": [
+    {
+     "path": "utils/bricks.py",
+     "symbol": "SkipRepeatsQueue.put",
+     "lines": [
+      75,
+      80
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-watchdog-09",
+   "repo": "watchdog",
+   "kind": "concept",
+   "wording": "different",
+   "query": "run something from the terminal each time a document is saved, with the name of that document filled in",
+   "evidence": [
+    {
+     "path": "tricks/__init__.py",
+     "symbol": "ShellCommandTrick.on_any_event",
+     "lines": [
+      101,
+      141
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-watchdog-10",
+   "repo": "watchdog",
+   "kind": "concept",
+   "wording": "different",
+   "query": "on linux the old name and the new name of a file arrive separately; what joins the two halves up",
+   "evidence": [
+    {
+     "path": "observers/inotify_buffer.py",
+     "symbol": "InotifyBuffer._group_events",
+     "lines": [
+      48,
+      73
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-pypdf-01",
+   "repo": "pypdf",
+   "kind": "concept",
+   "wording": "close",
+   "query": "find the startxref position in the file",
+   "evidence": [
+    {
+     "path": "_reader.py",
+     "symbol": "PdfReader._find_startxref_pos",
+     "lines": [
+      718,
+      742
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-pypdf-02",
+   "repo": "pypdf",
+   "kind": "concept",
+   "wording": "close",
+   "query": "turn a page number into an uppercase roman numeral",
+   "evidence": [
+    {
+     "path": "_page_labels.py",
+     "symbol": "number2uppercase_roman_numeral",
+     "lines": [
+      74,
+      99
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-pypdf-03",
+   "repo": "pypdf",
+   "kind": "concept",
+   "wording": "close",
+   "query": "decode the png prediction of each row using its filter byte",
+   "evidence": [
+    {
+     "path": "filters.py",
+     "symbol": "FlateDecode._decode_png_prediction",
+     "lines": [
+      177,
+      236
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-pypdf-04",
+   "repo": "pypdf",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "the xref table is missing or broken; how does the reader rebuild it by scanning the whole file",
+   "evidence": [
+    {
+     "path": "_reader.py",
+     "symbol": "PdfReader._rebuild_xref_table",
+     "lines": [
+      1056,
+      1108
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-pypdf-05",
+   "repo": "pypdf",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "how is a string like 1:10:2 understood when choosing a range of pages",
+   "evidence": [
+    {
+     "path": "pagerange.py",
+     "symbol": "PageRange.__init__",
+     "lines": [
+      36,
+      77
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-pypdf-06",
+   "repo": "pypdf",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "does the password I typed count as the owner's or the user's",
+   "evidence": [
+    {
+     "path": "_encryption.py",
+     "symbol": "Encryption.verify_v4",
+     "lines": [
+      972,
+      998
+     ]
+    },
+    {
+     "path": "_encryption.py",
+     "symbol": "Encryption.verify_v5",
+     "lines": [
+      1000,
+      1018
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-pypdf-07",
+   "repo": "pypdf",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "get the names of the files attached to a document",
+   "evidence": [
+    {
+     "path": "_doc_common.py",
+     "symbol": "PdfDocCommon._list_attachments",
+     "lines": [
+      1342,
+      1363
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-pypdf-08",
+   "repo": "pypdf",
+   "kind": "concept",
+   "wording": "different",
+   "query": "a scan comes in sideways; turn what is drawn on it so that it stays upright in every viewer",
+   "evidence": [
+    {
+     "path": "_page.py",
+     "symbol": "PageObject.transfer_rotation_to_content",
+     "lines": [
+      852,
+      885
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-pypdf-09",
+   "repo": "pypdf",
+   "kind": "concept",
+   "wording": "different",
+   "query": "which of the four ways is a line of letters facing",
+   "evidence": [
+    {
+     "path": "_text_extraction/__init__.py",
+     "symbol": "orient",
+     "lines": [
+      79,
+      87
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-pypdf-10",
+   "repo": "pypdf",
+   "kind": "concept",
+   "wording": "different",
+   "query": "make sense of a moment written like 20240131120000+01'00'",
+   "evidence": [
+    {
+     "path": "_utils.py",
+     "symbol": "parse_iso8824_date",
+     "lines": [
+      76,
+      105
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-luxon-01",
+   "repo": "luxon",
+   "kind": "concept",
+   "wording": "close",
+   "query": "merge an array of intervals that overlap or abut",
+   "evidence": [
+    {
+     "path": "interval.js",
+     "symbol": "Interval.merge",
+     "lines": [
+      468,
+      487
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-luxon-02",
+   "repo": "luxon",
+   "kind": "concept",
+   "wording": "close",
+   "query": "format an offset as narrow, short or techie",
+   "evidence": [
+    {
+     "path": "impl/util.js",
+     "symbol": "formatOffset",
+     "lines": [
+      297,
+      312
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-luxon-03",
+   "repo": "luxon",
+   "kind": "concept",
+   "wording": "close",
+   "query": "normalize a zone given as a string, a number or a Zone object",
+   "evidence": [
+    {
+     "path": "impl/zoneUtil.js",
+     "symbol": "normalizeZone",
+     "lines": [
+      13,
+      34
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-luxon-04",
+   "repo": "luxon",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "find the right utc offset when a local time happens twice or not at all because of dst",
+   "evidence": [
+    {
+     "path": "datetime.js",
+     "symbol": "fixOffset",
+     "lines": [
+      102,
+      125
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-luxon-05",
+   "repo": "luxon",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "adding a month to january 31st: how is the day kept inside the shorter month",
+   "evidence": [
+    {
+     "path": "datetime.js",
+     "symbol": "adjustTime",
+     "lines": [
+      150,
+      185
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-luxon-06",
+   "repo": "luxon",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "which century is a two digit year put in",
+   "evidence": [
+    {
+     "path": "impl/util.js",
+     "symbol": "untruncateYear",
+     "lines": [
+      224,
+      228
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-luxon-07",
+   "repo": "luxon",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "carry 90 minutes over into hours when normalizing a duration",
+   "evidence": [
+    {
+     "path": "duration.js",
+     "symbol": "normalizeValues",
+     "lines": [
+      140,
+      190
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-luxon-08",
+   "repo": "luxon",
+   "kind": "concept",
+   "wording": "different",
+   "query": "cut a stretch of time into slices that each last a quarter of an hour",
+   "evidence": [
+    {
+     "path": "interval.js",
+     "symbol": "Interval.splitBy",
+     "lines": [
+      345,
+      366
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-luxon-09",
+   "repo": "luxon",
+   "kind": "concept",
+   "wording": "different",
+   "query": "say in plain words how far off a date is when the browser is not able to",
+   "evidence": [
+    {
+     "path": "impl/english.js",
+     "symbol": "formatRelativeTime",
+     "lines": [
+      127,
+      166
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-luxon-10",
+   "repo": "luxon",
+   "kind": "concept",
+   "wording": "different",
+   "query": "understand figures written in Arabic or Chinese script",
+   "evidence": [
+    {
+     "path": "impl/digits.js",
+     "symbol": "parseDigits",
+     "lines": [
+      49,
+      71
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-nodemailer-01",
+   "repo": "nodemailer",
+   "kind": "concept",
+   "wording": "close",
+   "query": "check the pool's rate limit and wait until it is cleared",
+   "evidence": [
+    {
+     "path": "smtp-pool/index.js",
+     "symbol": "SMTPPool._checkRateLimit",
+     "lines": [
+      494,
+      513
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-nodemailer-02",
+   "repo": "nodemailer",
+   "kind": "concept",
+   "wording": "close",
+   "query": "fold lines of a long string at a line length",
+   "evidence": [
+    {
+     "path": "mime-funcs/index.js",
+     "symbol": "foldLines",
+     "lines": [
+      507,
+      542
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-nodemailer-03",
+   "repo": "nodemailer",
+   "kind": "concept",
+   "wording": "close",
+   "query": "handle address tokens with a group, a comment and text",
+   "evidence": [
+    {
+     "path": "addressparser/index.js",
+     "symbol": "_handleAddress",
+     "lines": [
+      9,
+      140
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-nodemailer-04",
+   "repo": "nodemailer",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "switch a connection that is already open over to tls",
+   "evidence": [
+    {
+     "path": "smtp-connection/index.js",
+     "symbol": "SMTPConnection._upgradeConnection",
+     "lines": [
+      906,
+      955
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-nodemailer-05",
+   "repo": "nodemailer",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "pictures pasted into the html as data urls get turned into attachments",
+   "evidence": [
+    {
+     "path": "mailer/index.js",
+     "symbol": "Mail._convertDataImages",
+     "lines": [
+      389,
+      418
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-nodemailer-06",
+   "repo": "nodemailer",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "does a stored cookie apply to the url being requested",
+   "evidence": [
+    {
+     "path": "fetch/cookies.js",
+     "symbol": "Cookies.match",
+     "lines": [
+      173,
+      197
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-nodemailer-07",
+   "repo": "nodemailer",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "how is it decided whether the body goes out as base64 or quoted-printable",
+   "evidence": [
+    {
+     "path": "mime-node/index.js",
+     "symbol": "MimeNode.getTransferEncoding",
+     "lines": [
+      445,
+      469
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-nodemailer-08",
+   "repo": "nodemailer",
+   "kind": "concept",
+   "wording": "different",
+   "query": "one line of what I wrote starts with a full stop; why does the server not think I have finished",
+   "evidence": [
+    {
+     "path": "smtp-connection/data-stream.js",
+     "symbol": "DataStream._transform",
+     "lines": [
+      27,
+      88
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-nodemailer-09",
+   "repo": "nodemailer",
+   "kind": "concept",
+   "wording": "different",
+   "query": "mark an email as urgent so that it stands out in the inbox",
+   "evidence": [
+    {
+     "path": "mailer/mail-message.js",
+     "symbol": "MailMessage.setPriorityHeaders",
+     "lines": [
+      222,
+      240
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-nodemailer-10",
+   "repo": "nodemailer",
+   "kind": "concept",
+   "wording": "different",
+   "query": "I only say gmail and it finds out where to connect",
+   "evidence": [
+    {
+     "path": "well-known/index.js",
+     "symbol": "module.exports",
+     "lines": [
+      44,
+      47
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-ioredis-01",
+   "repo": "ioredis",
+   "kind": "concept",
+   "wording": "close",
+   "query": "abort incomplete pipelines left in the command queue",
+   "evidence": [
+    {
+     "path": "redis/event_handler.ts",
+     "symbol": "abortIncompletePipelines",
+     "lines": [
+      116,
+      131
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-ioredis-02",
+   "repo": "ioredis",
+   "kind": "concept",
+   "wording": "close",
+   "query": "parse a redis url into host, port, db and password",
+   "evidence": [
+    {
+     "path": "utils/index.ts",
+     "symbol": "parseURL",
+     "lines": [
+      207,
+      250
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-ioredis-03",
+   "repo": "ioredis",
+   "kind": "concept",
+   "wording": "close",
+   "query": "select the preferred slave from the available slaves",
+   "evidence": [
+    {
+     "path": "connectors/SentinelConnector/index.ts",
+     "symbol": "selectPreferredSentinel",
+     "lines": [
+      379,
+      437
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-ioredis-04",
+   "repo": "ioredis",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "the server has forgotten my lua script; how is it sent again",
+   "evidence": [
+    {
+     "path": "Script.ts",
+     "symbol": "Script.execute",
+     "lines": [
+      42,
+      70
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-ioredis-05",
+   "repo": "ioredis",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "which node does a cluster listen on for subscriptions, and how is it picked",
+   "evidence": [
+    {
+     "path": "cluster/ClusterSubscriber.ts",
+     "symbol": "ClusterSubscriber.selectSubscriber",
+     "lines": [
+      79,
+      194
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-ioredis-06",
+   "repo": "ioredis",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "after the connection drops, how long until it tries again and when does it stop trying",
+   "evidence": [
+    {
+     "path": "redis/event_handler.ts",
+     "symbol": "closeHandler",
+     "lines": [
+      156,
+      224
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-ioredis-07",
+   "repo": "ioredis",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "make an error's stack trace point at my code instead of the library",
+   "evidence": [
+    {
+     "path": "utils/index.ts",
+     "symbol": "optimizeErrorStack",
+     "lines": [
+      181,
+      202
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-ioredis-08",
+   "repo": "ioredis",
+   "kind": "concept",
+   "wording": "different",
+   "query": "go through every name in the database a little at a time rather than all at once",
+   "evidence": [
+    {
+     "path": "ScanStream.ts",
+     "symbol": "ScanStream._read",
+     "lines": [
+      23,
+      54
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-ioredis-09",
+   "repo": "ioredis",
+   "kind": "concept",
+   "wording": "different",
+   "query": "what I asked for now lives on another machine; how does it notice and go there instead",
+   "evidence": [
+    {
+     "path": "cluster/index.ts",
+     "symbol": "Cluster.handleError",
+     "lines": [
+      645,
+      695
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-ioredis-10",
+   "repo": "ioredis",
+   "kind": "concept",
+   "wording": "different",
+   "query": "how is a request spelled out as text before it goes over the wire",
+   "evidence": [
+    {
+     "path": "Command.ts",
+     "symbol": "Command.toWritable",
+     "lines": [
+      228,
+      276
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-graphql-01",
+   "repo": "graphql",
+   "kind": "concept",
+   "wording": "close",
+   "query": "coerce variable values using the variable definition nodes",
+   "evidence": [
+    {
+     "path": "execution/values.ts",
+     "symbol": "coerceVariableValues",
+     "lines": [
+      72,
+      142
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-graphql-02",
+   "repo": "graphql",
+   "kind": "concept",
+   "wording": "close",
+   "query": "detect fragment cycles where a fragment spreads itself",
+   "evidence": [
+    {
+     "path": "validation/rules/NoFragmentCyclesRule.ts",
+     "symbol": "NoFragmentCyclesRule",
+     "lines": [
+      21,
+      90
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-graphql-03",
+   "repo": "graphql",
+   "kind": "concept",
+   "wording": "close",
+   "query": "measure the lexical distance between the input and an option",
+   "evidence": [
+    {
+     "path": "jsutils/suggestionList.ts",
+     "symbol": "LexicalDistance.measure",
+     "lines": [
+      60,
+      127
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-graphql-04",
+   "repo": "graphql",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "run the fields of a mutation one after another rather than at the same time",
+   "evidence": [
+    {
+     "path": "execution/execute.ts",
+     "symbol": "executeFieldsSerially",
+     "lines": [
+      400,
+      432
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-graphql-05",
+   "repo": "graphql",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "take the shared indentation off a triple quoted string",
+   "evidence": [
+    {
+     "path": "language/blockString.ts",
+     "symbol": "dedentBlockStringLines",
+     "lines": [
+      11,
+      41
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-graphql-06",
+   "repo": "graphql",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "how does the lexer read a number such as -1.5e10",
+   "evidence": [
+    {
+     "path": "language/lexer.ts",
+     "symbol": "readNumber",
+     "lines": [
+      389,
+      459
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-graphql-07",
+   "repo": "graphql",
+   "kind": "concept",
+   "wording": "different",
+   "query": "squeeze a request down so that it takes fewer bytes to send",
+   "evidence": [
+    {
+     "path": "utilities/stripIgnoredCharacters.ts",
+     "symbol": "stripIgnoredCharacters",
+     "lines": [
+      66,
+      101
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-graphql-08",
+   "repo": "graphql",
+   "kind": "concept",
+   "wording": "different",
+   "query": "one thing the caller wanted blows up; does the whole reply fail or just that part of it",
+   "evidence": [
+    {
+     "path": "execution/execute.ts",
+     "symbol": "handleFieldError",
+     "lines": [
+      591,
+      606
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-graphql-09",
+   "repo": "graphql",
+   "kind": "concept",
+   "wording": "different",
+   "query": "show people the spot in their text that is wrong, with a little arrow underneath",
+   "evidence": [
+    {
+     "path": "language/printLocation.ts",
+     "symbol": "printSourceLocation",
+     "lines": [
+      19,
+      69
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-graphql-10",
+   "repo": "graphql",
+   "kind": "concept",
+   "wording": "different",
+   "query": "an animal may turn out to be a cat or a dog; what complains when the kind picked is not one of the choices",
+   "evidence": [
+    {
+     "path": "execution/execute.ts",
+     "symbol": "ensureValidRuntimeType",
+     "lines": [
+      860,
+      913
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-casbin-01",
+   "repo": "casbin",
+   "kind": "concept",
+   "wording": "close",
+   "query": "merge the effects of all matches into one result",
+   "evidence": [
+    {
+     "path": "effector/default_effector.go",
+     "symbol": "DefaultEffector.MergeEffects",
+     "lines": [
+      34,
+      109
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-casbin-02",
+   "repo": "casbin",
+   "kind": "concept",
+   "wording": "close",
+   "query": "sort policies by subject hierarchy",
+   "evidence": [
+    {
+     "path": "model/model.go",
+     "symbol": "Model.SortPoliciesBySubjectHierarchy",
+     "lines": [
+      245,
+      280
+     ]
+    },
+    {
+     "path": "model/model.go",
+     "symbol": "getSubjectHierarchyMap",
+     "lines": [
+      282,
+      331
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-casbin-03",
+   "repo": "casbin",
+   "kind": "concept",
+   "wording": "close",
+   "query": "parse the config buffer line by line into sections",
+   "evidence": [
+    {
+     "path": "config/config.go",
+     "symbol": "Config.parseBuffer",
+     "lines": [
+      101,
+      167
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-casbin-04",
+   "repo": "casbin",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "a user gets a role through other roles; how many levels up does it look for the link",
+   "evidence": [
+    {
+     "path": "rbac/default-role-manager/role_manager.go",
+     "symbol": "RoleManagerImpl.hasLinkHelper",
+     "lines": [
+      365,
+      382
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-casbin-05",
+   "repo": "casbin",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "read only the lines of the policy file that fit my filter",
+   "evidence": [
+    {
+     "path": "persist/file-adapter/adapter_filtered.go",
+     "symbol": "FilteredAdapter.loadFilteredPolicyFile",
+     "lines": [
+      80,
+      101
+     ]
+    },
+    {
+     "path": "persist/file-adapter/adapter_filtered.go",
+     "symbol": "filterLine",
+     "lines": [
+      116,
+      142
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-casbin-06",
+   "repo": "casbin",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "a url pattern has {id} in it twice; must both places hold the same value to match",
+   "evidence": [
+    {
+     "path": "util/builtin_operators.go",
+     "symbol": "KeyMatch4",
+     "lines": [
+      255,
+      289
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-casbin-07",
+   "repo": "casbin",
+   "kind": "concept",
+   "wording": "different",
+   "query": "is this computer inside the office network, going by a range such as 10.0.0.0/8",
+   "evidence": [
+    {
+     "path": "util/builtin_operators.go",
+     "symbol": "IPMatch",
+     "lines": [
+      356,
+      373
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-casbin-08",
+   "repo": "casbin",
+   "kind": "concept",
+   "wording": "different",
+   "query": "there is no more space for remembered answers; which one is thrown away",
+   "evidence": [
+    {
+     "path": "util/util.go",
+     "symbol": "LRUCache.Put",
+     "lines": [
+      349,
+      360
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-casbin-09",
+   "repo": "casbin",
+   "kind": "concept",
+   "wording": "different",
+   "query": "fetch the rules again every few minutes without being asked",
+   "evidence": [
+    {
+     "path": "enforcer_synced.go",
+     "symbol": "SyncedEnforcer.StartAutoLoadPolicy",
+     "lines": [
+      60,
+      86
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-casbin-10",
+   "repo": "casbin",
+   "kind": "concept",
+   "wording": "different",
+   "query": "why is r.sub rewritten with an underscore before a condition is worked out",
+   "evidence": [
+    {
+     "path": "util/util.go",
+     "symbol": "EscapeAssertion",
+     "lines": [
+      39,
+      44
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-jsoup-01",
+   "repo": "jsoup",
+   "kind": "concept",
+   "wording": "close",
+   "query": "chomp a balanced string between an open and a close char",
+   "evidence": [
+    {
+     "path": "parser/TokenQueue.java",
+     "symbol": "TokenQueue.chompBalanced",
+     "lines": [
+      229,
+      273
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-jsoup-02",
+   "repo": "jsoup",
+   "kind": "concept",
+   "wording": "close",
+   "query": "detect the charset of the input from a BOM or a meta element",
+   "evidence": [
+    {
+     "path": "helper/DataUtil.java",
+     "symbol": "DataUtil.detectCharset",
+     "lines": [
+      231,
+      301
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-jsoup-03",
+   "repo": "jsoup",
+   "kind": "concept",
+   "wording": "close",
+   "query": "escape a css identifier",
+   "evidence": [
+    {
+     "path": "parser/TokenQueue.java",
+     "symbol": "TokenQueue.escapeCssIdentifier",
+     "lines": [
+      301,
+      312
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-jsoup-04",
+   "repo": "jsoup",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "when cleaning html, how is a link's address checked against the allowed protocols",
+   "evidence": [
+    {
+     "path": "safety/Safelist.java",
+     "symbol": "Safelist.testValidProtocol",
+     "lines": [
+      548,
+      575
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-jsoup-05",
+   "repo": "jsoup",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "which values of a form would be sent, leaving out boxes that are not ticked",
+   "evidence": [
+    {
+     "path": "nodes/FormElement.java",
+     "symbol": "FormElement.formData",
+     "lines": [
+      98,
+      135
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-jsoup-06",
+   "repo": "jsoup",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "make a relative link absolute using the base url",
+   "evidence": [
+    {
+     "path": "internal/StringUtil.java",
+     "symbol": "StringUtil.resolve",
+     "lines": [
+      293,
+      305
+     ]
+    },
+    {
+     "path": "internal/StringUtil.java",
+     "symbol": "StringUtil.resolve",
+     "lines": [
+      313,
+      331
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-jsoup-07",
+   "repo": "jsoup",
+   "kind": "concept",
+   "wording": "different",
+   "query": "the site sends me somewhere else; is what I was posting sent on to the new place",
+   "evidence": [
+    {
+     "path": "helper/HttpConnection.java",
+     "symbol": "HttpConnection.Response.execute",
+     "lines": [
+      833,
+      938
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-jsoup-08",
+   "repo": "jsoup",
+   "kind": "concept",
+   "wording": "different",
+   "query": "walk over every piece of a page without a method calling itself",
+   "evidence": [
+    {
+     "path": "select/NodeTraversor.java",
+     "symbol": "NodeTraversor.traverse",
+     "lines": [
+      23,
+      65
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-jsoup-09",
+   "repo": "jsoup",
+   "kind": "concept",
+   "wording": "different",
+   "query": "the same property is written twice on a tag; which one is dropped",
+   "evidence": [
+    {
+     "path": "nodes/Attributes.java",
+     "symbol": "Attributes.deduplicate",
+     "lines": [
+      582,
+      599
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-jsoup-10",
+   "repo": "jsoup",
+   "kind": "concept",
+   "wording": "different",
+   "query": "read a saved page from disk that has been compressed",
+   "evidence": [
+    {
+     "path": "helper/DataUtil.java",
+     "symbol": "DataUtil.openStream",
+     "lines": [
+      149,
+      161
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-commonmark-01",
+   "repo": "commonmark",
+   "kind": "concept",
+   "wording": "close",
+   "query": "split a table line into cells",
+   "evidence": [
+    {
+     "path": "Extension/Table/TableParser.php",
+     "symbol": "TableParser.split",
+     "lines": [
+      169,
+      211
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-commonmark-02",
+   "repo": "commonmark",
+   "kind": "concept",
+   "wording": "close",
+   "query": "normalize text into a slug with a max length",
+   "evidence": [
+    {
+     "path": "Normalizer/SlugNormalizer.php",
+     "symbol": "SlugNormalizer.normalize",
+     "lines": [
+      37,
+      56
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-commonmark-03",
+   "repo": "commonmark",
+   "kind": "concept",
+   "wording": "close",
+   "query": "generate the table of contents from headings between the min and max heading level",
+   "evidence": [
+    {
+     "path": "Extension/TableOfContents/TableOfContentsGenerator.php",
+     "symbol": "TableOfContentsGenerator.generate",
+     "lines": [
+      70,
+      115
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-commonmark-04",
+   "repo": "commonmark",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "two headings have the same text; how is the second one given a slug of its own",
+   "evidence": [
+    {
+     "path": "Normalizer/UniqueSlugNormalizer.php",
+     "symbol": "UniqueSlugNormalizer.normalize",
+     "lines": [
+      38,
+      55
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-commonmark-05",
+   "repo": "commonmark",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "which links are treated as leaving my site and opened in a new window",
+   "evidence": [
+    {
+     "path": "Extension/ExternalLink/ExternalLinkProcessor.php",
+     "symbol": "ExternalLinkProcessor.__invoke",
+     "lines": [
+      35,
+      61
+     ]
+    },
+    {
+     "path": "Extension/ExternalLink/ExternalLinkProcessor.php",
+     "symbol": "ExternalLinkProcessor.markLinkAsExternal",
+     "lines": [
+      63,
+      75
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-commonmark-06",
+   "repo": "commonmark",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "a bare url in the text becomes a link; how is the full stop after it left out",
+   "evidence": [
+    {
+     "path": "Extension/Autolink/UrlAutolinkParser.php",
+     "symbol": "UrlAutolinkParser.parse",
+     "lines": [
+      92,
+      137
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-commonmark-07",
+   "repo": "commonmark",
+   "kind": "concept",
+   "wording": "different",
+   "query": "straight marks around speech become curly; how does it know which one starts the speech and which one finishes it",
+   "evidence": [
+    {
+     "path": "Extension/SmartPunct/QuoteParser.php",
+     "symbol": "QuoteParser.parse",
+     "lines": [
+      45,
+      74
+     ]
+    },
+    {
+     "path": "Extension/SmartPunct/QuoteParser.php",
+     "symbol": "QuoteParser.determineFlanking",
+     "lines": [
+      79,
+      97
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-commonmark-08",
+   "repo": "commonmark",
+   "kind": "concept",
+   "wording": "different",
+   "query": "bits of plain wording that sit side by side get joined into one",
+   "evidence": [
+    {
+     "path": "Node/Inline/AdjacentTextMerger.php",
+     "symbol": "AdjacentTextMerger.mergeTextNodesInclusive",
+     "lines": [
+      56,
+      83
+     ]
+    },
+    {
+     "path": "Node/Inline/AdjacentTextMerger.php",
+     "symbol": "AdjacentTextMerger.mergeIfNeeded",
+     "lines": [
+      85,
+      104
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-commonmark-09",
+   "repo": "commonmark",
+   "kind": "concept",
+   "wording": "different",
+   "query": "the small print remarks under an article: what brings them together and puts them in order",
+   "evidence": [
+    {
+     "path": "Extension/Footnote/Event/GatherFootnotesListener.php",
+     "symbol": "GatherFootnotesListener.onDocumentParsed",
+     "lines": [
+      31,
+      68
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3-lex-commonmark-10",
+   "repo": "commonmark",
+   "kind": "concept",
+   "wording": "different",
+   "query": "a visitor pastes a dangerous element into a comment; what makes it harmless while leaving the others alone",
+   "evidence": [
+    {
+     "path": "Extension/DisallowedRawHtml/DisallowedRawHtmlRenderer.php",
+     "symbol": "DisallowedRawHtmlRenderer.render",
+     "lines": [
+      35,
+      52
+     ]
+    }
+   ]
+  }
+ ]
+}
