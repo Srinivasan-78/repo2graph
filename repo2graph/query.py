@@ -159,6 +159,21 @@ def stem_variants(term: str) -> list[str]:
     return out
 
 
+# A question's "links" should find the code's `link`, and "dispatched" its
+# `dispatch`. Other forms count for less than the word itself.
+WORD_FORM_WEIGHT = 0.3
+MAX_WORD_FORMS = 6
+_ENDINGS = (("ies", "y"), ("ing", ""), ("ed", ""), ("es", ""), ("s", ""))
+
+
+def word_form(term: str) -> str:
+    """What different forms of one word share."""
+    for ending, instead in _ENDINGS:
+        if term.endswith(ending) and len(term) - len(ending) >= 3:
+            return term[: -len(ending)] + instead
+    return term
+
+
 # Which directions of an edge are useful when expanding from a node.
 DEFAULT_EDGE_DIRS = {
     "CALLS": ("out", "in"),
@@ -311,7 +326,7 @@ def edge_dirs_for(shape: str) -> dict[str, tuple[str, ...]] | None:
 # retrieve()'s default budget, shared with explain.explain_retrieval. Not shared
 # with pack_context's equal default: the two budget models mean different things
 # (.github/CONTRIBUTING.md, "Two budget models coexist").
-OUTLINE_LINES = 15
+OUTLINE_LINES = 20
 RETRIEVE_BUDGET_CHARS = 24000
 
 # The default token estimate; it under-counts dense code and CJK, hence
@@ -1122,12 +1137,37 @@ class Index:
             return ranked
         return self.score(query)
 
+    @functools.cached_property
+    def _word_forms(self) -> dict[str, list[str]]:
+        """word_form -> the index's words that share it, the commonest first."""
+        forms: dict[str, list[str]] = defaultdict(list)
+        for term in self.postings:
+            if len(term) > 3 and term.isalpha():
+                forms[word_form(term)].append(term)
+        return forms
+
+    def _score_word_forms(self, query: str) -> list[tuple[float, int]]:
+        """`score`, plus a lighter score for other forms of the query's words."""
+        ranked = self.score(query)
+        asked = {t for t in tokenize(query) if len(t) > 3 and t not in QUERY_STOPWORDS}
+        others: list[str] = []
+        for term in sorted(asked):
+            forms = [t for t in self._word_forms.get(word_form(term), ()) if t not in asked]
+            others += sorted(forms, key=lambda t: (-self.df[t], t))[:MAX_WORD_FORMS]
+        if not others:
+            return ranked
+        total = {i: s for s, i in ranked}
+        for s, i in self.score(" ".join(others)):
+            total[i] = total.get(i, 0.0) + WORD_FORM_WEIGHT * s
+        return sorted(((s, i) for i, s in total.items()), key=lambda si: (-si[0], si[1]))
+
     def score_rrf(
         self,
         query: str,
         vectors: Mapping[Any, Vector] | None = None,
         embedder: Embedder | None = None,
         weights: tuple[float, float] = (1.0, 1.0),
+        word_forms: bool = False,
     ) -> list[tuple[float, int]]:
         """Score chunks combining lexical BM25 and dense vector rankings via RRF.
 
@@ -1136,11 +1176,12 @@ class Index:
             vectors: Optional mapping of chunk indices to precomputed vectors.
             embedder: Optional active embedder instance.
             weights: Optional tuple of (w_bm25, w_vec) multipliers for reciprocal ranks.
+            word_forms: Match other forms of the question's words too.
 
         Returns:
             Sorted list of (rrf_score, chunk_index) tuples.
         """
-        base = self.score(query)
+        base = self._score_word_forms(query) if word_forms else self.score(query)
         if vectors is None and embedder is None:
             return base
         candidates = [i for _s, i in base[:RRF_CANDIDATES]]
@@ -1489,7 +1530,9 @@ class Index:
     ) -> list[str]:
         """`path:start-end name: first line` for the best matches, best first."""
         asks_tests = asks_about_tests(query)
-        ranked = self._rerank_by_answerability(query, self.score_rrf(query), asks_tests)
+        ranked = self._rerank_by_answerability(
+            query, self.score_rrf(query, word_forms=True), asks_tests
+        )
         window = ranked[: limit * 3]
         if not asks_tests:
             window = self._demote_test_seeds(window)
@@ -1720,7 +1763,7 @@ class Index:
             budget = max(1, int(budget / (1 + token_margin)))
         secret = _secret_filter(exclude_secrets, extra_secret_keywords, extra_secret_dirs)
 
-        ranked = self.score_rrf(query, vectors=vectors, embedder=embedder)
+        ranked = self.score_rrf(query, vectors=vectors, embedder=embedder, word_forms=True)
         # Before any re-rank: weakness is read off the lexical distribution.
         if conditional_expansion and not is_lexical_weak(
             self._lexical_for_weakness(query, ranked, vectors, embedder),

@@ -117,3 +117,23 @@ def test_a_file_the_parser_named_few_symbols_in_can_give_several_seeds(tmp_path)
     pack = idx.pack_context("how is a request served", budget_tokens=8000)
     assert len(pack["seeds"]) > 1
     assert len(idx.pack_context("how is a request served", k=3)["seeds"]) == 1
+
+
+def test_a_question_finds_other_forms_of_its_words(tmp_path):
+    files = {
+        "headers.py": "def parse_link(header):\n    return header.split(';')\n",
+        "other.py": "def unrelated(value):\n    return value\n",
+    }
+    idx = _index(tmp_path, files)
+    pack = idx.pack_context("where are links parsed from headers")
+    assert pack["seeds"][0]["path"] == "headers.py"
+
+
+def test_the_words_asked_for_outrank_their_other_forms(tmp_path):
+    files = {
+        "a.py": "def link():\n    return 'link link link'\n",
+        "b.py": "def links():\n    return 'links links links'\n",
+    }
+    idx = _index(tmp_path, files)
+    ranked = idx.score_rrf("links", word_forms=True)
+    assert idx.chunks[ranked[0][1]]["path"] == "b.py"

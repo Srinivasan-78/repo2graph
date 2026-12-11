@@ -32,6 +32,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Changed
 
+- **Search matches other forms of a word**, so a question about "links" finds `link`. `rag` and
+  `repo_search` only; `query` ranks as before.
 - **The MCP tool list costs half the tokens** (about 2,700 to 1,400), and JSON replies are no
   longer indented.
 - **Context packs spend their budget on code.** The generated `# called by:` header lines are gone
