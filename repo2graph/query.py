@@ -159,6 +159,14 @@ def stem_variants(term: str) -> list[str]:
     return out
 
 
+# Files nobody wrote by hand: bundles, code generators' output, lock files.
+_MACHINE_WRITTEN_RE = re.compile(
+    r"(?:^|/)(?:__generated__|generated|node_modules|third_party|vendor|dist)/"
+    r"|[._-]generated\.|\.min\.(?:js|css)$|_pb2(?:_grpc)?\.py$|\.pb\.go$"
+    r"|\.lock$|(?:^|/)(?:package-lock|composer\.lock|npm-shrinkwrap)\.?\w*$",
+    re.I,
+)
+
 # A question's "links" should find the code's `link`, and "dispatched" its
 # `dispatch`. Other forms count for less than the word itself.
 WORD_FORM_WEIGHT = 0.3
@@ -327,6 +335,7 @@ def edge_dirs_for(shape: str) -> dict[str, tuple[str, ...]] | None:
 # with pack_context's equal default: the two budget models mean different things
 # (.github/CONTRIBUTING.md, "Two budget models coexist").
 OUTLINE_LINES = 20
+MIN_COPY_CHARS = 80
 RETRIEVE_BUDGET_CHARS = 24000
 
 # The default token estimate; it under-counts dense code and CJK, hence
@@ -1018,7 +1027,7 @@ class Index:
         return scored
 
     def _demote_test_seeds(self, ranked: list[tuple[float, int]]) -> list[tuple[float, int]]:
-        """Re-rank a seed window so test files lose near-ties to real source.
+        """Re-rank a seed window so test and machine-written files lose near-ties to real source.
 
         pack_context only, and only when the question is not about tests;
         `retrieve()` never sees it. A stable sort, so chunks the penalty does not
@@ -1027,8 +1036,14 @@ class Index:
         if not ranked:
             return ranked
         rescored = [
-            (s * TEST_SEED_PENALTY if is_test_path(self.chunks[i].get("path") or "") else s, i)
+            (
+                s * TEST_SEED_PENALTY
+                if is_test_path(path) or _MACHINE_WRITTEN_RE.search(path)
+                else s,
+                i,
+            )
             for s, i in ranked
+            for path in (self.chunks[i].get("path") or "",)
         ]
         rescored.sort(key=lambda si: si[0], reverse=True)
         return rescored
@@ -1830,6 +1845,8 @@ class Index:
             )
         head = shown_map.rstrip("\n") + PACK_SEPARATOR if shown_map.strip() else ""
 
+        graph_neighbours, more = _without_copies(seeds, graph_neighbours, more)
+
         def forms(c: Record) -> list[Record]:
             return self._pack_forms(c, redact=secret is not None)
 
@@ -1933,6 +1950,23 @@ def _expansion_policy(
         # A named type with no direction rule here is followed both ways.
         dirs = {t: dirs.get(t, ("out", "in")) for t in types}
     return types, dirs, min_confidence
+
+
+def _without_copies(seeds: list[Record], *others: list[Record]) -> Iterator[list[Record]]:
+    """Each of `others` without chunks whose code an earlier chunk already shows."""
+
+    def body(c: Record) -> str:
+        return " ".join(_without_header(c.get("text") or "").split())
+
+    seen = {body(c) for c in seeds}
+    for group in others:
+        kept = []
+        for c in group:
+            code = body(c)
+            if code not in seen or len(code) < MIN_COPY_CHARS:
+                kept.append(c)
+            seen.add(code)
+        yield kept
 
 
 def _pack_order(picked: list[tuple[Record, str]]) -> list[tuple[Record, str]]:

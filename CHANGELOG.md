@@ -36,6 +36,7 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Changed
 
+- Packs skip copies of code already shown, and machine-written files lose near-ties to real source.
 - **Search matches other forms of a word**, so a question about "links" finds `link`. `rag` and
   `repo_search` only; `query` ranks as before.
 - **The MCP tool list costs half the tokens** (about 2,700 to 1,400), and JSON replies are no

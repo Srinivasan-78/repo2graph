@@ -6,7 +6,7 @@ import pytest
 
 from repo2graph.cli import main
 from repo2graph.mcp import TOOL_SCHEMAS, dispatch
-from repo2graph.query import Index
+from repo2graph.query import _MACHINE_WRITTEN_RE, Index
 
 
 def _index(tmp_path, files: dict[str, str], formats: str = "jsonl,overview") -> Index:
@@ -137,3 +137,26 @@ def test_the_words_asked_for_outrank_their_other_forms(tmp_path):
     idx = _index(tmp_path, files)
     ranked = idx.score_rrf("links", word_forms=True)
     assert idx.chunks[ranked[0][1]]["path"] == "b.py"
+
+
+def test_the_same_code_is_shown_once(tmp_path):
+    body = "def convert_currency(amount, rate):\n    total = amount * rate\n    return round(total, 2)\n"
+    copies = {f"copy{i}.py": body for i in range(6)}
+    pack = _index(tmp_path, copies).pack_context("convert currency amount rate", k=8)
+    shown = [c for c in pack["chunks"] if c["why"] != "seed"]
+    assert not [c for c in shown if "convert_currency" in c["text"]]
+
+
+@pytest.mark.parametrize(
+    "path, machine",
+    [
+        ("static/app.min.js", True),
+        ("api/order_pb2.py", True),
+        ("src/generated/client.ts", True),
+        ("src/generator.py", False),
+        ("src/distance.py", False),
+        ("app/vendors.py", False),
+    ],
+)
+def test_machine_written_files_are_recognised(path, machine):
+    assert bool(_MACHINE_WRITTEN_RE.search(path)) is machine

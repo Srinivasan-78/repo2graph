@@ -572,6 +572,11 @@ re-encoding stdout on Windows.
 4. **Then the budget.** The best matches go in first, then their neighbours, then
    further matches, and the repo map only if room is left.
 
+Results are cleaned and re-ranked on the way: tests and machine-written files (minified bundles,
+generated code) lose near-ties to real source unless the question is about them, a copy of code
+already shown is skipped, and definitions that answer the question's shape are preferred.
+`--rerank` adds an optional AI re-ranker on top.
+
 <a id="answer-sends-your-code-elsewhere"></a>
 
 ## ⚠️ `--answer` sends your code to someone else's computer
