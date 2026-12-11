@@ -9,6 +9,7 @@
 - **Bounded:** replies fit a token ceiling the tool enforces, at most 12,000 tokens over MCP.
 - **Follows the code:** who calls whom, who imports what, and which files keep changing together in git.
 - **Where you already work:** the CLI, an MCP server for Claude Code and Cursor, or a GitHub Action.
+- **Measured against grep:** [where repo2graph wins, and where grep does](#is-it-better-than-grep).
 - **Local:** no model, no API key, no network calls by default ([details](.github/SECURITY.md#what-never-leaves-your-machine)).
 
 ## Try it
