@@ -43,7 +43,7 @@ def test_the_map_only_spends_budget_the_code_did_not_need(orders):
     assert roomy["markdown"].startswith(_heading(orders))
     tight = orders.pack_context(QUERY, budget_tokens=700)
     assert tight["markdown"].startswith("### [cite: ")
-    assert tight["truncated"], "a pack that had no room for the map must say so"
+    assert tight["truncated"], "code that did not fit must be reported"
     reserved = orders.pack_context(QUERY, budget_tokens=700, repo_map=True)
     assert reserved["markdown"].startswith(_heading(orders))
     assert len(tight["chunks"]) > len(reserved["chunks"])

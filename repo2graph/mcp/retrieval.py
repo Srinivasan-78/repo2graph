@@ -7,7 +7,7 @@ import json
 import re
 import weakref
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Container, Iterable
 from typing import Any
 
 from ..edgemeta import cite as edge_cite
@@ -312,22 +312,25 @@ def tool_repo_neighbours(
     groups = _first_hop(index, node_id, min(depth, 1), floor)
     total = sum(map(len, groups.values())) if depth else 0
     rows = _fair_share(groups, limit) if depth else []
-    if depth > 1 and len(rows) < limit:
-        direct = {row[0] for rows_ in groups.values() for row in rows_}
-        further = [
-            row
+    further: list[tuple[str, str, str, str]] = []
+    if depth > 1:
+        shown = {row[0] for rows_ in groups.values() for row in rows_}
+        # A few edges per node first, for spread; then the rest, so the total is right.
+        for per_hop in (6, MCP_MAX_PAGED_NEIGHBOURS):
             for row in index.expand(
                 [node_id],
                 hops=depth,
                 edge_types=_NEIGHBOUR_EDGES,
+                per_hop=per_hop,
                 edge_dirs=ALL_EDGE_DIRS,
                 min_confidence=floor,
-            )
-            if row[3] != node_id and row[0] not in direct
-        ]
-        further = [r for r in further if not _path_secret(index, r[0])]
+                max_results=MCP_MAX_PAGED_NEIGHBOURS + 1,
+            ):
+                if row[3] != node_id and row[0] not in shown and not _path_secret(index, row[0]):
+                    shown.add(row[0])
+                    further.append(row)
         total += len(further)
-        rows += further[: limit - len(rows)]
+        rows += further[: max(0, limit - len(rows))]
     if as_json:
         counts = {name: len(found) for name, found in groups.items()} if depth else {}
         return note + _neighbours_json(
@@ -337,6 +340,8 @@ def tool_repo_neighbours(
     lines += [_neighbour_line(index, row) for row in rows]
     if len(rows) < total:
         counts_text = ", ".join(f"{name} {len(found)}" for name, found in groups.items())
+        if further:
+            counts_text += f", further {len(further)}"
         lines.append(f"... (truncated at {limit} neighbours) In all: {counts_text}.")
     if len(lines) == 1:
         lines.append("- (none)")
@@ -623,6 +628,28 @@ def _similar(index: Index, name: str) -> list[str]:
     return [n for n in close if _visible(index, names[n])][:3]
 
 
+def _split_name(given: str, files: Container[str]) -> tuple[str, str]:
+    """The file `given` names ("" when none) and the dotted qualname after it."""
+    rest = given.removeprefix("sym:")
+    path, sep, qual = rest.partition("::")
+    path = path.replace("\\", "/").removeprefix("./")
+    # `Class::method` has no path. Nor has a file that is gone: no qualname fits it.
+    if sep and path in files:
+        return path, qual.replace("::", ".")
+    return "", rest.replace("::", ".")
+
+
+def _fits(node: dict[str, Any], node_id: str, path: str, qual: str) -> bool:
+    """Whether a node whose name matched is also in `path` and the class `qual` names."""
+    if path and node.get("path") != path:
+        return False
+    if "." not in qual:
+        return True
+    # The id's own key, so `@L<line>` still tells redefinitions apart.
+    key = node_id.removeprefix(f"sym:{node.get('path')}::").replace("::", ".")
+    return f".{key}".endswith(f".{qual}")
+
+
 def resolve_node(index: Index, given: str) -> str:
     """The node id `given` means: an id, a symbol name, or a file path.
 
@@ -632,16 +659,15 @@ def resolve_node(index: Index, given: str) -> str:
         if index.store.has(node_id):
             return node_id
     lookup = _aux(index)
-    last = given.removeprefix("sym:").rpartition("::")[2]
-    name = last.rpartition(".")[2]
-    found = _visible(
+    path, qual = _split_name(given, lookup["in_file"])
+    name = qual.rpartition(".")[2]
+    named = _visible(
         index,
         lookup["exact"].get(name)
         or lookup["ci"].get(name.lower())
         or lookup["last_seg"].get(name, ()),
     )
-    if last != name:  # `Class.method`
-        found = [i for i in found if i.endswith(last)]
+    found = [i for i in named if _fits(index.store.node(i) or {}, i, path, qual)]
     code = [i for i in found if not is_test_path((index.store.node(i) or {}).get("path") or "")]
     found = code or found
     if len(found) == 1:
@@ -650,7 +676,7 @@ def resolve_node(index: Index, given: str) -> str:
         shown = ", ".join(found[:MAX_CANDIDATES])
         more = f" and {len(found) - MAX_CANDIDATES} more" if len(found) > MAX_CANDIDATES else ""
         return ToolError(f"node not found: {given!r} is several things; pass one of {shown}{more}.")
-    close = _similar(index, name)
+    close = named[:MAX_CANDIDATES] or _similar(index, name)
     hint = f" Did you mean {', '.join(close)}?" if close else " Try repo_search."
     return ToolError(
         f"node not found: {given!r}. Ids look like file:<path>, "

@@ -16,7 +16,7 @@ import os
 import secrets
 import subprocess
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any
@@ -324,46 +324,64 @@ def _clean_git_env() -> dict[str, str]:
     return env
 
 
+def _repo_filter_keys(root: str | Path, env: Mapping[str, str]) -> list[str] | None:
+    """The `filter.*` keys of the checkout's own config, or None if it cannot be read."""
+
+    def config(*args: str) -> tuple[int, list[str]]:
+        proc = subprocess.run(
+            ["git", *GIT_HARDENING_ARGS, "-C", str(root), "config", *args],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=5,
+            env=env,
+        )
+        return proc.returncode, proc.stdout.decode("utf8").split("\n")
+
+    listing = ("--name-only", "--get-regexp", r"^filter\.")
+    try:
+        code, lines = config("--show-scope", *listing)
+        if code in (0, 1):  # 1: none configured
+            rows = [line.partition("\t") for line in lines]
+            return [key for scope, _, key in rows if scope in ("local", "worktree")]
+        if code != 129:  # 129: usage error, so git < 2.26 has no --show-scope
+            return None
+        # A named file skips includes unless told otherwise.
+        code, keys = config("--local", "--includes", *listing)
+        if code not in (0, 1):
+            return None
+        code, value = config("--local", "--bool", "--get", "extensions.worktreeConfig")
+        if code not in (0, 1):
+            return None
+        if value[0].strip() == "true":
+            code, more = config("--worktree", "--includes", *listing)
+            if code not in (0, 1):
+                return None
+            keys += more
+        return keys
+    except (subprocess.SubprocessError, OSError, UnicodeDecodeError):
+        return None
+
+
 def _no_repo_filters(root: str | Path) -> dict[str, str] | None:
     """`_clean_git_env` with the checkout's own `filter.*` programs turned off.
 
     `status` and `diff` run a filter's `clean` command on changed files. Only the
     repository's config is overridden; the user's own (Git LFS, say) still runs.
     Set through the environment, since a filter name holding `=` would escape `-c`.
-    None when the filters cannot be listed or named, so the command must not run.
+    None when the filters cannot be listed, named or (git < 2.31, which ignores
+    GIT_CONFIG_COUNT) turned off, so the command must not run.
     """
     env = _clean_git_env()
-    try:
-        proc = subprocess.run(
-            [
-                "git",
-                *GIT_HARDENING_ARGS,
-                "-C",
-                str(root),
-                "config",
-                "--show-scope",
-                "--name-only",
-                "--get-regexp",
-                r"^filter\.",
-            ],
-            capture_output=True,
-            stdin=subprocess.DEVNULL,
-            timeout=5,
-            env=env,
-        )
-    except (subprocess.SubprocessError, OSError):
+    keys = _repo_filter_keys(root, env)
+    if keys is None:
         return None
-    if proc.returncode not in (0, 1):  # 1: none configured
+    names = {k[len("filter.") : k.rindex(".")] for k in keys if k.count(".") >= 2}
+    if not names:
+        return env
+    from .fetch import _probe_git_version
+
+    if (_probe_git_version() or (0,)) < (2, 31):
         return None
-    try:
-        out = proc.stdout.decode("utf8")
-    except UnicodeDecodeError:
-        return None
-    names = set()
-    for line in out.split("\n"):
-        scope, _, key = line.partition("\t")
-        if scope in ("local", "worktree") and key.count(".") >= 2:
-            names.add(key[len("filter.") : key.rindex(".")])
     off = [(f"filter.{n}.{k}", "") for n in sorted(names) for k in ("clean", "smudge", "process")]
     off += [(f"filter.{n}.required", "false") for n in sorted(names)]
     env["GIT_CONFIG_COUNT"] = str(len(off))

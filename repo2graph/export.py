@@ -1392,6 +1392,7 @@ def write_state(g: Graph, path: Path, n_chunks: int) -> None:
             "extra_secret_keywords": list(getattr(cfg, "extra_secret_keywords", None) or []),
             "extra_secret_dirs": list(getattr(cfg, "extra_secret_dirs", None) or []),
             "max_file_bytes": int(getattr(cfg, "max_file_bytes", 0) or 0),
+            "chunk_large_files": bool(getattr(cfg, "chunk_large_files", False)),
         },
     }
     with atomic_write(path, "w", encoding="utf8", newline="\n") as fh:
@@ -1630,8 +1631,11 @@ _LOCAL_GITIGNORE = (
 LOCAL_GITIGNORES = (_LOCAL_GITIGNORE, _LOCAL_GITIGNORE.removesuffix("graph.sqlite\n"))
 
 
-def write_local(g: Any, index_root: Path) -> None:
-    """Write `local.json` (build id, machine marker, source root) and a `.gitignore` for it."""
+def write_local(g: Any, index_root: Path, auto_built: bool = False) -> None:
+    """Write `local.json` (build id, machine marker, source root) and a `.gitignore` for it.
+
+    `auto_built` marks an index nobody asked for by hand, which may be rebuilt unasked.
+    """
     root = getattr(g, "root", None)
     build_id = getattr(g, "build_id", None)
     machine_marker = None
@@ -1639,7 +1643,7 @@ def write_local(g: Any, index_root: Path) -> None:
         from .integrity import compute_machine_marker
 
         machine_marker = compute_machine_marker(str(build_id))
-    local = {
+    local: dict[str, Any] = {
         "note": "machine-local; do not commit or ship",
         "build_id": build_id,
         "machine_marker": machine_marker,
@@ -1647,6 +1651,8 @@ def write_local(g: Any, index_root: Path) -> None:
             str(Path(root).resolve()) if root and not getattr(g, "source_remote", None) else None
         ),
     }
+    if auto_built:
+        local["auto_built"] = True
     index_root = Path(index_root)
     with atomic_write(index_root / LOCAL_FILE, "w", encoding="utf8", newline="\n") as fh:
         fh.write(json.dumps(local, indent=2) + "\n")
@@ -1793,6 +1799,8 @@ def dump_all(
     outdir: Path,
     formats: set[str],
     viz_nodes: int | None = MAX_NODES,
+    *,
+    auto_built: bool = False,
 ) -> tuple[list[str], int]:
     """Write all requested index artifacts to the output directory.
 
@@ -1806,6 +1814,7 @@ def dump_all(
         outdir: Output directory path.
         formats: Set of format strings to write ('jsonl', 'graphml', 'cypher', 'overview', 'html').
         viz_nodes: Maximum number of nodes to include in HTML visualization (None: all).
+        auto_built: Whether the tool, not the user, asked for this index.
 
     Returns:
         Tuple of (list of written artifact relative paths, count of chunks written).
@@ -1841,7 +1850,7 @@ def dump_all(
             checksums=checksums,
             source_revision=revision.result(),
         )
-        write_local(g, staging_dir)
+        write_local(g, staging_dir, auto_built)
         _restrict_if_unredacted(g, staging_dir)
         if in_target_staging:
             _merge_staging_into(staging_dir, outdir)

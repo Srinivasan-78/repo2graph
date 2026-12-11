@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import re
 import sys
 from collections import defaultdict
@@ -444,6 +445,18 @@ CLASS_KINDS = frozenset(
     {"class", "interface", "struct", "enum", "protocol", "trait", "object", "type"}
 )
 _FUNC_KINDS = frozenset({"function", "method"})
+# The `export` statements that name a module or a default: `export * [as x] [from]`,
+# `export {...} [from]`. Any other declares what its own file defines.
+_JS_EXPORT_RE = re.compile(
+    r"export\s*(?:type\s*)?(?:(?P<star>\*)(?P<ns>\s*as\s+\S+)?|\{[^}]*\})\s*(?P<src>from\b)?"
+)
+# `export default Name` and `export default function|class Name`.
+_JS_DEFAULT_RE = re.compile(
+    r"export\s+default\s+(?:"
+    r"(?:(?:async\s+)?function\b\s*\*?\s*|(?:abstract\s+)?class\s+|interface\s+)"
+    r"(?!(?:extends|implements)\b)(?P<def>[A-Za-z_$][\w$]*)"
+    r"|(?P<ref>[A-Za-z_$][\w$]*)\s*;?\s*\Z)"
+)
 _DOTTED = re.compile(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\Z")
 # Builtin types whose instances a literal or annotation can name.
 _BUILTIN_TYPES = frozenset(
@@ -468,6 +481,9 @@ _PLAIN_DECORATORS = frozenset(
     {"staticmethod", "classmethod", "abstractmethod", "cache", "lru_cache", "override", "wraps"}
 )
 _PROPERTY_DECORATORS = frozenset({"property", "cached_property"})
+# Builtin classes not every platform or Python version has.
+_SOME_BUILTINS = frozenset({"WindowsError", "PythonFinalizationError"})
+_KEYWORD = re.compile(r"\w+\s*=")
 MAX_DEPTH = 8
 
 
@@ -515,7 +531,10 @@ class ReceiverResolver:
         self._defs: dict[str, dict[str, list[Symbol]]] = {}
         self._imports: dict[str, dict[str, list[ImportDetail]]] = {}
         self._stars: dict[str, list[ImportDetail]] = {}
-        self._names: dict[tuple[str, str], Value | None] = {}
+        # JS/TS: exported name -> where it comes from ("*": a star). A detail
+        # with no module names something of the file itself.
+        self._exports: dict[str, dict[str, list[ImportDetail]]] = {}
+        self._names: dict[tuple[str, str, bool], Value | None] = {}
         self._modules: dict[tuple[str, str], str | None] = {}
         self._outside: dict[str, bool] = {}
         self._members: dict[tuple[str, str], Value | None] = {}
@@ -534,6 +553,7 @@ class ReceiverResolver:
         defs: dict[str, list[Symbol]] = defaultdict(list)
         imports: dict[str, list[ImportDetail]] = defaultdict(list)
         stars: list[ImportDetail] = []
+        exports: dict[str, list[ImportDetail]] = defaultdict(list)
         keys: dict[str, Symbol] = {}
         pf = self.parsed.get(rel)
         if pf is not None:
@@ -549,11 +569,19 @@ class ReceiverResolver:
                     elif d.alias or d.name:
                         bound = d.alias or (d.name or "")
                         imports[bound.split(".", 1)[0]].append(d)
-                elif d.raw.startswith("export") and d.name is None:
-                    stars.append(d)
-                elif d.alias or d.name:
-                    imports[d.alias or (d.name or "")].append(d)
+                elif d.raw.startswith("import"):
+                    if d.alias or d.name:
+                        imports[d.alias or (d.name or "")].append(d)
+                elif m := _JS_EXPORT_RE.match(d.raw):
+                    if m["star"] and not m["ns"]:
+                        exports["*"].append(d)
+                    elif (bound := d.alias or d.name or "") and (m["src"] or bound == "default"):
+                        exports[bound].append(d)
+            for raw in () if python else pf.imports:
+                if m := _JS_DEFAULT_RE.match(raw):
+                    exports["default"].append(ImportDetail(raw, "", m["def"] or m["ref"]))
         self._defs[rel], self._imports[rel], self._stars[rel] = defs, imports, stars
+        self._exports[rel] = exports
         self._by_key[rel] = keys
 
     def _symbol(self, sid: str) -> tuple[str, Symbol] | None:
@@ -622,17 +650,36 @@ class ReceiverResolver:
         return self._outside[top]
 
     # ---- names ----
-    def name(self, rel: str, name: str) -> Value | None:
-        """What `name` denotes in `rel`'s own namespace: a definition or an import."""
-        key = (rel, name)
+    def name(self, rel: str, name: str, exported: bool = False) -> Value | None:
+        """What `name` denotes in `rel`'s own namespace: a definition or an import.
+
+        With `exported`, what importing `name` from `rel` gives: JS/TS
+        re-exports bind nothing in the file itself.
+        """
+        pf = self.parsed.get(rel)
+        exported = exported and pf is not None and pf.lang != "python"
+        key = (rel, name, exported)
         if key not in self._names:
             if self._depth >= MAX_CHAIN:
                 return None
             self._names[key] = None  # a re-export cycle resolves to nothing
             self._depth += 1
-            self._names[key] = self._find_name(rel, name)
+            self._names[key] = (self._find_export if exported else self._find_name)(rel, name)
             self._depth -= 1
         return self._names[key]
+
+    def _find_export(self, rel: str, name: str) -> Value | None:
+        self._load(rel)
+        exports = self._exports[rel]
+        if found := {self._js_import(rel, d) for d in exports.get(name, ())}:
+            return found.pop() if len(found) == 1 else None
+        if name == "default":  # an anonymous one, perhaps; a star never carries it
+            return None
+        if self._defs[rel].get(name) or self._imports[rel].get(name):
+            return self.name(rel, name)
+        stars = [f for d in exports.get("*", ()) if (f := self._js_file(rel, d.module))]
+        through = {v for f in stars if (v := self.name(f, name, True))}
+        return through.pop() if len(through) == 1 else None
 
     def _find_name(self, rel: str, name: str) -> Value | None:
         self._load(rel)
@@ -681,23 +728,28 @@ class ReceiverResolver:
             return Value("ext", sub)
         return None
 
-    def _js_import(self, rel: str, d: ImportDetail) -> Value | None:
+    def _js_file(self, rel: str, module: str) -> str | None:
         # Only a relative specifier names a file for certain; a bare one may be
         # a package or a tsconfig path alias.
-        if not d.module.startswith("."):
+        if not module.startswith("."):
             return None
-        path = resolve_import(d.module, rel, self.parsed[rel].lang, self.files, self.ctx)
+        return resolve_import(module, rel, self.parsed[rel].lang, self.files, self.ctx)
+
+    def _js_import(self, rel: str, d: ImportDetail) -> Value | None:
+        if not d.module:
+            return self.name(rel, d.name or "")
+        path = self._js_file(rel, d.module)
         if path is None:
             return None
         if d.name is None or d.name == "*":
             return Value("mod", path)
-        return self.name(path, d.alias or "" if d.name == "default" else d.name)
+        return self.name(path, d.name, True)
 
     # ---- expressions ----
     def step(self, value: Value, attr: str) -> Value | None:
         """`value.attr`."""
         if value.kind == "mod":
-            got = self.name(value.ref, attr)
+            got = self.name(value.ref, attr, True)
             if got is None and value.ref.endswith("__init__.py"):
                 path = self.module_file(value.ref, f".{attr}")
                 got = Value("mod", path) if path is not None else None
@@ -826,20 +878,53 @@ class ReceiverResolver:
         return self._kind(sid) in _FUNC_KINDS or self._kind(sid) == "class"
 
     def _chain(self, cid: str) -> tuple[list[str], bool]:
-        """(`cid` and its in-repository ancestors nearest first, all of them found)."""
+        """(`cid` and its in-repository ancestors nearest first, all of them known).
+
+        An ancestor known to be outside the repository counts; one that could
+        not be resolved does not.
+        """
         if cid in self._chains:
             return self._chains[cid]
         order, complete = [cid], True
         for cur in order:  # grows while iterating
             found = self._symbol(cur)
-            for base in found[1].bases if found is not None else ():
-                matched = self.match_bases(found[0], base)[0] if found is not None else []
-                complete &= bool(matched)
+            if found is None:
+                complete = False
+                continue
+            rel, sym = found
+            for base in sym.bases:
+                matched = self.match_bases(rel, base)[0]
+                complete = complete and self._known_base(rel, base, matched)
                 order += [m for m in matched if m not in order]
             if len(order) > 64:
+                complete = False
                 break
         self._chains[cid] = (order, complete)
         return order, complete
+
+    def _known_base(self, rel: str, base: str, matched: list[str]) -> bool:
+        """Whether a Python base is resolved here, or known to be outside."""
+        pf = self.parsed.get(rel)
+        if pf is None or pf.lang != "python":
+            return False
+        if _KEYWORD.match(base):  # `metaclass=Meta`, not a base
+            return True
+        if matched:  # else only a guess by name
+            local = all(m.startswith(f"sym:{rel}::") for m in matched)
+            return local or self.base(rel, base) is not None
+        head = re.split(r"[\[(]", base, maxsplit=1)[0].strip()
+        if "(" in base and _last(head) != "namedtuple":
+            return False  # `with_metaclass(Meta, Base)`: a class built from who knows what
+        root = head.split(".", 1)[0]
+        if (value := self.name(rel, root)) is not None:
+            return value.kind == "ext"
+        self._load(rel)
+        if self._defs[rel].get(root) or self._stars[rel]:
+            return False
+        if imports := self._imports[rel].get(root):  # `try: .. except ImportError: ..`
+            found = [self._py_import(rel, d) for d in imports]
+            return all(v is not None and v.kind == "ext" for v in found)
+        return head in _SOME_BUILTINS or isinstance(getattr(builtins, head, None), type)
 
     def _subclasses(self, cid: str) -> list[str]:
         """Every in-repository class below `cid`."""
@@ -971,7 +1056,7 @@ class ReceiverResolver:
         return None
 
     def _class_method(self, value: Value, name: str) -> Verdict | None:
-        chain, _complete = self._chain(value.ref)
+        chain, complete = self._chain(value.ref)
         found = self._found(value.ref, name)
         below: list[str] = []
         if not value.exact and (found or self.g.nodes[value.ref].get("kind") != "class"):
@@ -985,7 +1070,7 @@ class ReceiverResolver:
         ):  # an isinstance-narrowed call, most likely
             return None
         python = self.g.nodes[value.ref].get("lang") == "python"
-        if not python or any(self._may_hold(c, name) for c in chain):
+        if not python or not complete or any(self._may_hold(c, name) for c in chain):
             return None
         return Verdict((), KIND_OUTSIDE)
 

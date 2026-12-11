@@ -41,7 +41,8 @@ makes keeping it current a release-blocking step rather than a good intention.
   again; changed text always is.
 - **`setup` writes a command your machine can run**: `uvx`, else `pipx`, else this Python. It used to
   write `uvx` even when that was missing. `python -m repo2graph` now works too.
-- The SSE server refuses tokens from an address for a minute after five wrong ones.
+- The SSE server refuses wrong tokens from an address for a minute after five of them; the right token
+  always gets through.
 - **Search finds more of the answer in the same budget.** It prefers compact code to oversized chunks,
   finds a word inside a longer one (`keep` in `set_keepalive`), and no longer packs a whole class to
   show one method.
@@ -74,6 +75,13 @@ makes keeping it current a release-blocking step rather than a good intention.
 - `@app.post(...)` could be linked to an unrelated method called `post`.
 - `repo_neighbours` in JSON reports `truncated` when it returns only a sample.
 - `index-status` counts every kind of symbol, and `github` reports a bad repository name cleanly.
+- A certain call is no longer recorded as ambiguous because a less certain one came first, and an
+  inherited method of an unresolved base class is no longer called external.
+- JavaScript and TypeScript default imports and `export * from` no longer link calls to unrelated code.
+- `repo_neighbours` with `hops` of 2 or more no longer reports a partial answer as complete.
+- A pack no longer reports being cut short when only the optional repo map was left out.
+- `diff --base-commit` works on git older than 2.26 again, and git older than 2.31 is no longer run in a
+  checkout that defines its own filters, since it cannot turn them off.
 
 ## [5.1.0] — 2026-11-27
 

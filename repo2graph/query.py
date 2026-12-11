@@ -1932,7 +1932,8 @@ class Index:
             body = "".join(_cite_block(c, text) for c, text in _pack_order(picked))
             if measure(head + body) > budget:
                 head = shown_map = ""
-        truncated = shown_map != full_map or cut
+        # A map nobody asked for is a bonus: leaving it out cuts nothing.
+        truncated = cut or (bool(repo_map) and shown_map != full_map)
 
         picked = _pack_order(picked)
         markdown = head + "".join(_cite_block(c, text) for c, text in picked)

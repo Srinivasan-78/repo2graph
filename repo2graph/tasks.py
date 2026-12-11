@@ -129,6 +129,20 @@ AUTO_BUILD_GITIGNORE = (
 SECRET_RULES: dict[str, list[str]] = {"keywords": [], "dirs": []}
 
 
+def _is_auto_built(out: Path) -> bool:
+    """Whether `build_index` wrote the index at `out`; any other build drops the mark."""
+    from .export import LOCAL_FILE
+    from .status import _read_json
+
+    return _read_json(out / LOCAL_FILE).get("auto_built") is True
+
+
+def _is_users_own(out: Path) -> bool:
+    from .export import path as artifact_path
+
+    return artifact_path(out, "manifest.json").is_file() and not _is_auto_built(out)
+
+
 def build_index(repo: Path, out: Path) -> None:
     """Index `repo` into `out`, in-process, silent on stdout."""
     import argparse
@@ -143,6 +157,7 @@ def build_index(repo: Path, out: Path) -> None:
     from .parse import BuildConfig
     from .status import build_key, record, scan_clean
 
+    was_users_own = _is_users_own(out)  # first, so a build by hand during the rest is noticed
     # dump_all's swap deletes whatever is at `out`, which a misconfigured client
     # may have pointed at a real directory. ValueError, not SystemExit: a live
     # stdio server must answer the tool call rather than exit.
@@ -159,6 +174,8 @@ def build_index(repo: Path, out: Path) -> None:
     # The same lock `repo2graph build` takes: without it two servers (or a
     # server and a CLI build) pointed at one index interleave their swaps.
     with BuildLock(out):
+        if _is_users_own(out) and not was_users_own:
+            return  # the user built one while this got ready or waited for the lock
         config = BuildConfig(output_dir=str(out), **config_kw)
         # Nobody asked for --incremental, so reuse only what this machine signed.
         key = build_key(argparse.Namespace(**build_kw), config, repo, out, None)
@@ -171,14 +188,17 @@ def build_index(repo: Path, out: Path) -> None:
             clean=clean or (),
             **build_kw,
         )
-        dump_all(graph, iter_chunks(graph), out, AUTO_BUILD_FORMATS)
+        dump_all(graph, iter_chunks(graph), out, AUTO_BUILD_FORMATS, auto_built=True)
         record(out, key, graph, {})
     # Nobody asked for this index, so nobody decided to commit it: chunks.jsonl
     # carries full source text, and `git add -A` would publish it. An explicit
     # `repo2graph build` keeps the narrower ignore file, because committing an
     # index on purpose is a supported workflow (the Action's commit-branch).
     ignore = out / ".gitignore"
-    if not ignore.exists() or ignore.read_text(encoding="utf8") in LOCAL_GITIGNORES:
+    if (
+        not ignore.exists()
+        or ignore.read_text(encoding="utf8", errors="replace") in LOCAL_GITIGNORES
+    ):
         with atomic_write(ignore, "w", encoding="utf8", newline="\n") as fh:
             fh.write(AUTO_BUILD_GITIGNORE)
 
@@ -188,38 +208,45 @@ def build_index(repo: Path, out: Path) -> None:
 REFRESH_GAP_S = 10.0
 # index directory -> when its refresh may next start (inf while one runs).
 _next_refresh: dict[Path, float] = {}
+# index directories whose last refresh failed.
+_refresh_failed: set[Path] = set()
 _refresh_lock = threading.Lock()
 
 
 def refresh_in_background(repo: Path, out: Path) -> bool:
     """Rebuild a stale index on a thread; True when one is running or just ran.
 
+    False after a failed one, though it is tried again: the caller should not be
+    told of a refresh that is not working.
+
     Only an index this module built itself: rebuilding one the user made would
     drop the formats they asked for.
     """
     out = out.resolve()
-    try:
-        if (out / ".gitignore").read_text(encoding="utf8") != AUTO_BUILD_GITIGNORE:
-            return False
-    except (OSError, UnicodeDecodeError):
+    if not _is_auto_built(out):
         return False
     with _refresh_lock:
+        working = out not in _refresh_failed
         if time.monotonic() < _next_refresh.get(out, 0.0):
-            return True
+            return working
         _next_refresh[out] = float("inf")
 
     def run() -> None:
         from .events import diagnostic
 
+        failed = True
         try:
             build_index(repo, out)
+            failed = False
         except Exception as exc:  # noqa: BLE001 - the old index still serves; say why it is old
             diagnostic(f"repo2graph: could not refresh {out}: {exc}")
         finally:
-            _next_refresh[out] = time.monotonic() + REFRESH_GAP_S
+            with _refresh_lock:
+                (_refresh_failed.add if failed else _refresh_failed.discard)(out)
+                _next_refresh[out] = time.monotonic() + REFRESH_GAP_S
 
     threading.Thread(target=run, name="r2g-refresh", daemon=True).start()
-    return True
+    return working
 
 
 # Rough parse rate (files/second), for an eta of the right order of magnitude.
