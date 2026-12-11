@@ -1,0 +1,1836 @@
+{
+ "tasks": [
+  {
+   "id": "s2-str-paramiko-01",
+   "repo": "paramiko",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "names_symbol": false,
+   "query": "during group exchange, how does the server choose the prime it sends back for the size the client asked for",
+   "evidence": [
+    {
+     "path": "kex_gex.py",
+     "symbol": "KexGex._parse_kexdh_gex_request",
+     "lines": [
+      126,
+      162
+     ]
+    },
+    {
+     "path": "primes.py",
+     "symbol": "ModulusPack.get_modulus",
+     "lines": [
+      124,
+      148
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-paramiko-02",
+   "repo": "paramiko",
+   "kind": "structural",
+   "relation": "inheritance",
+   "names_symbol": true,
+   "query": "KexGroup16SHA512 and KexGexSHA256 do not define start_kex, so which implementations run",
+   "evidence": [
+    {
+     "path": "kex_group1.py",
+     "symbol": "KexGroup1.start_kex",
+     "lines": [
+      55,
+      68
+     ]
+    },
+    {
+     "path": "kex_gex.py",
+     "symbol": "KexGex.start_kex",
+     "lines": [
+      69,
+      90
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-paramiko-03",
+   "repo": "paramiko",
+   "kind": "structural",
+   "relation": "delegation",
+   "names_symbol": false,
+   "query": "on the server, what starts the file transfer handler when a client asks for it, and where does that handler loop over incoming requests",
+   "evidence": [
+    {
+     "path": "server.py",
+     "symbol": "ServerInterface.check_channel_subsystem_request",
+     "lines": [
+      434,
+      462
+     ]
+    },
+    {
+     "path": "sftp_server.py",
+     "symbol": "SFTPServer.start_subsystem",
+     "lines": [
+      136,
+      162
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-paramiko-04",
+   "repo": "paramiko",
+   "kind": "structural",
+   "relation": "implementations",
+   "names_symbol": false,
+   "query": "how does each kind of private key, RSA, DSS, ECDSA and Ed25519, produce a signature",
+   "evidence": [
+    {
+     "path": "rsakey.py",
+     "symbol": "RSAKey.sign_ssh_data",
+     "lines": [
+      122,
+      136
+     ]
+    },
+    {
+     "path": "dsskey.py",
+     "symbol": "DSSKey.sign_ssh_data",
+     "lines": [
+      111,
+      134
+     ]
+    },
+    {
+     "path": "ecdsakey.py",
+     "symbol": "ECDSAKey.sign_ssh_data",
+     "lines": [
+      220,
+      228
+     ]
+    },
+    {
+     "path": "ed25519key.py",
+     "symbol": "Ed25519Key.sign_ssh_data",
+     "lines": [
+      197,
+      201
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-paramiko-05",
+   "repo": "paramiko",
+   "kind": "structural",
+   "relation": "callers",
+   "names_symbol": true,
+   "query": "what reads a reply off the wire and hands it to SFTPFile._async_response, and what is done with the data there",
+   "evidence": [
+    {
+     "path": "sftp_client.py",
+     "symbol": "SFTPClient._read_response",
+     "lines": [
+      884,
+      919
+     ]
+    },
+    {
+     "path": "sftp_file.py",
+     "symbol": "SFTPFile._async_response",
+     "lines": [
+      567,
+      587
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-paramiko-06",
+   "repo": "paramiko",
+   "kind": "structural",
+   "relation": "callers",
+   "names_symbol": true,
+   "query": "which Channel methods end up calling Transport._unlink_channel when a channel is finished",
+   "evidence": [
+    {
+     "path": "channel.py",
+     "symbol": "Channel._handle_close",
+     "lines": [
+      1176,
+      1185
+     ]
+    },
+    {
+     "path": "channel.py",
+     "symbol": "Channel._unlink",
+     "lines": [
+      1262,
+      1272
+     ]
+    },
+    {
+     "path": "transport.py",
+     "symbol": "Transport._unlink_channel",
+     "lines": [
+      1959,
+      1961
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-locust-01",
+   "repo": "locust",
+   "kind": "structural",
+   "relation": "delegation",
+   "names_symbol": false,
+   "query": "what turns a message between master and worker into bytes before it goes out on the socket",
+   "evidence": [
+    {
+     "path": "rpc/zmqrpc.py",
+     "symbol": "BaseSocket.send",
+     "lines": [
+      25,
+      29
+     ]
+    },
+    {
+     "path": "rpc/protocol.py",
+     "symbol": "Message.serialize",
+     "lines": [
+      41,
+      42
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-locust-02",
+   "repo": "locust",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "names_symbol": false,
+   "query": "how do the request numbers gathered on a worker end up added to the master's totals",
+   "evidence": [
+    {
+     "path": "runners.py",
+     "symbol": "WorkerRunner._send_stats",
+     "lines": [
+      1459,
+      1462
+     ]
+    },
+    {
+     "path": "stats.py",
+     "symbol": "setup_distributed_stats_event_listeners",
+     "lines": [
+      783,
+      807
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-locust-03",
+   "repo": "locust",
+   "kind": "structural",
+   "relation": "callers",
+   "names_symbol": true,
+   "query": "where is filter_tasks_by_tags called from, and how does it drop the tasks that do not match",
+   "evidence": [
+    {
+     "path": "env.py",
+     "symbol": "Environment._filter_tasks_by_tags",
+     "lines": [
+      223,
+      247
+     ]
+    },
+    {
+     "path": "user/task.py",
+     "symbol": "filter_tasks_by_tags",
+     "lines": [
+      168,
+      204
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-locust-04",
+   "repo": "locust",
+   "kind": "structural",
+   "relation": "inheritance",
+   "names_symbol": true,
+   "query": "which subclasses of TaskSet override get_next_task",
+   "evidence": [
+    {
+     "path": "user/task.py",
+     "symbol": "DefaultTaskSet.get_next_task",
+     "lines": [
+      473,
+      482
+     ]
+    },
+    {
+     "path": "user/sequential_taskset.py",
+     "symbol": "SequentialTaskSet.get_next_task",
+     "lines": [
+      61,
+      66
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-locust-05",
+   "repo": "locust",
+   "kind": "structural",
+   "relation": "callees",
+   "names_symbol": false,
+   "query": "when the load goes down, how are running users picked and asked to finish what they are doing",
+   "evidence": [
+    {
+     "path": "runners.py",
+     "symbol": "Runner.stop_users",
+     "lines": [
+      232,
+      282
+     ]
+    },
+    {
+     "path": "user/users.py",
+     "symbol": "User.stop",
+     "lines": [
+      192,
+      208
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-locust-06",
+   "repo": "locust",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "names_symbol": true,
+   "query": "a task raises StopUser: which loops does it pass through before the user's on_stop runs",
+   "evidence": [
+    {
+     "path": "user/task.py",
+     "symbol": "TaskSet.run",
+     "lines": [
+      323,
+      370
+     ]
+    },
+    {
+     "path": "user/users.py",
+     "symbol": "User.run",
+     "lines": [
+      142,
+      157
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-mkdocs-01",
+   "repo": "mkdocs",
+   "kind": "structural",
+   "relation": "callers",
+   "names_symbol": true,
+   "query": "who calls get_markdown_title, and what other page titles does it try before and after",
+   "evidence": [
+    {
+     "path": "structure/pages.py",
+     "symbol": "Page.title",
+     "lines": [
+      228,
+      261
+     ]
+    },
+    {
+     "path": "utils/__init__.py",
+     "symbol": "get_markdown_title",
+     "lines": [
+      306,
+      316
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-mkdocs-02",
+   "repo": "mkdocs",
+   "kind": "structural",
+   "relation": "inheritance",
+   "names_symbol": true,
+   "query": "LangOption only defines run_validation, so which inherited method calls it and handles a missing value",
+   "evidence": [
+    {
+     "path": "config/config_options.py",
+     "symbol": "OptionallyRequired.validate",
+     "lines": [
+      170,
+      186
+     ]
+    },
+    {
+     "path": "contrib/search/__init__.py",
+     "symbol": "LangOption.run_validation",
+     "lines": [
+      34,
+      51
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-mkdocs-03",
+   "repo": "mkdocs",
+   "kind": "structural",
+   "relation": "delegation",
+   "names_symbol": false,
+   "query": "in the development server, which paths are observed for edits and what happens when one of them changes",
+   "evidence": [
+    {
+     "path": "commands/serve.py",
+     "symbol": "serve",
+     "lines": [
+      20,
+      112
+     ]
+    },
+    {
+     "path": "livereload/__init__.py",
+     "symbol": "LiveReloadServer.watch",
+     "lines": [
+      139,
+      161
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-mkdocs-04",
+   "repo": "mkdocs",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "names_symbol": false,
+   "query": "how does the text of every page end up in the data file used by the search box",
+   "evidence": [
+    {
+     "path": "contrib/search/__init__.py",
+     "symbol": "SearchPlugin.on_page_context",
+     "lines": [
+      91,
+      93
+     ]
+    },
+    {
+     "path": "contrib/search/__init__.py",
+     "symbol": "SearchPlugin.on_post_build",
+     "lines": [
+      95,
+      120
+     ]
+    },
+    {
+     "path": "contrib/search/search_index.py",
+     "symbol": "SearchIndex.add_entry_from_context",
+     "lines": [
+      55,
+      79
+     ]
+    },
+    {
+     "path": "contrib/search/search_index.py",
+     "symbol": "SearchIndex.generate_search_index",
+     "lines": [
+      95,
+      139
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-mkdocs-05",
+   "repo": "mkdocs",
+   "kind": "structural",
+   "relation": "callees",
+   "names_symbol": false,
+   "query": "when the template environment for a theme is made, how are the strings in it translated into the chosen language",
+   "evidence": [
+    {
+     "path": "theme.py",
+     "symbol": "Theme.get_env",
+     "lines": [
+      158,
+      166
+     ]
+    },
+    {
+     "path": "localization.py",
+     "symbol": "install_translations",
+     "lines": [
+      45,
+      63
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-mkdocs-06",
+   "repo": "mkdocs",
+   "kind": "structural",
+   "relation": "callees",
+   "names_symbol": true,
+   "query": "which Page methods does _populate_page go through to get from a source file to html",
+   "evidence": [
+    {
+     "path": "commands/build.py",
+     "symbol": "_populate_page",
+     "lines": [
+      147,
+      182
+     ]
+    },
+    {
+     "path": "structure/pages.py",
+     "symbol": "Page.read_source",
+     "lines": [
+      208,
+      220
+     ]
+    },
+    {
+     "path": "structure/pages.py",
+     "symbol": "Page.render",
+     "lines": [
+      263,
+      292
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-kombu-01",
+   "repo": "kombu",
+   "kind": "structural",
+   "relation": "implementations",
+   "names_symbol": false,
+   "query": "how is the next message taken off a queue when the broker is just memory, and when it is files in a folder",
+   "evidence": [
+    {
+     "path": "transport/memory.py",
+     "symbol": "Channel._get",
+     "lines": [
+      48,
+      49
+     ]
+    },
+    {
+     "path": "transport/filesystem.py",
+     "symbol": "Channel._get",
+     "lines": [
+      225,
+      263
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-kombu-02",
+   "repo": "kombu",
+   "kind": "structural",
+   "relation": "callers",
+   "names_symbol": true,
+   "query": "when does emergency_dump_state get called, and where does it write the messages",
+   "evidence": [
+    {
+     "path": "transport/virtual/base.py",
+     "symbol": "QoS.restore_unacked_once",
+     "lines": [
+      274,
+      304
+     ]
+    },
+    {
+     "path": "utils/div.py",
+     "symbol": "emergency_dump_state",
+     "lines": [
+      11,
+      37
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-kombu-03",
+   "repo": "kombu",
+   "kind": "structural",
+   "relation": "inheritance",
+   "names_symbol": true,
+   "query": "where does ProducerPool get its acquire method from, and which of its own hooks does that run on the resource",
+   "evidence": [
+    {
+     "path": "resource.py",
+     "symbol": "Resource.acquire",
+     "lines": [
+      66,
+      116
+     ]
+    },
+    {
+     "path": "pools.py",
+     "symbol": "ProducerPool.prepare",
+     "lines": [
+      59,
+      69
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-kombu-04",
+   "repo": "kombu",
+   "kind": "structural",
+   "relation": "callees",
+   "names_symbol": false,
+   "query": "before a message is sent, what encodes its body and squeezes it smaller",
+   "evidence": [
+    {
+     "path": "messaging.py",
+     "symbol": "Producer._prepare",
+     "lines": [
+      261,
+      285
+     ]
+    },
+    {
+     "path": "serialization.py",
+     "symbol": "SerializerRegistry.dumps",
+     "lines": [
+      157,
+      221
+     ]
+    },
+    {
+     "path": "compression.py",
+     "symbol": "compress",
+     "lines": [
+      52,
+      61
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-kombu-05",
+   "repo": "kombu",
+   "kind": "structural",
+   "relation": "delegation",
+   "names_symbol": false,
+   "query": "with an emulated broker, how is it worked out which queues a published message is copied into for each exchange type",
+   "evidence": [
+    {
+     "path": "transport/virtual/base.py",
+     "symbol": "Channel.basic_publish",
+     "lines": [
+      606,
+      614
+     ]
+    },
+    {
+     "path": "transport/virtual/exchange.py",
+     "symbol": "DirectExchange.deliver",
+     "lines": [
+      71,
+      75
+     ]
+    },
+    {
+     "path": "transport/virtual/exchange.py",
+     "symbol": "TopicExchange.deliver",
+     "lines": [
+      101,
+      107
+     ]
+    },
+    {
+     "path": "transport/virtual/exchange.py",
+     "symbol": "FanoutExchange.deliver",
+     "lines": [
+      153,
+      156
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-kombu-06",
+   "repo": "kombu",
+   "kind": "structural",
+   "relation": "callees",
+   "names_symbol": true,
+   "query": "how does Connection._ensure_connection wait longer and longer between attempts",
+   "evidence": [
+    {
+     "path": "connection.py",
+     "symbol": "Connection._ensure_connection",
+     "lines": [
+      409,
+      464
+     ]
+    },
+    {
+     "path": "utils/functional.py",
+     "symbol": "retry_over_time",
+     "lines": [
+      275,
+      334
+     ]
+    },
+    {
+     "path": "utils/functional.py",
+     "symbol": "fxrange",
+     "lines": [
+      250,
+      259
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-knex-01",
+   "repo": "knex",
+   "kind": "structural",
+   "relation": "callers",
+   "names_symbol": true,
+   "query": "where is containsUndefined checked before a statement is sent",
+   "evidence": [
+    {
+     "path": "raw.js",
+     "symbol": "Raw.toSQL",
+     "lines": [
+      74,
+      128
+     ]
+    },
+    {
+     "path": "query/querycompiler.js",
+     "symbol": "QueryCompiler.where",
+     "lines": [
+      570,
+      595
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-knex-02",
+   "repo": "knex",
+   "kind": "structural",
+   "relation": "inheritance",
+   "names_symbol": true,
+   "query": "how do the mssql and oracledb transactions override savepoint from the base Transaction",
+   "evidence": [
+    {
+     "path": "execution/transaction.js",
+     "symbol": "Transaction.savepoint",
+     "lines": [
+      118,
+      120
+     ]
+    },
+    {
+     "path": "dialects/mssql/transaction.js",
+     "symbol": "Transaction_MSSQL.savepoint",
+     "lines": [
+      27,
+      55
+     ]
+    },
+    {
+     "path": "dialects/oracledb/transaction.js",
+     "symbol": "Oracle_Transaction.savepoint",
+     "lines": [
+      69,
+      71
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-knex-03",
+   "repo": "knex",
+   "kind": "structural",
+   "relation": "callees",
+   "names_symbol": false,
+   "query": "what happens to a running statement when it takes longer than the time it was given",
+   "evidence": [
+    {
+     "path": "execution/runner.js",
+     "symbol": "Runner.query",
+     "lines": [
+      129,
+      226
+     ]
+    },
+    {
+     "path": "util/timeout.js",
+     "symbol": "timeout",
+     "lines": [
+      8,
+      26
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-knex-04",
+   "repo": "knex",
+   "kind": "structural",
+   "relation": "implementations",
+   "names_symbol": false,
+   "query": "how does stopping a query midway work on mysql, and how on postgres",
+   "evidence": [
+    {
+     "path": "dialects/mysql/index.js",
+     "symbol": "Client_MySQL.cancelQuery",
+     "lines": [
+      175,
+      185
+     ]
+    },
+    {
+     "path": "dialects/mysql/index.js",
+     "symbol": "Client_MySQL._wrappedCancelQueryCall",
+     "lines": [
+      187,
+      193
+     ]
+    },
+    {
+     "path": "dialects/postgres/index.js",
+     "symbol": "Client_PG.cancelQuery",
+     "lines": [
+      262,
+      272
+     ]
+    },
+    {
+     "path": "dialects/postgres/index.js",
+     "symbol": "Client_PG._wrappedCancelQueryCall",
+     "lines": [
+      273,
+      279
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-knex-05",
+   "repo": "knex",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "names_symbol": false,
+   "query": "how are the migration files on disk found and sorted, and compared with the ones already done",
+   "evidence": [
+    {
+     "path": "migrations/migrate/migration-list-resolver.js",
+     "symbol": "listAllAndCompleted",
+     "lines": [
+      22,
+      27
+     ]
+    },
+    {
+     "path": "migrations/migrate/migration-list-resolver.js",
+     "symbol": "listAll",
+     "lines": [
+      5,
+      7
+     ]
+    },
+    {
+     "path": "migrations/migrate/sources/fs-migrations.js",
+     "symbol": "FsMigrations.getMigrations",
+     "lines": [
+      12,
+      53
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-knex-06",
+   "repo": "knex",
+   "kind": "structural",
+   "relation": "callers",
+   "names_symbol": true,
+   "query": "which client methods apply monkeyPatchConnection to an oracledb connection, and what does it add",
+   "evidence": [
+    {
+     "path": "dialects/oracledb/index.js",
+     "symbol": "Client_Oracledb.acquireRawConnection",
+     "lines": [
+      129,
+      164
+     ]
+    },
+    {
+     "path": "dialects/oracledb/index.js",
+     "symbol": "Client_Oracledb.processPassedConnection",
+     "lines": [
+      339,
+      342
+     ]
+    },
+    {
+     "path": "dialects/oracledb/utils.js",
+     "symbol": "monkeyPatchConnection",
+     "lines": [
+      70,
+      204
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-mocha-01",
+   "repo": "mocha",
+   "kind": "structural",
+   "relation": "callers",
+   "names_symbol": true,
+   "query": "what uses requireOrImport to load modules and test files",
+   "evidence": [
+    {
+     "path": "cli/run-helpers.js",
+     "symbol": "handleRequires",
+     "lines": [
+      86,
+      108
+     ]
+    },
+    {
+     "path": "nodejs/esm-utils.js",
+     "symbol": "loadFilesAsync",
+     "lines": [
+      92,
+      106
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-mocha-02",
+   "repo": "mocha",
+   "kind": "structural",
+   "relation": "inheritance",
+   "names_symbol": true,
+   "query": "which subclasses extend Runnable.prototype.reset, and what does the base version clear",
+   "evidence": [
+    {
+     "path": "runnable.js",
+     "symbol": "Runnable.prototype.reset",
+     "lines": [
+      62,
+      68
+     ]
+    },
+    {
+     "path": "hook.js",
+     "symbol": "Hook.prototype.reset",
+     "lines": [
+      34,
+      37
+     ]
+    },
+    {
+     "path": "test.js",
+     "symbol": "Test.prototype.reset",
+     "lines": [
+      44,
+      48
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-mocha-03",
+   "repo": "mocha",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "names_symbol": false,
+   "query": "when files are run in separate processes, how do the results get back and show up as events in the main one",
+   "evidence": [
+    {
+     "path": "nodejs/worker.js",
+     "symbol": "run",
+     "lines": [
+      61,
+      143
+     ]
+    },
+    {
+     "path": "nodejs/buffered-worker-pool.js",
+     "symbol": "BufferedWorkerPool.run",
+     "lines": [
+      120,
+      131
+     ]
+    },
+    {
+     "path": "nodejs/parallel-buffered-runner.js",
+     "symbol": "ParallelBufferedRunner._createFileRunner",
+     "lines": [
+      112,
+      225
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-mocha-04",
+   "repo": "mocha",
+   "kind": "structural",
+   "relation": "delegation",
+   "names_symbol": false,
+   "query": "inside a test body, how does asking for more time through `this` reach the thing that enforces the limit",
+   "evidence": [
+    {
+     "path": "context.js",
+     "symbol": "Context.prototype.timeout",
+     "lines": [
+      40,
+      46
+     ]
+    },
+    {
+     "path": "runnable.js",
+     "symbol": "Runnable.prototype.timeout",
+     "lines": [
+      91,
+      115
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-mocha-05",
+   "repo": "mocha",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "names_symbol": false,
+   "query": "after one test is flagged as the only one to run, how do all the others get left out",
+   "evidence": [
+    {
+     "path": "test.js",
+     "symbol": "Test.prototype.markOnly",
+     "lines": [
+      67,
+      69
+     ]
+    },
+    {
+     "path": "suite.js",
+     "symbol": "Suite.prototype.appendOnlyTest",
+     "lines": [
+      516,
+      518
+     ]
+    },
+    {
+     "path": "suite.js",
+     "symbol": "Suite.prototype.filterOnly",
+     "lines": [
+      466,
+      489
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-mocha-06",
+   "repo": "mocha",
+   "kind": "structural",
+   "relation": "callers",
+   "names_symbol": true,
+   "query": "which run modes call collectFiles to get their list of spec files",
+   "evidence": [
+    {
+     "path": "cli/run-helpers.js",
+     "symbol": "singleRun",
+     "lines": [
+      147,
+      166
+     ]
+    },
+    {
+     "path": "cli/run-helpers.js",
+     "symbol": "parallelRun",
+     "lines": [
+      181,
+      198
+     ]
+    },
+    {
+     "path": "cli/watch-run.js",
+     "symbol": "watchParallelRun",
+     "lines": [
+      30,
+      78
+     ]
+    },
+    {
+     "path": "cli/watch-run.js",
+     "symbol": "watchRun",
+     "lines": [
+      94,
+      137
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-query-01",
+   "repo": "query",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "names_symbol": false,
+   "query": "I switch back to the browser tab and old data reloads, what does that go through",
+   "evidence": [
+    {
+     "path": "focusManager.ts",
+     "symbol": "FocusManager.onFocus",
+     "lines": [
+      68,
+      73
+     ]
+    },
+    {
+     "path": "queryClient.ts",
+     "symbol": "QueryClient.mount",
+     "lines": [
+      80,
+      96
+     ]
+    },
+    {
+     "path": "queryCache.ts",
+     "symbol": "QueryCache.onFocus",
+     "lines": [
+      208,
+      214
+     ]
+    },
+    {
+     "path": "query.ts",
+     "symbol": "Query.onFocus",
+     "lines": [
+      291,
+      298
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-query-02",
+   "repo": "query",
+   "kind": "structural",
+   "relation": "inheritance",
+   "names_symbol": true,
+   "query": "which subclasses of Removable implement optionalRemove, and what triggers it",
+   "evidence": [
+    {
+     "path": "query.ts",
+     "symbol": "Query.optionalRemove",
+     "lines": [
+      205,
+      209
+     ]
+    },
+    {
+     "path": "mutation.ts",
+     "symbol": "Mutation.optionalRemove",
+     "lines": [
+      146,
+      154
+     ]
+    },
+    {
+     "path": "removable.ts",
+     "symbol": "Removable.scheduleGc",
+     "lines": [
+      11,
+      19
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-query-03",
+   "repo": "query",
+   "kind": "structural",
+   "relation": "callers",
+   "names_symbol": true,
+   "query": "what calls replaceEqualDeep to keep old object references when the data has not changed",
+   "evidence": [
+    {
+     "path": "queriesObserver.ts",
+     "symbol": "QueriesObserver.#combineResult",
+     "lines": [
+      202,
+      223
+     ]
+    },
+    {
+     "path": "utils.ts",
+     "symbol": "replaceData",
+     "lines": [
+      362,
+      382
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-query-04",
+   "repo": "query",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "names_symbol": false,
+   "query": "a write made while offline gets sent once the connection is back, how",
+   "evidence": [
+    {
+     "path": "queryClient.ts",
+     "symbol": "QueryClient.resumePausedMutations",
+     "lines": [
+      507,
+      512
+     ]
+    },
+    {
+     "path": "mutationCache.ts",
+     "symbol": "MutationCache.resumePausedMutations",
+     "lines": [
+      194,
+      202
+     ]
+    },
+    {
+     "path": "mutation.ts",
+     "symbol": "Mutation.continue",
+     "lines": [
+      156,
+      162
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-query-05",
+   "repo": "query",
+   "kind": "structural",
+   "relation": "delegation",
+   "names_symbol": false,
+   "query": "when the user asks for more of a long list, how does the loader learn whether to load after the end or before the start",
+   "evidence": [
+    {
+     "path": "infiniteQueryObserver.ts",
+     "symbol": "InfiniteQueryObserver.fetchNextPage",
+     "lines": [
+      127,
+      136
+     ]
+    },
+    {
+     "path": "infiniteQueryObserver.ts",
+     "symbol": "InfiniteQueryObserver.fetchPreviousPage",
+     "lines": [
+      138,
+      147
+     ]
+    },
+    {
+     "path": "infiniteQueryBehavior.ts",
+     "symbol": "infiniteQueryBehavior",
+     "lines": [
+      11,
+      129
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-query-06",
+   "repo": "query",
+   "kind": "structural",
+   "relation": "callers",
+   "names_symbol": true,
+   "query": "where is createRetryer used to run a request, for reading and for writing",
+   "evidence": [
+    {
+     "path": "query.ts",
+     "symbol": "Query.fetch",
+     "lines": [
+      352,
+      541
+     ]
+    },
+    {
+     "path": "mutation.ts",
+     "symbol": "Mutation.execute",
+     "lines": [
+      164,
+      271
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-task-01",
+   "repo": "task",
+   "kind": "structural",
+   "relation": "implementations",
+   "names_symbol": false,
+   "query": "how is the text of a config file fetched when it is on disk, on the web, or in a git repository",
+   "evidence": [
+    {
+     "path": "taskfile/node_file.go",
+     "symbol": "FileNode.Read",
+     "lines": [
+      42,
+      49
+     ]
+    },
+    {
+     "path": "taskfile/node_http.go",
+     "symbol": "HTTPNode.Read",
+     "lines": [
+      58,
+      91
+     ]
+    },
+    {
+     "path": "taskfile/node_git.go",
+     "symbol": "GitNode.Read",
+     "lines": [
+      74,
+      97
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-task-02",
+   "repo": "task",
+   "kind": "structural",
+   "relation": "callers",
+   "names_symbol": true,
+   "query": "what calls IsTaskUpToDate, and what does each caller do with the answer",
+   "evidence": [
+    {
+     "path": "task.go",
+     "symbol": "Executor.RunTask",
+     "lines": [
+      169,
+      286
+     ]
+    },
+    {
+     "path": "status.go",
+     "symbol": "Executor.Status",
+     "lines": [
+      12,
+      42
+     ]
+    },
+    {
+     "path": "help.go",
+     "symbol": "Executor.ToEditorOutput",
+     "lines": [
+      156,
+      206
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-task-03",
+   "repo": "task",
+   "kind": "structural",
+   "relation": "callees",
+   "names_symbol": true,
+   "query": "what does Executor.runCommand hand a shell command to, and how does that run it",
+   "evidence": [
+    {
+     "path": "task.go",
+     "symbol": "Executor.runCommand",
+     "lines": [
+      350,
+      409
+     ]
+    },
+    {
+     "path": "internal/execext/exec.go",
+     "symbol": "RunCommand",
+     "lines": [
+      36,
+      92
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-task-04",
+   "repo": "task",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "names_symbol": false,
+   "query": "after a failure, what makes sure the same job is not skipped as already done the next time",
+   "evidence": [
+    {
+     "path": "status.go",
+     "symbol": "Executor.statusOnError",
+     "lines": [
+      44,
+      54
+     ]
+    },
+    {
+     "path": "internal/fingerprint/sources_checksum.go",
+     "symbol": "ChecksumChecker.OnError",
+     "lines": [
+      79,
+      84
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-task-05",
+   "repo": "task",
+   "kind": "structural",
+   "relation": "delegation",
+   "names_symbol": false,
+   "query": "how does the choice between grouped, prefixed and plain printing of what commands say get applied",
+   "evidence": [
+    {
+     "path": "setup.go",
+     "symbol": "Executor.setupOutput",
+     "lines": [
+      175,
+      183
+     ]
+    },
+    {
+     "path": "internal/output/output.go",
+     "symbol": "BuildFor",
+     "lines": [
+      19,
+      40
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-task-06",
+   "repo": "task",
+   "kind": "structural",
+   "relation": "implementations",
+   "names_symbol": true,
+   "query": "which checkers implement SourcesCheckable, and how does the IsUpToDate of each one decide",
+   "evidence": [
+    {
+     "path": "internal/fingerprint/sources_checksum.go",
+     "symbol": "ChecksumChecker.IsUpToDate",
+     "lines": [
+      31,
+      73
+     ]
+    },
+    {
+     "path": "internal/fingerprint/sources_timestamp.go",
+     "symbol": "TimestampChecker.IsUpToDate",
+     "lines": [
+      26,
+      85
+     ]
+    },
+    {
+     "path": "internal/fingerprint/sources_none.go",
+     "symbol": "NoneChecker.IsUpToDate",
+     "lines": [
+      9,
+      11
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-gson-01",
+   "repo": "gson",
+   "kind": "structural",
+   "relation": "callers",
+   "names_symbol": true,
+   "query": "which public entry points and adapters call Streams.parse to build a tree from a reader",
+   "evidence": [
+    {
+     "path": "com/google/gson/JsonParser.java",
+     "symbol": "JsonParser.parseReader",
+     "lines": [
+      138,
+      154
+     ]
+    },
+    {
+     "path": "com/google/gson/JsonStreamParser.java",
+     "symbol": "JsonStreamParser.next",
+     "lines": [
+      83,
+      95
+     ]
+    },
+    {
+     "path": "com/google/gson/internal/bind/TreeTypeAdapter.java",
+     "symbol": "TreeTypeAdapter.read",
+     "lines": [
+      87,
+      96
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-gson-02",
+   "repo": "gson",
+   "kind": "structural",
+   "relation": "inheritance",
+   "names_symbol": true,
+   "query": "how does peek in JsonTreeReader differ from the JsonReader method it overrides",
+   "evidence": [
+    {
+     "path": "com/google/gson/internal/bind/JsonTreeReader.java",
+     "symbol": "JsonTreeReader.peek",
+     "lines": [
+      121,
+      163
+     ]
+    },
+    {
+     "path": "com/google/gson/stream/JsonReader.java",
+     "symbol": "JsonReader.peek",
+     "lines": [
+      504,
+      541
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-gson-03",
+   "repo": "gson",
+   "kind": "structural",
+   "relation": "delegation",
+   "names_symbol": false,
+   "query": "a list declared with a base type holds objects of a subclass, how is the real type of each item used when writing it out",
+   "evidence": [
+    {
+     "path": "com/google/gson/internal/bind/CollectionTypeAdapterFactory.java",
+     "symbol": "CollectionTypeAdapterFactory.Adapter.write",
+     "lines": [
+      91,
+      102
+     ]
+    },
+    {
+     "path": "com/google/gson/internal/bind/TypeAdapterRuntimeTypeWrapper.java",
+     "symbol": "TypeAdapterRuntimeTypeWrapper.write",
+     "lines": [
+      44,
+      74
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-gson-04",
+   "repo": "gson",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "names_symbol": false,
+   "query": "when reading a map whose keys are not strings, how does a property name get read as if it were a value",
+   "evidence": [
+    {
+     "path": "com/google/gson/internal/bind/MapTypeAdapterFactory.java",
+     "symbol": "MapTypeAdapterFactory.Adapter.read",
+     "lines": [
+      173,
+      209
+     ]
+    },
+    {
+     "path": "com/google/gson/stream/JsonReader.java",
+     "symbol": "JsonReader.promoteNameToValue",
+     "lines": [
+      1799,
+      1817
+     ]
+    },
+    {
+     "path": "com/google/gson/internal/bind/JsonTreeReader.java",
+     "symbol": "JsonTreeReader.promoteNameToValue",
+     "lines": [
+      329,
+      335
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-gson-05",
+   "repo": "gson",
+   "kind": "structural",
+   "relation": "callees",
+   "names_symbol": false,
+   "query": "before a list is filled while reading, how is it worked out how to make the empty one",
+   "evidence": [
+    {
+     "path": "com/google/gson/internal/bind/CollectionTypeAdapterFactory.java",
+     "symbol": "CollectionTypeAdapterFactory.create",
+     "lines": [
+      42,
+      57
+     ]
+    },
+    {
+     "path": "com/google/gson/internal/ConstructorConstructor.java",
+     "symbol": "ConstructorConstructor.get",
+     "lines": [
+      97,
+      177
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-gson-06",
+   "repo": "gson",
+   "kind": "structural",
+   "relation": "callers",
+   "names_symbol": true,
+   "query": "which adapters call getDelegateAdapter to fall back on the next factory, and how does it pick one",
+   "evidence": [
+    {
+     "path": "com/google/gson/internal/Excluder.java",
+     "symbol": "Excluder.delegate",
+     "lines": [
+      146,
+      151
+     ]
+    },
+    {
+     "path": "com/google/gson/internal/bind/TreeTypeAdapter.java",
+     "symbol": "TreeTypeAdapter.delegate",
+     "lines": [
+      112,
+      119
+     ]
+    },
+    {
+     "path": "com/google/gson/Gson.java",
+     "symbol": "Gson.getDelegateAdapter",
+     "lines": [
+      730,
+      759
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-monolog-01",
+   "repo": "monolog",
+   "kind": "structural",
+   "relation": "inheritance",
+   "names_symbol": true,
+   "query": "DeduplicationHandler has no handle method of its own, so which one collects the records, and what does its flush do differently",
+   "evidence": [
+    {
+     "path": "Handler/BufferHandler.php",
+     "symbol": "BufferHandler.handle",
+     "lines": [
+      60,
+      89
+     ]
+    },
+    {
+     "path": "Handler/DeduplicationHandler.php",
+     "symbol": "DeduplicationHandler.flush",
+     "lines": [
+      66,
+      104
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-monolog-02",
+   "repo": "monolog",
+   "kind": "structural",
+   "relation": "callers",
+   "names_symbol": true,
+   "query": "which handlers call Utils::canonicalizePath on the file they were given",
+   "evidence": [
+    {
+     "path": "Handler/StreamHandler.php",
+     "symbol": "StreamHandler.__construct",
+     "lines": [
+      50,
+      80
+     ]
+    },
+    {
+     "path": "Handler/RotatingFileHandler.php",
+     "symbol": "RotatingFileHandler.__construct",
+     "lines": [
+      46,
+      54
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-monolog-03",
+   "repo": "monolog",
+   "kind": "structural",
+   "relation": "implementations",
+   "names_symbol": false,
+   "query": "if one destination in a group throws, do the others still get the message, for each kind of group",
+   "evidence": [
+    {
+     "path": "Handler/GroupHandler.php",
+     "symbol": "GroupHandler.handle",
+     "lines": [
+      66,
+      77
+     ]
+    },
+    {
+     "path": "Handler/WhatFailureGroupHandler.php",
+     "symbol": "WhatFailureGroupHandler.handle",
+     "lines": [
+      28,
+      43
+     ]
+    },
+    {
+     "path": "Handler/FallbackGroupHandler.php",
+     "symbol": "FallbackGroupHandler.handle",
+     "lines": [
+      29,
+      44
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-monolog-04",
+   "repo": "monolog",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "names_symbol": false,
+   "query": "what does a log message go through between the logger being called and text landing in a file",
+   "evidence": [
+    {
+     "path": "Logger.php",
+     "symbol": "Logger.addRecord",
+     "lines": [
+      332,
+      411
+     ]
+    },
+    {
+     "path": "Handler/AbstractProcessingHandler.php",
+     "symbol": "AbstractProcessingHandler.handle",
+     "lines": [
+      32,
+      47
+     ]
+    },
+    {
+     "path": "Handler/StreamHandler.php",
+     "symbol": "StreamHandler.write",
+     "lines": [
+      134,
+      193
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-monolog-05",
+   "repo": "monolog",
+   "kind": "structural",
+   "relation": "callees",
+   "names_symbol": false,
+   "query": "how is an entry for a remote syslog server cut up and put on the network",
+   "evidence": [
+    {
+     "path": "Handler/SyslogUdpHandler.php",
+     "symbol": "SyslogUdpHandler.write",
+     "lines": [
+      69,
+      78
+     ]
+    },
+    {
+     "path": "Handler/SyslogUdp/UdpSocket.php",
+     "symbol": "UdpSocket.write",
+     "lines": [
+      31,
+      34
+     ]
+    },
+    {
+     "path": "Handler/SyslogUdp/UdpSocket.php",
+     "symbol": "UdpSocket.assembleMessage",
+     "lines": [
+      71,
+      76
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-str-monolog-06",
+   "repo": "monolog",
+   "kind": "structural",
+   "relation": "inheritance",
+   "names_symbol": true,
+   "query": "how does JsonFormatter change the normalize step it gets from NormalizerFormatter",
+   "evidence": [
+    {
+     "path": "Formatter/JsonFormatter.php",
+     "symbol": "JsonFormatter.normalize",
+     "lines": [
+      161,
+      213
+     ]
+    },
+    {
+     "path": "Formatter/NormalizerFormatter.php",
+     "symbol": "NormalizerFormatter.normalize",
+     "lines": [
+      175,
+      248
+     ]
+    }
+   ]
+  }
+ ]
+}

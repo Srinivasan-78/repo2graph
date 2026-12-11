@@ -55,35 +55,38 @@ through the same MCP server.
 
 ## Is it better than grep?
 
-**Yes, on both kinds of question.** On 70 questions about seven projects it was never tuned on,
-held to the same token budget, repo2graph found more of the code that answers the question than
-grep did:
-
-Single-file questions:
-
-<!-- bench-table: results_sealed.json summary wide=evidence_recall methods=repo2graph,ripgrep -->
-
-| Budget | repo2graph | grep, then read around hits |
-|---:|---:|---:|
-| 2,000 tokens | **50%** | 32% |
-| 4,000 tokens | **61%** | 43% |
-| 8,000 tokens | **70%** | 48% |
+**Yes for questions that span files. For questions answered in one file, about the same.** On 120
+questions about ten projects it was never tuned on, held to the same token budget, this is how much
+of the code that answers the question each one found:
 
 Cross-file questions:
 
-<!-- bench-table: results_sealed.json structural_summary wide=evidence_recall methods=repo2graph,ripgrep -->
+<!-- bench-table: results_sealed2.json structural_summary wide=evidence_recall methods=repo2graph,ripgrep -->
 
 | Budget | repo2graph | grep, then read around hits |
 |---:|---:|---:|
-| 2,000 tokens | **53%** | 26% |
-| 4,000 tokens | **60%** | 40% |
-| 8,000 tokens | **69%** | 41% |
+| 2,000 tokens | **45%** | 21% |
+| 4,000 tokens | **54%** | 33% |
+| 6,000 tokens | **60%** | 40% |
+| 8,000 tokens | **61%** | 44% |
 
-It is better on average, not on every question: grep won 3 to 5 of the 35 in each comparison. With
-35 questions per column the size of each lead is uncertain by about 15 to 20 points. The questions
-were written by a model, from source, and frozen before either tool ran on them. An eighth project
-(jinja) is in [`results_sealed.json`](benchmarks/real/results_sealed.json) but not in the table,
-because it had been used in tuning.
+Single-file questions:
+
+<!-- bench-table: results_sealed2.json summary wide=evidence_recall methods=repo2graph,ripgrep -->
+
+| Budget | repo2graph | grep, then read around hits |
+|---:|---:|---:|
+| 2,000 tokens | **60%** | 55% |
+| 4,000 tokens | **65%** | 62% |
+| 6,000 tokens | 65% | **66%** |
+| 8,000 tokens | 66% | **73%** |
+
+The cross-file lead is clear at every budget. The single-file differences are too small to call, and
+grep was ahead at 8,000 tokens. An earlier, smaller set
+([`results_sealed.json`](benchmarks/real/results_sealed.json), 70 questions) had repo2graph ahead on
+both kinds; the newer one did not repeat the single-file lead. Both sets were written by a model,
+from source, and frozen before either tool ran on them
+([raw rows](benchmarks/real/results_sealed2.json)).
 
 The rest of this section measures **5.1.0**, before that work, on an earlier question set
 ([method and diagnosis](benchmarks/real/README.md); raw rows in

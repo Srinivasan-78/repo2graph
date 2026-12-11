@@ -4,11 +4,12 @@ Does repo2graph put the code that answers a question into an agent's context, at
 budget, more often than grep does? This page measures that on six third-party repositories and
 reports the result as it came out, including where repo2graph loses.
 
-> **This page measures 5.1.0.** Since then repo2graph beats grep on both question types: see
-> [`results_sealed.json`](results_sealed.json), from
-> [`sealed_tasks_lexical.json`](sealed_tasks_lexical.json) and
-> [`sealed_tasks_structural.json`](sealed_tasks_structural.json). That set has now been run, so a
-> later tuning round needs fresh questions.
+> **This page measures 5.1.0.** Since then two sealed sets have been run. The newer and larger,
+> [`results_sealed2.json`](results_sealed2.json) (120 questions, ten repositories), has repo2graph
+> clearly ahead of grep on cross-file questions and level with it on single-file ones. The first,
+> [`results_sealed.json`](results_sealed.json), had it ahead on both. Both sets have now been used
+> ([`sealed_tasks_*`](sealed_tasks_lexical.json), [`sealed2_tasks_*`](sealed2_tasks_lexical.json)),
+> so a future claim needs a fresh one.
 
 **Short version, on 40 structural and 40 lexical questions it was not tuned against:** on
 *structural* questions — the ones whose evidence provably spans a dependency edge — repo2graph
