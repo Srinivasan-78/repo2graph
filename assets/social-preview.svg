@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" font-family="'Segoe UI', Helvetica, Arial, sans-serif">
+  <title>repo2graph: cited answers about your codebase, for AI coding agents</title>
+  <rect width="1280" height="640" fill="#0f1419"/>
+  <g stroke="#2f4258" stroke-width="3">
+    <path d="M900 170 1050 110M900 170 1010 300M1050 110 1180 230M1010 300 1180 230M1010 300 930 430"/>
+  </g>
+  <g fill="#0f1419" stroke="#5cc8a4" stroke-width="5">
+    <circle cx="900" cy="170" r="22"/><circle cx="1050" cy="110" r="16"/><circle cx="1180" cy="230" r="20"/><circle cx="930" cy="430" r="16"/>
+    <circle cx="1010" cy="300" r="28" fill="#5cc8a4"/>
+  </g>
+  <text x="80" y="235" font-size="112" font-weight="700" fill="#f2f5f7">repo2graph</text>
+  <text x="80" y="325" font-size="44" fill="#f2f5f7">Cited answers about your codebase,</text>
+  <text x="80" y="382" font-size="44" fill="#f2f5f7">for AI coding agents.</text>
+  <text x="80" y="540" font-size="30" fill="#5cc8a4" font-family="Consolas, Menlo, monospace">[cite: path:start-end]</text>
+</svg>

@@ -220,3 +220,14 @@ def test_artifacts_were_generated_from_a_clean_tree():
             f"{data.get('repo2graph_dirty')!r}); rerun it from a committed tree"
         )
         assert data.get("repo2graph_commit"), f"{name} records no commit"
+
+
+def test_the_landing_page_repeats_the_readme_grep_tables():
+    """docs/index.html cannot carry a bench-table marker, so it is held to README.md's rows."""
+    page = (REPO_ROOT / "docs" / "index.html").read_text(encoding="utf8")
+    rows = re.findall(r"<tr><td>([\d,]+ tokens)</td><td>(.+?)</td><td>(.+?)</td></tr>", page)
+    assert len(rows) == 8
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf8")
+    for row in rows:
+        cells = [re.sub(r"</?b>", "**", cell) for cell in row]
+        assert f"| {' | '.join(cells)} |" in readme

@@ -1,33 +1,17 @@
-<div align="center">
-
-# repo2graph
-
-**Cited, token-bounded answers about a codebase, for coding agents and CI.**
-
-[![PyPI](https://img.shields.io/pypi/v/repo2graph.svg?color=blue&label=PyPI)](https://pypi.org/project/repo2graph/)
-[![CI](https://github.com/Srinivasan-78/repo2graph/actions/workflows/ci.yml/badge.svg)](https://github.com/Srinivasan-78/repo2graph/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-
-<img src="docs/images/demo.gif" alt="repo2graph building a map of a repository, then answering a question about it, in a terminal" width="800" />
-
-</div>
-
+<h1 align="center">repo2graph</h1>
+<p align="center"><b>Cited, token-bounded answers about a codebase, for coding agents and CI.</b></p>
+<p align="center"><img src="https://raw.githubusercontent.com/Srinivasan-78/repo2graph/main/docs/images/demo.gif" alt="repo2graph building a map of a repository, then answering a question about it, in a terminal" width="800" /></p>
 <!-- mcp-name: io.github.Srinivasan-78/repo2graph -->
 
-Ask a repository a question and get back the source that answers it. Every block is headed
-`[cite: path:start-end]`, and the whole reply fits under a token ceiling that the tool enforces.
-One tree-sitter pass records who calls whom, who imports what, and which files keep changing
-together in git. Retrieval starts from BM25 matches and follows those links.
+**AI coding agents hallucinate about your codebase: they answer confidently about code they never read.**
+Every answer cites file and line, and the benchmark against grep shows where grep wins.
 
-It needs no model, no API key, no language server and no database. Building, querying and the
-MCP server make no network calls. Every exception is opt-in and asked for by name; they are
-enumerated once, in
-[SECURITY.md](.github/SECURITY.md#what-never-leaves-your-machine) — that list is the
-authoritative one and is deliberately not duplicated here, because the copy that used to live
-in this paragraph fell two exceptions behind it. Parsers are part of that promise:
-`tree-sitter-language-pack` is pinned below 1.0 so every grammar arrives compiled into the
-installed wheel, rather than being downloaded on first parse — see
-[SECURITY.md](.github/SECURITY.md#why-this-is-safe-for-enterprise-use). Use it from the CLI, as an MCP server in Claude Code or Cursor, or as a GitHub Action.
+- **Cited:** every block of source it returns is headed `[cite: path:start-end]`.
+- **Bounded:** replies fit a token ceiling the tool enforces, at most 12,000 tokens over MCP.
+- **Follows the code:** who calls whom, who imports what, and which files keep changing together in git.
+- **Where you already work:** the CLI, an MCP server for Claude Code and Cursor, or a GitHub Action.
+- **Measured against grep:** [where repo2graph wins, and where grep does](#is-it-better-than-grep).
+- **Local:** no model, no API key, no network calls by default ([details](.github/SECURITY.md#what-never-leaves-your-machine)).
 
 ## Try it
 
@@ -44,6 +28,11 @@ connects Claude Code, plus Cursor and VS Code if you use them there.
 uvx repo2graph setup
 ```
 
+Ask a repository a question and get back the source that answers it. Every block is headed
+`[cite: path:start-end]`, and the whole reply fits under a token ceiling that the tool enforces.
+One tree-sitter pass records who calls whom, who imports what, and which files keep changing
+together in git. Retrieval starts from BM25 matches and follows those links.
+
 Claude Desktop and other clients: [docs/mcp.md](docs/mcp.md). Step-by-step with expected
 output: [`demo` in docs/cli.md](docs/cli.md#demo--the-first-command-to-run). What it produces on
 thirteen well-known repositories — Django, FastAPI, React, Kubernetes, Linux and others, each at a
@@ -52,6 +41,10 @@ pinned commit with the command to reproduce it: [examples/](examples/README.md).
 In VS Code, the extension in [`editors/vscode/`](editors/vscode/README.md) (a preview, built from
 source) shows the callers, callees, base classes and co-changed files of the symbol at the cursor,
 through the same MCP server.
+
+[![PyPI](https://img.shields.io/pypi/v/repo2graph.svg?color=blue&label=PyPI)](https://pypi.org/project/repo2graph/)
+[![CI](https://github.com/Srinivasan-78/repo2graph/actions/workflows/ci.yml/badge.svg)](https://github.com/Srinivasan-78/repo2graph/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 ## Is it better than grep?
 
@@ -257,7 +250,7 @@ per-language coverage is scored, unevenly, in
 FastAPI) and TypeScript (Hono). Treat the rest as parsed-and-unmeasured. That is not a formality —
 the retrieval benchmark found two parse gaps in the *one* TypeScript repository as soon as it
 looked, one of which was hiding
-[Hono's entire public API](benchmarks/real/README.md#fixed-this-round), and neither would have
+[Hono's entire public API](benchmarks/real/README.md#fixed-and-uncontroversially), and neither would have
 been visible without a real repository to ask questions about.
 
 ## Status
