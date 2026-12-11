@@ -21,6 +21,9 @@ uvx repo2graph build . -o .r2g                        # index your own code
 uvx repo2graph rag "how does routing work" -o .r2g    # a cited, budget-bounded context pack
 ```
 
+No `uvx`? It comes with [uv](https://docs.astral.sh/uv/getting-started/installation/). Or
+`pip install "repo2graph[mcp]"` and leave `uvx` off these commands.
+
 Give your coding agent the same thing. Run this once in your project: it indexes the code and
 connects Claude Code, plus Cursor and VS Code if you use them there.
 

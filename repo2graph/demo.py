@@ -16,6 +16,7 @@ touches SQL; a test module imports the service.
 from __future__ import annotations
 
 import shutil
+import sys
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -661,10 +662,12 @@ def run_demo(
             )
             emit(f"  open {index_dir / 'human' / 'graph.html'}")
         else:
+            # uvx runs from a throwaway environment, so a bare `repo2graph` will not be found.
+            run = "uvx repo2graph" if "archive-v0" in Path(sys.prefix).parts else "repo2graph"
             emit("Now run it on your own code:")
-            emit("  repo2graph build . -o .r2g")
-            emit("  repo2graph rag 'where is authentication enforced?' -o .r2g")
-            emit("  repo2graph doctor .")
+            emit(f"  {run} build . -o .r2g")
+            emit(f'  {run} rag "where is authentication enforced?" -o .r2g')
+            emit(f"  {run} doctor .")
         return report
     finally:
         if ephemeral and not keep:

@@ -74,7 +74,8 @@ agents' own config files, keeping whatever else is in them:
 
 `--client` picks clients explicitly and can be repeated. Running it again changes nothing. A
 config file that is a symlink, or not plain JSON, is left alone and reported. The added entries
-start the server with `uvx`, so [uv](https://docs.astral.sh/uv/) must be installed.
+start the server with `uvx`, or `pipx` without it, or this Python when the `mcp` extra is installed
+(`pip install "repo2graph[mcp]"`). With none of them, `setup` stops and says what to install.
 
 ## `build` — make the map
 

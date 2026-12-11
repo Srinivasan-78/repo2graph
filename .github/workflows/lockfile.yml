@@ -1,12 +1,8 @@
 name: Lockfile Sync
 
-# Fails a PR whose uv.lock is stale and uploads the regenerated lockfile;
-# workflow_dispatch can commit it back to the branch.
+# Run by hand: regenerates a stale uv.lock, uploads it, and can commit it back to
+# the branch. Pull requests are checked by ci.yml's packaging job.
 on:
-  pull_request:
-    paths:
-      - "pyproject.toml"
-      - "uv.lock"
   workflow_dispatch:
     inputs:
       auto_commit:

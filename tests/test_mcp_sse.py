@@ -407,3 +407,31 @@ def test_create_sse_app_warns_when_built_without_a_token(mini_index, capsys):
     for host in ("0.0.0.0", "", "192.168.1.10"):
         create_sse_app(build, bind_host=host)
         assert "no auth token" in capsys.readouterr().err, host
+
+
+def test_sse_auth_locks_out_a_client_that_keeps_guessing(mini_index, monkeypatch, capsys):
+    import sys
+    from types import SimpleNamespace
+
+    server = sys.modules[create_sse_app.__module__]
+    now = [1000.0]
+    monkeypatch.setattr(server, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    app = create_sse_app(build_mcp_server(mini_index), auth_token="supersecrettoken")
+    client, other = TestClient(app), TestClient(app, client=("other", 1))
+
+    def status(token: str | None, who=client) -> int:
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        return who.post("/messages?session_id=123", headers=headers).status_code
+
+    # Asking without a token never counts.
+    assert {status(None) for _ in range(20)} == {401}
+    assert {status("wrong") for _ in range(server.AUTH_MAX_FAILURES)} == {401}
+    assert "wrong auth tokens" in capsys.readouterr().err
+    # Locked out, even with the right token, so a guess is never confirmed.
+    assert status("wrong") == status("supersecrettoken") == 429
+    assert status("supersecrettoken", other) not in (401, 429)
+    assert client.get("/healthz").status_code == 200
+    now[0] += server.AUTH_LOCKOUT_S
+    assert status("supersecrettoken") not in (401, 429)
+    # A right token clears the count.
+    assert status("wrong") == 401 and status("supersecrettoken") not in (401, 429)

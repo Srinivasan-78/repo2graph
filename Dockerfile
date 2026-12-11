@@ -1,5 +1,6 @@
 # Stage 1: Build
-FROM python:3.15-slim AS builder
+# 3.14 is the newest Python the tests cover. Pinned by digest; Dependabot moves it.
+FROM python:3.14-slim@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58 AS builder
 
 WORKDIR /build
 
@@ -12,7 +13,7 @@ COPY . .
 RUN pip install --no-cache-dir ".[mcp]"
 
 # Stage 2: Runtime
-FROM python:3.15-slim
+FROM python:3.14-slim@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58
 
 # Prevent Python from writing .pyc files which breaks on read-only rootfs
 ENV PYTHONDONTWRITEBYTECODE=1

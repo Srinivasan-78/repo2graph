@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import shutil
 import sys
 import time
 from collections.abc import Iterable, Iterator
@@ -454,7 +455,20 @@ SETUP_CLIENTS = {
 }
 
 
-def _add_mcp_server(file: Path, key: str, folder: str) -> str:
+def _mcp_launcher() -> tuple[str, list[str]] | None:
+    """A command this machine has that starts the MCP server, or None."""
+    from importlib.util import find_spec
+
+    if shutil.which("uvx"):
+        return "uvx", ["--from", "repo2graph[mcp]", "repo2graph-mcp"]
+    if shutil.which("pipx"):
+        return "pipx", ["run", "--spec", "repo2graph[mcp]", "repo2graph-mcp"]
+    if find_spec("mcp"):
+        return sys.executable, ["-m", "repo2graph.mcp"]
+    return None
+
+
+def _add_mcp_server(file: Path, key: str, folder: str, launcher: tuple[str, list[str]]) -> str:
     """Add repo2graph to a client's config file; returns what happened."""
     if file.is_symlink() or file.parent.is_symlink():
         return "skipped: it is a symlink"
@@ -471,8 +485,8 @@ def _add_mcp_server(file: Path, key: str, folder: str) -> str:
         return "already has repo2graph"
     servers["repo2graph"] = {
         "type": "stdio",
-        "command": "uvx",
-        "args": ["--from", "repo2graph[mcp]", "repo2graph-mcp", folder],
+        "command": launcher[0],
+        "args": [*launcher[1], folder],
     }
     with atomic_write(file, "w", encoding="utf8", newline="\n") as fh:
         fh.write(json.dumps(config, indent=2, ensure_ascii=False) + "\n")
@@ -486,11 +500,22 @@ def cmd_setup(args: argparse.Namespace) -> int:
     root = Path(args.path)
     if not root.is_dir():
         raise SystemExit(f"error: not a directory: {root}")
+    launcher = _mcp_launcher()
+    if launcher is None:
+        raise SystemExit(
+            "error: nothing here can start the MCP server. Install uv "
+            "(https://docs.astral.sh/uv/getting-started/installation/), or run: "
+            f'"{sys.executable}" -m pip install "repo2graph[mcp]"'
+        )
     clients = args.client or [
         name
         for name, (file, _, _) in SETUP_CLIENTS.items()
         if name == "claude" or (root / file).parent.is_dir()
     ]
+    # Before the build: a file added after it would make the new index stale.
+    for name in clients:
+        file, key, folder = SETUP_CLIENTS[name]
+        _emit(f"{name:7} {file}: {_add_mcp_server(root / file, key, folder, launcher)}")
     out = root / ".r2g"
     if artifact_path(out, "manifest.json").is_file():
         _emit(f"index   {out}: already there")
@@ -500,8 +525,5 @@ def cmd_setup(args: argparse.Namespace) -> int:
         except ValueError as exc:
             raise SystemExit(f"error: {exc}") from None
         _emit(f"index   {out}: built")
-    for name in clients:
-        file, key, folder = SETUP_CLIENTS[name]
-        _emit(f"{name:7} {file}: {_add_mcp_server(root / file, key, folder)}")
     _emit("\nRestart your agent, then ask it about this code.")
     return 0

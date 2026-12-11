@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -180,6 +182,40 @@ def test_a_failed_refresh_is_reported_and_does_not_retry_at_once(
 # ---------- setup ----------
 
 
+@pytest.fixture(autouse=True)
+def _uvx(monkeypatch):
+    """Whatever this machine has installed, `setup` finds uvx."""
+    monkeypatch.setattr("repo2graph.cli_build.shutil.which", lambda name: name)
+
+
+@pytest.mark.parametrize(
+    "found, command", [({"uvx", "pipx"}, "uvx"), ({"pipx"}, "pipx"), (set(), sys.executable)]
+)
+def test_setup_uses_a_command_that_exists(project, monkeypatch, found, command):
+    monkeypatch.setattr(
+        "repo2graph.cli_build.shutil.which", lambda name: name if name in found else None
+    )
+    monkeypatch.setattr("importlib.util.find_spec", lambda name: object())
+    cli.main(["setup", str(project)])
+    server = json.loads((project / ".mcp.json").read_text())["mcpServers"]["repo2graph"]
+    assert server["command"] == command and server["args"][-1] == "."
+
+
+def test_setup_with_nothing_to_run_says_what_to_install(project, monkeypatch):
+    monkeypatch.setattr("repo2graph.cli_build.shutil.which", lambda name: None)
+    monkeypatch.setattr("importlib.util.find_spec", lambda name: None)
+    with pytest.raises(SystemExit, match="Install uv"):
+        cli.main(["setup", str(project)])
+    assert not (project / ".mcp.json").exists()
+
+
+def test_the_package_runs_as_a_module():
+    done = subprocess.run(
+        [sys.executable, "-m", "repo2graph", "--version"], capture_output=True, text=True
+    )
+    assert done.returncode == 0 and done.stdout.startswith("repo2graph ")
+
+
 def test_setup_indexes_and_connects(project, capsys):
     (project / ".cursor").mkdir()
     assert cli.main(["setup", str(project)]) == 0
@@ -189,6 +225,11 @@ def test_setup_indexes_and_connects(project, capsys):
         assert server["command"] == "uvx" and "repo2graph-mcp" in server["args"]
     assert not (project / ".vscode").exists()
     assert "Restart your agent" in capsys.readouterr().out
+
+
+def test_a_project_just_set_up_is_not_stale(project):
+    cli.main(["setup", str(project)])
+    assert cli.main(["index-status", "-o", str(project / ".r2g"), "--check"]) == 0
 
 
 def test_setup_keeps_what_a_config_file_already_holds(project):

@@ -39,6 +39,9 @@ makes keeping it current a release-blocking step rather than a good intention.
 - **Rebuilds are about twice as fast**: after a one-file edit, 8.0 s to 4.2 s on a 260-file repo (3.5 s
   with `--formats jsonl,overview`). Text already scanned for secrets on this machine is not scanned
   again; changed text always is.
+- **`setup` writes a command your machine can run**: `uvx`, else `pipx`, else this Python. It used to
+  write `uvx` even when that was missing. `python -m repo2graph` now works too.
+- The SSE server refuses tokens from an address for a minute after five wrong ones.
 - **Search finds more of the answer in the same budget.** It prefers compact code to oversized chunks,
   finds a word inside a longer one (`keep` in `set_keepalive`), and no longer packs a whole class to
   show one method.
