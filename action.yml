@@ -1,5 +1,5 @@
 name: repo2graph
-description: Build a browsable code graph and cited, budget-bounded context for your repo — in CI, no LLM call
+description: "Code graph for CI. Every answer cites file and line, and the benchmark against grep shows where grep wins."
 author: Srinivasan-78
 
 branding:

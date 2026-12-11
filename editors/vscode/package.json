@@ -1,7 +1,7 @@
 {
   "name": "repo2graph-vscode",
   "displayName": "repo2graph",
-  "description": "The neighbourhood of the symbol at the cursor -- callers, callees, base classes, defining file and co-changed files -- from a repo2graph index.",
+  "description": "Every answer cites file and line, and the benchmark against grep shows where grep wins. Shows the neighbourhood of the symbol at the cursor -- callers, callees, base classes, defining file and co-changed files -- from a repo2graph index.",
   "version": "0.1.0",
   "private": true,
   "publisher": "repo2graph",

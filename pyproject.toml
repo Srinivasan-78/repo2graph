@@ -1,7 +1,7 @@
 [project]
 name = "repo2graph"
 version = "5.1.0"
-description = "Give coding agents cited, budget-bounded answers about any codebase — code graph + MCP server"
+description = "AI coding agents answer confidently about code they never read. Every answer cites file and line, and the benchmark against grep shows where grep wins."
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
