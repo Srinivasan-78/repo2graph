@@ -244,7 +244,7 @@ def test_what_calls_this_is_answered_before_anything_else(tmp_path):
     rows = reply.splitlines()
     assert rows[1].startswith("- CALLS in: `caller`")
     assert rows[2].startswith("- CALLS out: `hub.helper0`")
-    assert "DEFINES out 1" in rows[-1]
+    assert "DEFINES out 11" in rows[-1]
 
 
 def test_the_repo_map_is_about_the_code_not_its_tests(tmp_path):

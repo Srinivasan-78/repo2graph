@@ -14,6 +14,7 @@ from ..edgemeta import cite as edge_cite
 from ..edgemeta import is_test_path
 from ..query import (
     ALL_EDGE_DIRS,
+    CONFIDENCE_GATED_EDGE_TYPES,
     DEFAULT_EDGE_TYPES,
     QUALNAME_SEP_RE,
     Index,
@@ -307,8 +308,8 @@ def tool_repo_neighbours(
         return _paged_neighbours(
             index, node_id, _clamp(hops, 1, 0, MCP_MAX_HOPS), limit, floor, cursor, note, as_json
         )
-    groups = _first_hop(index, node_id, floor)
     depth = _clamp(hops, 1, 0, MCP_MAX_HOPS)
+    groups = _first_hop(index, node_id, min(depth, 1), floor)
     total = sum(map(len, groups.values())) if depth else 0
     rows = _fair_share(groups, limit) if depth else []
     if depth > 1 and len(rows) < limit:
@@ -336,10 +337,7 @@ def tool_repo_neighbours(
     lines += [_neighbour_line(index, row) for row in rows]
     if len(rows) < total:
         counts_text = ", ".join(f"{name} {len(found)}" for name, found in groups.items())
-        lines.append(
-            f"... (truncated at {limit} neighbours) In all: {counts_text}. "
-            'Pass cursor="" to list them.'
-        )
+        lines.append(f"... (truncated at {limit} neighbours) In all: {counts_text}.")
     if len(lines) == 1:
         lines.append("- (none)")
     return note + "\n".join(lines)
@@ -360,24 +358,34 @@ _NEIGHBOUR_ORDER = (
 
 
 def _first_hop(
-    index: Index, node_id: str, floor: float
+    index: Index, node_id: str, hops: int, floor: float
 ) -> dict[str, list[tuple[str, str, str, str]]]:
     """Every direct neighbour that may be shown, by "EDGE direction", the surest first."""
-    found = index.expand(
+    groups: dict[str, list[tuple[str, str, str, str]]] = {name: [] for name in _NEIGHBOUR_ORDER}
+    # One row per neighbour, under the link a reader asks about first: a nested
+    # helper that is also called is a callee.
+    rank = {name: i for i, name in enumerate(_NEIGHBOUR_ORDER)}
+    best: dict[str, tuple[str, str]] = {}
+    for dst, etype, way, edge in index.store.neighbours(node_id):
+        sure = _min_confidence(edge.get("confidence", 1.0)) >= floor
+        if etype in _NEIGHBOUR_EDGES and (sure or etype not in CONFIDENCE_GATED_EDGE_TYPES):
+            held = " ".join(best.get(dst, ()))
+            if rank.get(f"{etype} {way}", 99) < rank.get(held, 100):
+                best[dst] = (etype, way)
+    for dst, etype, way, _ in index.expand(
         [node_id],
-        hops=1,
+        hops=hops,
         edge_types=_NEIGHBOUR_EDGES,
         per_hop=MCP_MAX_PAGED_NEIGHBOURS,
         edge_dirs=ALL_EDGE_DIRS,
         min_confidence=floor,
-    )
-    # TESTS comes from the node's own adjacency: `expand` visits each neighbour
-    # once, so a test that also calls the symbol would show only as CALLS in.
-    found += [(dst, "TESTS", way, node_id) for dst, way, _ in _tests_of(index, node_id, floor)]
-    groups: dict[str, list[tuple[str, str, str, str]]] = {name: [] for name in _NEIGHBOUR_ORDER}
-    for row in found:
-        if not _path_secret(index, row[0]):
-            groups.setdefault(f"{row[1]} {row[2]}", []).append(row)
+    ):
+        etype, way = best.get(dst, (etype, way))
+        if not _path_secret(index, dst):
+            groups.setdefault(f"{etype} {way}", []).append((dst, etype, way, node_id))
+    for dst, way, _ in _tests_of(index, node_id, floor):
+        if not _path_secret(index, dst):
+            groups.setdefault(f"TESTS {way}", []).append((dst, "TESTS", way, node_id))
 
     def unsure(row: tuple[str, str, str, str]) -> tuple[float, bool]:
         edge = _edge_record(index, node_id, row[0], row[1]) or {}

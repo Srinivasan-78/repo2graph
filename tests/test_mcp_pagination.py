@@ -204,8 +204,7 @@ def test_no_cursor_is_byte_identical_to_the_unpaged_answer(fan_index):
                 for i in range(49)
             ),
             "- DEFINES in: `fan.py` (pkg/fan.py) [file:pkg/fan.py]  -- at pkg/fan.py:1",
-            "... (truncated at 50 neighbours) In all: CALLS in 60, DEFINES in 1. "
-            'Pass cursor="" to list them.',
+            "... (truncated at 50 neighbours) In all: CALLS in 60, DEFINES in 1.",
         ]
     )
     assert out == expected
