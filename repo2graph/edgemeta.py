@@ -174,12 +174,10 @@ def normalize(edge: dict[str, Any]) -> dict[str, Any]:
     edge.setdefault("confidence", 1.0)
     edge.setdefault("evidence", None)
 
-    ordered: dict[str, Any] = {}
-    for key in STANDARD_FIELDS:
-        if key in edge:
+    ordered = {key: edge[key] for key in STANDARD_FIELDS if key in edge}
+    if len(ordered) < len(edge):
+        for key in sorted(edge.keys() - ordered.keys()):
             ordered[key] = edge[key]
-    for key in sorted(k for k in edge if k not in ordered):
-        ordered[key] = edge[key]
     return ordered
 
 

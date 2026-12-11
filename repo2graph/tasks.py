@@ -131,14 +131,17 @@ SECRET_RULES: dict[str, list[str]] = {"keywords": [], "dirs": []}
 
 def build_index(repo: Path, out: Path) -> None:
     """Index `repo` into `out`, in-process, silent on stdout."""
+    import argparse
+
     from .chunks import iter_chunks
     from .config import build_options
     from .config import load as load_repo_config
-    from .export import LOCAL_GITIGNORES, atomic_write, dump_all
+    from .export import LOCAL_GITIGNORES, atomic_write, dump_all, load_parse_cache
     from .graph import build
     from .integrity import validate_outdir
     from .lock import BuildLock
     from .parse import BuildConfig
+    from .status import build_key, record, scan_clean
 
     # dump_all's swap deletes whatever is at `out`, which a misconfigured client
     # may have pointed at a real directory. ValueError, not SystemExit: a live
@@ -156,8 +159,20 @@ def build_index(repo: Path, out: Path) -> None:
     # The same lock `repo2graph build` takes: without it two servers (or a
     # server and a CLI build) pointed at one index interleave their swaps.
     with BuildLock(out):
-        graph = build(repo, config=BuildConfig(output_dir=str(out), **config_kw), **build_kw)
+        config = BuildConfig(output_dir=str(out), **config_kw)
+        # Nobody asked for --incremental, so reuse only what this machine signed.
+        key = build_key(argparse.Namespace(**build_kw), config, repo, out, None)
+        cache = load_parse_cache(out, config)
+        clean = scan_clean(out, key)
+        graph = build(
+            repo,
+            config=config,
+            cache=None if clean is None else cache,
+            clean=clean or (),
+            **build_kw,
+        )
         dump_all(graph, iter_chunks(graph), out, AUTO_BUILD_FORMATS)
+        record(out, key, graph, {})
     # Nobody asked for this index, so nobody decided to commit it: chunks.jsonl
     # carries full source text, and `git add -A` would publish it. An explicit
     # `repo2graph build` keeps the narrower ignore file, because committing an

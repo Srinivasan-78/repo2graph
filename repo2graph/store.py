@@ -32,7 +32,7 @@ import sys
 import tempfile
 import threading
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from itertools import chain
 from pathlib import Path
@@ -186,15 +186,27 @@ class SqliteGraphStore(_ClosingContext):
 
     @classmethod
     def from_index(
-        cls, index_dir: Path | str, path: Path | str, build_id: str | None = None
+        cls,
+        index_dir: Path | str,
+        path: Path | str,
+        build_id: str | None = None,
+        records: Mapping[str, Iterable[Record]] | None = None,
     ) -> SqliteGraphStore:
-        """Load an index's JSONL graph, chunks and BM25 postings into a database at `path`."""
+        """Load an index's JSONL graph, chunks and BM25 postings into a database at `path`.
+
+        `records` holds the records each JSONL file was just written from, by
+        file name, so that the files need not be read back.
+        """
+        from .export import _jsonl_line
         from .export import path as artifact_path
         from .integrity import MAX_JSONL_LINE_BYTES, _iter_raw_lines
 
         index_dir = Path(index_dir)
 
         def lines(name: str) -> Iterator[tuple[Record, str]]:
+            if records is not None:
+                yield from ((r, _jsonl_line(r).strip()) for r in records[name])
+                return
             file_path = artifact_path(index_dir, name)
             if not file_path.exists():
                 return
@@ -205,7 +217,7 @@ class SqliteGraphStore(_ClosingContext):
                         yield json.loads(text), text
 
         # Read before the artifacts: one rewritten meanwhile must not look current.
-        sources = _source_state(index_dir)
+        sources = _source_state(index_dir, trust_manifest=records is not None)
         with _staged_db(Path(path), artifact_path(index_dir, "chunks.jsonl")) as db:
             chunk_ids = _fill(
                 db, lines("nodes.jsonl"), lines("edges.jsonl"), lines("chunks.jsonl"), build_id
@@ -433,17 +445,26 @@ def _fill_bm25(
     db.execute("INSERT INTO meta VALUES ('avgdl', ?)", (repr(avgdl),))
 
 
-def _source_state(index_dir: Path) -> dict[str, list[Any]]:
-    """Each source artifact's [size, mtime_ns, checksum]."""
+def _source_state(index_dir: Path, *, trust_manifest: bool = False) -> dict[str, list[Any]]:
+    """Each source artifact's [size, mtime_ns, checksum].
+
+    `trust_manifest` takes the checksums a build that just finished recorded.
+    """
     from .export import path as artifact_path
+    from .export import rel
     from .integrity import compute_file_checksum
 
+    known: dict[str, str] = {}
+    if trust_manifest:
+        manifest = json.loads(artifact_path(index_dir, "manifest.json").read_bytes())
+        known = manifest.get("checksums") or {}
     state: dict[str, list[Any]] = {}
     for name in _SOURCES:
         p = artifact_path(index_dir, name)
         if p.is_file():
             st = p.stat()
-            state[name] = [st.st_size, st.st_mtime_ns, compute_file_checksum(p)]
+            checksum = known.get(rel(name)) or compute_file_checksum(p)
+            state[name] = [st.st_size, st.st_mtime_ns, checksum]
     return state
 
 
@@ -606,6 +627,7 @@ def _materialize_at(
     build_id: str,
     lock_for: Path | None = None,
     lock_timeout: float = 60.0,
+    records: Mapping[str, Iterable[Record]] | None = None,
 ) -> SqliteGraphStore:
     """Build the cache at `target_db`, one builder at a time.
 
@@ -627,7 +649,7 @@ def _materialize_at(
                     f"replaced ({exc}); remove it and retry"
                 ) from None
         try:
-            return SqliteGraphStore.from_index(index_dir, target_db, build_id=build_id)
+            return SqliteGraphStore.from_index(index_dir, target_db, build_id, records)
         except sqlite3.Error as exc:
             raise StoreUnusable(f"cannot write the store cache {target_db}: {exc}") from None
 
@@ -680,11 +702,17 @@ def _open_existing(index_dir: Path) -> SqliteGraphStore | None:
         return None
 
 
-def refresh_cache(index_dir: Path | str) -> bool:
+def refresh_cache(
+    index_dir: Path | str,
+    built: str | None = None,
+    records: Mapping[str, Iterable[Record]] | None = None,
+) -> bool:
     """Bring `index_dir`'s cache up to date for later `auto` opens, if it can be.
 
     For the end of a build, after its lock is released. True when a current
     cache is in place; every failure is False, since the cache is optional.
+    `records` are what build `built` wrote (see `from_index`), used only if that
+    is still the build on disk.
     """
     index_dir = Path(index_dir)
     existing = _open_existing(index_dir)
@@ -699,7 +727,13 @@ def refresh_cache(index_dir: Path | str) -> bool:
             if db.is_symlink() or is_foreign_index(index_dir):
                 return False
             build_id = _manifest_build_id(artifact_path(index_dir, "manifest.json"))
-            existing = _materialize_at(index_dir, db, build_id, lock_timeout=1.0)
+            existing = _materialize_at(
+                index_dir,
+                db,
+                build_id,
+                lock_timeout=1.0,
+                records=records if build_id == built else None,
+            )
     except (OSError, ValueError, KeyError):
         return False
     existing.close()

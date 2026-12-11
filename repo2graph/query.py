@@ -447,11 +447,24 @@ def tokenize(text: str) -> list[str]:
 def _chunk_term_counts(c: Record) -> Counter[str]:
     """BM25 term counts of one chunk: its text, its qualname weighted 3x, and a
     single-character declared name (e.g. a generic type param) weighted 3x."""
-    terms = tokenize(c.get("text") or "") + tokenize(c.get("qualname") or "") * 3
+    from ._native import get_rust_core
+
+    text, qualname = c.get("text") or "", c.get("qualname") or ""
+    if get_rust_core() is not None:
+        counts = Counter(tokenize(text) + tokenize(qualname) * 3)
+    else:
+        # Count first, then expand each distinct token once.
+        counts = Counter()
+        words = Counter(TOKEN_RE.findall(text))
+        for t in TOKEN_RE.findall(qualname):
+            words[t] += 3
+        for t, n in words.items():
+            for term in _token_terms(t):
+                counts[term] += n
     name = c.get("name") or ""
     if len(name) == 1 and IDENT_RE.fullmatch(name):
-        terms += [name.lower()] * 3
-    return Counter(terms)
+        counts[name.lower()] += 3
+    return counts
 
 
 def _first_body_line(lines: list[str]) -> tuple[int, int]:
@@ -537,12 +550,12 @@ def write_bm25(
     chunk_ids = [str(c.get("id") or "") for c in chunks]
     native = _native_export.bm25(chunks)
     lengths: list[int] = native[0] if native else []
-    postings: dict[str, list[tuple[int, int]]] = defaultdict(list)
+    postings: dict[str, list[str]] = defaultdict(list)  # each pair as its JSON
     for i, c in enumerate(() if native else chunks):
         counts = _chunk_term_counts(c)
         lengths.append(sum(counts.values()) or 1)
         for term, n in counts.items():
-            postings[term].append((i, n))
+            postings[term].append(f"[{i}, {n}]")
 
     n = len(chunks)
     avgdl = (sum(lengths) / n) if n else BM25_AVG_LEN
@@ -563,9 +576,8 @@ def write_bm25(
         if native:
             _native_export.emit(fh, native[1])
         for term in sorted(postings):
-            rec = {"t": term, "p": postings[term]}
-            line = json.dumps(rec, ensure_ascii=False)
-            fh.write(line + "\n")
+            # A term is [a-z0-9_], so it needs no escaping.
+            fh.write(f'{{"t": "{term}", "p": [{", ".join(postings[term])}]}}\n')
 
 
 def _contained_in(p: Path, directory: Path) -> bool:

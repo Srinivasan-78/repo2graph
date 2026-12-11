@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
 import json
 import os
 import sys
@@ -24,6 +25,7 @@ from .export import path as artifact_path
 from .integrity import (
     _is_link_like,
     compute_file_checksum,
+    compute_machine_marker,
     get_source_provenance,
     is_foreign_index,
     read_bounded,
@@ -643,6 +645,7 @@ def format_status(report: dict[str, Any]) -> str:
 #: The key in `local.json` that `record` writes.
 RECORD = "unchanged_check"
 _MAX_LOCAL_BYTES = 1 << 20
+_MAX_CLEAN_TEXTS = 20_000  # about 800 kB of local.json, which must stay under that
 
 # Flags that cannot change an artifact. Every other flag, including one added
 # later and not listed here, is part of the key. `repo` and `out` go in resolved.
@@ -742,10 +745,48 @@ def record(outdir: Path, key: str | None, g: Any, performance: dict[str, Any]) -
             "manifest": compute_file_checksum(artifact_path(outdir, "manifest.json")),
             "performance": performance,
         }
+        clean = sorted(g.clean_texts.digests)
+        if len(clean) <= _MAX_CLEAN_TEXTS:
+            local[RECORD]["scan"] = {"clean": clean, "seal": _seal(outdir, key, clean)}
         with atomic_write(outdir / LOCAL_FILE, "w", encoding="utf8", newline="\n") as fh:
             fh.write(json.dumps(local, indent=2) + "\n")
     except (OSError, ValueError):
         pass  # no record only means the next build is a full one
+
+
+def _seal(outdir: Path, key: str, clean: list[str]) -> str:
+    """This machine's signature over a build's secret-scan verdicts.
+
+    Covers the parse cache too, since the MCP server reuses both unasked, and
+    the scanner by content, which `key` knows only by size and mtime.
+    """
+    here = Path(__file__).parent
+    parts = [
+        "scan-1",
+        key,
+        clean,
+        compute_file_checksum(artifact_path(outdir, "parse.cache.json")),
+        *(compute_file_checksum(here / f) for f in ("security.py", "chunks.py", "graph.py")),
+    ]
+    return compute_machine_marker(json.dumps(parts))
+
+
+def scan_clean(outdir: Path, key: str | None) -> list[str] | None:
+    """Digests of the texts the last build scanned for secrets and found none in.
+
+    None unless this machine signed them for exactly this build key and this
+    code, so nothing an index brings from elsewhere can switch a scan off.
+    """
+    if key is None or is_foreign_index(outdir):
+        return None
+    try:
+        scan = json.loads(read_bounded(outdir / LOCAL_FILE, _MAX_LOCAL_BYTES))[RECORD]["scan"]
+        clean = scan["clean"]
+        if hmac.compare_digest(str(scan["seal"]).encode(), _seal(outdir, key, clean).encode()):
+            return list(clean)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
 
 
 def check(
@@ -761,10 +802,11 @@ def check(
         return None
     try:
         manifest, performance = _recorded(outdir, key)
-        if not _artifacts_intact(outdir, manifest):
-            return None
         state = json.loads(artifact_path(outdir, "index.state.json").read_bytes())
+        # Sources before artifacts: usually the ones that changed, and the smaller.
         if not _sources_match(repo, state["files"], manifest["counts"], include, exclude, config):
+            return None
+        if not _artifacts_intact(outdir, manifest):
             return None
         # Last: a dozen git processes.
         if manifest["source_revision"] != get_source_provenance(repo):

@@ -36,6 +36,9 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Changed
 
+- **Rebuilds are about twice as fast**: after a one-file edit, 8.0 s to 4.2 s on a 260-file repo (3.5 s
+  with `--formats jsonl,overview`). Text already scanned for secrets on this machine is not scanned
+  again; changed text always is.
 - Packs skip copies of code already shown, and machine-written files lose near-ties to real source.
 - **Search matches other forms of a word**, so a question about "links" finds `link`. `rag` and
   `repo_search` only; `query` ranks as before.

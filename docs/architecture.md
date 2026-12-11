@@ -440,8 +440,12 @@ smaller of the two costs. The profile says the incremental work worth doing is *
 writing**: rewriting only the records whose files changed, rather than re-serialising 696 MB of
 `chunks.jsonl` on every rebuild. That is what would make `--incremental` faster than a full build at
 50,000 files instead of slower, and it is a change to `export.py`, not to resolution. Until then
-`--incremental` is for its correctness guarantee (byte-identical output), not for speed, and the
-perf README says so.
+`--incremental` is for its correctness guarantee (byte-identical output) at that size, not for speed,
+and the perf README says so. On a 260-file repo a one-file edit rebuilds in about 4 s.
+
+The secret scan is also reused. `local.json` holds a digest of each text that scanned clean, signed
+with this machine's key over the build key, the scanner's own code and the parse cache. The digest is
+of the exact text, so nothing unscanned can be skipped, and a downloaded index cannot vouch for itself.
 
 ### Staleness
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import errno
+import functools
 import hashlib
 import io
 import json
@@ -322,12 +323,15 @@ def _flat(d: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+# One encoder: json.dumps builds a new one per call when given options.
+_encode_row = json.JSONEncoder(ensure_ascii=False, default=str).encode
+
+
 def _jsonl_line(row: Any) -> str:
-    line = (
-        json.dumps(row, ensure_ascii=False, default=str)
-        .replace("\u2028", "\\u2028")
-        .replace("\u2029", "\\u2029")
-    )
+    line = _encode_row(row)
+    if line.isascii():  # nothing below to escape
+        return line + "\n"
+    line = line.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
     return escape_hidden_unicode(line) + "\n"
 
 
@@ -611,24 +615,27 @@ def write_graphml(g: Graph, path: Path) -> None:
         '  <key id="d_edgegraphics" for="edge" yfiles.type="edgegraphics" />\n',
     ]
 
-    def data_lines(scope: str, attrs: Mapping[str, Any]) -> Iterator[str]:
-        for name, value in attrs.items():
-            key = keys.get((scope, name))
-            if key is None:
-                key = keys[(scope, name)] = f"d{len(keys)}"
-                key_lines.append(
-                    f'  <key id="{key}" for="{scope}" attr.name="{_xml_attr(name)}" '
-                    f'attr.type="{_graphml_type(value)}" />\n'
-                )
-            if value is True or value is False:
-                text = "true" if value else "false"
-            else:
-                text = _xml_text(_xml_safe(str(value)))
-            yield (
-                f'      <data key="{key}">{text}</data>\n'
-                if text
-                else f'      <data key="{key}" />\n'
+    # Cached: an edge's attributes repeat the same few values. Typed, as 1 == 1.0 == True.
+    @functools.lru_cache(maxsize=1 << 16, typed=True)
+    def data_line(scope: str, name: str, value: Any) -> str:
+        key = keys.get((scope, name))
+        if key is None:
+            key = keys[(scope, name)] = f"d{len(keys)}"
+            key_lines.append(
+                f'  <key id="{key}" for="{scope}" attr.name="{_xml_attr(name)}" '
+                f'attr.type="{_graphml_type(value)}" />\n'
             )
+        if value is True or value is False:
+            text = "true" if value else "false"
+        else:
+            text = _xml_text(_xml_safe(str(value)))
+        return (
+            f'      <data key="{key}">{text}</data>\n' if text else f'      <data key="{key}" />\n'
+        )
+
+    @functools.lru_cache(maxsize=1 << 16)
+    def xml_id(nid: str) -> str:
+        return _xml_attr(_xml_safe(nid))
 
     body: list[str] = []
     for nid, n in () if native else g.nodes.items():
@@ -638,8 +645,8 @@ def write_graphml(g: Graph, path: Path) -> None:
         label = _xml_text(_xml_safe(labels[nid]))
         colour = NODE_COLORS.get(attrs.get("type") or "", OTHER_COLOR)
         shape = "ellipse" if attrs.get("type") == "symbol" else "roundrectangle"
-        body.append(f'    <node id="{_xml_attr(_xml_safe(nid))}">\n')
-        body.extend(data_lines("node", attrs))
+        body.append(f'    <node id="{xml_id(nid)}">\n')
+        body.extend([data_line("node", k, v) for k, v in attrs.items()])
         body.append(
             '      <data key="d_nodegraphics">\n'
             "        <y:ShapeNode>\n"
@@ -654,12 +661,10 @@ def write_graphml(g: Graph, path: Path) -> None:
             "    </node>\n"
         )
     for e in () if native else g.edges:
-        attrs = _flat({k: v for k, v in e.items() if k not in ("src", "dst")})
-        body.append(
-            f'    <edge source="{_xml_attr(_xml_safe(e["src"]))}" '
-            f'target="{_xml_attr(_xml_safe(e["dst"]))}">\n'
-        )
-        body.extend(data_lines("edge", attrs))
+        attrs = _flat(e)
+        del attrs["src"], attrs["dst"]
+        body.append(f'    <edge source="{xml_id(e["src"])}" target="{xml_id(e["dst"])}">\n')
+        body.extend([data_line("edge", k, v) for k, v in attrs.items()])
         body.append(_EDGE_GRAPHICS)
 
     graph_open = f'  <graph id="{_xml_attr(_xml_safe(str(g.name)))}" edgedefault="directed"'
@@ -703,6 +708,7 @@ def _cy_key(k: str) -> str:
     return "`" + k.replace("`", "``") + "`"
 
 
+@functools.cache
 def _cy_label(value: str) -> str:
     """Backtick-quote a label/reltype. Types are internal constants; anything
     else reaching here is a bug, not a value to escape our way out of."""
@@ -723,14 +729,22 @@ def write_cypher(g: Graph, path: Path) -> None:
         lab = _cy_label(n["type"].capitalize())
         props = ", ".join(f"{_cy_key(k)}: {_cy(v)}" for k, v in n.items() if k != "type")
         lines.append(f"MERGE (n:R2G:{lab} {{id: {_cy(nid)}}}) SET n += {{{props}}};")
+
+    # Cached: an edge's properties repeat the same few values. Typed, as 1 == 1.0 == True.
+    @functools.lru_cache(maxsize=1 << 16, typed=True)
+    def prop(key: str, value: Any) -> str:
+        return f"{_cy_key(key)}: {_cy(value)}"
+
     for e in g.edges:
         rel_type = _cy_label(e["type"])
-        edge_props = {k: v for k, v in e.items() if k not in ("src", "dst", "type")}
-        pstr = (
-            (" {" + ", ".join(f"{_cy_key(k)}: {_cy(v)}" for k, v in edge_props.items()) + "}")
-            if edge_props
-            else ""
+        props = ", ".join(
+            [
+                prop(k, v if isinstance(v, SCALAR) else json.dumps(v))
+                for k, v in e.items()
+                if k not in ("src", "dst", "type")
+            ]
         )
+        pstr = f" {{{props}}}" if props else ""
         lines.append(
             f"MATCH (a:R2G {{id: {_cy(e['src'])}}}), (b:R2G {{id: {_cy(e['dst'])}}}) "
             f"MERGE (a)-[:{rel_type}{pstr}]->(b);"
@@ -815,7 +829,7 @@ def write_overview_human(g: Graph, path: Path, top: int = 25, *, sha: str | None
     """Write human/overview.md: tables of counts, hubs, co-change and skips for a person.
 
     Edge-type and symbol-kind counts come from `g.stats`, so they match stats.json.
-    `sha` is HEAD's short sha when the caller already has it.
+    `sha` is HEAD's short sha when the caller already has it, "" when there is none.
     """
     files = [n for n in g.nodes.values() if n["type"] == "file"]
     langs = Counter(n.get("lang") for n in files)
@@ -837,7 +851,8 @@ def write_overview_human(g: Graph, path: Path, top: int = 25, *, sha: str | None
     out.append(f"| Total edges | {g.stats.get('edges', len(g.edges))} |")
     lang_str = ", ".join(f"{k}={v}" for k, v in langs.most_common(12) if k) or "none detected"
     out.append(f"| Languages | {lang_str} |")
-    sha = sha or _git_short_sha(g.root)
+    if sha is None:
+        sha = _git_short_sha(g.root)
     if sha:
         out.append(f"| Built at | {sha} |")
     out.append("")
@@ -1062,8 +1077,24 @@ def _fanout(text: str, max_call_candidates: int) -> str:
     return text.replace("{n}", str(max_call_candidates))
 
 
+def _source_revision(g: Any) -> dict[str, Any]:
+    """The git provenance of the tree `g` was built from; {} when there is none."""
+    try:
+        from .integrity import get_source_provenance
+
+        root = getattr(g, "root", None)
+        return {} if root is None else get_source_provenance(root)
+    except OSError:
+        return {}
+
+
 def write_manifest(
-    g: Any, path: Path, written: list[str], *, checksums: dict[str, Any] | None = None
+    g: Any,
+    path: Path,
+    written: list[str],
+    *,
+    checksums: dict[str, Any] | None = None,
+    source_revision: dict[str, Any] | None = None,
 ) -> None:
     """Write manifest.json describing index metadata, schemas, and statistics.
 
@@ -1072,6 +1103,7 @@ def write_manifest(
         path: Target file path for the manifest.
         written: List of relative artifact paths generated during export.
         checksums: Optional mapping of relative artifact paths to SHA-256 hashes.
+        source_revision: The git provenance, when the caller already has it.
     """
     from .graph import DEFAULT_MAX_CALL_CANDIDATES
 
@@ -1110,15 +1142,8 @@ def write_manifest(
     except ImportError:
         _tool_ver = "unknown"
 
-    source_revision: dict[str, Any] = {}
-    try:
-        from .integrity import get_source_provenance
-
-        root = getattr(g, "root", None)
-        if root is not None:
-            source_revision = get_source_provenance(root)
-    except OSError:
-        pass
+    if source_revision is None:
+        source_revision = _source_revision(g)
 
     build_id = getattr(g, "build_id", None) or str(_uuid_mod.uuid4())
     g.build_id = build_id
@@ -1270,7 +1295,8 @@ def _stats_extra(g: Graph, sha: str | None = None) -> dict[str, Any]:
             round(g.stats.get("tested_symbols", 0) / testable, 3) if testable else 0.0
         ),
     }
-    sha = sha or _git_short_sha(g.root)
+    if sha is None:
+        sha = _git_short_sha(g.root)
     if sha:
         extra["built_at_commit"] = sha
     cochange = sorted(
@@ -1708,13 +1734,13 @@ def _write_artifacts(
     formats: set[str],
     viz_nodes: int | None,
     out: Callable[[str], list[Path]],
+    short_sha: Callable[[], str | None],
 ) -> int:
     """Write every artifact except the manifest; returns the chunk count.
 
     `out(name)` records the artifact as written and returns its staging paths.
     """
     n_chunks = 0
-    sha = _git_short_sha(g.root)
     if "jsonl" in formats:
         write_jsonl(out("nodes.jsonl")[0], g.nodes.values())
         write_jsonl(out("edges.jsonl")[0], g.edges)
@@ -1729,6 +1755,7 @@ def _write_artifacts(
         write_graphml(g, out("graph.graphml")[0])
     if "cypher" in formats:
         write_cypher(g, out("graph.cypher")[0])
+    sha = short_sha() or ""
     if "overview" in formats:
         # human/ gets the tables; agent/ keeps the terse prose that the
         # GraphRAG repo-map protocol (query.Index.overview) reads.
@@ -1780,6 +1807,8 @@ def dump_all(
     Returns:
         Tuple of (list of written artifact relative paths, count of chunks written).
     """
+    from concurrent.futures import ThreadPoolExecutor
+
     outdir = Path(outdir).resolve()
     if outdir.exists() and not outdir.is_dir():
         raise ValueError(f"output path exists and is not a directory: {outdir}")
@@ -1794,11 +1823,21 @@ def dump_all(
         written.extend(rels(name))
         return make_paths(staging_dir, name)
 
+    # A dozen git processes, run while this one renders.
+    pool = ThreadPoolExecutor(2)
     try:
+        sha = pool.submit(_git_short_sha, g.root)
+        revision = pool.submit(_source_revision, g)
         _preserve_into(outdir, staging_dir)
-        n_chunks = _write_artifacts(g, chunks, formats, viz_nodes, out)
+        n_chunks = _write_artifacts(g, chunks, formats, viz_nodes, out, sha.result)
         checksums = _checksums(staging_dir, written)  # before the manifest joins `written`
-        write_manifest(g, out("manifest.json")[0], written, checksums=checksums)
+        write_manifest(
+            g,
+            out("manifest.json")[0],
+            written,
+            checksums=checksums,
+            source_revision=revision.result(),
+        )
         write_local(g, staging_dir)
         _restrict_if_unredacted(g, staging_dir)
         if in_target_staging:
@@ -1808,5 +1847,7 @@ def dump_all(
     except BaseException:
         shutil.rmtree(staging_dir, ignore_errors=True)
         raise
+    finally:
+        pool.shutdown()
 
     return written, n_chunks
