@@ -160,3 +160,23 @@ def test_the_same_code_is_shown_once(tmp_path):
 )
 def test_machine_written_files_are_recognised(path, machine):
     assert bool(_MACHINE_WRITTEN_RE.search(path)) is machine
+
+
+def test_a_word_is_found_inside_a_longer_one(tmp_path):
+    files = {f"f{i}.py": f"def other{i}():\n    return 'some filler text {i}'\n" for i in range(6)}
+    files["net.py"] = "def set_keepalive(seconds):\n    return seconds\n"
+    idx = _index(tmp_path, files)
+    ranked = idx.score_rrf("keep connection", word_forms=True)
+    assert idx.chunks[ranked[0][1]]["path"] == "net.py"
+    assert not [i for _s, i in idx.score("keep connection") if idx.chunks[i]["path"] == "net.py"]
+
+
+def test_a_big_class_is_not_packed_for_one_method(tmp_path):
+    methods = "".join(
+        f"    def step{i}(self):\n        return 'unrelated filler value {i}'\n\n"
+        for i in range(60)
+    )
+    body = "class Machine:\n" + methods + "    def refund(self, order):\n        return order\n"
+    pack = _index(tmp_path, {"m.py": body}).pack_context("refund order", budget_tokens=4000)
+    assert "Machine.refund" in [c["qualname"] for c in pack["chunks"]]
+    assert "Machine" not in [c["qualname"] for c in pack["chunks"] if c["why"] != "seed"]

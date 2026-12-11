@@ -161,19 +161,21 @@ def _seed_scores(pack):
     return {c.get("qualname"): c.get("score") for c in pack["seeds"]}
 
 
-def test_the_rerank_inverts_container_and_method_ranking(index):
+def test_the_rerank_puts_the_method_above_its_container(index):
     """End to end, and the whole point of the change.
 
-    Without the re-rank the class header outscores the method that answers the
-    question: its docstring repeats the question's words and it is long enough
-    to match many of them. With the re-rank the order inverts, so under a
-    budget that cannot hold both it is the method that survives.
+    The class repeats the question's words and is long enough to match many of
+    them. Under a budget that cannot hold both, the method must survive, and
+    the re-rank must widen its lead.
     """
     off = _seed_scores(index.pack_context(QUERY, budget_tokens=4000, rerank_answerability=False))
     on = _seed_scores(index.pack_context(QUERY, budget_tokens=4000, rerank_answerability=True))
 
-    assert off["OrderService"] > off["OrderService.refund_order"], off
-    assert on["OrderService.refund_order"] > on["OrderService"], on
+    def lead(scores):
+        return scores["OrderService.refund_order"] / scores["OrderService"]
+
+    assert lead(on) > 1, on
+    assert lead(on) > lead(off), (off, on)
 
 
 def test_rerank_can_be_turned_off(index):

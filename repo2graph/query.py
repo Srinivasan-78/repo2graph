@@ -171,6 +171,13 @@ _MACHINE_WRITTEN_RE = re.compile(
 # `dispatch`. Other forms count for less than the word itself.
 WORD_FORM_WEIGHT = 0.3
 MAX_WORD_FORMS = 6
+# "keep" should also find `set_keepalive`, as grep would.
+INNER_WORD_WEIGHT = 0.5
+MAX_INNER_WORDS = 64
+# A chunk with more of the question's different words beats one repeating a few.
+COVERAGE_WEIGHT = 0.5
+# Chunks over this many terms are scaled down: one big one costs several small ones.
+COMPACT_TERMS = 150
 _ENDINGS = (("ies", "y"), ("ing", ""), ("ed", ""), ("es", ""), ("s", ""))
 
 
@@ -336,6 +343,7 @@ def edge_dirs_for(shape: str) -> dict[str, tuple[str, ...]] | None:
 # (.github/CONTRIBUTING.md, "Two budget models coexist").
 OUTLINE_LINES = 20
 MIN_COPY_CHARS = 80
+MAX_CONTAINER_CHARS = 1200  # of a class or file shown only because it holds a match
 RETRIEVE_BUDGET_CHARS = 24000
 
 # The default token estimate; it under-counts dense code and CJK, hence
@@ -1165,6 +1173,10 @@ class Index:
         return self.score(query)
 
     @functools.cached_property
+    def _vocabulary(self) -> list[str]:
+        return sorted(self.postings)
+
+    @functools.cached_property
     def _word_forms(self) -> dict[str, list[str]]:
         """word_form -> the index's words that share it, the commonest first."""
         forms: dict[str, list[str]] = defaultdict(list)
@@ -1181,12 +1193,49 @@ class Index:
         for term in sorted(asked):
             forms = [t for t in self._word_forms.get(word_form(term), ()) if t not in asked]
             others += sorted(forms, key=lambda t: (-self.df[t], t))[:MAX_WORD_FORMS]
-        if not others:
-            return ranked
         total = {i: s for s, i in ranked}
-        for s, i in self.score(" ".join(others)):
+        for s, i in self.score(" ".join(others)) if others else ():
             total[i] = total.get(i, 0.0) + WORD_FORM_WEIGHT * s
-        return sorted(((s, i) for i, s in total.items()), key=lambda si: (-si[0], si[1]))
+        terms = sorted(self.query_content_terms(query))
+        for term in terms:
+            self._add_inner_words(term, asked, total)
+        covered = self._coverage(terms)
+        scaled = (
+            (
+                s
+                * (1 + COVERAGE_WEIGHT * covered.get(i, 0.0))
+                / math.sqrt(max(1.0, self.lengths[i] / COMPACT_TERMS)),
+                i,
+            )
+            for i, s in total.items()
+        )
+        return sorted(scaled, key=lambda si: (-si[0], si[1]))
+
+    def _add_inner_words(self, term: str, asked: set[str], total: dict[int, float]) -> None:
+        """Add to `total` the score of words that contain `term`, taken as one word."""
+        if len(term) < 4:
+            return
+        words = [t for t in self._vocabulary if term in t and t not in asked and t != term]
+        if len(words) > MAX_INNER_WORDS:
+            words = sorted(words, key=lambda t: (-self.df[t], t))[:MAX_INNER_WORDS]
+        counts: Counter[int] = Counter()
+        for word in words:
+            for i, n in self.postings[word]:
+                counts[i] += n
+        idf = math.log(1 + self.N / (1 + len(counts)))
+        for i, n in counts.items():
+            length = (1.0 - BM25_B) + BM25_B * self.lengths[i] / self.avgdl
+            total[i] = total.get(i, 0.0) + INNER_WORD_WEIGHT * idf * n / (n + BM25_K1 * length)
+
+    def _coverage(self, terms: list[str]) -> dict[int, float]:
+        """chunk -> the share of `terms`, by rarity, that it holds."""
+        idf = {t: math.log(1 + self.N / (1 + self.df[t])) for t in terms if t in self.postings}
+        whole = sum(idf.values())
+        out: dict[int, float] = defaultdict(float)
+        for term, weight in idf.items():
+            for i, _n in self.postings[term]:
+                out[i] += weight / whole
+        return out
 
     def score_rrf(
         self,
@@ -1843,6 +1892,13 @@ class Index:
 
         more: list[Record] = []
         if fill:
+            # A whole class, shown for one method, would cost several answers.
+            graph_neighbours = [
+                c
+                for c in graph_neighbours
+                if not c["why"].startswith("DEFINES")
+                or len(c.get("text") or "") <= MAX_CONTAINER_CHARS
+            ]
             window = ranked[:FILL_WINDOW]
             if not asks_tests:
                 window = self._demote_test_seeds(window)
