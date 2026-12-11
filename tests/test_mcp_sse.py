@@ -427,11 +427,13 @@ def test_sse_auth_locks_out_a_client_that_keeps_guessing(mini_index, monkeypatch
     assert {status(None) for _ in range(20)} == {401}
     assert {status("wrong") for _ in range(server.AUTH_MAX_FAILURES)} == {401}
     assert "wrong auth tokens" in capsys.readouterr().err
-    # Locked out, even with the right token, so a guess is never confirmed.
-    assert status("wrong") == status("supersecrettoken") == 429
+    # Only wrong tokens are throttled: others may share the guesser's address.
+    assert status("wrong") == 429
+    assert status("supersecrettoken") not in (401, 429)
+    # Nor does a right one give the guesser fresh attempts.
+    assert status("wrong") == 429
     assert status("supersecrettoken", other) not in (401, 429)
     assert client.get("/healthz").status_code == 200
     now[0] += server.AUTH_LOCKOUT_S
     assert status("supersecrettoken") not in (401, 429)
-    # A right token clears the count.
     assert status("wrong") == 401 and status("supersecrettoken") not in (401, 429)

@@ -677,8 +677,10 @@ extra: without it the CLI, the Action and the Python API are all unaffected.
 
 An index the server built itself (or `repo2graph setup` did) keeps itself current: a tool call
 that finds changed files answers from the index it has, says so in a `_note:`, and rebuilds on a
-background thread, at most once every 10 seconds. An index you built with `repo2graph build` is
-never rebuilt for you, because that would drop the formats you chose.
+background thread, at most once every 10 seconds. If that rebuild fails, the reply carries the
+stale-index warning instead until one succeeds. An index you built with `repo2graph build` is
+never rebuilt for you, because that would drop the formats you chose; that includes one `setup`
+made that you have since built again yourself.
 
 Beyond that, the server does not watch the filesystem. It compares the index
 against the working tree (per-file sha256 from `index.state.json`, same signal
@@ -906,7 +908,8 @@ you pass `--include-paths`.
   gallery repositories in [`examples/`](../examples/README.md), 10%–25% of `CALLS`
   edges are ambiguous ([limitations](architecture.md)). No edge does not prove no call.
 - **Freshness.** The index is a snapshot and nothing watches the filesystem.
-  The server rebuilds when the index is missing, not when it is stale.
+  The server rebuilds when the index is missing, or stale if it
+  [built it itself](#freshness).
 - **Generated code being marked.** It is indexed exactly like hand-written
   code.
 - **The graph as a substitute for running the code.** An edge says a name

@@ -11,7 +11,7 @@ import time
 import pytest
 
 import repo2graph.export as export
-from repo2graph import cli
+from repo2graph import cli, fetch
 from repo2graph.chunks import iter_chunks
 from repo2graph.config import ConfigError
 from repo2graph.config import load as load_config
@@ -212,7 +212,9 @@ def test_a_checkout_cannot_run_its_own_git_filter(tmp_path, filter_name):
         encoding="utf8",
     )
     (repo / "m.py").write_text("A = 2\n", encoding="utf8")
-    assert get_source_provenance(repo)["dirty"] is True
+    # git < 2.31 cannot turn the filter off, so its status is not read at all.
+    dirty = None if fetch._git_version() < (2, 31) else True
+    assert get_source_provenance(repo)["dirty"] is dirty
     assert not marker.exists()
 
 

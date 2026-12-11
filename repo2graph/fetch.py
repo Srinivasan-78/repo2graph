@@ -77,8 +77,8 @@ GIT_REF = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._-]
 _git_version_cache: tuple[int, ...] | None = None
 
 
-def _git_version() -> tuple[int, ...]:
-    """Probe `git --version`, memoizing only a successful result.
+def _probe_git_version() -> tuple[int, ...] | None:
+    """Probe `git --version` (None: it would not answer), memoizing only success.
 
     A transient failure must not be cached: it would mask `_auth_env`'s
     version gate for the rest of the process.
@@ -102,7 +102,12 @@ def _git_version() -> tuple[int, ...]:
                 return _git_version_cache
     except (OSError, subprocess.SubprocessError):
         pass
-    return (2, 40, 0)  # assume a conservative baseline when `git --version` won't answer
+    return None
+
+
+def _git_version() -> tuple[int, ...]:
+    """The probed version, or a conservative baseline when git won't answer."""
+    return _probe_git_version() or (2, 40, 0)
 
 
 def parse_spec(spec: str) -> tuple[str, str]:

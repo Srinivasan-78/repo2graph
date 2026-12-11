@@ -1552,6 +1552,8 @@ class _CallResolver:
                 self.by_name_path[(n["name"], path)].append(nid)
                 self.by_name_dir[(n["name"], path.rpartition("/")[0])].append(nid)
                 self.sym_order[nid] = len(self.sym_order)
+        # target -> the ambiguous CALLS edge to it from the symbol being resolved.
+        self._maybes: dict[str, Record] = {}
         self._base_memo: dict[tuple[str, str], tuple[list[str], list[str]]] = {}
         self.receivers = ReceiverResolver(
             g, parsed, file_index, ctx, self.members, self.match_bases
@@ -1672,6 +1674,7 @@ class _CallResolver:
             )
             details: list[Record] = getattr(sym, "call_details", [])
             settled: dict[str, list[tuple[Verdict, Record]]] = {}
+            self._maybes.clear()
             if typed:
                 details = self._settle(rel, sym, details, settled)
             facts = _call_facts(details, parent_sym, in_type, implicit_this)
@@ -1700,6 +1703,25 @@ class _CallResolver:
             else:
                 settled.setdefault(cd["name"], []).append((verdict, cd))
         return rest
+
+    def _add_call(self, sid: str, target: str, **attrs: Any) -> Record | None:
+        """Add a CALLS edge; None when `target` already has one as good.
+
+        A certain call replaces an ambiguous edge to the same target, so the
+        order the calls are written in never decides the confidence.
+        """
+        g, ambiguous = self.g, attrs.get("ambiguous", False)
+        before = len(g.edges)
+        g.add_edge(sid, target, "CALLS", **attrs)
+        if len(g.edges) > before:
+            if ambiguous:
+                self._maybes[target] = g.edges[-1]
+            return g.edges[-1]
+        edge = None if ambiguous else self._maybes.pop(target, None)
+        if edge is not None:
+            edge.clear()
+            edge.update(normalize_edge(dict(src=sid, dst=target, type="CALLS", **attrs)))
+        return edge
 
     def _emit_settled(
         self, rel: str, sid: str, callee: str, hits: list[tuple[Verdict, Record]]
@@ -1740,10 +1762,13 @@ class _CallResolver:
             else:
                 g.stats["calls_scoped"] += 1
             for target in verdict.targets[: self.max_call_candidates]:
-                before = len(g.edges)
-                g.add_edge(sid, target, "CALLS", confidence=round(1.0 / n, 3), **common)
-                if n == 1 and len(g.edges) > before:
-                    exact[target] = g.edges[-1]
+                if target in exact:  # reached by another kind of verdict
+                    if n == 1:
+                        exact[target]["count"] += len(sites)
+                    continue
+                edge = self._add_call(sid, target, confidence=round(1.0 / n, 3), **common)
+                if n == 1 and edge is not None:
+                    exact[target] = edge
         return exact
 
     def _choose(
@@ -1898,7 +1923,7 @@ class _CallResolver:
             if chosen[0] in exact:
                 exact[chosen[0]]["count"] += count
                 return
-            g.add_edge(sid, chosen[0], "CALLS", confidence=1.0, **common)
+            self._add_call(sid, chosen[0], confidence=1.0, **common)
             if res_kind == "unique_global_name":
                 g.stats["calls_unique_global"] += 1
             else:
@@ -1916,7 +1941,7 @@ class _CallResolver:
         if shadowed_builtin:
             common["shadowed_builtin"] = True
         for c in chosen[:limit]:
-            g.add_edge(sid, c, "CALLS", confidence=conf, ambiguous=True, **common)
+            self._add_call(sid, c, confidence=conf, ambiguous=True, **common)
         g.stats["calls_ambiguous"] += 1
         g.stats["ambiguous_calls"] += 1
         if scip is not None:

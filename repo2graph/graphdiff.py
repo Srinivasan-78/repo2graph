@@ -395,7 +395,10 @@ def get_git_diff_spans(
         raise ValueError(f"failed to run git diff against '{base_commit}': not a revision")
     env = _no_repo_filters(repo_path)
     if env is None:
-        raise ValueError(f"failed to run git diff against '{base_commit}': unreadable git config")
+        raise ValueError(
+            f"failed to run git diff against '{base_commit}': unreadable git config, "
+            "or it defines filter programs, which need git >= 2.31 to turn off"
+        )
     try:
         proc = subprocess.run(
             # --no-ext-diff/--no-textconv: porcelain `diff` would otherwise run

@@ -213,6 +213,7 @@ def _rediscover(repo: Path, filters: dict[str, Any]) -> set[str]:
     config = BuildConfig(
         include_vendor=bool(filters.get("include_vendor")),
         include_secrets=bool(filters.get("include_secrets")),
+        chunk_large_files=bool(filters.get("chunk_large_files")),
         extra_exclude_dirs=list(filters.get("extra_exclude_dirs") or []),
         extra_secret_keywords=list(filters.get("extra_secret_keywords") or []),
         extra_secret_dirs=list(filters.get("extra_secret_dirs") or []),
