@@ -250,7 +250,7 @@ per-language coverage is scored, unevenly, in
 FastAPI) and TypeScript (Hono). Treat the rest as parsed-and-unmeasured. That is not a formality —
 the retrieval benchmark found two parse gaps in the *one* TypeScript repository as soon as it
 looked, one of which was hiding
-[Hono's entire public API](benchmarks/real/README.md#fixed-this-round), and neither would have
+[Hono's entire public API](benchmarks/real/README.md#fixed-and-uncontroversially), and neither would have
 been visible without a real repository to ask questions about.
 
 ## Status
