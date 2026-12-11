@@ -36,13 +36,11 @@ def _is_pid_alive(pid: int) -> bool:
         except OSError:
             return False
     else:
-        # Windows process check
         try:
             import ctypes
             from ctypes import wintypes
 
             kernel32 = ctypes.windll.kernel32
-            # PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
             SYNCHRONIZE = 0x00100000
             PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
             handle = kernel32.OpenProcess(
@@ -51,10 +49,9 @@ def _is_pid_alive(pid: int) -> bool:
             if not handle:
                 return False
             exit_code = wintypes.DWORD()
-            # STILL_ACTIVE = 259
             if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
                 kernel32.CloseHandle(handle)
-                return bool(exit_code.value == 259)
+                return bool(exit_code.value == 259)  # STILL_ACTIVE
             kernel32.CloseHandle(handle)
             return False
         except (OSError, ValueError, AttributeError):
@@ -76,17 +73,16 @@ _UNWRITABLE_ERRNOS = frozenset(
     {errno.EROFS, errno.EACCES, errno.EPERM, errno.ENOSPC, errno.ENOENT, errno.ENOTDIR}
 )
 
-# EACCES/EPERM are only *permanently* unwritable on POSIX, where a permission
-# error does not clear by itself. On Windows the same errno is what a transient
-# sharing violation raises -- OneDrive, antivirus scanners and the search
-# indexer briefly open files in a fresh index, and NTFS answers WinError 5/32
-# until they let go. `export._rename` already retries exactly that. Failing fast
-# on them here would turn a self-clearing hiccup into a build failure blaming a
-# read-only parent, which is the opposite of the truth; so on Windows they stay
-# in the retry loop and are only reported if the whole timeout is spent on them.
+# On Windows EACCES/EPERM is also a transient sharing violation (antivirus,
+# OneDrive, the indexer), so there they are retried until the timeout rather
+# than reported at once as a read-only parent.
 _RETRY_WHILE_HELD = (
     frozenset({errno.EACCES, errno.EPERM}) if platform.system() == "Windows" else frozenset()
 )
+
+
+def _no_follow_opener(path: str, flags: int) -> int:
+    return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0), 0o666)
 
 
 class BuildLock:
@@ -100,16 +96,10 @@ class BuildLock:
         stale_threshold: float = DEFAULT_STALE_THRESHOLD,
     ):
         target = Path(outdir).resolve()
-        # Sibling lock file: persists across directory swaps and protects clean targets
+        # A sibling, so the lock survives dump_all's swap of the directory itself.
         self.lock_file = target.parent / f".{target.name}.r2glock"
-        # Where to go when the parent cannot be written at all. The documented
-        # read-only-container run is `-o /out` with `/` read-only and only
-        # `/out` mounted writable, so the sibling lands at `/.out.r2glock` and
-        # the build cannot start -- a deployment `.github/SECURITY.md`
-        # describes in detail could not actually run. Inside the target the
-        # lock no longer survives a swap of that directory, which is the
-        # weaker guarantee; it is the right trade when the alternative is
-        # refusing to build, and nothing can swap a directory whose parent is
+        # Fallback when the parent is read-only (`-o /out` in a read-only
+        # container): weaker, but nothing can swap a directory whose parent is
         # read-only anyway.
         self._in_target_lock = target / ".r2glock"
         self._fell_back = False
@@ -121,9 +111,8 @@ class BuildLock:
     def _try_fall_back_into_target(self) -> bool:
         """Point the lock inside the target directory. True if that is usable.
 
-        Only called once, and only after the sibling path has already failed
-        with a permanently-unwritable errno, so this cannot mask ordinary
-        contention -- a held lock is a successful `open()`, not an `OSError`.
+        Only reached after the sibling failed with an unwritable errno, so it
+        cannot mask contention: a held lock is a successful `open()`.
         """
         if self._in_target_lock == self.lock_file:
             return False
@@ -140,40 +129,34 @@ class BuildLock:
         try:
             self.lock_file.parent.mkdir(parents=True, exist_ok=True)
         except OSError:
-            # The parent may be read-only while the target is writable. Let the
-            # loop below discover that through the real `open()`, which is what
-            # decides whether a fallback is needed.
             self._try_fall_back_into_target()
         start_time = time.monotonic()
-        # The last open() failure that was unwritable-but-retryable, so a
-        # timeout spent entirely on one reports that rather than blaming a
-        # holder whose metadata was never readable either.
+        # A retryable open() failure, so a timeout spent on it reports that
+        # rather than blaming a holder that may not exist.
         held_open_exc: OSError | None = None
 
         while True:
             fh = None
             try:
-                fh = open(self.lock_file, "a+", encoding="utf8")
+                fh = self._open_lock_file()
                 if self._try_os_lock(fh) and self._still_the_lock_file(fh):
                     self._fh = fh
                     self._write_metadata(fh)
                     self._acquired = True
                     return
-                # Held by another process, or the name stopped pointing at the
-                # file we locked. Either way this attempt did not win.
+                # Held elsewhere, or the name no longer points at what we locked.
                 self._release_os_lock(fh)
                 fh.close()
             except OSError as exc:
-                # Not contention: the lock file cannot be created at all. Retrying
-                # for the whole timeout and then blaming a holder that does not
-                # exist sends the user after the wrong problem.
+                if fh is None and exc.errno == errno.ELOOP:
+                    raise LockUnavailableError(
+                        f"build lock {self.lock_file} is a symlink; refusing to follow it"
+                    ) from exc
+                # Not contention: the lock file cannot be created at all.
                 if fh is None and exc.errno in _UNWRITABLE_ERRNOS:
                     if exc.errno in _RETRY_WHILE_HELD:
                         held_open_exc = exc
                     elif not self._fell_back and self._try_fall_back_into_target():
-                        # The parent is unwritable but the target itself may not
-                        # be. Retry immediately against the in-target path
-                        # rather than failing a build that can still run.
                         continue
                     else:
                         raise LockUnavailableError(
@@ -207,17 +190,11 @@ class BuildLock:
         if not self._acquired or self._fh is None:
             return
 
-        # Bound before the `try`, because the `finally` reads it: an exception
-        # raised on the line that assigns it (`fileno()` on a handle somebody
-        # else closed raises ValueError, which `_still_the_lock_file` does not
-        # catch) would otherwise turn into a NameError in the `finally` and
-        # mask it. False is the safe value -- it leaves a lock file behind,
-        # which no longer means anything now the OS lock is the only authority.
+        # Bound before the `try` because the `finally` reads it; False (leave a
+        # meaningless lock file behind) is the safe value.
         ours = False
         try:
-            # Whether the name still points at our file has to be decided
-            # while the descriptor is open; afterwards there is nothing left
-            # to compare it against.
+            # Decided while the descriptor is still open to compare against.
             ours = self._still_the_lock_file(self._fh)
             self._release_os_lock(self._fh)
         finally:
@@ -228,10 +205,8 @@ class BuildLock:
             self._fh = None
             self._acquired = False
             try:
-                # Only unlink a name that still refers to the file we locked.
-                # Unlinking unconditionally deletes whatever is at the path,
-                # which after a reclaim is somebody else's live lock -- and
-                # removing it lets a third builder in alongside them.
+                # Only unlink our own file: after a reclaim the name may be
+                # someone else's live lock, and removing it admits a third builder.
                 if ours:
                     self.lock_file.unlink(missing_ok=True)
             except OSError:
@@ -249,26 +224,22 @@ class BuildLock:
     ) -> None:
         self.release()
 
+    def _open_lock_file(self) -> TextIO:
+        """Open (creating) the lock file, never through a symlink where the OS allows.
+
+        Following a link planted at the lock path would truncate its target in
+        `_write_metadata`.
+        """
+        return open(self.lock_file, "a+", encoding="utf8", opener=_no_follow_opener)
+
     def _still_the_lock_file(self, fh: TextIO) -> bool:
         """Whether `fh` is still the file this lock's *name* refers to.
 
-        `flock`/`msvcrt.locking` attach to an open file, not to a path, so a
-        lock survives its own name being unlinked -- and a lock taken on an
-        already-unlinked file conflicts with nobody. That gives two ways for
-        two builders to both believe they hold this lock:
-
-        * `release()` unlinks the path. A waiter that opened the path just
-          before that unlink then locks the now-nameless file successfully,
-          while the next process along creates a fresh file at the same path
-          and locks that one too.
-        * any reclaim that unlinks a lock file out from under a live holder
-          has the same effect (which is why the age-based reclaim is gone).
-
-        Since `dump_all`'s directory swap runs under this lock, two holders
-        means two concurrent swaps of one index. Comparing the descriptor's
-        identity against the path closes the window: a mismatch means we
-        locked something that is no longer the lock, so the attempt is
-        discarded and retried.
+        OS locks attach to the open file, not the path, so a lock taken on a
+        file whose name was unlinked (by `release()`, say, between a waiter's
+        open and its lock) conflicts with nobody, and two builders would both
+        hold the lock and swap one index concurrently. A mismatch discards the
+        attempt.
         """
         try:
             locked = os.fstat(fh.fileno())
@@ -347,14 +318,8 @@ class BuildLock:
     def _staleness_hint(self) -> str:
         """A diagnostic suffix for the timeout message, or "".
 
-        `stale_threshold` used to drive an unlink: a lock file older than the
-        threshold was deleted and re-created, which displaced a *live* holder
-        and let two builders run `dump_all`'s directory swap over one index.
-        Nothing here reclaims any more -- the OS lock is the only authority on
-        whether this lock is held, and it is released by the kernel when its
-        holder dies, so a lock file left by a crash is already acquirable.
-        What the threshold is still good for is telling an operator that the
-        holder has been sitting on it implausibly long.
+        Never reclaims: the OS lock is the only authority, and the kernel drops
+        it when the holder dies. Deleting an old lock file displaced live holders.
         """
         try:
             age = time.time() - self.lock_file.stat().st_mtime
@@ -369,10 +334,7 @@ class BuildLock:
             if isinstance(pid, int) and meta.get("host") == platform.node()
             else None
         )
-        # Three states, not two: `alive is None` means the holder is on another
-        # host (or wrote no pid), which this process cannot check. Reporting
-        # that as "not running" invites exactly the manual deletion the rest of
-        # this message argues against.
+        # None means another host or no pid: unknown, never "not running".
         if alive is None:
             state = "on another host, so its liveness cannot be checked from here"
         else:

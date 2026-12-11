@@ -79,10 +79,8 @@ jobs:
       slug: ${{ steps.slug.outputs.slug }}
 
   release:
-    # Split from `index` so the write token never shares a job with a step
-    # that processes arbitrary target-repo content (C9). This job only
-    # downloads the artifact `index` already produced and attaches it; it
-    # never clones or parses `inputs.repo` itself.
+    # Holds the write token, so it only attaches the artifact `index` built and
+    # never clones or parses `inputs.repo` (C9).
     needs: index
     if: ${{ inputs.publish_release }}
     runs-on: ubuntu-latest

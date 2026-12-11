@@ -6,7 +6,7 @@ can be read (and diffed) without walking the implementations.
 
 from __future__ import annotations
 
-from .guardrails import (
+from .common import (
     DEFAULT_PATH_EDGE_TYPES,
     MCP_BUDGET_TOKENS,
     MCP_FIND_LIMIT,
@@ -64,119 +64,60 @@ TOOL_TITLES = {
     "repo_build_status": "Build Task Status",
 }
 
-# Sent once at initialize, so a convention that holds for every tool is stated
-# here rather than four times in TOOL_DESCRIPTIONS, which are capped at 800
-# chars each because they ship on every session.
-#
-# The reply-shape sentence is the load-bearing one. `docs/mcp.md` documents
-# that notes lead a reply, JSON replies included -- but a client's model reads
-# the server's own metadata and never the repository's docs, so a bare
-# `JSON.parse` of a reply breaks the first time an argument is defaulted or the
-# index goes stale. The bundled VS Code client has always split the notes off
-# first (`toolText.splitNotes`); this is what lets any other client do the same.
+# Sent once at initialize: what holds for every tool, kept out of the descriptions
+# (capped at 800 chars each). The `_note:` sentence is load-bearing -- a model never
+# reads docs/mcp.md, and a bare JSON.parse of a noted reply fails.
 SERVER_INSTRUCTIONS = (
-    "repo2graph answers questions about one indexed repository: a code graph plus "
-    "retrieval over it. Start with repo_map for layout, repo_search for open-ended "
-    "questions, and repo_find_symbol when you already know a name; feed the node_ids "
-    "they return to repo_neighbours, repo_read, repo_path_between and repo_blast_radius. "
-    "Every tool is read-only and deterministic, and secret files are excluded. "
-    "Replies may be led by one or more `_note: ..._` paragraphs -- an argument the server "
-    "defaulted, or a warning that the index is stale relative to the working tree. They "
-    "come before the body in both the markdown and the JSON formats, so parse the JSON "
-    "that follows the last such paragraph rather than the whole reply, and surface a "
-    "staleness note to the user instead of dropping it: it means cited line numbers may "
-    "no longer match the source."
+    "repo2graph searches one indexed repository and follows its calls and imports. "
+    "Ask repo_search a question; wherever a node_id is asked for, a plain symbol name or "
+    "file path works too. Everything is read-only and secret files are excluded. "
+    "A reply may start with `_note: ..._` paragraphs (an argument was defaulted, or the index "
+    "is stale so cited lines may have moved): parse JSON only after the last one, and tell "
+    "the user about a staleness note."
 )
 
+# Paid for by every agent in every session, so each says only what it returns
+# and when to pick it over its siblings.
 TOOL_DESCRIPTIONS = {
     "repo_map": (
-        "Retrieve a high-level structural map of the repository: languages, hub files, "
-        "and top entry points. Read-only, deterministic, zero side effects. "
-        "When to use: call this first at session start to understand codebase layout and "
-        "identify entry points before detailed queries. Use when deciding where to investigate. "
-        "When NOT to use: do not use to search code (use repo_search) or inspect call "
-        "graphs (use repo_neighbours). Output: markdown summary of languages, hub files, "
-        "and entry points, prefixed with a staleness note when the indexed working tree "
-        "has changed since the index was built -- treat citations as suspect until rebuilt."
+        "Repository overview: languages, hub files and entry points. Read-only. Use when you "
+        "need the layout; for a question use repo_search, for one symbol repo_neighbours."
     ),
     "repo_search": (
-        "Search repository code for answers to questions using BM25 lexical ranking "
-        "expanded with graph neighbours. Read-only, no side effects, secret files (.env) "
-        "excluded. When to use: use for open-ended queries, locating implementations, "
-        "or finding error strings. When NOT to use: do not use when you already have a "
-        "symbol node_id and want callers/callees (use repo_neighbours); do not use for broad "
-        "repo layout (use repo_map). Output: markdown citation blocks `[cite: path:start-end]` "
-        'bounded by budget_tokens. To page, pass cursor="" then each `next_cursor:` token '
-        "from the reply's last line."
+        "Answers a question about the code with cited source, `[cite: path:start-end]`, plus "
+        "related callers and callees. Read-only. Use when you don't know where something is. "
+        'detail="outline" lists the matches for about a tenth of the tokens. For one symbol\'s '
+        "callers use repo_neighbours; for the layout, repo_map."
     ),
     "repo_neighbours": (
-        "Traverse code graph relationships from a known symbol or file node_id (callers, "
-        "callees, base classes, definitions). Read-only, deterministic traversal, no side effects. "
-        "When to use: use with a specific node_id (e.g. from repo_search citations) to inspect "
-        "callers (CALLS in), callees (CALLS out), inheritance, definitions, or the tests that "
-        "reach a symbol through calls (TESTS in). When NOT to use: "
-        "do not use for text search across code (use repo_search) or repo overview (use repo_map). "
-        "Output: markdown list formatted as `- <EDGE_TYPE> <in|out>: <name> (<path:line>) [<node_id>]`"
-        ', or with format="json" the same rows as JSON plus co-changed files. '
-        'To page past limit, pass cursor="" then each `next_cursor:` token from the reply\'s last line.'
+        "Callers, callees, base classes, definitions and tests of one symbol or file. "
+        "Read-only. Use when you know its name; otherwise repo_search, or repo_map for layout."
     ),
     "repo_find_symbol": (
-        "Look up a symbol or file's node_id by name, or by `path` and `line` (the symbols "
-        "enclosing that line, innermost first, then the file), for feeding into repo_neighbours, "
-        "repo_read, repo_path_between or repo_blast_radius. Read-only, deterministic, zero "
-        "side effects, secret files (.env) excluded. A name matches exactly first, then "
-        "case-insensitively, then as a qualname's last segment; an ambiguous name returns "
-        "every candidate, with its path. "
-        "When to use: you know a name (from a traceback, a grep, a review comment) or a file "
-        "position and want its node_id with no repo_search round trip. When NOT to use: not for "
-        "open-ended text search (use repo_search) or for repo layout (use repo_map). "
-        "Output: JSON array of {node_id, name, qualname, kind, path, start_line, end_line, lang}."
+        "Where a symbol is defined, as JSON: node_id, path and lines. Looks up a name, or "
+        "`path` + `line`. Read-only. Use when you know the name; for a question use "
+        "repo_search, for the layout repo_map."
     ),
     "repo_read": (
-        "Read a widened window of source text around a citation, from the indexed chunks "
-        "rather than the filesystem -- works with no shared filesystem between client and "
-        "server, because chunks have already passed secret-path exclusion and "
-        "redaction. Read-only, deterministic, zero side effects. When to use: use after "
-        "repo_search or repo_neighbours to see more lines around a `[cite: path:start-end]` "
-        "citation, with optional `context` lines each side. When NOT to use: do not use for a "
-        "path never indexed, or an absolute or '..' path (both are refused); use repo_search "
-        "or repo_find_symbol to find a valid path first. "
-        "Output: `[cite: path:start-end]` header plus the text, bounded in size."
+        "Source lines from the index, with secrets redacted. Read-only. Use when you want "
+        "more of what repo_search or repo_neighbours cited."
     ),
     "repo_path_between": (
-        "Find a bounded, bidirectional path between two node_ids over CALLS/DEFINES/IMPORTS "
-        "edges (CO_CHANGE only if named explicitly), reporting the minimum confidence along "
-        "each path. Read-only, deterministic traversal, no side effects. When to use: use for "
-        "'how does X reach Y' questions a text search cannot answer, e.g. the call chain from "
-        "an HTTP handler to a database write. When NOT to use: do not use for one-hop "
-        "neighbours (use repo_neighbours) or open-ended search (use repo_search). "
-        "Output: JSON array of paths, each an ordered array of {node_id, path, start_line, "
-        "end_line, via_edge, confidence}."
+        "How one symbol reaches another: the call and import paths, as JSON. Read-only. Use "
+        "when asking how X gets to Y; for one hop use repo_neighbours, otherwise repo_search."
     ),
     "repo_blast_radius": (
-        "Reverse reachability from a node_id: callers of callers, subclasses of subclasses, "
-        "importers of importers of its file, and historically co-edited files, by hop "
-        "distance -- the blast radius of changing it. Read-only, deterministic, zero side "
-        "effects, secret files excluded. When to use: use before editing a symbol to see what "
-        "depends on it, or to answer 'what is the blast radius of changing X'. When NOT to "
-        "use: do not use for open-ended search (use repo_search) or to read a symbol's own "
-        "body (use repo_read). Output: JSON object with callers, subclasses, importers, "
-        "cochange, and a summary."
+        "Everything that depends on a symbol, directly or not, as JSON: callers, subclasses, "
+        "importers, co-edited files. Read-only. Use when about to change it. repo_read shows "
+        "its code; repo_search finds it."
     ),
     "repo_cache_stats": (
-        "Retrieve runtime diagnostic counters for the tool result cache (hits, misses, "
-        "size, max_size, ttl_s). Read-only, in-memory diagnostics, zero side effects. "
-        "When to use: use when evaluating cache hit rate or debugging server performance. "
-        "When NOT to use: do not use to search repository contents or inspect code structure; "
-        "use repo_map or repo_search instead. Output: JSON object with cache metrics."
+        "Result-cache counters, as JSON. Read-only. Use when debugging this server; to look "
+        "at code use repo_search or repo_map."
     ),
     "repo_build_status": (
-        "Query progress and status of a background index build task under --async-build. "
-        "Read-only check of in-memory background worker. When to use: use when polling "
-        "build progress after an async index build was started. When NOT to use: do not use "
-        "when building synchronously or when queries already succeed. Once completed, use "
-        "repo_search or repo_map to query code. Output: JSON object with task_id, status, "
-        "parsed file progress, and error details."
+        "Progress of a background index build, as JSON. Read-only. Use when a reply gave you "
+        "a task_id; once it is done, use repo_search or repo_map."
     ),
 }
 
@@ -184,9 +125,7 @@ BUILD_CAPABLE_TOOLS = frozenset(TOOL_DESCRIPTIONS) - {"repo_build_status"}
 
 # Paging is opt-in (#389): omitting `cursor` returns exactly the unpaged answer.
 _CURSOR_DESCRIPTION = (
-    'Opt-in paging. Omit for one unpaged answer. Pass "" for the first page of {page}; '
-    "while more remain the reply ends with a `next_cursor: <token>` line (also "
-    "_meta.nextCursor). Pass that token back, other arguments unchanged, for the next page."
+    'Pages through {page}: "" for the first, then each reply\'s `next_cursor:` token.'
 )
 
 TOOL_SCHEMAS = {
@@ -196,45 +135,35 @@ TOOL_SCHEMAS = {
         "properties": {
             "query": {
                 "type": "string",
-                "description": (
-                    "Natural language question, search terms, or symbol identifier to search for "
-                    "(e.g. 'pack_context' or 'how does export work')."
-                ),
+                "description": "A question, search terms or a symbol name.",
             },
             "k": {
                 "type": "integer",
-                "description": (
-                    f"Number of initial seed chunks retrieved via BM25 lexical scoring "
-                    f"(default 8, max {MCP_MAX_K})."
-                ),
+                "description": f"Matches to start from (default 8, max {MCP_MAX_K}).",
             },
             "hops": {
                 "type": "integer",
-                "description": (
-                    f"Graph traversal depth around seed chunks (default 1, max {MCP_MAX_HOPS}; "
-                    f"0 returns seeds only)."
-                ),
+                "description": f"Call/import steps to follow (default 1, max {MCP_MAX_HOPS}).",
             },
             "budget_tokens": {
                 "type": "integer",
-                "description": (
-                    f"Maximum token ceiling for returned markdown pack (default {MCP_BUDGET_TOKENS}, "
-                    f"max {MCP_MAX_BUDGET_TOKENS}; zero or negative uses the default)."
-                ),
+                "description": f"Size of the answer (default {MCP_BUDGET_TOKENS}, max {MCP_MAX_BUDGET_TOKENS}).",
             },
             "cursor": {
                 "type": "string",
-                "description": _CURSOR_DESCRIPTION.format(page="k seed results"),
+                "description": _CURSOR_DESCRIPTION.format(page="matches"),
             },
-            # `neighbours` and `max_neighbours` were advertised here and are
-            # gone deliberately. Citation mode measured worse than the default
-            # on 40 held-out lexical and 40 held-out structural questions
-            # (-1/-8/-19 pp and -3/-10/-31 pp), and is dominated by turning
-            # expansion off, which costs fewer tokens for better recall. An
-            # agent picks its arguments from this schema, so advertising a
-            # dominated mode is how it gets chosen; leaving it advertised but
-            # inert would repeat the accepted-and-ignored defect that
-            # `tools.py` records having already fixed once.
+            "repo_map": {
+                "type": "boolean",
+                "description": "true starts with the overview, false omits it.",
+            },
+            "detail": {
+                "type": "string",
+                "enum": ["code", "outline"],
+                "description": "code (default), or outline: one line per match, to read selectively.",
+            },
+            # `neighbours` / `max_neighbours` are not advertised: citation mode measured
+            # worse than the default, and an agent picks its arguments from here.
         },
         "required": ["query"],
     },
@@ -243,41 +172,28 @@ TOOL_SCHEMAS = {
         "properties": {
             "node_id": {
                 "type": "string",
-                "description": (
-                    "Target graph node identifier to expand from (e.g. 'sym:pkg/mod.py::func', "
-                    "'file:pkg/mod.py', 'dir:pkg')."
-                ),
+                "description": "A symbol name, file path or node_id.",
             },
             "hops": {
                 "type": "integer",
-                "description": (f"Traversal depth from node_id (default 1, max {MCP_MAX_HOPS})."),
+                "description": f"Steps to follow (default 1, max {MCP_MAX_HOPS}).",
             },
             "limit": {
                 "type": "integer",
-                "description": (
-                    f"Maximum neighbor rows to return (default {MCP_NEIGHBOUR_LIMIT}, "
-                    f"min 1, max {MCP_MAX_NEIGHBOURS})."
-                ),
+                "description": f"Rows to return (default {MCP_NEIGHBOUR_LIMIT}, max {MCP_MAX_NEIGHBOURS}).",
             },
             "min_confidence": {
                 "type": "number",
-                "description": (
-                    "Drop CALLS and TESTS edges below this confidence, 0..1 (default 0.0: "
-                    "keep everything, marking ambiguous edges). 1.0 keeps only unambiguous ones."
-                ),
+                "description": "0 to 1 (default 0): drops less certain links; 1 keeps only sure ones.",
             },
             "cursor": {
                 "type": "string",
-                "description": _CURSOR_DESCRIPTION.format(page="limit rows"),
+                "description": _CURSOR_DESCRIPTION.format(page="rows"),
             },
             "format": {
                 "type": "string",
                 "enum": ["markdown", "json"],
-                "description": (
-                    "Output format (default markdown). json returns {node, neighbours, cochange, "
-                    "truncated}: each neighbour row with its edge, direction, path and lines, and "
-                    "the files co-edited with the node's file -- for programs such as editors."
-                ),
+                "description": "markdown (default), or json for programs.",
             },
         },
         "required": ["node_id"],
@@ -287,41 +203,27 @@ TOOL_SCHEMAS = {
         "properties": {
             "name": {
                 "type": "string",
-                "description": (
-                    "Symbol or file name to look up (e.g. 'validate_token'). May be omitted "
-                    "when `path` and `line` are given."
-                ),
+                "description": "Symbol or file name, unless `path` and `line` are given.",
             },
             "path": {
                 "type": "string",
-                "description": (
-                    "Optional exact repo-relative file path (e.g. 'pkg/mod.py'): only nodes "
-                    "in that file."
-                ),
+                "description": "Only in this file, e.g. 'pkg/mod.py'.",
             },
             "line": {
                 "type": "integer",
-                "description": (
-                    "Optional 1-based line in `path` (min 1): only the symbols whose span "
-                    "contains it, innermost first, then the file node."
-                ),
+                "description": "Only what encloses this line of `path`, innermost first.",
             },
             "kind": {
                 "type": "string",
-                "description": (
-                    "Optional exact node kind filter (e.g. 'function', 'class', 'method')."
-                ),
+                "description": "Only this kind: function, class or method.",
             },
             "path_prefix": {
                 "type": "string",
-                "description": "Optional path prefix filter, e.g. 'pkg/'.",
+                "description": "Only under this path, e.g. 'pkg/'.",
             },
             "limit": {
                 "type": "integer",
-                "description": (
-                    f"Maximum candidates returned (default {MCP_FIND_LIMIT}, "
-                    f"min 1, max {MCP_MAX_FIND_LIMIT})."
-                ),
+                "description": f"Matches to return (default {MCP_FIND_LIMIT}, max {MCP_MAX_FIND_LIMIT}).",
             },
         },
         # `name` or `path` + `line` (#400): either one is a complete question, so
@@ -333,10 +235,7 @@ TOOL_SCHEMAS = {
         "properties": {
             "path": {
                 "type": "string",
-                "description": (
-                    "Repo-relative path exactly as it appears in a [cite: path:start-end] "
-                    "header. Absolute paths and '..' segments are refused."
-                ),
+                "description": "Path as it appears in a citation.",
             },
             "start_line": {
                 "type": "integer",
@@ -348,10 +247,7 @@ TOOL_SCHEMAS = {
             },
             "context": {
                 "type": "integer",
-                "description": (
-                    f"Extra lines of context on each side of the range "
-                    f"(default {MCP_READ_CONTEXT}, max {MCP_MAX_READ_CONTEXT})."
-                ),
+                "description": f"Extra lines each side (default {MCP_READ_CONTEXT}, max {MCP_MAX_READ_CONTEXT}).",
             },
         },
         "required": ["path"],
@@ -361,34 +257,24 @@ TOOL_SCHEMAS = {
         "properties": {
             "from_id": {
                 "type": "string",
-                "description": "Starting graph node id.",
+                "description": "Start: a symbol name, path or node_id.",
             },
             "to_id": {
                 "type": "string",
-                "description": "Target graph node id.",
+                "description": "End: a symbol name, path or node_id.",
             },
             "max_hops": {
                 "type": "integer",
-                "description": (
-                    f"Maximum path length in hops (default {MCP_PATH_HOPS}, "
-                    f"max {MCP_MAX_PATH_HOPS})."
-                ),
+                "description": f"Longest path (default {MCP_PATH_HOPS}, max {MCP_MAX_PATH_HOPS}).",
             },
             "edge_types": {
                 "type": "array",
                 "items": {"type": "string", "enum": sorted(PATH_EDGE_TYPES)},
-                "description": (
-                    f"Edge types to traverse (default {list(DEFAULT_PATH_EDGE_TYPES)}). "
-                    f"CO_CHANGE is a statistical correlation, not a call/definition path, "
-                    f"and is only followed when named here explicitly."
-                ),
+                "description": f"Links to follow (default {list(DEFAULT_PATH_EDGE_TYPES)}).",
             },
             "max_paths": {
                 "type": "integer",
-                "description": (
-                    f"Maximum distinct paths returned (default {MCP_PATH_PATHS}, "
-                    f"max {MCP_MAX_PATHS})."
-                ),
+                "description": f"Paths to return (default {MCP_PATH_PATHS}, max {MCP_MAX_PATHS}).",
             },
         },
         "required": ["from_id", "to_id"],
@@ -398,27 +284,19 @@ TOOL_SCHEMAS = {
         "properties": {
             "node_id": {
                 "type": "string",
-                "description": (
-                    "Graph node id to analyze (e.g. from repo_find_symbol or a "
-                    "repo_search citation)."
-                ),
+                "description": "A symbol name, file path or node_id.",
             },
             "max_hops": {
                 "type": "integer",
-                "description": (
-                    f"Reverse-closure depth (default {MCP_IMPACT_HOPS}, max {MCP_MAX_IMPACT_HOPS})."
-                ),
+                "description": f"Steps to follow back (default {MCP_IMPACT_HOPS}, max {MCP_MAX_IMPACT_HOPS}).",
             },
             "include_cochange": {
                 "type": "boolean",
-                "description": "Include historically co-edited files (default true).",
+                "description": "Include co-edited files (default true).",
             },
             "limit": {
                 "type": "integer",
-                "description": (
-                    f"Maximum rows per section (default {MCP_IMPACT_LIMIT}, "
-                    f"max {MCP_MAX_NEIGHBOURS})."
-                ),
+                "description": f"Rows per section (default {MCP_IMPACT_LIMIT}, max {MCP_MAX_NEIGHBOURS}).",
             },
         },
         "required": ["node_id"],
@@ -429,10 +307,7 @@ TOOL_SCHEMAS = {
         "properties": {
             "task_id": {
                 "type": "string",
-                "description": (
-                    "Task ID string returned by a previous tool call when an asynchronous build "
-                    "was initiated."
-                ),
+                "description": "The task_id an earlier reply gave.",
             },
         },
         "required": ["task_id"],

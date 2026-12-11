@@ -265,7 +265,7 @@ def test_every_exclusion_group_is_documented():
     can discover; a group documented and not implemented is a flag that
     errors.
     """
-    from repo2graph.exclusions import GROUPS
+    from repo2graph.config import GROUPS
 
     indexing_text = ARCHITECTURE_PATH.read_text(encoding="utf-8")
     cli_text = CLI_DOC_PATH.read_text(encoding="utf-8")

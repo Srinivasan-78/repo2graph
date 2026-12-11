@@ -11,20 +11,12 @@ a different backend is one implementation rather than a change at every site.
 standard library's `sqlite3`, so the zero-dependency promise holds, and it
 answers every call from disk.
 
-Reach it with `query`/`rag --store sqlite`, which goes through
-`open_graph_store` below. It was described here as "a prototype" and had no
-entry point at all for several releases -- no CLI flag, no MCP option, nothing
-outside `tests/test_store.py` constructing it -- so the interface and the
-implementation both existed while the feature did not.
+Reach it with `query`/`rag --store sqlite`, through `open_graph_store` below.
 
-**Order is part of the contract.** Artifacts and tool output are byte-stable,
-so every backend must return nodes in `nodes.jsonl` order, edges in
-`edges.jsonl` order, and a node's incident edges in the order `Index.adj` has
-always listed them: by edge position, the outgoing side of an edge before its
-incoming side (they differ only for a self-loop). A SQL backend without an
-`ORDER BY` would break that silently, so each query here carries one, and
-`tests/test_store.py` runs the same traversals over both backends and compares
-the output byte for byte.
+**Order is part of the contract.** Every backend returns nodes in
+`nodes.jsonl` order, edges in `edges.jsonl` order, and a node's incident edges
+by edge position, the outgoing side before the incoming one (they differ only
+for a self-loop). Every SQL query here therefore carries an `ORDER BY`.
 """
 
 from __future__ import annotations
@@ -35,13 +27,16 @@ import json
 import os
 import secrets
 import sqlite3
+import struct
 import sys
 import tempfile
 import threading
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from itertools import chain
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, Self
 
 Record = dict[str, Any]
 #: (other node id, edge type, "out" | "in", the edge record)
@@ -74,7 +69,20 @@ class GraphStore(Protocol):
     def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None: ...
 
 
-class MemoryGraphStore:
+class _ClosingContext:
+    """`with store:` closes the store on exit."""
+
+    def close(self) -> None:
+        pass
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        self.close()
+
+
+class MemoryGraphStore(_ClosingContext):
     """The default: everything resident, as `Index` has always held it."""
 
     def __init__(self, nodes: Iterable[Record], edges: Iterable[Record]) -> None:
@@ -86,8 +94,7 @@ class MemoryGraphStore:
         self.edges: list[Record] = list(edges)
         self.adj: dict[str, list[Incident]] = defaultdict(list)
         for e in self.edges:
-            # The edge record itself (not a copy) rides along: traversal needs
-            # `confidence` on CALLS, and `count` on CO_CHANGE, without a lookup.
+            # The record itself rides along, so traversal reads its fields directly.
             if "src" not in e or "dst" not in e or "type" not in e:
                 raise ValueError(f"corrupt edge record missing required fields: {e}")
             self.adj[e["src"]].append((e["dst"], e["type"], "out", e))
@@ -111,34 +118,35 @@ class MemoryGraphStore:
     def node_count(self) -> int:
         return len(self.nodes)
 
-    def __enter__(self) -> MemoryGraphStore:
-        return self
-
-    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
-        self.close()
-
-    def close(self) -> None:
-        pass
-
 
 _SCHEMA = """
 CREATE TABLE nodes (seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, rec TEXT NOT NULL);
 CREATE TABLE edges (seq INTEGER PRIMARY KEY, src TEXT NOT NULL, dst TEXT NOT NULL,
                     type TEXT NOT NULL, rec TEXT NOT NULL);
-CREATE INDEX edges_src ON edges (src, seq);
-CREATE INDEX edges_dst ON edges (dst, seq);
 CREATE TABLE chunks (seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, node_id TEXT NOT NULL, path TEXT NOT NULL, rec TEXT NOT NULL);
-CREATE INDEX chunks_node_id ON chunks (node_id, seq);
+CREATE TABLE idents (name TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (name, seq)) WITHOUT ROWID;
+CREATE TABLE postings (term TEXT PRIMARY KEY, p BLOB NOT NULL) WITHOUT ROWID;
+CREATE TABLE lengths (p BLOB NOT NULL);
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
 """
 
+#: Created after the rows: indexing a finished table is much cheaper.
+_INDEXES = """
+CREATE INDEX edges_src ON edges (src, seq);
+CREATE INDEX edges_dst ON edges (dst, seq);
+CREATE INDEX chunks_node_id ON chunks (node_id, seq);
+"""
+
+#: The artifacts a cache is derived from, whose state it records.
+_SOURCES = ("nodes.jsonl", "edges.jsonl", "chunks.jsonl", "bm25.jsonl", "bm25.meta.json")
+
 #: Bumped when the schema changes, so a database written by an older version is
 #: rebuilt rather than queried through a reader that expects a new table.
-SQLITE_STORE_FORMAT = 2
+SQLITE_STORE_FORMAT = 3
 
 
-class SqliteGraphStore:
-    """A prototype on-disk store: one SQLite file, nothing resident but the page cache.
+class SqliteGraphStore(_ClosingContext):
+    """An on-disk store: one SQLite file, nothing resident but the page cache.
 
     `build()` writes the database from records (streamed, so a graph larger
     than memory can be loaded); opening it afterwards reads nothing up front.
@@ -153,12 +161,6 @@ class SqliteGraphStore:
             f"{self.path.resolve().as_uri()}?mode=ro", uri=True, check_same_thread=False
         )
 
-    def __enter__(self) -> SqliteGraphStore:
-        return self
-
-    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
-        self.close()
-
     @classmethod
     def build(
         cls,
@@ -170,81 +172,59 @@ class SqliteGraphStore:
     ) -> SqliteGraphStore:
         """Write a database from records, recording which build it came from.
 
-        `build_id` is the index's own id out of `manifest.json`. It is stored
-        so `open_graph_store` can tell a current cache from one left over from
-        a previous build without hashing the JSONL it came from.
+        `build_id` (from `manifest.json`) lets `open_graph_store` tell a current
+        cache from a stale one.
         """
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}.{secrets.token_hex(4)}")
-        try:
-            db = sqlite3.connect(tmp)
-            try:
-                db.executescript(_SCHEMA)
-                db.executemany(
-                    "INSERT INTO nodes (id, rec) VALUES (?, ?)",
-                    ((n["id"], json.dumps(n, ensure_ascii=False)) for n in nodes),
-                )
-                db.executemany(
-                    "INSERT INTO edges (src, dst, type, rec) VALUES (?, ?, ?, ?)",
-                    (
-                        (e["src"], e["dst"], e["type"], json.dumps(e, ensure_ascii=False))
-                        for e in edges
-                    ),
-                )
-                if chunks is not None:
-                    db.executemany(
-                        "INSERT INTO chunks (id, node_id, path, rec) VALUES (?, ?, ?, ?)",
-                        (
-                            (
-                                c.get("id") or "",
-                                c.get("node_id") or "",
-                                c.get("path") or "",
-                                json.dumps(c, ensure_ascii=False),
-                            )
-                            for c in chunks
-                        ),
-                    )
-                db.executemany(
-                    "INSERT INTO meta (key, value) VALUES (?, ?)",
-                    [("format", str(SQLITE_STORE_FORMAT)), ("build_id", build_id or "")],
-                )
-                db.commit()
-            finally:
-                db.close()
-            tmp.replace(path)
-        finally:
-            if tmp.exists():
-                try:
-                    tmp.unlink(missing_ok=True)
-                except OSError:
-                    pass
+
+        def lines(records: Iterable[Record]) -> Iterator[tuple[Record, str]]:
+            return ((r, json.dumps(r, ensure_ascii=False)) for r in records)
+
+        with _staged_db(Path(path)) as db:
+            chunk_lines = None if chunks is None else lines(chunks)
+            _fill(db, lines(nodes), lines(edges), chunk_lines, build_id)
         return cls(path)
 
     @classmethod
     def from_index(
-        cls, index_dir: Path | str, path: Path | str, build_id: str | None = None
+        cls,
+        index_dir: Path | str,
+        path: Path | str,
+        build_id: str | None = None,
+        records: Mapping[str, Iterable[Record]] | None = None,
     ) -> SqliteGraphStore:
-        """Load an index's `nodes.jsonl` / `edges.jsonl` / `chunks.jsonl` into a database at `path`."""
+        """Load an index's JSONL graph, chunks and BM25 postings into a database at `path`.
+
+        `records` holds the records each JSONL file was just written from, by
+        file name, so that the files need not be read back.
+        """
+        from .export import _jsonl_line
         from .export import path as artifact_path
         from .integrity import MAX_JSONL_LINE_BYTES, _iter_raw_lines
 
-        def records(name: str) -> Iterator[Record]:
-            file_path = artifact_path(Path(index_dir), name)
+        index_dir = Path(index_dir)
+
+        def lines(name: str) -> Iterator[tuple[Record, str]]:
+            if records is not None:
+                yield from ((r, _jsonl_line(r).strip()) for r in records[name])
+                return
+            file_path = artifact_path(index_dir, name)
             if not file_path.exists():
                 return
             with open(file_path, "rb") as fh:
                 for raw in _iter_raw_lines(fh, MAX_JSONL_LINE_BYTES, name):
-                    if raw.strip():
-                        yield json.loads(raw)
+                    text = raw.decode("utf8").strip()
+                    if text:
+                        yield json.loads(text), text
 
-        return cls.build(
-            path,
-            records("nodes.jsonl"),
-            records("edges.jsonl"),
-            chunks=records("chunks.jsonl"),
-            build_id=build_id,
-        )
+        # Read before the artifacts: one rewritten meanwhile must not look current.
+        sources = _source_state(index_dir, trust_manifest=records is not None)
+        with _staged_db(Path(path), artifact_path(index_dir, "chunks.jsonl")) as db:
+            chunk_ids = _fill(
+                db, lines("nodes.jsonl"), lines("edges.jsonl"), lines("chunks.jsonl"), build_id
+            )
+            _fill_bm25(db, index_dir, chunk_ids, build_id)
+            db.execute("INSERT INTO meta VALUES ('sources', ?)", (json.dumps(sources),))
+        return cls(path)
 
     def meta(self, key: str) -> str | None:
         """One `meta` value, or None when the table or the key is absent.
@@ -313,79 +293,225 @@ class SqliteGraphStore:
             return False
 
     def chunk_count(self) -> int:
-        try:
-            with self._lock:
-                row = self._db.execute("SELECT COUNT(*) FROM chunks").fetchone()
-            return int(row[0])
-        except sqlite3.DatabaseError:
-            return 0
-
-    def get_chunk(self, chunk_id: str) -> Record | None:
-        try:
-            with self._lock:
-                row = self._db.execute(
-                    "SELECT rec FROM chunks WHERE id = ?", (chunk_id,)
-                ).fetchone()
-            return None if row is None else json.loads(row[0])
-        except sqlite3.DatabaseError:
-            return None
+        with self._lock:
+            row = self._db.execute("SELECT COUNT(*) FROM chunks").fetchone()
+        return int(row[0])
 
     def get_chunks_by_node(self, node_id: str) -> list[Record]:
-        try:
-            with self._lock:
-                rows = self._db.execute(
-                    "SELECT rec FROM chunks WHERE node_id = ? ORDER BY seq", (node_id,)
-                ).fetchall()
-            return [json.loads(rec) for (rec,) in rows]
-        except sqlite3.DatabaseError:
-            return []
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT rec FROM chunks WHERE node_id = ? ORDER BY seq", (node_id,)
+            ).fetchall()
+        return [json.loads(rec) for (rec,) in rows]
 
     def get_chunk_by_seq(self, seq: int) -> Record | None:
-        try:
-            with self._lock:
-                row = self._db.execute(
-                    "SELECT rec FROM chunks WHERE seq = ?", (seq + 1,)
-                ).fetchone()
-            return None if row is None else json.loads(row[0])
-        except sqlite3.DatabaseError:
-            return None
+        with self._lock:
+            row = self._db.execute("SELECT rec FROM chunks WHERE seq = ?", (seq + 1,)).fetchone()
+        return None if row is None else json.loads(row[0])
 
-    def iter_chunk_ids(self) -> Iterator[str]:
-        try:
-            with self._lock:
-                rows = self._db.execute("SELECT id FROM chunks ORDER BY seq").fetchall()
-            for (cid,) in rows:
-                yield cid
-        except sqlite3.DatabaseError:
-            return
+    def chunk_positions(self) -> dict[str, int]:
+        """Chunk id -> its zero-based position in `chunks.jsonl`."""
+        with self._lock:
+            return dict(self._db.execute("SELECT id, seq - 1 FROM chunks ORDER BY seq"))
+
+    def chunks_named(self, names: Iterable[str]) -> set[int]:
+        """Positions of the chunks declaring one of `names` (lower-cased)."""
+        with self._lock:
+            return {
+                seq
+                for name in names
+                for (seq,) in self._db.execute("SELECT seq FROM idents WHERE name = ?", (name,))
+            }
+
+    def bm25_lengths(self) -> tuple[list[int], float] | None:
+        """(chunk lengths, average length), or None when the cache holds no postings."""
+        avgdl = self.meta("avgdl")
+        if avgdl is None:
+            return None
+        with self._lock:
+            row = self._db.execute("SELECT p FROM lengths").fetchone()
+        return [n for (n,) in struct.iter_unpack("<I", row[0])], float(avgdl)
+
+    def posting(self, term: str) -> list[tuple[int, int]] | None:
+        """A term's (chunk position, count) pairs, or None for a term no chunk has."""
+        with self._lock:
+            row = self._db.execute("SELECT p FROM postings WHERE term = ?", (term,)).fetchone()
+        return None if row is None else list(struct.iter_unpack("<II", row[0]))
+
+    def terms(self) -> list[str]:
+        with self._lock:
+            return [t for (t,) in self._db.execute("SELECT term FROM postings ORDER BY term")]
 
     def iter_chunks(self) -> Iterator[Record]:
+        with self._lock:
+            rows = self._db.execute("SELECT rec FROM chunks ORDER BY seq").fetchall()
+        for (rec,) in rows:
+            yield json.loads(rec)
+
+
+@contextmanager
+def _staged_db(path: Path, mode_of: Path | None = None) -> Iterator[sqlite3.Connection]:
+    """A connection to a new database that replaces `path` once the block succeeds.
+
+    `mode_of` names the file whose permissions the database takes: it holds the
+    same source text, which an unredacted build restricts to its owner.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}.{secrets.token_hex(4)}")
+    try:
+        mode = mode_of.stat().st_mode & 0o666 if mode_of and mode_of.exists() else 0o600
+        os.close(os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600))
+        db = sqlite3.connect(tmp)
         try:
-            with self._lock:
-                rows = self._db.execute("SELECT rec FROM chunks ORDER BY seq").fetchall()
-            for (rec,) in rows:
-                yield json.loads(rec)
-        except sqlite3.DatabaseError:
-            return
+            # The file is discarded on any failure, so it needs no journal.
+            db.executescript("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;" + _SCHEMA)
+            yield db
+            db.commit()
+            db.executescript(_INDEXES)
+        finally:
+            db.close()
+        with open(tmp, "rb+") as fh:
+            os.fsync(fh.fileno())
+        if sys.platform != "win32":
+            os.chmod(tmp, mode)
+        tmp.replace(path)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
-#: Where a sqlite store lives for an index. At the index *root*, beside
-#: `local.json`, rather than inside `agent/`: it is a derived local cache, not
-#: a published artifact. Registering it in `export.SECTIONS` would make the
-#: Action upload it and the determinism tests byte-compare it, and neither is
-#: right for a file that can be regenerated from `nodes.jsonl` at any time.
+def _fill(
+    db: sqlite3.Connection,
+    nodes: Iterable[tuple[Record, str]],
+    edges: Iterable[tuple[Record, str]],
+    chunks: Iterable[tuple[Record, str]] | None,
+    build_id: str | None,
+) -> list[str]:
+    """Insert (record, its JSON) rows; returns the chunk ids in order."""
+    from .query import declared_names
+
+    db.executemany("INSERT INTO nodes (id, rec) VALUES (?, ?)", ((n["id"], t) for n, t in nodes))
+    db.executemany(
+        "INSERT INTO edges (src, dst, type, rec) VALUES (?, ?, ?, ?)",
+        ((e["src"], e["dst"], e["type"], t) for e, t in edges),
+    )
+    chunk_ids: list[str] = []
+    idents: set[tuple[str, int]] = set()
+
+    def chunk_rows(rows: Iterable[tuple[Record, str]]) -> Iterator[tuple[str, str, str, str]]:
+        for c, text in rows:
+            idents.update((name.lower(), len(chunk_ids)) for name in declared_names(c))
+            chunk_ids.append(c.get("id") or "")
+            yield chunk_ids[-1], c.get("node_id") or "", c.get("path") or "", text
+
+    if chunks is not None:
+        db.executemany(
+            "INSERT INTO chunks (id, node_id, path, rec) VALUES (?, ?, ?, ?)", chunk_rows(chunks)
+        )
+    db.executemany("INSERT INTO idents VALUES (?, ?)", sorted(idents))
+    db.executemany(
+        "INSERT INTO meta (key, value) VALUES (?, ?)",
+        [("format", str(SQLITE_STORE_FORMAT)), ("build_id", build_id or "")],
+    )
+    return chunk_ids
+
+
+def _fill_bm25(
+    db: sqlite3.Connection, index_dir: Path, chunk_ids: list[str], build_id: str | None
+) -> None:
+    """Copy the index's BM25 postings in, or leave them out when `Index` would reject them."""
+    from .query import read_bm25
+
+    loaded = read_bm25(index_dir, chunk_ids, build_id)
+    if loaded is None:
+        return
+    postings, lengths, avgdl = loaded
+    n = len(chunk_ids)
+    packed: list[tuple[str, bytes]] = []
+    try:
+        for term in sorted(postings):
+            flat = list(chain.from_iterable(postings[term]))
+            if max(flat[::2], default=0) >= n:
+                return
+            packed.append((term, struct.pack(f"<{len(flat)}I", *flat)))
+        packed_lengths = struct.pack(f"<{n}I", *lengths)
+    except struct.error:  # a hand-edited negative or huge value
+        return
+    db.executemany("INSERT INTO postings VALUES (?, ?)", packed)
+    db.execute("INSERT INTO lengths VALUES (?)", (packed_lengths,))
+    # repr() round-trips a float exactly, so scores match the JSONL's.
+    db.execute("INSERT INTO meta VALUES ('avgdl', ?)", (repr(avgdl),))
+
+
+def _source_state(index_dir: Path, *, trust_manifest: bool = False) -> dict[str, list[Any]]:
+    """Each source artifact's [size, mtime_ns, checksum].
+
+    `trust_manifest` takes the checksums a build that just finished recorded.
+    """
+    from .export import path as artifact_path
+    from .export import rel
+    from .integrity import compute_file_checksum
+
+    known: dict[str, str] = {}
+    if trust_manifest:
+        manifest = json.loads(artifact_path(index_dir, "manifest.json").read_bytes())
+        known = manifest.get("checksums") or {}
+    state: dict[str, list[Any]] = {}
+    for name in _SOURCES:
+        p = artifact_path(index_dir, name)
+        if p.is_file():
+            st = p.stat()
+            checksum = known.get(rel(name)) or compute_file_checksum(p)
+            state[name] = [st.st_size, st.st_mtime_ns, checksum]
+    return state
+
+
+def _sources_match(store: SqliteGraphStore, index_dir: Path, *, rehash: bool) -> bool:
+    """Whether the artifacts on disk are the ones `store` was built from.
+
+    `build_id` alone cannot say so: the JSONL is hand-editable and an edit keeps
+    the id. `rehash` settles a changed mtime by content; without it any
+    difference is a mismatch.
+    """
+    from .export import path as artifact_path
+    from .integrity import compute_file_checksum
+
+    try:
+        recorded = json.loads(store.meta("sources") or "")
+        for name in _SOURCES:
+            p = artifact_path(index_dir, name)
+            if not p.is_file():
+                if name in recorded:
+                    return False
+                continue
+            size, mtime_ns, checksum = recorded[name]
+            st = p.stat()
+            if st.st_size != size:
+                return False
+            if st.st_mtime_ns != mtime_ns and not (rehash and compute_file_checksum(p) == checksum):
+                return False
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+    return True
+
+
+#: Where a sqlite store lives for an index: at the index root, beside
+#: `local.json`, because it is a derived local cache, not a published artifact.
 SQLITE_CACHE_NAME = "graph.sqlite"
 
 #: The store backends `--store` accepts.
 STORE_KINDS = ("memory", "sqlite")
+#: `open_graph_store`'s opportunistic kind: a current cache if there is one.
+STORE_AUTO = "auto"
 
 
 def _cache_file_name(index_dir: Path) -> str:
     """The cache file's name when it cannot live beside the index.
 
-    The digest disambiguates two index directories with the same basename; it
-    is not a secret, and the whole name is deliberately reproducible, because
-    the point of a relocated cache is to be found again on the next run.
+    The digest disambiguates same-named index directories; it is deliberately
+    reproducible so the relocated cache is found again next run.
     """
     resolved = index_dir.resolve()
     digest = hashlib.sha256(str(resolved).encode()).hexdigest()[:8]
@@ -395,14 +521,9 @@ def _cache_file_name(index_dir: Path) -> str:
 def _restrict_to_owner(path: Path) -> None:
     """Narrow `path` to owner-only, best effort.
 
-    The cache holds the graph *and*, since the `chunks` table, source text. In
-    the read-only-container fallback that lands in the shared system temp
-    directory, where the default mode would leave it world-readable.
-
-    Windows has no POSIX mode bits -- the ACL inherited from the parent governs
-    -- so `chmod` there only toggles the read-only flag and is skipped. The
-    guard is on `sys.platform` rather than `os.name` because that is the form
-    mypy narrows on, and `os.getuid` below does not exist in the win32 stubs.
+    The cache holds source text, and its fallback lives in the shared temp
+    directory. Skipped on Windows, where the inherited ACL governs. Guards use
+    `sys.platform`, the form mypy narrows on (`os.getuid` is POSIX-only).
     """
     if sys.platform == "win32":
         return
@@ -415,20 +536,10 @@ def _restrict_to_owner(path: Path) -> None:
 def _private_cache_dir(base: Path) -> Path:
     """A cache directory under `base` that only this user can read or write.
 
-    `base` is the system temp directory, which is world-writable and shared, so
-    a single fixed `repo2graph_cache` name under it is a classic insecure-temp
-    pattern (CWE-377/CWE-668): another local user can pre-create the directory
-    with loose permissions, or plant entries in it, and every cache path here is
-    computable from the index path.
-
-    Two things close that. The directory is per-uid, so two users never contend
-    for the same name and neither can own the other's. And an existing directory
-    is verified rather than trusted -- not a symlink, owned by this uid, and
-    tightened to 0700 if anything else can reach it.
-
-    `os.getuid` is POSIX-only, hence the `sys.platform` guards: on Windows the
-    name carries no uid and the ownership check is skipped, because the per-user
-    `%LOCALAPPDATA%\\Temp` that `gettempdir()` returns there is already private.
+    `base` is the shared, world-writable temp directory (CWE-377), so the
+    directory is per-uid and an existing one is verified, not trusted: not a
+    symlink, owned by this uid, tightened to 0700. On Windows `gettempdir()` is
+    already per-user, so only the symlink checks apply.
     """
     if sys.platform == "win32":
         target = base / "repo2graph_cache"
@@ -437,11 +548,8 @@ def _private_cache_dir(base: Path) -> Path:
                 f"{target} is a symlink; refusing to place the store cache through it"
             )
         target.mkdir(parents=True, exist_ok=True)
-        # Re-check after creating. The check above races with `mkdir`, and on
-        # POSIX the uid comparison below closes that window because a swapped-in
-        # link would not be ours. Windows has no uid to compare, so the only
-        # defence is to look again and refuse a directory that turned into a
-        # link (or a reparse point) in between.
+        # Re-checked: the check above races with `mkdir`, and Windows has no uid
+        # comparison to close that window.
         if target.is_symlink() or not target.is_dir():
             raise StoreUnusable(
                 f"{target} is not a real directory; refusing to place the store cache there"
@@ -459,51 +567,210 @@ def _private_cache_dir(base: Path) -> Path:
             f"{target} is owned by uid {st.st_uid}, not {uid}; "
             "refusing to write the store cache into another user's directory"
         )
-    # `mkdir(mode=...)` applies only on creation, and umask narrows it further,
-    # so an already-present directory needs tightening here.
+    # `mkdir(mode=...)` applies only on creation.
     if st.st_mode & 0o077:
         _restrict_to_owner(target)
     return target
 
 
-def open_graph_store(index_dir: Path | str, kind: str = "memory") -> GraphStore | None:  # noqa: C901 - complexity 23; see CQ-01/CQ-03
+def _manifest_build_id(manifest_p: Path) -> str:
+    """The index's `build_id`, or "" when the manifest is absent or unusable."""
+    try:
+        loaded = json.loads(manifest_p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    return str(loaded.get("build_id") or "") if isinstance(loaded, dict) else ""
+
+
+def _cache_db_path(index_dir: Path) -> Path:
+    env_cache = os.environ.get("REPO2GRAPH_CACHE_DIR")
+    if not env_cache:
+        return index_dir / SQLITE_CACHE_NAME
+    target_dir = Path(env_cache)
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise StoreUnusable(
+            f"REPO2GRAPH_CACHE_DIR={env_cache!r} is not a usable directory: {exc}"
+        ) from None
+    return target_dir / _cache_file_name(index_dir)
+
+
+def _open_if_fresh(
+    index_dir: Path,
+    db: Path,
+    build_id: str,
+    errors: tuple[type[Exception], ...] = (sqlite3.DatabaseError,),
+    *,
+    rehash: bool = True,
+) -> SqliteGraphStore | None:
+    """The store at `db` when it was built from these artifacts, else None (closed)."""
+    try:
+        store = SqliteGraphStore(db)
+    except errors:
+        return None
+    # An empty or unknown build_id proves nothing.
+    if (
+        build_id
+        and store.meta("format") == str(SQLITE_STORE_FORMAT)
+        and store.meta("build_id") == build_id
+        and _sources_match(store, index_dir, rehash=rehash)
+    ):
+        return store
+    store.close()
+    return None
+
+
+def _materialize_at(
+    index_dir: Path,
+    target_db: Path,
+    build_id: str,
+    lock_for: Path | None = None,
+    lock_timeout: float = 60.0,
+    records: Mapping[str, Iterable[Record]] | None = None,
+) -> SqliteGraphStore:
+    """Build the cache at `target_db`, one builder at a time.
+
+    `lock_for` is the path whose build lock is taken (its lock file is a
+    sibling); the directory holding the cache when not given.
+    """
+    from .lock import BuildLock
+
+    with BuildLock(lock_for or target_db.parent, timeout=lock_timeout):
+        if target_db.exists():
+            existing = _open_if_fresh(index_dir, target_db, build_id)
+            if existing is not None:
+                return existing
+            try:
+                target_db.unlink(missing_ok=True)
+            except OSError as exc:
+                raise StoreUnusable(
+                    f"{target_db} exists but is not a usable store and could not be "
+                    f"replaced ({exc}); remove it and retry"
+                ) from None
+        try:
+            return SqliteGraphStore.from_index(index_dir, target_db, build_id, records)
+        except sqlite3.Error as exc:
+            raise StoreUnusable(f"cannot write the store cache {target_db}: {exc}") from None
+
+
+def _materialize_in_temp(index_dir: Path, build_id: str) -> SqliteGraphStore | None:
+    """The read-only-index fallback: a private cache under the system temp dir."""
+    from .events import diagnostic
+
+    try:
+        private = _private_cache_dir(Path(tempfile.gettempdir()))
+        fallback_db = private / _cache_file_name(index_dir)
+        # The parent is world-writable, so another user could plant a link here.
+        if fallback_db.is_symlink():
+            raise StoreUnusable(
+                f"{fallback_db} is a symlink; refusing to read or write a store through it"
+            )
+        # Locked inside the private directory: in the shared one, another user
+        # could hold the lock and stall this for its whole timeout.
+        store = _materialize_at(index_dir, fallback_db, build_id, lock_for=private / "cache")
+        _restrict_to_owner(fallback_db)
+        return store
+    except OSError:
+        diagnostic("warning: cannot write sqlite store cache to disk; falling back to memory store")
+        return None
+
+
+def _open_existing(index_dir: Path) -> SqliteGraphStore | None:
+    """A current cache of `index_dir`, or None for anything else. Never writes."""
+    from .export import path as artifact_path
+    from .integrity import is_foreign_index
+
+    env_cache = os.environ.get("REPO2GRAPH_CACHE_DIR")
+    try:
+        db = (
+            Path(env_cache) / _cache_file_name(index_dir)
+            if env_cache
+            else index_dir / SQLITE_CACHE_NAME
+        )
+        # `verify` covers the JSONL and not this cache, so one that arrived with
+        # somebody else's index, or through a link, is not read unasked.
+        if db.is_symlink() or not db.is_file() or is_foreign_index(index_dir):
+            return None
+        if sys.platform != "win32":
+            owners = {os.getuid(), artifact_path(index_dir, "chunks.jsonl").stat().st_uid}
+            if db.stat().st_uid not in owners:
+                return None
+        build_id = _manifest_build_id(artifact_path(index_dir, "manifest.json"))
+        return _open_if_fresh(index_dir, db, build_id, rehash=False)
+    except (OSError, ValueError, sqlite3.Error):
+        return None
+
+
+def refresh_cache(
+    index_dir: Path | str,
+    built: str | None = None,
+    records: Mapping[str, Iterable[Record]] | None = None,
+) -> bool:
+    """Bring `index_dir`'s cache up to date for later `auto` opens, if it can be.
+
+    For the end of a build, after its lock is released. True when a current
+    cache is in place; every failure is False, since the cache is optional.
+    `records` are what build `built` wrote (see `from_index`), used only if that
+    is still the build on disk.
+    """
+    index_dir = Path(index_dir)
+    existing = _open_existing(index_dir)
+    try:
+        if existing is None:
+            from .export import path as artifact_path
+            from .integrity import is_foreign_index
+
+            if not all(artifact_path(index_dir, n).is_file() for n in _SOURCES):
+                return False
+            db = _cache_db_path(index_dir)
+            if db.is_symlink() or is_foreign_index(index_dir):
+                return False
+            build_id = _manifest_build_id(artifact_path(index_dir, "manifest.json"))
+            existing = _materialize_at(
+                index_dir,
+                db,
+                build_id,
+                lock_timeout=1.0,
+                records=records if build_id == built else None,
+            )
+    except (OSError, ValueError, KeyError):
+        return False
+    existing.close()
+    return True
+
+
+def open_graph_store(index_dir: Path | str, kind: str = "memory") -> GraphStore | None:
     """The store for an index, or None to let `Index` build the default.
 
     `memory` returns None rather than a `MemoryGraphStore`, so the default path
-    is byte-for-byte the one `Index` has always taken -- selecting the default
-    explicitly must not route through new code.
+    is byte-for-byte the one `Index` has always taken.
 
     `sqlite` materialises `graph.sqlite` beside the index on first use and
-    reuses it while it matches. "Matches" is the index's own `build_id` from
-    `manifest.json`, not an mtime: the same test `Index._load_bm25` applies to
-    `bm25.meta.json`, and for the same reason. An mtime comparison rebuilt the
-    cache on *every* query whenever a source file carried a future timestamp --
-    clock skew between a build host and a query host, or a restored archive --
-    because the freshly written database was still "older" than its input.
-    A `build_id` is an identity rather than an ordering, so it cannot be
-    outrun by a clock.
+    reuses it while its recorded `build_id` matches `manifest.json`'s and the
+    artifacts are the ones it was built from. Identities, not an mtime order: a
+    source file with a future timestamp made an mtime test rebuild the cache on
+    every query. An empty or unknown id is never fresh.
 
-    An unreadable or absent manifest leaves `build_id` empty. An unknown or
-    empty id never proves freshness -- only a matching, non-empty build_id
-    can be treated as fresh.
+    `auto` opens that cache when a current one exists and otherwise returns
+    None; it never writes, raises or reports.
 
     Raises:
         StoreUnusable: the cache path is a symlink or unremovable non-file.
         ValueError: `kind` is not one of `STORE_KINDS`.
         FileNotFoundError: the index has no `nodes.jsonl` / `edges.jsonl`.
     """
+    if kind == STORE_AUTO:
+        return _open_existing(Path(index_dir))
     if kind not in STORE_KINDS:
         raise ValueError(f"unknown store {kind!r}; choose from {', '.join(STORE_KINDS)}")
     if kind == "memory":
         return None
 
-    from .events import diagnostic
     from .export import path as artifact_path
-    from .lock import BuildLock
+    from .lock import LockUnavailableError
 
     index_dir = Path(index_dir)
-    # The pre-checks in `cmd_query` / `cmd_rag` fire first for CLI invocations,
-    # but `open_graph_store` is also a standalone entry point.
     for name in ("nodes.jsonl", "edges.jsonl"):
         if not artifact_path(index_dir, name).exists():
             raise FileNotFoundError(
@@ -511,105 +778,24 @@ def open_graph_store(index_dir: Path | str, kind: str = "memory") -> GraphStore 
                 "build the index before --store sqlite"
             )
 
-    build_id = ""
-    manifest_p = artifact_path(index_dir, "manifest.json")
-    if manifest_p.exists():
-        try:
-            loaded = json.loads(manifest_p.read_text(encoding="utf-8"))
-            build_id = str(loaded.get("build_id") or "")
-        except (OSError, ValueError):
-            build_id = ""
+    build_id = _manifest_build_id(artifact_path(index_dir, "manifest.json"))
+    db = _cache_db_path(index_dir)
 
-    env_cache = os.environ.get("REPO2GRAPH_CACHE_DIR")
-    if env_cache:
-        target_dir = Path(env_cache)
-        # An operator-supplied path, so it can be anything: a file standing
-        # where a directory must go, a device, somewhere unwritable. This
-        # `mkdir` sits outside the `OSError` handling further down, so any of
-        # those surfaced as a raw traceback -- the same defect #501 fixed for
-        # the primary path, reached through the env var instead.
-        try:
-            target_dir.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            raise StoreUnusable(
-                f"REPO2GRAPH_CACHE_DIR={env_cache!r} is not a usable directory: {exc}"
-            ) from None
-        db = target_dir / _cache_file_name(index_dir)
-    else:
-        db = index_dir / SQLITE_CACHE_NAME
-
-    def _is_fresh(s: SqliteGraphStore) -> bool:
-        return (
-            bool(build_id)
-            and s.meta("format") == str(SQLITE_STORE_FORMAT)
-            and s.meta("build_id") == build_id
-        )
-
-    # A symlinked cache would let a writable link redirect where this writes,
-    # so refuse rather than follow it.
+    # A symlinked cache would let a writable link redirect where this writes.
     if db.is_symlink():
         raise StoreUnusable(f"{db} is a symlink; refusing to read or write a store through it")
 
-    # Fast path: already exists and is fresh
     if db.is_file():
-        try:
-            existing = SqliteGraphStore(db)
-            if _is_fresh(existing):
-                return existing
-            existing.close()
-        except (sqlite3.DatabaseError, OSError):
-            # `OSError` as well as a SQLite error: opening the cache can fail
-            # for reasons SQLite never sees, such as a file another process has
-            # locked at the OS level on Windows, or one whose permissions were
-            # changed since it was written. Either way the right move is the
-            # same as for a corrupt file -- fall through and rebuild -- rather
-            # than letting it escape, which `_open_index` does not catch and so
-            # became a traceback.
-            pass
-
-    def _materialize_at(target_db: Path) -> SqliteGraphStore:
-        with BuildLock(target_db.parent):
-            if target_db.exists():
-                try:
-                    existing = SqliteGraphStore(target_db)
-                    if _is_fresh(existing):
-                        return existing
-                    existing.close()
-                except sqlite3.DatabaseError:
-                    pass
-                try:
-                    target_db.unlink(missing_ok=True)
-                except OSError as exc:
-                    raise StoreUnusable(
-                        f"{target_db} exists but is not a usable store and could not be "
-                        f"replaced ({exc}); remove it and retry"
-                    ) from None
-            return SqliteGraphStore.from_index(index_dir, target_db, build_id=build_id)
+        # OSError too: a Windows OS-level lock or changed permissions mean rebuild.
+        existing = _open_if_fresh(index_dir, db, build_id, (sqlite3.DatabaseError, OSError))
+        if existing is not None:
+            return existing
 
     try:
-        return _materialize_at(db)
+        return _materialize_at(index_dir, db, build_id)
     except OSError as exc:
         if exc.errno in (errno.EROFS, errno.EACCES, errno.EPERM) or isinstance(
-            exc, PermissionError
+            exc, (PermissionError, LockUnavailableError)
         ):
-            try:
-                fallback_db = _private_cache_dir(Path(tempfile.gettempdir())) / _cache_file_name(
-                    index_dir
-                )
-                # The same refusal the primary path applies to `db`. This path
-                # needs it more: the parent is world-writable, so the cache file
-                # is a name another user can plant a symlink at before this
-                # process first writes it.
-                if fallback_db.is_symlink():
-                    raise StoreUnusable(
-                        f"{fallback_db} is a symlink; refusing to read or write a store through it"
-                    )
-                store = _materialize_at(fallback_db)
-                _restrict_to_owner(fallback_db)
-                return store
-            except OSError:
-                diagnostic(
-                    "warning: cannot write sqlite store cache to disk; falling back to memory store"
-                )
-                return None
+            return _materialize_in_temp(index_dir, build_id)
         raise

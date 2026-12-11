@@ -13,6 +13,76 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ## [Unreleased]
 
+### Added
+
+- **`repo2graph setup`** indexes a project and connects Claude Code, Cursor and VS Code to it.
+- **An index the MCP server built keeps itself current**, refreshing in the background.
+- **MCP tools take plain names.** `repo_neighbours("pack_context")` works; a wrong or ambiguous
+  name is answered with the ones that fit.
+- **`repo_search` `detail: "outline"`** lists where things are for about a tenth of the tokens.
+- `repo_read` returns the lines it has when part of a range is not indexed.
+- **`repo_neighbours` answers "what calls this" first.** It used to list six links in file order,
+  often all of them the function's own helpers; now callers and callees lead, the surest first,
+  and JSON replies carry `counts`.
+- The repo map leaves out tests.
+- **`build --incremental` skips the build when nothing changed**, and reports `"unchanged": true`.
+- **`query` and `rag` read only what a question needs**, from a local `graph.sqlite` that `build`
+  saves for larger indexes. Answers are byte-identical to the JSONL path.
+- **Receiver typing for Python and TypeScript calls.** `x = Foo(); x.run()` resolves to `Foo.run`.
+- **Optional Rust exporters** for GraphML, Cypher, JSONL and BM25, byte-identical to Python.
+- The Action's `pr-summary` input adds affected tests to the job summary (on by default for
+  `pull_request`; no comment, no new permission).
+- `repo_search` takes `repo_map`.
+
+### Changed
+
+- **Rebuilds are about twice as fast**: after a one-file edit, 8.0 s to 4.2 s on a 260-file repo (3.5 s
+  with `--formats jsonl,overview`). Text already scanned for secrets on this machine is not scanned
+  again; changed text always is.
+- **`setup` writes a command your machine can run**: `uvx`, else `pipx`, else this Python. It used to
+  write `uvx` even when that was missing. `python -m repo2graph` now works too.
+- The SSE server refuses wrong tokens from an address for a minute after five of them; the right token
+  always gets through.
+- **Search finds more of the answer in the same budget.** It prefers compact code to oversized chunks,
+  finds a word inside a longer one (`keep` in `set_keepalive`), and no longer packs a whole class to
+  show one method.
+- Packs skip copies of code already shown, and machine-written files lose near-ties to real source.
+- **Search matches other forms of a word**, so a question about "links" finds `link`. `rag` and
+  `repo_search` only; `query` ranks as before.
+- **The MCP tool list costs half the tokens** (about 2,700 to 1,400), and JSON replies are no
+  longer indented.
+- **Context packs spend their budget on code.** The generated `# called by:` header lines are gone
+  from packs (JSON keeps `callers`/`callees`), spare budget goes to further matches, and the repo
+  map is added only when there is room.
+- With no writable home directory, the MCP server refuses an index built by an earlier process:
+  the constant fallback machine key could be forged. Use a writable `HOME` or
+  `--allow-foreign-index`.
+- Internal modules were merged (72 to 45). The stable API in `docs/python-api.md` is unchanged.
+
+### Fixed
+
+- A call such as `path.write_text()` was linked with full confidence to any lone method of that
+  name in the repository.
+- `rag owner/repo -o DIR` and `demo --out DIR` could replace a directory that was not an index.
+- A credential containing `@` was only partly redacted, in URLs and in file contents.
+- The build lock wrote through a planted symlink, and the machine key was briefly readable by others.
+- `graphdiff` ran `git diff` unhardened and dropped changed files with spaces in their names.
+- `from pkg.cli import main` could resolve to an unrelated nested `main.py`.
+- `USES_FIXTURE` edge order depended on the hash seed.
+- Malformed indexes and deeply nested sources crashed several commands instead of being reported.
+- A glob with many wildcards, or a `.vue`/`.svelte` file of unclosed `<script>` tags, could hang a build.
+- A comment inside a parenthesised Python import hid the names after it, and `import D, { x }` lost `D`.
+- `@app.post(...)` could be linked to an unrelated method called `post`.
+- `repo_neighbours` in JSON reports `truncated` when it returns only a sample.
+- `index-status` counts every kind of symbol, and `github` reports a bad repository name cleanly.
+- A certain call is no longer recorded as ambiguous because a less certain one came first, and an
+  inherited method of an unresolved base class is no longer called external.
+- JavaScript and TypeScript default imports and `export * from` no longer link calls to unrelated code.
+- `repo_neighbours` with `hops` of 2 or more no longer reports a partial answer as complete.
+- A pack no longer reports being cut short when only the optional repo map was left out.
+- `diff --base-commit` works on git older than 2.26 again, and git older than 2.31 is no longer run in a
+  checkout that defines its own filters, since it cannot turn them off.
+
 ## [5.1.0] — 2026-11-27
 
 ### Fixed

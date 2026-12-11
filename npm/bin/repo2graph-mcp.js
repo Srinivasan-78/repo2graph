@@ -3,27 +3,17 @@
 // SPDX-License-Identifier: MIT
 "use strict";
 
-// npx launcher for the repo2graph MCP server. This package ships no server
-// code of its own -- the real implementation is `repo2graph-mcp`, a Python
-// console script published on PyPI as part of `repo2graph[mcp]`. This file's
-// only job is finding a way to run that script and handing off to it with
-// this process's stdio wired straight through (the MCP transport is stdio
-// JSON-RPC, so anything this script prints itself would corrupt the stream --
-// every message below goes to stderr, matching the discipline the Python
-// server keeps for its own diagnostics).
+// npx launcher for the Python `repo2graph-mcp` console script (PyPI:
+// `repo2graph[mcp]`). stdio is the MCP transport, so every message this script
+// prints goes to stderr.
 //
-// Resolution order, matching docs/mcp.md's own install precedence:
-//   1. `uvx` on PATH -- `uvx --from "repo2graph[mcp]" repo2graph-mcp <args>`.
-//      Fetches and runs on demand; nothing to install ahead of time.
-//   2. `repo2graph-mcp` already on PATH -- an existing `pip install
-//      "repo2graph[mcp]"` or a virtualenv script, run directly.
-//   3. `pipx` on PATH -- `pipx run --spec "repo2graph[mcp]" repo2graph-mcp
-//      <args>`, pipx's own on-demand-run equivalent of `uvx`.
-//   4. None of the above: print the actual install instructions and exit
-//      non-zero. This script never installs a Python toolchain behind the
-//      user's back.
+// Resolution order, matching docs/mcp.md:
+//   1. `uvx --from "repo2graph[mcp]" repo2graph-mcp <args>`
+//   2. `repo2graph-mcp` already on PATH
+//   3. `pipx run --spec "repo2graph[mcp]" repo2graph-mcp <args>`
+//   4. otherwise print install instructions and exit 1; never install anything.
 
-const { spawnSync } = require("node:child_process");
+const { spawn } = require("node:child_process");
 const path = require("node:path");
 const fs = require("node:fs");
 
@@ -31,18 +21,13 @@ const PACKAGE_SPEC = "repo2graph[mcp]";
 const CONSOLE_SCRIPT = "repo2graph-mcp";
 
 function resolveCommand(cmd) {
-  // A manual PATH walk rather than spawning `cmd --version`: this only needs
-  // to know whether something is on PATH, not run it, and `--version` is not
-  // a contract any of these three commands actually promises to support.
-  //
-  // Returns the *resolved absolute path*, not a boolean, because `run()` below
-  // needs the extension to decide how to spawn it -- see the `.cmd`/`.bat`
-  // note there.
+  // A PATH walk, not `cmd --version` (not a promised contract). Returns the
+  // resolved path because `run()` needs its extension.
   const pathEnv = process.env.PATH || process.env.Path || "";
   const dirs = pathEnv.split(path.delimiter).filter(Boolean);
   const isWindows = process.platform === "win32";
   const exts = isWindows
-    ? (process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";")
+    ? (process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean)
     : [""];
   for (const dir of dirs) {
     for (const ext of exts) {
@@ -64,29 +49,21 @@ const CMD_UNSAFE_RE = /[&|<>^"%!()\s]/;
 
 function quoteForCmd(arg) {
   // Double quotes stop cmd.exe splitting on whitespace and treating &|<>^ as
-  // operators. Three characters have no in-band escape on a `shell: true`
-  // command line, so `run()` rejects any value carrying one rather than
-  // silently mangling it: `%` and `!` still expand *inside* quotes, and an
-  // embedded `"` cannot be escaped at all. Escaping it as `\"` (a C-runtime
-  // convention cmd.exe does not honour) was both wrong and incomplete, since
-  // backslashes went unescaped (CodeQL js/incomplete-sanitization). So refuse
-  // here too: a future caller that skips `run()`'s check fails loudly instead
-  // of producing a command line cmd.exe will mangle.
+  // operators. `%`, `!` and `"` cannot be escaped on a `shell: true` line, so
+  // `run()` refuses them; an embedded `"` is refused here too. Trailing
+  // backslashes are doubled so the C runtime does not read `\"` as a literal
+  // quote and merge this argument with the next.
   const s = String(arg);
   if (s.includes('"')) {
     throw new Error(`cannot quote an argument containing '"' for cmd.exe: ${s}`);
   }
-  return `"${s}"`;
+  return `"${s.replace(/(\\+)$/, "$1$1")}"`;
 }
 
 function run(resolved, args) {
-  // Node >= 18.20 / 20.12 refuses to spawn a `.cmd` or `.bat` without
-  // `shell: true` and fails with EINVAL (the CVE-2024-27980 fix). PATHEXT
-  // lists both, so `resolveCommand` can hand back a batch shim -- chocolatey
-  // and several version managers install `uvx`/`pipx` exactly that way -- and
-  // spawning it directly would abort the launch with an error that names
-  // EINVAL rather than anything actionable. Everything else (a real `.exe`,
-  // or any POSIX executable) is spawned directly, with no shell involved.
+  // Node >= 18.20 / 20.12 refuses to spawn a `.cmd`/`.bat` without
+  // `shell: true` (EINVAL, the CVE-2024-27980 fix), and uvx/pipx are often
+  // installed as batch shims. Everything else is spawned with no shell.
   const ext = path.extname(resolved).toLowerCase();
   const needsShell =
     process.platform === "win32" && (ext === ".cmd" || ext === ".bat");
@@ -109,18 +86,39 @@ function run(resolved, args) {
     options.shell = true;
     cmd = quoteForCmd(resolved);
     spawnArgs = args.map((a) =>
-      CMD_UNSAFE_RE.test(String(a)) ? quoteForCmd(a) : String(a)
+      // An empty argument must be quoted or cmd.exe drops it.
+      String(a) === "" || CMD_UNSAFE_RE.test(String(a)) ? quoteForCmd(a) : String(a)
     );
   }
 
-  const result = spawnSync(cmd, spawnArgs, options);
-  if (result.error) {
+  // Asynchronous, so this process can react to a signal while the server runs:
+  // a client that stops only the launcher must not leave the server behind.
+  const child = spawn(cmd, spawnArgs, options);
+
+  child.on("error", (err) => {
     process.stderr.write(
-      `repo2graph-mcp: failed to run ${resolved}: ${result.error.message}\n`
+      `repo2graph-mcp: failed to run ${resolved}: ${err.message}\n`
     );
     process.exit(1);
-  }
-  process.exit(result.status === null ? 1 : result.status);
+  });
+
+  const forward = (signal) => {
+    // On Windows a console Ctrl-C already reaches the child, and `kill()` is an
+    // immediate TerminateProcess, so SIGINT is only waited out there.
+    if (!(process.platform === "win32" && signal === "SIGINT")) child.kill(signal);
+  };
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
+  for (const signal of signals) process.on(signal, forward);
+
+  child.on("exit", (code, signal) => {
+    if (signal) {
+      // Die of the same signal, so the parent sees why the server ended.
+      for (const s of signals) process.removeListener(s, forward);
+      process.kill(process.pid, signal);
+      return;
+    }
+    process.exit(code === null ? 1 : code);
+  });
 }
 
 function main() {

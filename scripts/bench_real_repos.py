@@ -1,47 +1,23 @@
 #!/usr/bin/env python3
 """Retrieval benchmark on pinned third-party repositories.
 
-Asks each question in `benchmarks/real/tasks.json` of three retrievers, each
-held to the same token budget, and scores what came back against the
-definitions that answer it:
+Asks each question in `benchmarks/real/tasks.json` of several retrievers held to
+the same token budget, and scores the result against the definitions that
+answer it. Rows (see benchmarks/real/README.md for what each isolates):
 
-* ``repo2graph``      -- ``Index.pack_context`` with the MCP server's defaults
-                         (k=8, hops=1, secrets excluded).
-* ``repo2graph-bm25`` -- the same call with ``expand_graph=False``: the BM25
-                         seeds alone, so the difference is what the graph adds.
-* ``repo2graph-cond`` -- the same call with ``conditional_expansion=True``, so
-                         `is_lexical_weak` decides per question whether the
-                         graph is consulted at all. Every other row fixes that
-                         decision in advance; this one is the only row where
-                         the tool chooses, which is what the shipped default
-                         would do if the flag were on.
-* ``repo2graph-cond-cite``
-                      -- conditional expansion plus citation-mode neighbours:
-                         the two token-saving mechanisms together.
-* ``repo2graph-vec``  -- the default call plus dense vectors, fused with BM25 by
-                         reciprocal rank. Requires ``--embed``. The ``embed``
-                         path ships in the ``rag`` extra and has never appeared
-                         in a published benchmark, so this row is the first
-                         measurement of whether dense retrieval closes the
-                         lexical gap that BM25 tuning did not.
-* ``repo2graph-vec-bm25``
-                      -- vectors with graph expansion off, to separate what the
-                         vectors add from what the graph adds.
-* ``repo2graph-rerank``
-                      -- the default call with the top 50 candidates re-ordered by
-                         a cross-encoder before the budget is spent. Requires
-                         ``--rerank`` (#381).
-* ``ripgrep``         -- ``rg`` for the question's words, then read +/-15 lines
-                         around the best-scoring hits until the budget is spent.
-                         This is the grep-then-read loop a coding agent runs,
-                         without the model choosing better search terms.
+* ``repo2graph``          -- ``Index.pack_context`` with the MCP defaults (k=8, hops=1).
+* ``repo2graph-bm25``     -- ``expand_graph=False``: what the graph adds.
+* ``repo2graph-cite``, ``-cond``, ``-cond-cite``
+                          -- the retired citation-mode and conditional-expansion knobs.
+* ``repo2graph-vec``, ``-vec-bm25``, ``-vec-cite``, ``-vec-cond``
+                          -- dense-vector fusion; requires ``--embed``.
+* ``repo2graph-rerank``   -- top 50 re-ordered by a cross-encoder; requires ``--rerank``.
+* ``ripgrep``             -- ``rg`` for the question's words, then +/-15 lines around
+                             the best hits until the budget is spent.
 
-An evidence definition counts as *found* only when its first line and the next
-nine lines (or the whole definition, if shorter) are all in the returned text.
-A file path in passing, or a compressed signature-only neighbour, is not enough.
-
-This measures retrieval, not end-to-end agent success: no model reads the
-output. Tokens are ``len(text) // 4`` for every retriever.
+A definition is *found* only when its first line and the next nine (or all of
+it, if shorter) are in the returned text. No model reads the output. Tokens are
+``len(text) // 4`` for every retriever.
 
 Usage:
     python scripts/bench_real_repos.py [--cache DIR] [--budgets 2000,4000,8000]
@@ -80,14 +56,10 @@ RG_TYPES = {"python": "py", "typescript": "ts", "javascript": "js"}
 
 
 def source_version(root: Path = ROOT) -> str:
-    """The version of the *checked-out* source, never of an installed dist-info.
+    """The version of the checked-out source, never of an installed dist-info.
 
-    `repo2graph.__version__` asks importlib.metadata first, and an editable
-    install's dist-info keeps whatever version it was installed at -- a 2.2.0
-    run was labelled 2.1.0. pyproject.toml's `[project] version` is what the
-    code on disk is; the `__init__` fallback constant is the second source.
-    (Regex, not tomllib: this reads one `version = "..."` line and is kept
-    dependency-free and identical across the benchmark scripts.)
+    An editable install's dist-info keeps the version it was installed at, so
+    read pyproject.toml's `[project] version`, then the `__init__` fallback.
     """
     try:
         text = (root / "pyproject.toml").read_text(encoding="utf8")
@@ -151,6 +123,22 @@ def checkout(repo: dict, cache: Path) -> Path:
     return dest / repo["root"]
 
 
+def build_index(root: Path, out: Path, *, embed: bool = False) -> Index:
+    """Index `root` into `out` from scratch.
+
+    Never reuses what is there: an index left by another repo2graph version
+    would be measured as if this one had built it.
+    """
+    if out.exists():
+        shutil.rmtree(out)
+    with contextlib.redirect_stdout(io.StringIO()):
+        if cli_main(["build", str(root), "-o", str(out)]) != 0:
+            raise SystemExit(f"{out.stem}: repo2graph build failed")
+        if embed and cli_main(["embed", "-o", str(out)]) != 0:
+            raise SystemExit(f"{out.stem}: repo2graph embed failed")
+    return Index(out)
+
+
 def covered_lines_r2g(pack: dict, root: Path) -> dict[str, set[int]]:
     """Source lines whose text is actually in the pack, per path.
 
@@ -191,9 +179,8 @@ def terms_of(query: str) -> list[str]:
     return seen
 
 
-def ripgrep(
-    rg: list[str], root: Path, query: str, language: str, budget: int
-) -> tuple[str, dict[str, set[int]]]:
+def ranked_hits(rg: list[str], root: Path, query: str, language: str) -> list[tuple[str, int]]:
+    """Every (path, line) `rg` hits for the question's words, best window first."""
     terms = terms_of(query)
     cmd = [*rg, "-n", "-i", "-F", "--no-heading", "-t", RG_TYPES[language]]
     for t in terms:
@@ -215,15 +202,21 @@ def ripgrep(
             score = sum(1 for t in terms if any(t in s for s in near))
             windows.append((score, len(near), path, ln))
     windows.sort(key=lambda w: (-w[0], -w[1], w[2], w[3]))
+    return [(path, ln) for _score, _n, path, ln in windows]
 
+
+def ripgrep(
+    rg: list[str], root: Path, query: str, language: str, budget: int
+) -> tuple[str, dict[str, set[int]]]:
     text, taken = "", defaultdict(set)
     file_cache: dict[str, list[str]] = {}
-    for _score, _n, path, ln in windows:
+    for path, ln in ranked_hits(rg, root, query, language):
         if ln in taken[path]:
             continue
-        src = file_cache.setdefault(
-            path, (root / path).read_text(encoding="utf8", errors="replace").split("\n")
-        )
+        if path not in file_cache:
+            raw = (root / path).read_text(encoding="utf8", errors="replace")
+            file_cache[path] = raw.split("\n")
+        src = file_cache[path]
         lo, hi = max(1, ln - WINDOW), min(len(src), ln + WINDOW)
         new = [x for x in range(lo, hi + 1) if x not in taken[path]]
         block = f"\n### {path}:{new[0]}-{new[-1]}\n" + "\n".join(src[x - 1] for x in new) + "\n"
@@ -240,6 +233,46 @@ def found(evidence: list[dict], lines: dict[str, set[int]]) -> list[bool]:
         s, e = ev["lines"]
         need = range(s, min(e, s + HEAD_LINES - 1) + 1)
         out.append(all(x in lines.get(ev["path"], ()) for x in need))
+    return out
+
+
+METHODS = (
+    "repo2graph",
+    "repo2graph-cite",
+    "repo2graph-bm25",
+    "repo2graph-cond",
+    "repo2graph-cond-cite",
+    "repo2graph-vec",
+    "repo2graph-vec-bm25",
+    "repo2graph-vec-cite",
+    "repo2graph-vec-cond",
+    "repo2graph-rerank",
+    "ripgrep",
+)
+
+
+def summarize(rows: list[dict[str, Any]], budgets: list[int]) -> list[dict[str, Any]]:
+    """Per (budget, method) aggregates. Methods with no rows (the dense and
+    rerank rows without their flags) are skipped, not divided by zero."""
+    out = []
+    for budget in budgets:
+        for method in METHODS:
+            sel = [r for r in rows if r["budget"] == budget and r["method"] == method]
+            if not sel:
+                continue
+            out.append(
+                {
+                    "budget": budget,
+                    "method": method,
+                    "evidence_recall": round(
+                        sum(r["found"] for r in sel) / sum(r["evidence"] for r in sel), 3
+                    ),
+                    "tasks_fully_answered": sum(r["found"] == r["evidence"] for r in sel),
+                    "tasks_any_evidence": sum(r["found"] > 0 for r in sel),
+                    "tasks": len(sel),
+                    "mean_tokens_used": round(sum(r["tokens_used"] for r in sel) / len(sel)),
+                }
+            )
     return out
 
 
@@ -294,7 +327,7 @@ def main(argv: list[str] | None = None) -> int:
         embedder = default_embedder()
     reranker = None
     if args.rerank:
-        from repo2graph.rerank import default_reranker
+        from repo2graph.embed import default_reranker
 
         reranker = default_reranker()  # fails loudly: a benchmark must not fall back
 
@@ -306,17 +339,8 @@ def main(argv: list[str] | None = None) -> int:
     roots: dict[str, Path] = {}
     for name, repo in repos.items():
         roots[name] = checkout(repo, args.cache)
-        out = args.cache / f"{name}.r2g"
-        if out.exists():
-            shutil.rmtree(out)
-        with contextlib.redirect_stdout(io.StringIO()):
-            if cli_main(["build", str(roots[name]), "-o", str(out)]) != 0:
-                raise SystemExit(f"{name}: repo2graph build failed")
-            if args.embed and cli_main(["embed", "-o", str(out)]) != 0:
-                raise SystemExit(f"{name}: repo2graph embed failed")
-        indexes[name] = Index(out)
+        indexes[name] = build_index(roots[name], args.cache / f"{name}.r2g", embed=args.embed)
 
-    rows = []
     structural_tasks_path = args.structural_tasks
     structural_tasks = (
         json.loads(structural_tasks_path.read_text(encoding="utf8"))["tasks"]
@@ -344,344 +368,152 @@ def main(argv: list[str] | None = None) -> int:
 
     tasks = for_indexed_repos(tasks, "lexical")
     structural_tasks = for_indexed_repos(structural_tasks, "structural")
-    structural_rows = []
 
-    for t in tasks:
-        repo, idx, root = repos[t["repo"]], indexes[t["repo"]], roots[t["repo"]]
-        for budget in budgets:
-            full = idx.pack_context(t["query"], budget_tokens=budget, exclude_secrets=True)
-            cite = idx.pack_context(
-                t["query"],
-                budget_tokens=budget,
-                exclude_secrets=True,
-                k=10,
-                neighbours="cite",
-                max_neighbours=2,
-                precision_first=True,
-            )
-            bm25 = idx.pack_context(
-                t["query"], budget_tokens=budget, exclude_secrets=True, expand_graph=False
-            )
-            cond = idx.pack_context(
-                t["query"],
-                budget_tokens=budget,
-                exclude_secrets=True,
-                conditional_expansion=True,
-            )
-            cond_cite = idx.pack_context(
-                t["query"],
-                budget_tokens=budget,
-                exclude_secrets=True,
-                k=10,
-                neighbours="cite",
-                max_neighbours=2,
-                precision_first=True,
-                conditional_expansion=True,
-            )
-            vec = vec_bm25 = vec_cite = vec_cond = None
-            if embedder is not None:
-                vec = idx.pack_context(
-                    t["query"], budget_tokens=budget, exclude_secrets=True, embedder=embedder
-                )
-                vec_bm25 = idx.pack_context(
+    def score(task_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """One row per (task, budget, method); lexical and structural sets alike."""
+        out_rows: list[dict[str, Any]] = []
+        for t in task_list:
+            repo, idx, root = repos[t["repo"]], indexes[t["repo"]], roots[t["repo"]]
+            for budget in budgets:
+                full = idx.pack_context(t["query"], budget_tokens=budget, exclude_secrets=True)
+                cite = idx.pack_context(
                     t["query"],
                     budget_tokens=budget,
                     exclude_secrets=True,
-                    embedder=embedder,
-                    expand_graph=False,
-                )
-                # Both knobs were only ever measured without vectors, so neither
-                # verdict transferred to the dense configuration. Removing a
-                # public flag on evidence from one configuration would be a guess.
-                vec_cite = idx.pack_context(
-                    t["query"],
-                    budget_tokens=budget,
-                    exclude_secrets=True,
-                    embedder=embedder,
                     k=10,
                     neighbours="cite",
                     max_neighbours=2,
                     precision_first=True,
                 )
-                vec_cond = idx.pack_context(
+                bm25 = idx.pack_context(
+                    t["query"], budget_tokens=budget, exclude_secrets=True, expand_graph=False
+                )
+                cond = idx.pack_context(
                     t["query"],
                     budget_tokens=budget,
                     exclude_secrets=True,
-                    embedder=embedder,
                     conditional_expansion=True,
                 )
-            reranked = (
-                idx.pack_context(
-                    t["query"], budget_tokens=budget, exclude_secrets=True, rerank=reranker
-                )
-                if reranker is not None
-                else None
-            )
-            rg_text, rg_lines = ripgrep(rg, root, t["query"], repo["language"], budget)
-            for method, lines, used in (
-                ("repo2graph", covered_lines_r2g(full, root), full["tokens_used"]),
-                ("repo2graph-cite", covered_lines_r2g(cite, root), cite["tokens_used"]),
-                ("repo2graph-bm25", covered_lines_r2g(bm25, root), bm25["tokens_used"]),
-                ("repo2graph-cond", covered_lines_r2g(cond, root), cond["tokens_used"]),
-                (
-                    "repo2graph-cond-cite",
-                    covered_lines_r2g(cond_cite, root),
-                    cond_cite["tokens_used"],
-                ),
-                *(
-                    [
-                        ("repo2graph-vec", covered_lines_r2g(vec, root), vec["tokens_used"]),
-                        (
-                            "repo2graph-vec-bm25",
-                            covered_lines_r2g(vec_bm25, root),
-                            vec_bm25["tokens_used"],
-                        ),
-                        (
-                            "repo2graph-vec-cite",
-                            covered_lines_r2g(vec_cite, root),
-                            vec_cite["tokens_used"],
-                        ),
-                        (
-                            "repo2graph-vec-cond",
-                            covered_lines_r2g(vec_cond, root),
-                            vec_cond["tokens_used"],
-                        ),
-                    ]
-                    if vec is not None and vec_bm25 is not None
-                    else []
-                ),
-                *(
-                    [
-                        (
-                            "repo2graph-rerank",
-                            covered_lines_r2g(reranked, root),
-                            reranked["tokens_used"],
-                        )
-                    ]
-                    if reranked is not None
-                    else []
-                ),
-                ("ripgrep", rg_lines, count_tokens(rg_text)),
-            ):
-                hit = found(t["evidence"], lines)
-                rows.append(
-                    {
-                        "task": t["id"],
-                        "repo": t["repo"],
-                        "kind": t["kind"],
-                        "budget": budget,
-                        "method": method,
-                        "tokens_used": used,
-                        "found": sum(hit),
-                        "evidence": len(hit),
-                        "missed": [
-                            ev["symbol"] for ev, h in zip(t["evidence"], hit, strict=False) if not h
-                        ],
-                    }
-                )
-
-    for t in structural_tasks:
-        repo, idx, root = repos[t["repo"]], indexes[t["repo"]], roots[t["repo"]]
-        for budget in budgets:
-            full = idx.pack_context(t["query"], budget_tokens=budget, exclude_secrets=True)
-            cite = idx.pack_context(
-                t["query"],
-                budget_tokens=budget,
-                exclude_secrets=True,
-                k=10,
-                neighbours="cite",
-                max_neighbours=2,
-                precision_first=True,
-            )
-            bm25 = idx.pack_context(
-                t["query"], budget_tokens=budget, exclude_secrets=True, expand_graph=False
-            )
-            cond = idx.pack_context(
-                t["query"],
-                budget_tokens=budget,
-                exclude_secrets=True,
-                conditional_expansion=True,
-            )
-            cond_cite = idx.pack_context(
-                t["query"],
-                budget_tokens=budget,
-                exclude_secrets=True,
-                k=10,
-                neighbours="cite",
-                max_neighbours=2,
-                precision_first=True,
-                conditional_expansion=True,
-            )
-            vec = vec_bm25 = vec_cite = vec_cond = None
-            if embedder is not None:
-                vec = idx.pack_context(
-                    t["query"], budget_tokens=budget, exclude_secrets=True, embedder=embedder
-                )
-                vec_bm25 = idx.pack_context(
+                cond_cite = idx.pack_context(
                     t["query"],
                     budget_tokens=budget,
                     exclude_secrets=True,
-                    embedder=embedder,
-                    expand_graph=False,
-                )
-                # Both knobs were only ever measured without vectors, so neither
-                # verdict transferred to the dense configuration. Removing a
-                # public flag on evidence from one configuration would be a guess.
-                vec_cite = idx.pack_context(
-                    t["query"],
-                    budget_tokens=budget,
-                    exclude_secrets=True,
-                    embedder=embedder,
                     k=10,
                     neighbours="cite",
                     max_neighbours=2,
                     precision_first=True,
-                )
-                vec_cond = idx.pack_context(
-                    t["query"],
-                    budget_tokens=budget,
-                    exclude_secrets=True,
-                    embedder=embedder,
                     conditional_expansion=True,
                 )
-            reranked = (
-                idx.pack_context(
-                    t["query"], budget_tokens=budget, exclude_secrets=True, rerank=reranker
+                vec = vec_bm25 = vec_cite = vec_cond = None
+                if embedder is not None:
+                    vec = idx.pack_context(
+                        t["query"], budget_tokens=budget, exclude_secrets=True, embedder=embedder
+                    )
+                    vec_bm25 = idx.pack_context(
+                        t["query"],
+                        budget_tokens=budget,
+                        exclude_secrets=True,
+                        embedder=embedder,
+                        expand_graph=False,
+                    )
+                    # Both knobs were only ever measured without vectors, so neither
+                    # verdict transferred to the dense configuration. Removing a
+                    # public flag on evidence from one configuration would be a guess.
+                    vec_cite = idx.pack_context(
+                        t["query"],
+                        budget_tokens=budget,
+                        exclude_secrets=True,
+                        embedder=embedder,
+                        k=10,
+                        neighbours="cite",
+                        max_neighbours=2,
+                        precision_first=True,
+                    )
+                    vec_cond = idx.pack_context(
+                        t["query"],
+                        budget_tokens=budget,
+                        exclude_secrets=True,
+                        embedder=embedder,
+                        conditional_expansion=True,
+                    )
+                reranked = (
+                    idx.pack_context(
+                        t["query"], budget_tokens=budget, exclude_secrets=True, rerank=reranker
+                    )
+                    if reranker is not None
+                    else None
                 )
-                if reranker is not None
-                else None
-            )
-            rg_text, rg_lines = ripgrep(rg, root, t["query"], repo["language"], budget)
-            for method, lines, used in (
-                ("repo2graph", covered_lines_r2g(full, root), full["tokens_used"]),
-                ("repo2graph-cite", covered_lines_r2g(cite, root), cite["tokens_used"]),
-                ("repo2graph-bm25", covered_lines_r2g(bm25, root), bm25["tokens_used"]),
-                ("repo2graph-cond", covered_lines_r2g(cond, root), cond["tokens_used"]),
-                (
-                    "repo2graph-cond-cite",
-                    covered_lines_r2g(cond_cite, root),
-                    cond_cite["tokens_used"],
-                ),
-                *(
-                    [
-                        ("repo2graph-vec", covered_lines_r2g(vec, root), vec["tokens_used"]),
-                        (
-                            "repo2graph-vec-bm25",
-                            covered_lines_r2g(vec_bm25, root),
-                            vec_bm25["tokens_used"],
-                        ),
-                        (
-                            "repo2graph-vec-cite",
-                            covered_lines_r2g(vec_cite, root),
-                            vec_cite["tokens_used"],
-                        ),
-                        (
-                            "repo2graph-vec-cond",
-                            covered_lines_r2g(vec_cond, root),
-                            vec_cond["tokens_used"],
-                        ),
-                    ]
-                    if vec is not None and vec_bm25 is not None
-                    else []
-                ),
-                *(
-                    [
-                        (
-                            "repo2graph-rerank",
-                            covered_lines_r2g(reranked, root),
-                            reranked["tokens_used"],
-                        )
-                    ]
-                    if reranked is not None
-                    else []
-                ),
-                ("ripgrep", rg_lines, count_tokens(rg_text)),
-            ):
-                hit = found(t["evidence"], lines)
-                structural_rows.append(
-                    {
-                        "task": t["id"],
-                        "repo": t["repo"],
-                        "kind": t["kind"],
-                        "budget": budget,
-                        "method": method,
-                        "tokens_used": used,
-                        "found": sum(hit),
-                        "evidence": len(hit),
-                        "missed": [
-                            ev["symbol"] for ev, h in zip(t["evidence"], hit, strict=False) if not h
-                        ],
-                    }
-                )
-
-    summary = []
-    for budget in budgets:
-        for method in (
-            "repo2graph",
-            "repo2graph-cite",
-            "repo2graph-bm25",
-            "repo2graph-cond",
-            "repo2graph-cond-cite",
-            "repo2graph-vec",
-            "repo2graph-vec-bm25",
-            "repo2graph-vec-cite",
-            "repo2graph-vec-cond",
-            "repo2graph-rerank",
-            "ripgrep",
-        ):
-            sel = [r for r in rows if r["budget"] == budget and r["method"] == method]
-            # The dense rows exist only under --embed; skip rather than divide by
-            # zero, so the default run is unchanged.
-            if not sel:
-                continue
-            summary.append(
-                {
-                    "budget": budget,
-                    "method": method,
-                    "evidence_recall": round(
-                        sum(r["found"] for r in sel) / sum(r["evidence"] for r in sel), 3
+                rg_text, rg_lines = ripgrep(rg, root, t["query"], repo["language"], budget)
+                for method, lines, used in (
+                    ("repo2graph", covered_lines_r2g(full, root), full["tokens_used"]),
+                    ("repo2graph-cite", covered_lines_r2g(cite, root), cite["tokens_used"]),
+                    ("repo2graph-bm25", covered_lines_r2g(bm25, root), bm25["tokens_used"]),
+                    ("repo2graph-cond", covered_lines_r2g(cond, root), cond["tokens_used"]),
+                    (
+                        "repo2graph-cond-cite",
+                        covered_lines_r2g(cond_cite, root),
+                        cond_cite["tokens_used"],
                     ),
-                    "tasks_fully_answered": sum(r["found"] == r["evidence"] for r in sel),
-                    "tasks_any_evidence": sum(r["found"] > 0 for r in sel),
-                    "tasks": len(sel),
-                    "mean_tokens_used": round(sum(r["tokens_used"] for r in sel) / len(sel)),
-                }
-            )
+                    *(
+                        [
+                            ("repo2graph-vec", covered_lines_r2g(vec, root), vec["tokens_used"]),
+                            (
+                                "repo2graph-vec-bm25",
+                                covered_lines_r2g(vec_bm25, root),
+                                vec_bm25["tokens_used"],
+                            ),
+                            (
+                                "repo2graph-vec-cite",
+                                covered_lines_r2g(vec_cite, root),
+                                vec_cite["tokens_used"],
+                            ),
+                            (
+                                "repo2graph-vec-cond",
+                                covered_lines_r2g(vec_cond, root),
+                                vec_cond["tokens_used"],
+                            ),
+                        ]
+                        if vec is not None and vec_bm25 is not None
+                        else []
+                    ),
+                    *(
+                        [
+                            (
+                                "repo2graph-rerank",
+                                covered_lines_r2g(reranked, root),
+                                reranked["tokens_used"],
+                            )
+                        ]
+                        if reranked is not None
+                        else []
+                    ),
+                    ("ripgrep", rg_lines, count_tokens(rg_text)),
+                ):
+                    hit = found(t["evidence"], lines)
+                    out_rows.append(
+                        {
+                            "task": t["id"],
+                            "repo": t["repo"],
+                            "kind": t["kind"],
+                            "budget": budget,
+                            "method": method,
+                            "tokens_used": used,
+                            "found": sum(hit),
+                            "evidence": len(hit),
+                            "missed": [
+                                ev["symbol"]
+                                for ev, h in zip(t["evidence"], hit, strict=False)
+                                if not h
+                            ],
+                        }
+                    )
+        return out_rows
 
-    structural_summary = []
-    if structural_rows:
-        for budget in budgets:
-            for method in (
-                "repo2graph",
-                "repo2graph-cite",
-                "repo2graph-bm25",
-                "repo2graph-cond",
-                "repo2graph-cond-cite",
-                "repo2graph-vec",
-                "repo2graph-vec-bm25",
-                "repo2graph-vec-cite",
-                "repo2graph-vec-cond",
-                "repo2graph-rerank",
-                "ripgrep",
-            ):
-                sel = [
-                    r for r in structural_rows if r["budget"] == budget and r["method"] == method
-                ]
-                if not sel:
-                    continue
-                structural_summary.append(
-                    {
-                        "budget": budget,
-                        "method": method,
-                        "evidence_recall": round(
-                            sum(r["found"] for r in sel) / sum(r["evidence"] for r in sel), 3
-                        ),
-                        "tasks_fully_answered": sum(r["found"] == r["evidence"] for r in sel),
-                        "tasks_any_evidence": sum(r["found"] > 0 for r in sel),
-                        "tasks": len(sel),
-                        "mean_tokens_used": round(sum(r["tokens_used"] for r in sel) / len(sel)),
-                    }
-                )
+    rows = score(tasks)
+    structural_rows = score(structural_tasks)
+
+    summary = summarize(rows, budgets)
+    structural_summary = summarize(structural_rows, budgets)
 
     provenance = source_commit()
     out_data = {

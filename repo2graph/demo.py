@@ -5,36 +5,27 @@ builds a real index over it with the same `build()` / `dump_all()` the `build`
 subcommand uses, then answers five questions against it. It is the first-run
 path: one command, no repository of your own, no API key, no network.
 
-The fixture is held as source strings rather than shipped as package data on
-purpose -- `[tool.setuptools.packages.find]` only picks up importable
-packages, so a directory of `.py` fixtures would need a `package-data` entry
-and would silently vanish from the wheel the first time that entry drifted.
-Strings are in the module either way, under `uvx`, `pip`, Docker and a git
-checkout alike.
+The fixture is held as source strings, not package data, so it cannot drop
+out of a wheel when a `package-data` entry drifts.
 
-Shape of the fixture, which is what makes all five starter questions
-answerable on it: an HTTP route layer calls an auth guard and a service, the
-service calls a billing helper and a store, and the store is the only thing
-that touches SQL. That is one honest route-to-persistence path, one function
-with two callers, one guard enforced in two places, and a test module that
-imports the service.
+Its shape makes all five starter questions answerable: routes call an auth
+guard and a service, the service calls billing and a store, and only the store
+touches SQL; a test module imports the service.
 """
 
 from __future__ import annotations
 
 import shutil
+import sys
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-# Keep every module's residue above chunks.py's 40-character `file_residual`
-# floor. A file whose body is entirely `def`s and imports gets a node but no
-# chunk, and a node with no chunk can be neither a seed nor a retrievable
-# neighbour -- so each fixture module below carries a module-level constant or
-# docstring. See .github/CONTRIBUTING.md, "A file with little residue emits no file-level
-# chunk".
+# Each fixture module keeps a module-level constant or docstring: below
+# chunks.py's 40-character `file_residual` floor a file gets no chunk, and so
+# can be neither a seed nor a retrievable neighbour.
 
 _ROUTES_PY = '''\
 """HTTP route handlers for the orders API.
@@ -396,19 +387,12 @@ DEMO_FILES: dict[str, str] = {
 class StarterQuestion:
     """One of the five questions a new user should try first.
 
-    `template` is the copy-paste form for the reader's own repository, with
-    the part they substitute in angle brackets; `demo` is the same question
-    already concretised against the bundled fixture, which is what
-    `repo2graph demo` actually runs; `shows` is the one line explaining what
-    the answer demonstrates about the graph.
-
-    `callers_of`, when set, is the node id whose incoming CALLS edges the demo
-    lists after the search answer (`repo2graph explain node`). Question 4
-    needs it: `self.store.insert(...)` has an untyped receiver and the tests
-    define a `FakeStore.insert` too, so the edge from `place_order` is split
-    between the two at low confidence and the search pack's confidence gate
-    does not walk it. The edge is real; the honest place to show a blast
-    radius is the node's own caller list, confidence included.
+    `template` is the copy-paste form with `<placeholders>`; `demo` is the
+    same question against the fixture; `shows` says what the answer
+    demonstrates. `callers_of`, when set, is a node whose incoming CALLS edges
+    are listed after the answer: question 4's edge is split at low confidence
+    (untyped receiver, plus the tests' `FakeStore.insert`), so the search
+    pack's confidence gate does not walk it.
     """
 
     template: str
@@ -417,9 +401,8 @@ class StarterQuestion:
     callers_of: str = ""
 
 
-# The single source of truth for the starter prompts. docs/architecture.md,
-# README.md and `repo2graph demo` all render this list, and
-# tests/test_doc_consistency.py fails if a docs copy drifts from it.
+# The single source of truth for the starter prompts; tests/test_doc_consistency.py
+# checks the copies in README.md and docs/architecture.md against it.
 STARTER_QUESTIONS: tuple[StarterQuestion, ...] = (
     StarterQuestion(
         template="Where is authentication enforced?",
@@ -495,9 +478,6 @@ def build_demo_index(repo: Path, outdir: Path) -> dict[str, Any]:
 
     g = build(repo, config=BuildConfig(), jobs=1)
     written, n_chunks = dump_all(g, iter_chunks(g), outdir, {"jsonl", "overview", "html"})
-    # `dict[str, Any]`, not the `dict[str, int]` that `dict(Counter[str])`
-    # infers: the two keys below are a count and a list of written paths, so
-    # this report is heterogeneous by design.
     stats: dict[str, Any] = dict(g.stats)
     stats["chunks"] = n_chunks
     stats["written"] = written
@@ -507,15 +487,9 @@ def build_demo_index(repo: Path, outdir: Path) -> dict[str, Any]:
 def _brief(pack: dict[str, Any]) -> str:
     """A citation table plus the head of the first cited block.
 
-    Never the pack's own markdown head: `pack_context` prepends the same repo
-    map to every pack, so truncating the markdown to its first lines shows
-    five identical maps and not one citation -- the opposite of what the demo
-    is for. The blocks are what proves the answer is grounded, so those are
-    what the demo prints.
-
-    `split("\\n")` rather than `splitlines()`: chunk text is verbatim source,
-    and a U+2028 in it is not a line break to anything that produced it.
-    See .github/CONTRIBUTING.md.
+    Not the head of the pack's markdown, which is the same repo map for every
+    question. `split("\\n")`, not `splitlines()`: a U+2028 in verbatim source
+    is not a line break.
     """
     chunks = pack.get("chunks") or []
     if not chunks:
@@ -567,21 +541,26 @@ def _format_callers(callers: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-# Large enough that question 5 reaches all four modules on its path, which is
-# what this constant has always been for -- and now equal to `pack_context`'s own
-# default and the MCP server's `repo_search` default, so the demo shows what a
-# caller actually gets rather than a tighter configuration.
-#
-# It was 6 until answerability re-ranking landed. That change promotes specific
-# function bodies over module-level residuals, which is the point of it, and the
-# effect here was that `app/store.py` -- the module that answers the
-# "to persistence" half of question 5 -- fell just past a 6-seed cut. Readability
-# is unaffected because `DEMO_BUDGET_CHARS` is what binds, not `k`: across all
-# five questions the demo grew 29,350 characters to 29,592, under 1%.
+# pack_context's and repo_search's default, and large enough that question 5
+# reaches all four modules on its path (app/store.py falls off at 6).
 DEMO_K = 8
 DEMO_HOPS = 1
 DEMO_BUDGET_CHARS = 6000
 BRIEF_BODY_LINES = 10
+
+
+def _check_demo_index_dir(root: Path) -> None:
+    """Refuse a `--out` whose `.r2g` is not an index: dump_all's swap would delete it.
+
+    Raises:
+        FileExistsError: When `root/.r2g` is a symlink or holds non-repo2graph files.
+    """
+    from .integrity import validate_outdir
+
+    try:
+        validate_outdir(root / ".r2g", repo_root=root)
+    except ValueError as exc:
+        raise FileExistsError(str(exc)) from None
 
 
 def run_demo(
@@ -619,6 +598,8 @@ def run_demo(
 
     report: dict[str, Any] = {"repo": str(root), "index": str(root / ".r2g"), "questions": []}
     try:
+        if not ephemeral:
+            _check_demo_index_dir(root)
         emit(f"1/3  Writing the bundled demo repository to {root}")
         materialize(root)
         emit(f"     {len(DEMO_FILES)} files: " + ", ".join(sorted(DEMO_FILES)))
@@ -681,10 +662,12 @@ def run_demo(
             )
             emit(f"  open {index_dir / 'human' / 'graph.html'}")
         else:
+            # uvx runs from a throwaway environment, so a bare `repo2graph` will not be found.
+            run = "uvx repo2graph" if "archive-v0" in Path(sys.prefix).parts else "repo2graph"
             emit("Now run it on your own code:")
-            emit("  repo2graph build . -o .r2g")
-            emit("  repo2graph rag 'where is authentication enforced?' -o .r2g")
-            emit("  repo2graph doctor .")
+            emit(f"  {run} build . -o .r2g")
+            emit(f'  {run} rag "where is authentication enforced?" -o .r2g')
+            emit(f"  {run} doctor .")
         return report
     finally:
         if ephemeral and not keep:

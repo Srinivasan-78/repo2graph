@@ -1,0 +1,515 @@
+"""Helpers shared by the MCP tools: argument guards, paging, node lookup, index cache."""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import hmac
+import json
+import secrets
+import sys
+import threading
+import time
+import weakref
+from pathlib import Path
+from typing import Any
+
+from ..cache import ResultCache
+from ..edgemeta import cite as edge_cite
+from ..export import path as artifact_path
+from ..query import Index
+from ..tasks import AUTO_BUILD_FORMATS as AUTO_BUILD_FORMATS
+from ..tasks import AUTO_BUILD_GITIGNORE, SECRET_RULES, build_index
+
+# --- Guardrail constants, clamping, and token/query bounds for MCP tools.
+
+# Re-exported (`as` makes it explicit, for strict mypy): the tools address it here.
+
+INDEX_DIRNAME = ".r2g"
+
+# JSON replies carry no padding: the reader is a model paying per token.
+JSON_COMPACT = (",", ":")
+MCP_BUDGET_TOKENS = 6000
+MCP_MAX_BUDGET_TOKENS = 12000
+
+MCP_NEIGHBOUR_LIMIT = 20
+MCP_MAX_NEIGHBOURS = 50
+MCP_MAX_SEARCH_NEIGHBOURS = 50
+# Paging walks every edge of a hop rather than sampling, so it needs its own bound (#389).
+MCP_MAX_PAGED_NEIGHBOURS = 1000
+
+MCP_MAX_HOPS = 4
+MCP_MAX_K = 50
+
+MCP_MAX_QUERY_CHARS = 4000
+MCP_MAX_NODE_ID_CHARS = 2000
+MCP_MAX_TASK_ID_CHARS = 200
+
+MCP_FIND_LIMIT = 20
+MCP_MAX_FIND_LIMIT = 50
+
+MCP_MAX_READ_CHARS = 20000
+MCP_READ_CONTEXT = 0
+MCP_MAX_READ_CONTEXT = 500
+
+MCP_PATH_HOPS = 6
+MCP_MAX_PATH_HOPS = 8
+MCP_PATH_PATHS = 3
+MCP_MAX_PATHS = 10
+MCP_MAX_PATH_VISITED = 4000
+
+DEFAULT_PATH_EDGE_TYPES = ("CALLS", "DEFINES", "IMPORTS")
+PATH_EDGE_TYPES = frozenset({"CALLS", "DEFINES", "IMPORTS", "INHERITS", "CONTAINS", "CO_CHANGE"})
+
+MCP_IMPACT_HOPS = 3
+MCP_MAX_IMPACT_HOPS = 6
+MCP_IMPACT_LIMIT = 40
+MCP_MAX_IMPACT_VISITED = 4000
+
+EMPTY_RESULT = (
+    "no content fit in a {budget}-token budget: nothing matched, "
+    "or the budget was too small to render a single line. Retry "
+    "with a broader query or budget_tokens up to {ceiling}."
+)
+
+BUDGET_DEFAULTED = (
+    "_note: budget_tokens={given} is not a positive token count; used the default "
+    "{default} (max {ceiling})._\n\n"
+)
+
+
+def _int(value: Any, fallback: int) -> int:
+    """Safely coerce argument to int, falling back to default on error/overflow."""
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return fallback
+
+
+def _defaulted_notes(**args: tuple[Any, int]) -> str:
+    """Format diagnostic note lines for non-integer arguments that took defaults."""
+    notes = ""
+    for name, (value, default) in args.items():
+        if value is None or isinstance(value, bool):
+            continue
+        try:
+            int(value)
+        except (TypeError, ValueError, OverflowError):
+            notes += (
+                f"_note: {name}={repr(value)[:40]} is not an integer; "
+                f"used the default {default}._\n\n"
+            )
+    return notes
+
+
+def _clamp(value: Any, fallback: int, low: int, high: int) -> int:
+    """Coerce value to int and clamp between [low, high]."""
+    return max(low, min(_int(value, fallback), high))
+
+
+def _str(value: Any, max_chars: int) -> str:
+    """Coerce string argument and clamp length to max_chars."""
+    text = "" if value is None else str(value)
+    return text[:max_chars]
+
+
+# --- Opaque continuation cursors for paged MCP tool results (#389).
+
+# The plain-text line a paged result ends with while another page remains.
+# Clients that only read text continue by passing <token> back as `cursor`.
+NEXT_CURSOR_PREFIX = "next_cursor: "
+
+# Seconds a cursor stays valid after it is issued.
+CURSOR_TTL_S = 600
+
+# Longest cursor accepted; anything issued here is well under it.
+MAX_CURSOR_CHARS = 512
+
+# Tokens kept free in every page for the `next_cursor` line, so a page plus its
+# continuation still fits the ceiling the unpaged answer is held to.
+CURSOR_RESERVE_TOKENS = 96
+
+_KEY = secrets.token_bytes(32)
+_SIG_BYTES = 16
+
+
+class PagedText(str):
+    """A tool result that carries the cursor for the page after it, if any.
+
+    Behaves as a plain string; the stdio transport reads `next_cursor` to set
+    the result's `_meta.nextCursor`.
+    """
+
+    next_cursor: str | None = None
+
+
+class CursorError(Exception):
+    """A cursor that cannot be honoured; the message is shown to the caller."""
+
+
+def index_identity(index: Index) -> str:
+    """A short fingerprint of the index build that answered."""
+    try:
+        build_id = index.manifest.get("build_id")
+    except Exception:  # noqa: BLE001 - an unreadable manifest falls back to mtime
+        build_id = None
+    if not build_id:
+        build_id = f"mtime:{_index_mtime(index.dir)!r}"
+    return hashlib.sha256(str(build_id).encode("utf8")).hexdigest()[:16]
+
+
+def args_digest(tool: str, ordering_args: dict[str, Any]) -> str:
+    """Digest of the normalized arguments that determine a result's order."""
+    body = json.dumps(ordering_args, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(f"{tool}\x00{body}".encode("utf8", "surrogatepass")).hexdigest()[:16]
+
+
+def _b64(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _unb64(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def encode_cursor(tool: str, digest: str, offset: int, identity: str) -> str:
+    """Sign and encode the position of the next page."""
+    payload = {
+        "t": tool,
+        "a": digest,
+        "o": int(offset),
+        "i": identity,
+        "e": int(time.time()) + CURSOR_TTL_S,
+    }
+    body = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf8")
+    sig = hmac.new(_KEY, body, hashlib.sha256).digest()[:_SIG_BYTES]
+    return f"{_b64(body)}.{_b64(sig)}"
+
+
+def decode_cursor(cursor: Any, tool: str, digest: str, identity: str) -> int:
+    """The page offset a cursor names, or CursorError saying why it is refused.
+
+    An empty cursor is the opt-in for paging and names the first page.
+    """
+    if cursor is None or cursor == "":
+        return 0
+    restart = f're-run {tool} without `cursor` (or with cursor="") to start over.'
+    if not isinstance(cursor, str) or len(cursor) > MAX_CURSOR_CHARS or "." not in cursor:
+        raise CursorError(f"invalid cursor: not a cursor this server issued; {restart}")
+    body_b64, _, sig_b64 = cursor.partition(".")
+    try:
+        body, sig = _unb64(body_b64), _unb64(sig_b64)
+    except (binascii.Error, ValueError):
+        raise CursorError(f"invalid cursor: not a cursor this server issued; {restart}") from None
+    expected = hmac.new(_KEY, body, hashlib.sha256).digest()[:_SIG_BYTES]
+    if not hmac.compare_digest(sig, expected):
+        raise CursorError(
+            "invalid cursor: it was altered, or issued by another server process "
+            f"(cursors do not survive a restart); {restart}"
+        )
+    try:
+        payload = json.loads(body)
+        offset = int(payload["o"])
+        expires = int(payload["e"])
+    except (ValueError, TypeError, KeyError):
+        raise CursorError(f"invalid cursor: unreadable payload; {restart}") from None
+    if payload.get("t") != tool:
+        raise CursorError(
+            f"invalid cursor: it was issued by {payload.get('t')!r}, not {tool}; {restart}"
+        )
+    if payload.get("i") != identity:
+        raise CursorError(
+            f"index was rebuilt; re-run the query without cursor. The cursor pages a "
+            f"result from an earlier build of the index, so its positions no longer "
+            f"line up -- {restart}"
+        )
+    if payload.get("a") != digest:
+        raise CursorError(
+            "invalid cursor: it belongs to a different query -- keep the arguments "
+            f"that fix the order the same across pages; {restart}"
+        )
+    if time.time() > expires:
+        raise CursorError(f"cursor expired (cursors last {CURSOR_TTL_S} seconds); {restart}")
+    if offset < 0:
+        raise CursorError(f"invalid cursor: negative position; {restart}")
+    return offset
+
+
+def with_next_cursor(text: str, next_cursor: str | None) -> PagedText:
+    """Append the continuation line (when there is one) and attach the cursor."""
+    out = PagedText(f"{text}\n\n{NEXT_CURSOR_PREFIX}{next_cursor}" if next_cursor else text)
+    out.next_cursor = next_cursor
+    return out
+
+
+# --- Shared node helpers for the MCP tools.
+
+#: Seconds one index's staleness check is reused (`repo2graph-mcp --staleness-ttl`).
+#: Set once by `server.main`; the default, 0, re-checks the working tree on every call.
+STALENESS_TTL: dict[str, float] = {"seconds": 0.0}
+
+# index -> (monotonic time, note). Keyed by object: a rebuild opens a new Index.
+_STALENESS_MEMO: weakref.WeakKeyDictionary[Index, tuple[float, str]] = weakref.WeakKeyDictionary()
+
+
+def _path_secret(index: Index, node_id: str) -> bool:
+    node = index.store.node(node_id) or {}
+    return index._is_secret_path(node.get("path") or "")
+
+
+def _containing_file(index: Index, node_id: str) -> str | None:
+    if node_id.startswith("file:"):
+        return node_id if index.store.has(node_id) else None
+    node = index.store.node(node_id) or {}
+    path = node.get("path") or ""
+    if not path:
+        return None
+    fid = f"file:{path}"
+    return fid if index.store.has(fid) else None
+
+
+def _impact_root(index: Index) -> Path:
+    raw = getattr(index, "repo_root", None)
+    if raw:
+        return Path(str(raw))
+    index_dir = Path(getattr(index, "dir", ".") or ".")
+    from ..status import stored_source_root
+
+    stored = stored_source_root(artifact_path(index_dir, "manifest.json").parent)
+    if stored is not None:
+        return stored
+    return index_dir.resolve().parent
+
+
+def _staleness_note(index: Index) -> str:
+    """The stale-index warning a tool result leads with, or "" when the index is current.
+
+    Checking re-discovers the working tree, so `--staleness-ttl` reuses the answer
+    for that long.
+    """
+    ttl = STALENESS_TTL["seconds"]
+    if ttl > 0:
+        hit = _STALENESS_MEMO.get(index)
+        if hit is not None and time.monotonic() - hit[0] < ttl:
+            return hit[1]
+    note = _compute_staleness_note(index)
+    if ttl > 0:
+        _STALENESS_MEMO[index] = (time.monotonic(), note)
+    return note
+
+
+def _compute_staleness_note(index: Index) -> str:
+    try:
+        index_dir = Path(getattr(index, "dir", ".") or ".")
+        from ..integrity import is_foreign_index
+
+        if is_foreign_index(index_dir):
+            return ""
+        repo_root = _impact_root(index)
+        if not repo_root.is_dir():
+            return ""
+        agent_dir = artifact_path(index_dir, "index.state.json").parent
+
+        from ..status import compute_freshness
+
+        fresh = compute_freshness(repo_root, index_dir, agent_dir)
+    except (OSError, ValueError):
+        return ""
+    if fresh.status != "stale":
+        return ""
+    bits = "; ".join(fresh.reasons) or "the working tree has moved since the build"
+    return (
+        f"_note: index may be stale relative to the working tree ({bits}). "
+        f"[cite: path:start-end] line numbers may no longer match the source. "
+        f"Rebuild with `repo2graph build` before trusting citations, or check "
+        f"`repo2graph index-status` for the full report._\n\n"
+    )
+
+
+def _edge_record(index: Index, src: str, dst: str, etype: str) -> dict[str, Any] | None:
+    """The `etype` edge between `src` and `dst`, as `src`'s adjacency holds it."""
+    for other, other_type, _direction, record in index.store.neighbours(src):
+        if other == dst and other_type == etype:
+            return record
+    return None
+
+
+def _node_fields(index: Index, node_id: str) -> dict[str, Any]:
+    """The fields a client needs to show a node and jump to it."""
+    node = index.store.node(node_id) or {}
+    return {
+        "node_id": node_id,
+        "type": node.get("type") or "",
+        "name": node.get("name") or "",
+        "qualname": node.get("qualname") or "",
+        "kind": node.get("kind") or "",
+        "path": node.get("path") or "",
+        "start_line": node.get("start_line"),
+        "end_line": node.get("end_line"),
+        "lang": node.get("lang") or "",
+    }
+
+
+def _cochange_pairs(index: Index, file_id: str) -> list[tuple[str, dict[str, Any]]]:
+    """`file_id`'s CO_CHANGE partners and their edges, most frequent first, secrets excluded."""
+    pairs = [
+        (dst, edge)
+        for dst, etype, _direction, edge in index.store.neighbours(file_id)
+        if etype == "CO_CHANGE" and not _path_secret(index, dst)
+    ]
+    pairs.sort(key=lambda p: -(p[1].get("count") or 0))
+    return pairs
+
+
+def _edge_note(index: Index, src: str, dst: str, etype: str) -> str:
+    edge = _edge_record(index, src, dst, etype)
+    if edge is None:
+        return ""
+
+    bits = []
+    where = edge_cite(edge)
+    if where:
+        bits.append(f"at {where}")
+    conf = edge.get("confidence")
+    if isinstance(conf, (int, float)) and conf < 1.0:
+        n = edge.get("candidate_count")
+        bits.append(f"AMBIGUOUS {conf} of {n} candidates" if n else f"AMBIGUOUS {conf}")
+    return f"  -- {', '.join(bits)}" if bits else ""
+
+
+def _label(index: Index, node_id: str) -> str:
+    node = index.store.node(node_id) or {}
+    name = node.get("qualname") or node.get("name") or node_id
+    where = node.get("path") or ""
+    start = node.get("start_line")
+    where = f"{where}:{start}" if where and start else where
+    return f"`{name}` ({where}) [{node_id}]" if where else f"`{name}` [{node_id}]"
+
+
+# --- Index lifecycle for MCP tools: open, cache, lock, and auto-build.
+
+#: Re-exported: `mcp.tools`, `mcp.__init__` and the tests address it here.
+_build_index = build_index
+
+__all__ = [
+    "AUTO_BUILD_GITIGNORE",
+    "SECRET_RULES",
+    "_build_index",
+    "open_index",
+    "open_index_or_task",
+]
+
+_INDEXES: dict[str, Index] = {}
+_INDEX_MTIMES: dict[str, float] = {}
+_INDEX_LOCKS_GUARD = threading.Lock()
+_INDEX_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _index_lock(key: str) -> threading.Lock:
+    """The lock covering one index directory, created on first use."""
+    with _INDEX_LOCKS_GUARD:
+        lock = _INDEX_LOCKS.get(key)
+        if lock is None:
+            lock = _INDEX_LOCKS[key] = threading.Lock()
+        return lock
+
+
+def _index_mtime(out_path: Path) -> float:
+    manifest = artifact_path(out_path, "manifest.json")
+    target = manifest if manifest.is_file() else artifact_path(out_path, "chunks.jsonl")
+    try:
+        return target.stat().st_mtime if target.is_file() else 0.0
+    except OSError:
+        return 0.0
+
+
+def _has_index(out_path: Path) -> bool:
+    """True when `out_path` holds an index a tool can actually read."""
+    return out_path.exists() and artifact_path(out_path, "chunks.jsonl").is_file()
+
+
+def open_index(
+    out: str | Path,
+    repo: str | Path | None = None,
+    cache: ResultCache | None = None,
+    *,
+    allow_foreign_index: bool = False,
+) -> Index:
+    """Open or build an index for `out`, reusing instances across calls."""
+    out_path = Path(out)
+    key = str(out_path.resolve())
+
+    with _index_lock(key):
+        if _has_index(out_path) and not allow_foreign_index:
+            from ..integrity import is_foreign_index
+
+            if is_foreign_index(out_path):
+                raise ValueError(
+                    f"Refusing to serve foreign index at '{out_path}'. "
+                    "The index was not built on this machine. "
+                    "Rebuild it with 'repo2graph build' or pass --allow-foreign-index."
+                )
+
+        current_mtime = _index_mtime(out_path)
+
+        index = _INDEXES.get(key)
+        if index is not None and key in _INDEX_MTIMES and current_mtime <= _INDEX_MTIMES[key]:
+            return index
+
+        if index is not None and _has_index(out_path):
+            if cache is not None:
+                cache.clear()
+            index = _INDEXES[key] = Index(out_path)
+            _INDEX_MTIMES[key] = current_mtime
+            if repo is not None:
+                index.repo_root = Path(repo).resolve()
+            return index
+
+        if index is not None:
+            return index
+
+        if not _has_index(out_path):
+            if repo is None:
+                raise SystemExit(
+                    f"error: no repo2graph index found at '{out}'. "
+                    f"Build one first with: repo2graph build <path> -o {out}"
+                )
+            build_fn = getattr(sys.modules.get("repo2graph.mcp"), "_build_index", _build_index)
+            build_fn(Path(repo), out_path)
+            if cache is not None:
+                cache.clear()
+            current_mtime = _index_mtime(out_path)
+        index = _INDEXES[key] = Index(out_path)
+        _INDEX_MTIMES[key] = current_mtime
+        if repo is not None:
+            index.repo_root = Path(repo).resolve()
+        return index
+
+
+def open_index_or_task(
+    out: str | Path,
+    repo: str | Path | None = None,
+    cache: ResultCache | None = None,
+    tasks: Any = None,
+    *,
+    allow_foreign_index: bool = False,
+) -> tuple[Index | None, str | None]:
+    """Open index or launch a background build task if asynchronous builds are enabled."""
+    from ..tasks import BUILDING, BUILDING_MESSAGE, FAILED, FAILED_MESSAGE
+
+    out_path = Path(out)
+    if tasks is None or _has_index(out_path) or repo is None:
+        return open_index(out, repo, cache, allow_foreign_index=allow_foreign_index), None
+
+    task = tasks.for_dir(out_path)
+    if task is None:
+        task = tasks.start(repo, out_path)
+
+    if task.status == BUILDING:
+        return None, BUILDING_MESSAGE.format(**task.snapshot())
+    if task.status == FAILED:
+        return None, FAILED_MESSAGE.format(error=task.error)
+    if cache is not None:
+        cache.clear()
+    return open_index(out, repo, cache, allow_foreign_index=allow_foreign_index), None

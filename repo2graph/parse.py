@@ -1,29 +1,25 @@
 """Discovery, language configs, and tree-sitter based symbol/call extraction."""
 
+from __future__ import annotations
+
 import json
 import re
 import subprocess
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from functools import cache, lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypedDict, cast
+from typing import Any, TypedDict, cast
 
 from tree_sitter import Node, Parser
 
-from .events import diagnostic
-from .frameworks import (
+from .bindings import (
+    BINDING_LANGS,
     FRAMEWORK_LANGS,
-    injected_dependencies,
-    model_relations,
-    mount_prefix,
-    route_from_decorator,
-)
-from .parsepool import PARSE_TIMEOUT_S
-from .refcapture import (  # split out by responsibility (#315)
     REF_LANGS,
     VALUE_KINDS,
+    Bindings,
     _finish_refs,
     _js_ref,
     _js_value_kind,
@@ -31,15 +27,17 @@ from .refcapture import (  # split out by responsibility (#315)
     _py_value_symbol,
     _RefState,
     _text,
+    annotation_type,
+    injected_dependencies,
+    model_relations,
+    mount_prefix,
+    route_from_decorator,
 )
+from .events import diagnostic
+from .parsepool import PARSE_TIMEOUT_S
 from .security import MAX_QUALNAME_CHARS, clean_identifier
 
-if TYPE_CHECKING:
-    pass
-
-
-# Import-statement patterns shared with graph._IMPORT_RE, which composes its
-# table from these, so the two readers of an import line cannot drift (#461 #37).
+# Shared with graph._IMPORT_RE so the two readers of an import line cannot drift.
 PY_FROM_IMPORT_RE = re.compile(r"^from\s+(\.*[\w.]*)\s+import\s+([\w\s,*()]+)")
 PY_IMPORT_RE = re.compile(r"^import\s+([\w\.,\s]+)")
 JAVA_IMPORT_RE = re.compile(r"import\s+(?:static\s+)?([\w\.\*]+)")
@@ -48,8 +46,6 @@ RUBY_REQUIRE_RE = re.compile(r"""(?:require_relative|require|load)\s*\(?\s*['"](
 
 class ParseError(RuntimeError):
     """Raised when parser strictness policy encounters parse errors."""
-
-    pass
 
 
 @dataclass
@@ -60,10 +56,8 @@ class ImportDetail:
     module: str
     name: str | None = None
     alias: str | None = None
-    # 1-based line of the import statement, for the IMPORTS edge's `evidence`.
-    # tree-sitter's Point.row advances on a newline only -- the same convention
-    # chunks._lines() slices by -- so this indexes the same line the reader
-    # sees. See .github/CONTRIBUTING.md on splitlines().
+    # 1-based line, counted on "\n" only (tree-sitter's Point.row and
+    # chunks._lines() agree; splitlines() would not).
     line: int | None = None
 
 
@@ -109,15 +103,8 @@ EXT_LANG = {
     ".ipynb": "ipynb",
 }
 
-# `.h` is the single ambiguous extension in EXT_LANG: it defaults to "c" there
-# (a decode-free, allocation-free lookup that every other extension can use
-# unconditionally), but `.h` is also the most common C++ header extension in
-# the wild -- LLVM, Chromium and most Google-style C++ use it. A positive
-# content signal from `sniff_header_lang` overrides that default so a C++
-# header's classes, templates, namespaces and member functions are parsed
-# with the cpp grammar instead of silently mis-parsed or dropped by the C one
-# (#377). `::` and `std::` are the least ambiguous signals; `template` and
-# `#include <string>` almost never appear in a plain C header, either.
+# `.h` defaults to "c" in EXT_LANG; any of these in the content makes it C++
+# (#377). None appears in ordinary code of a plain C header.
 CPP_HEADER_HINTS = (
     b"class ",
     b"namespace ",
@@ -141,10 +128,7 @@ OBJC_HINTS = (b"@interface", b"@implementation", b"@protocol", b"#import")
 def sniff_header_lang(raw: bytes) -> str:
     """Guess "c", "cpp" or "objc" for a `.h` file from its content (#377).
 
-    Cheap and best-effort: any single C++ signal anywhere in `raw` wins,
-    since a plain C header contains none of `CPP_HEADER_HINTS` in ordinary
-    (non-comment, non-string) code. Callers pass the bytes they already read
-    for hashing/parsing -- this never opens the file itself.
+    Best-effort: any single C++ signal anywhere in `raw` wins.
     """
     if b"@interface" in raw or b"@protocol" in raw:
         return "objc"
@@ -153,7 +137,8 @@ def sniff_header_lang(raw: bytes) -> str:
 
 # The end tag may carry whitespace or junk before its `>` (`</script\t\n x>`);
 # HTML still closes the block there, so the code must stop there too.
-_SCRIPT_RE = re.compile(r"<script\b([^>]*)>(.*?)</script\b[^>]*>", re.S | re.I)
+_SCRIPT_OPEN_RE = re.compile(r"<script\b", re.I)
+_SCRIPT_CLOSE_RE = re.compile(r"</script\b", re.I)
 _TS_LANG_ATTR_RE = re.compile(r"""\blang\s*=\s*["']?(tsx|ts|typescript)\b""", re.I)
 
 
@@ -167,11 +152,17 @@ def component_script(raw: bytes) -> tuple[str, bytes]:
     text = raw.decode("utf-8", "replace")
     parts: list[str] = []
     lang, pos = "javascript", 0
-    for m in _SCRIPT_RE.finditer(text):
-        parts.append("\n" * text.count("\n", pos, m.start(2)))
-        parts.append(m.group(2))
-        pos = m.end(2)
-        attr = _TS_LANG_ATTR_RE.search(m.group(1))
+    # Found step by step: one regex for the whole block is quadratic on a file
+    # of unclosed tags.
+    while tag := _SCRIPT_OPEN_RE.search(text, pos):
+        start = text.find(">", tag.end()) + 1
+        close = _SCRIPT_CLOSE_RE.search(text, start) if start else None
+        if close is None or text.find(">", close.end()) == -1:
+            break
+        parts.append("\n" * text.count("\n", pos, start))
+        parts.append(text[start : close.start()])
+        pos = close.start()
+        attr = _TS_LANG_ATTR_RE.search(text, tag.end(), start)
         if attr:
             lang = "tsx" if attr.group(1).lower() == "tsx" else "typescript"
     parts.append("\n" * text.count("\n", pos))
@@ -275,17 +266,11 @@ LANG_CFG: dict[str, LangConfig] = {
             "method_definition": "method",
             "class_declaration": "class",
             "variable_declarator": "maybe_function",
-            # `class C { json = (body) => ... }` defines C.json as surely as
-            # `json() {}` does, and the idiom is everywhere in modern JS/TS
-            # because a field-bound arrow captures `this`. Without this entry the
-            # whole form produced no symbol: Hono's `context.ts` indexed its
-            # constructor and getters and not one method a caller invokes.
-            # `maybe_function` is what keeps `limit = 42` out.
+            # `class C { json = (body) => ... }` defines a method;
+            # `maybe_function` keeps `limit = 42` out.
             "field_definition": "maybe_function",
-            # `export { Hono as HonoBase }` binds HonoBase, and HonoBase is the
-            # name consumers import. `maybe_alias` is what keeps the bare
-            # `export { Hono }` -- already indexed under that name -- and the
-            # `from './mod'` re-exports out. See _export_specifier_alias.
+            # `export { Hono as HonoBase }`; `maybe_alias` keeps the bare
+            # `export { Hono }` and re-exports out. See _export_specifier_alias.
             "export_specifier": "maybe_alias",
         },
         "call_types": {"call_expression", "new_expression"},
@@ -462,10 +447,8 @@ LANG_CFG["cpp"]["kind_map"] = dict(
     LANG_CFG["c"]["kind_map"], class_specifier="class", namespace_definition="namespace"
 )
 
-# Callee names that mean a dynamic/reflective call, scoped per language. A bare
-# "send", "call" or "apply" is an ordinary method name in most codebases
-# (queue.send, handler.call, ...), so this must never be one global set --
-# `_callee_name` reduces `queue.send(msg)` to "send" regardless of language.
+# Callee names that mean a dynamic/reflective call. Per language, never one
+# global set: "send"/"call"/"apply" are ordinary method names elsewhere.
 DYNAMIC_CALLEES: dict[str, frozenset[str]] = {
     "python": frozenset({"getattr", "setattr", "eval", "exec", "__import__"}),
     "javascript": frozenset({"eval", "apply", "call"}),
@@ -526,21 +509,16 @@ class BuildConfig:
     extra_secret_keywords: list[str] = field(default_factory=list)
     extra_secret_dirs: list[str] = field(default_factory=list)
     parse_policy: str = "best-effort"
-    # Opt-in READS / WRITES / REFERENCES edges (#397). Off by default, so the
-    # default graph, and every artifact made from it, is unchanged.
+    # Opt-in READS / WRITES / REFERENCES edges (#397).
     reference_edges: bool = False
     framework_edges: bool = False
-    # Wall-clock budget for one file's parse, in seconds; 0 = none (#81). See
-    # parsepool.py for why it needs a worker process and how it was calibrated.
+    # Wall-clock budget for one file's parse, in seconds; 0 = none (#81).
     parse_timeout: float = PARSE_TIMEOUT_S
-    # Opt-in SCIP index (#380), read after parsing to make CALLS/INHERITS
-    # exact where it covers a file. None, the default, changes nothing; it is
-    # not part of the parse cache's identity because no parse result uses it.
+    # Opt-in SCIP index (#380). Not part of the parse cache identity: no parse
+    # result depends on it.
     scip_index: str | None = None
-    # The directory this build writes its artifacts to. When it lies inside
-    # the indexed root, discovery must never index it: `git ls-files -co`
-    # lists untracked files and os.walk sees everything, so without this a
-    # second `build . -o .r2g` cites its own chunks.jsonl / manifest.json.
+    # Artifact directory; discovery never indexes it, or a second build inside
+    # the root would cite its own outputs.
     output_dir: str | None = None
 
 
@@ -552,13 +530,8 @@ INDEX_MARKER_FORMAT = "repo2graph/"
 _SWAP_DIR_RE = re.compile(r"^\..+\.(?:staging\.\d+\.[0-9a-f]{8}|backup\.\d+)$")
 
 
-# `Callable[..., Parser]`, not `Callable[[str], Parser]`: the two supported
-# language-pack lines type this differently. 0.x declares `get_parser` over a
-# `Literal[...]` of every known language name, 1.x over a plain `str`. A `[str]`
-# parameter list is incompatible with the Literal one (parameters are
-# contravariant), so pinning the narrower signature made mypy fail against the
-# version actually in `uv.lock`. `parser_for` validates the name at run time by
-# catching the failure, which is the only check that holds across both.
+# `Callable[..., Parser]`: language-pack 0.x types the argument as a Literal,
+# 1.x as `str`, and no narrower signature type-checks against both.
 _get_parser: Callable[..., Parser] | None
 try:
     from tree_sitter_language_pack import get_parser as _get_parser
@@ -570,23 +543,9 @@ except ImportError:  # pragma: no cover
 def grammar_fingerprint() -> str:
     """Identity of the installed grammars, for the incremental parse cache key.
 
-    `PARSE_CACHE_FORMAT` is bumped by hand whenever *our* extraction changes, so
-    it catches every change we make and none that we don't. A tree-sitter
-    grammar upgrade is the second kind: the same source, parsed by a newer
-    grammar, can yield different node types and therefore different symbols,
-    calls and qualnames -- with `PARSE_CACHE_FORMAT` untouched, because nothing
-    in this repository changed. `--incremental` would then reuse entries
-    produced by the old grammar for every file whose bytes did not change, and
-    the resulting index would be a silent mix of two grammar versions that no
-    full rebuild could reproduce. Determinism is the property the incremental
-    path is tested against (`test_incremental_is_byte_identical_to_a_full_rebuild`),
-    and that test cannot see this because it never changes grammars mid-run.
-
-    Both distributions matter: `tree-sitter-language-pack` ships the grammars and
-    `tree-sitter` is the runtime that walks them. An unknown version reads as
-    "unknown" rather than raising -- a cache that cannot be keyed is one that
-    must not be trusted, and an "unknown" token simply never matches a recorded
-    one, so the next build is a full build.
+    A grammar upgrade changes what a parse yields without touching
+    `PARSE_CACHE_FORMAT`, so it must invalidate the cache on its own. An
+    unknown version reads as "unknown" rather than raising.
     """
     from importlib.metadata import version as _dist_version
 
@@ -601,14 +560,8 @@ def grammar_fingerprint() -> str:
 
 @lru_cache(maxsize=1)
 def lang_config_fingerprint() -> str:
-    """Digest of `LANG_CFG`, the node-type tables extraction is driven by.
-
-    Editing a kind map or a call-node list changes what every cached parse
-    would now contain, exactly like a grammar upgrade does, and is just as easy
-    to make without remembering to bump `PARSE_CACHE_FORMAT`.
-    """
+    """Digest of `LANG_CFG`: editing it invalidates cached parses like a grammar upgrade."""
     import hashlib
-    import json
 
     def _norm(o: object) -> str | list[str]:
         if isinstance(o, (set, frozenset)):
@@ -619,7 +572,7 @@ def lang_config_fingerprint() -> str:
     return hashlib.sha256(blob.encode("utf8")).hexdigest()[:16]
 
 
-def parse_cache_identity(config: "BuildConfig | None") -> dict[str, str]:
+def parse_cache_identity(config: BuildConfig | None) -> dict[str, str]:
     """Everything besides a file's bytes that decides what its cached parse holds.
 
     Compared field by field on load, so a mismatch can say which one changed.
@@ -641,22 +594,9 @@ def parse_cache_identity(config: "BuildConfig | None") -> dict[str, str]:
 def parser_for(lang: str) -> Parser | None:
     """The parser for `lang`, or None if one cannot be obtained for any reason.
 
-    The except clause is deliberately broad. It used to name
-    `(LookupError, ValueError, ImportError, AttributeError)`, which covers what
-    tree-sitter-language-pack 0.x raises but not 1.x: that line raises its own
-    `DownloadError`, `ChecksumMismatchError`, `CacheLockError`,
-    `DynamicLoadError`, `ParserSetupError` and friends, all deriving from a
-    private `tree_sitter_language_pack.exceptions.Error` rather than from
-    anything in the tuple. Offline, every one of those escaped `parser_for`
-    instead of answering None -- so the caller could not tell "no grammar" from
-    "no symbols", and the file was dropped without ever being counted as
-    unparsed.
-
-    Catching the base class by import would couple us to a private module, and
-    narrowing the tuple again would re-break on the next exception they add.
-    Every failure here means exactly one thing to every caller -- there is no
-    parser -- so collapse them all to None and let the `grammar_unavailable`
-    tally in `parse_source` make the condition loud upstream.
+    The except is deliberately broad: language-pack 1.x raises its own
+    download/load errors from a private base class, and every failure means
+    the same thing here. `parse_source` reports it as `grammar_unavailable`.
     """
     if _get_parser is None:
         return None
@@ -680,23 +620,21 @@ class Symbol:
     bases: list[str] = field(default_factory=list)
     call_details: list[dict[str, Any]] = field(default_factory=list)
     base_details: list[dict[str, Any]] = field(default_factory=list)
-    # Unique-in-file id key when `qualname` alone is not unique (overloads,
-    # conditional redefinitions): "" means "same as qualname", which is every
-    # first definition, so the common-case node id never changes. A later
-    # duplicate gets `<qualname>@L<start_line>` -- see `symbol_key`.
+    # Unique-in-file id key; "" means "same as qualname" (every first
+    # definition). See `symbol_key`.
     key: str = ""
-    # The enclosing symbol's `key` when that differs from `parent` (a child of
-    # a duplicate definition); "" means "same as parent".
+    # The enclosing symbol's `key` when that differs from `parent`; "" means
+    # "same as parent".
     parent_key: str = ""
-    # `--reference-edges` only (#397): the module/class-level names this
-    # symbol reads, writes or names as a type, before resolution. Empty, and
-    # left out of the parse cache, otherwise.
+    # `--reference-edges` only (#397): unresolved names read, written or typed.
     refs: list[dict[str, Any]] = field(default_factory=list)
-    # `--framework-edges` only: route declarations, injected dependency names
-    # and ORM relation targets read off this symbol's decorators and class
-    # body, before resolution. Empty, and left out of the parse cache,
-    # otherwise -- so a default build's artifacts are byte-identical.
+    # `--framework-edges` only: unresolved routes, injections, ORM relations.
+    # Both are empty otherwise and omitted from the parse cache.
     frameworks: list[dict[str, Any]] = field(default_factory=list)
+    # Receiver typing (bindings.py): the class a function's return annotation
+    # names, and a class's attributes as `{name: hint}`.
+    returns: str = ""
+    attr_types: dict[str, str] = field(default_factory=dict)
 
 
 def symbol_key(sym: Symbol) -> str:
@@ -741,23 +679,14 @@ class ParsedFile:
     parse_errors: int = 0
     used_cpp: bool = False
     is_chunked: bool = False
-    # True when no grammar could be obtained for `lang`, so this file was never
-    # actually parsed. Without it, the unavailable-grammar case is byte-identical
-    # to "parsed fine, genuinely declares nothing" -- both are an empty
-    # ParsedFile -- and a build with every grammar missing reported
-    # stats["parsed"] == stats["files"] and exited 0 with an empty graph.
+    # No grammar could be loaded, so the file was never parsed. Distinguishes
+    # that from "parsed, declares nothing" for the build's stats.
     grammar_unavailable: bool = False
     import_details: list[ImportDetail] = field(default_factory=list)
-    # 1-based line per entry of `imports`, index-aligned with it by
-    # construction (both are appended in the same step of the walk). The
-    # IMPORTS edge iterates `imports`, not `import_details`, and matching the
-    # two back up by text is unsafe: `imports` entries are truncated at 300
-    # chars and `import_details[].raw` is a cleaned form, so the strings do
-    # not always agree.
+    # 1-based line per entry of `imports`, index-aligned with it. Matching
+    # `imports` to `import_details` by text is unsafe (truncation, cleaning).
     import_lines: list[int] = field(default_factory=list)
-    # Why this file has no symbols although its grammar loaded: "timeout" when
-    # its parse ran over BuildConfig.parse_timeout, "crash" when it took its
-    # worker down (#81). Empty for every file that was actually parsed.
+    # "timeout" or "crash" when the parse worker gave up on this file (#81).
     parse_skipped: str = ""
 
 
@@ -773,10 +702,7 @@ def _name_of(src: bytes, node: Node, lang: str) -> str | None:
         if node.type == "setter":
             return "set"
         if node.type == "function_declaration":
-            # tree-sitter-kotlin exposes no `name` field and names a function with
-            # a `simple_identifier` child, which the generic fallback below does not
-            # recognise -- so no Kotlin `fun` was ever indexed and every member's
-            # calls were absorbed by its class.
+            # No `name` field; the generic fallback below misses `simple_identifier`.
             for c in node.children:
                 if c.type == "simple_identifier":
                     return _text(src, c).strip()
@@ -803,10 +729,8 @@ def _name_of(src: bytes, node: Node, lang: str) -> str | None:
 
 
 def _callee_name(src: bytes, node: Node) -> str | None:
-    # "method": Ruby's `call` node keeps the receiver and the method in separate
-    # fields, so named_children[0] is the receiver — `logger.info(x)` would be
-    # recorded as a call to `logger`. Read the method field directly instead.
-    # "macro": Rust `macro_invocation` nodes expose the macro name in `macro`.
+    # "method": Ruby's `call`, whose first named child is the receiver.
+    # "macro": Rust `macro_invocation`.
     fn = (
         node.child_by_field_name("function")
         or node.child_by_field_name("name")
@@ -826,17 +750,9 @@ def _callee_name(src: bytes, node: Node) -> str | None:
     # Strip wrapping parens for function-pointer / expression invocations e.g. (*fn)(arg) or (cb)(arg)
     while txt.startswith("(") and txt.endswith(")") and len(txt) >= 2:
         txt = txt[1:-1].strip()
-    # Resolve the rightmost member-access segment *before* stripping
-    # "(" / "<" noise. A chained call's `function` field text is the whole
-    # member expression, e.g. `obj.get_user().save` for `obj.get_user().save()`
-    # — the "(" that closes the inner `get_user()` call sits in the middle of
-    # that string. Splitting on "(" first (old order) chopped everything from
-    # that "(" onward, including the outer ".save", and left "obj.get_user".
-    # Splitting on the separator first isolates "save" so the parens/generic
-    # stripping below only ever runs on the final, already-resolved segment.
-    # "\\": PHP's namespace separator (`\App\Utils\compute()`, `Sub\helper()`).
-    # Without it a namespaced call's callee text keeps its leading namespace
-    # segments and never matches the bare symbol name `graph.py` indexes by (#344).
+    # Take the rightmost member segment *before* stripping "(" / "<": in
+    # `obj.get_user().save` splitting on "(" first would lose `.save`.
+    # "\\" is PHP's namespace separator (#344).
     for sep in ("::", ".", "->", "\\"):
         if sep in txt:
             txt = txt.split(sep)[-1]
@@ -853,19 +769,14 @@ _SELF_RECEIVERS = frozenset(
     {"self", "cls", "this", "super", "super()", "$this", "Self", "static", "@"}
 )
 
-# `base` / `parent` are keywords in exactly one language each and ordinary
-# identifiers everywhere else: a Python/JS/Go local named `parent`
-# (`parent.add(self)`) is a value of unknown type, not the base class. So they
-# only classify as "self" in their own language -- C#'s `base.F()` and PHP's
-# static `parent::f()`.
+# `base` / `parent` are keywords only in C# (`base.F()`) and PHP (static
+# `parent::f()`); elsewhere they are ordinary identifiers of unknown type.
 _LANG_SELF_RECEIVERS: dict[str, frozenset[str]] = {"csharp": frozenset({"base"})}
 _LANG_STATIC_SELF_RECEIVERS: dict[str, frozenset[str]] = {"php": frozenset({"parent"})}
 
 
-# Receivers that name the *base* implementation, not the calling object:
-# `super().__init__()` never means the calling method itself. graph.build
-# consults this only for calls already classified "self", which `base` and
-# `parent` are only in C# and PHP respectively (see above).
+# Receivers that name the base implementation, not the calling object.
+# graph.build consults this only for calls already classified "self".
 SUPER_RECEIVERS = frozenset({"super", "super()", "base", "parent"})
 
 
@@ -924,9 +835,7 @@ def _classify_receiver(
 
     "none" is a bare call (`helper()`), "self" is a call on the calling object
     (`self.x()`, `this.x()`, `super().x()`), and "other" is a call on anything
-    else (`d.get()`, `os.environ.get()`, `self.cache.get()`). `_callee_name`
-    drops the receiver, so without this `graph.build` cannot tell `self.get()`
-    from `some_dict.get()`.
+    else (`d.get()`, `os.environ.get()`, `self.cache.get()`).
     """
     if not head:
         return "none"
@@ -997,12 +906,7 @@ def _kotlin_receiver_type(src: bytes, node: Node) -> str | None:
 
 
 def _decorator_receiver(src: bytes, node: Node) -> dict[str, Any]:
-    """Receiver keys for a decorator/annotation entry.
-
-    `@router.get("/x")` is a call of `get` on `router`. Without these keys the
-    entry looked receiver-less -- a typed call -- and kept every untyped
-    `d.get()` in the decorated function bound at 1.0.
-    """
+    """Receiver keys for a decorator/annotation entry: `@router.get("/x")` is `get` on `router`."""
     txt = _text(src, node).strip().lstrip("@").split("(")[0].strip()
     return _receiver_fields(*_split_receiver_text(txt))
 
@@ -1132,16 +1036,8 @@ def _signature(src: bytes, node: Node) -> str:
 
 
 # ---------- JS/TS export aliases ----------
-# A library with a private implementation behind a public façade binds the
-# public name in a second statement, and the name consumers import is the alias:
-#
-#   const _getQueryParam = (url, key) => { ... }
-#   export const getQueryParam: (...) = _getQueryParam as (...)
-#   export { Hono as HonoBase }
-#
-# Neither form produced a symbol, so `request.ts`'s `getQueryParam(this.url,
-# key)` named a callee with no node and the edge was dropped. See D7 in
-# `benchmarks/real/README.md` and `tests/test_export_aliases.py`.
+# `export const getQueryParam = _getQueryParam as (...)` and
+# `export { Hono as HonoBase }` bind the public name consumers import.
 
 # `as` and `satisfies` keep the aliased expression as their first named child;
 # a parenthesised or non-null expression has only that child.
@@ -1305,81 +1201,76 @@ def _base_clauses(node: Node) -> list[Node]:
     return out
 
 
-def _bases_with_details(  # noqa: C901 - complexity 21; see CQ-01/CQ-03
+_IMPLEMENTS_CLAUSES = ("implements_clause", "super_interfaces", "class_interface_clause")
+_EXTENDS_CLAUSES = ("extends_clause", "superclass", "base_class_clause")
+
+
+def _clause_subtype(clause: Node) -> str:
+    """IMPLEMENTS / EXTENDS / INHERITS for a supertype clause, from it or its parent."""
+    types = (clause.type, clause.parent.type if clause.parent is not None else "")
+    if any(t in _IMPLEMENTS_CLAUSES for t in types):
+        return "IMPLEMENTS"
+    if any(t in _EXTENDS_CLAUSES for t in types):
+        return "EXTENDS"
+    return "INHERITS"
+
+
+def _objc_bases(src: bytes, node: Node) -> list[dict[str, Any]]:
+    """`@interface Cache : NSObject <Store, Codable>` -> EXTENDS + IMPLEMENTS entries."""
+    details: list[dict[str, Any]] = []
+    sup = node.child_by_field_name("superclass")
+    if sup is not None:
+        name = _text(src, sup)
+        details.append({"name": name, "subtype": "EXTENDS", "raw": name})
+    for c in node.children:
+        if c.type == "parameterized_arguments":
+            for arg in c.named_children:
+                name = _text(src, arg).strip()
+                details.append({"name": name, "subtype": "IMPLEMENTS", "raw": name})
+    return details
+
+
+def _clause_bases(src: bytes, clause: Node) -> list[dict[str, Any]]:
+    """The supertypes in one clause; a Scala `A with B` makes B a MIXES_IN."""
+    subtype = _clause_subtype(clause)
+    raw = _text(src, clause)
+    if " with " in raw:
+        first, *mixins = raw.split(" with ")
+        parts = [(first, subtype)] + [(p, "MIXES_IN") for p in mixins]
+    else:
+        parts = [(t, subtype) for t in _split_bases(raw)]
+    details = []
+    for text, sub in parts:
+        clean = _clean_base(text)
+        if clean:
+            details.append({"name": clean, "subtype": sub, "raw": text})
+    return details
+
+
+def _bases_with_details(
     src: bytes, node: Node, lang: str
 ) -> tuple[list[str], list[dict[str, Any]]]:
     """Extract supertype names along with their relationship subtype and raw expression."""
-    out: list[str] = []
     details: list[dict[str, Any]] = []
     if lang == "objc" and node.type == "class_interface":
-        # `@interface Cache : NSObject <Store, Codable>`
-        sup = node.child_by_field_name("superclass")
-        if sup is not None:
-            out.append(_text(src, sup))
-            details.append({"name": out[-1], "subtype": "EXTENDS", "raw": out[-1]})
-        for c in node.children:
-            if c.type == "parameterized_arguments":
-                for arg in c.named_children:
-                    out.append(_text(src, arg).strip())
-                    details.append({"name": out[-1], "subtype": "IMPLEMENTS", "raw": out[-1]})
+        details += _objc_bases(src, node)
     for fname in ("superclasses", "bases", "trait"):
         n = node.child_by_field_name(fname)
         if n is not None:
-            raw_text = _text(src, n).strip("(): ")
-            for t in _split_bases(raw_text):
+            for t in _split_bases(_text(src, n).strip("(): ")):
                 clean = t.strip()
                 if clean:
-                    out.append(clean)
                     details.append({"name": clean, "subtype": "INHERITS", "raw": t})
     for clause in _base_clauses(node):
-        ctype = clause.type
-        ptype = clause.parent.type if clause.parent is not None else ""
-        raw = _text(src, clause)
-        default_sub = "INHERITS"
-        if ctype in (
-            "implements_clause",
-            "super_interfaces",
-            "class_interface_clause",
-        ) or ptype in ("implements_clause", "super_interfaces", "class_interface_clause"):
-            default_sub = "IMPLEMENTS"
-        elif ctype in ("extends_clause", "superclass", "base_class_clause") or ptype in (
-            "extends_clause",
-            "superclass",
-            "base_class_clause",
-        ):
-            default_sub = "EXTENDS"
-
-        # Check for scala "with" mixin or comma separated clauses
-        if " with " in raw:
-            parts = raw.split(" with ")
-            first_c = _clean_base(parts[0])
-            if first_c:
-                out.append(first_c)
-                details.append({"name": first_c, "subtype": default_sub, "raw": parts[0]})
-            for p in parts[1:]:
-                mix_c = _clean_base(p)
-                if mix_c:
-                    out.append(mix_c)
-                    details.append({"name": mix_c, "subtype": "MIXES_IN", "raw": p})
-        else:
-            raw_clean = raw.replace(" with ", ",")
-            for t in _split_bases(raw_clean):
-                clean = _clean_base(t)
-                if clean:
-                    out.append(clean)
-                    details.append({"name": clean, "subtype": default_sub, "raw": t})
+        details += _clause_bases(src, clause)
     seen: set[str] = set()
-    uniq_names: list[str] = []
-    uniq_details: list[dict[str, Any]] = []
-    # strict: `out` and `details` are appended in lockstep in the loop above,
-    # one entry each per accepted name, so they cannot diverge without a bug
-    # in that loop.
-    for b, d in zip(out, details, strict=True):
-        if b not in seen:
-            seen.add(b)
-            uniq_names.append(b)
-            uniq_details.append(d)
-    return uniq_names[:8], uniq_details[:8]
+    uniq: list[dict[str, Any]] = []
+    for d in details:
+        if d["name"] not in seen:
+            seen.add(d["name"])
+            uniq.append(d)
+    uniq = uniq[:8]
+    return [d["name"] for d in uniq], uniq
 
 
 _cpp_available_cache: bool | None = None
@@ -1398,24 +1289,13 @@ _CPP_INCLUDE_RE = re.compile(
 CPP_TIMEOUT = 10
 _CPP_READ_BLOCK = 1 << 16
 
-#: Memory the `cpp` child may commit. `_run_cpp` bounds the output *this*
-#: process reads, which is not the same thing: cpp allocates while expanding
-#: and before it prints anything, so a bomb can be killed for its output while
-#: having already taken the machine's memory to get there. The 40-deep doubling
-#: macro bomb in `tests/test_cpp_parse.py` drove `cc1` to **32.6 GB** on a CI
-#: runner whose commit limit is 33.6 GB. That never failed the parse -- it
-#: failed whatever else on the machine next asked for memory, which is how it
-#: was eventually found: unrelated tests dying with `MemoryError`,
-#: `WinError 1455` and `can't start new thread`.
-#:
-#: 1 GB against a 0.74 s / <100 MB worst case across the five benchmark corpora
-#: (see `parsepool`'s module docstring for that calibration).
+#: Memory the `cpp` child may commit. Bounding the output we read is not
+#: enough: a macro bomb allocates (tens of GB, in `tests/test_cpp_parse.py`)
+#: before printing anything. 1 GB against a <100 MB worst case on the benchmarks.
 CPP_MEMORY_MB = 1024
 
-# Job Object plumbing: Windows has no rlimits, which is why `parsepool`'s
-# `_cap_memory` is Linux-only, but a job is the equivalent and -- unlike an
-# rlimit set on `cpp` itself -- covers the `cc1` it spawns, which is the
-# process that actually allocates.
+# Windows Job Object: the rlimit equivalent, and it also covers the `cc1` that
+# `cpp` spawns, which is the process that actually allocates.
 _JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x00000100
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
@@ -1426,12 +1306,9 @@ _PROCESS_TERMINATE = 0x0001
 def _win_cap_child_memory(pid: int, cap_bytes: int) -> int | None:
     """Put `pid` and its descendants under a job capping per-process memory.
 
-    Returns the job handle, which the caller must keep alive: the job dies with
-    its last handle, and `KILL_ON_JOB_CLOSE` makes that take any surviving cpp
-    with it rather than leaving one behind holding memory.
-
-    Best effort. On any failure this returns None and the wall-clock bound in
-    `_run_cpp` is what remains, which is the behaviour this had before.
+    Returns the job handle, which the caller must keep alive (closing it kills
+    the job's processes). Best effort: None on any failure, leaving only the
+    wall-clock bound in `_run_cpp`.
     """
     if sys.platform != "win32":  # pragma: no cover - platform-guarded
         return None
@@ -1496,12 +1373,7 @@ def _win_cap_child_memory(pid: int, cap_bytes: int) -> int | None:
                 return None
         finally:
             k32.CloseHandle(wintypes.HANDLE(handle))
-        # `int(...)`: `CreateJobObjectW` is declared `restype = wintypes.HANDLE`,
-        # so on win32 ctypes hands back `Any` and this function's `int | None`
-        # was unprovable there -- visible only under `mypy --platform win32`,
-        # since `wintypes` is a stub-level no-op elsewhere. A Windows HANDLE is
-        # an integer, and `_win_close_job` already takes it as `int | None`.
-        return int(job)
+        return int(job)  # HANDLE is typed Any under `mypy --platform win32`
     except (OSError, AttributeError, ValueError):  # pragma: no cover - defensive
         return None
 
@@ -1521,15 +1393,9 @@ def _win_close_job(job: int | None) -> None:
 def _run_cpp(source: bytes, limit: int, timeout: float = CPP_TIMEOUT) -> tuple[int, bytes | None]:
     """Preprocess `source` on stdin; return (returncode, output or None if over `limit`).
 
-    Streamed rather than `run(capture_output=True)`: macros expand
-    exponentially (`#define A B B`, `#define B C C`, ...), so a few hundred
-    bytes of hostile source can make cpp print gigabytes, all of which
-    `capture_output` would hold in this process before any size check ran.
-    Here the read stops one byte past `limit` and cpp is killed.
-
-    Never pass text=True to a subprocess reading cpp output on Windows -- it
-    decodes with the cp1252 locale and raises UnicodeDecodeError on UTF-8
-    source. tree-sitter's parser.parse() wants bytes anyway (.github/CONTRIBUTING.md).
+    Streamed, not `capture_output`: macros expand exponentially, so hostile
+    source can make cpp print gigabytes. The read stops one byte past `limit`
+    and cpp is killed. Bytes, never text=True (cp1252 decoding on Windows).
     """
     import threading
 
@@ -1539,9 +1405,8 @@ def _run_cpp(source: bytes, limit: int, timeout: float = CPP_TIMEOUT) -> tuple[i
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
     )
-    # Capped as early as the pid exists. cpp has to start, read stdin and begin
-    # expanding before it can allocate anything worth capping, so assigning it
-    # here rather than spawning it suspended is enough in practice.
+    # cpp allocates nothing worth capping before reading stdin, so capping it
+    # here rather than spawning it suspended is enough.
     job = _win_cap_child_memory(proc.pid, CPP_MEMORY_MB * 1024 * 1024)
     assert proc.stdin is not None and proc.stdout is not None
     stdin, stdout = proc.stdin, proc.stdout
@@ -1593,8 +1458,7 @@ def _run_cpp(source: bytes, limit: int, timeout: float = CPP_TIMEOUT) -> tuple[i
         rc = proc.wait(timeout=5)
     except subprocess.TimeoutExpired:
         rc = -1
-    # After the wait: closing the job kills anything still in it, which is the
-    # point, but doing it earlier would race the kill above.
+    # After the wait: closing the job kills what is left; earlier would race the kill.
     _win_close_job(job)
     if timed_out:
         raise subprocess.TimeoutExpired(proc.args, timeout)
@@ -1606,33 +1470,19 @@ def _run_cpp(source: bytes, limit: int, timeout: float = CPP_TIMEOUT) -> tuple[i
 def _strip_cpp_includes(source: bytes) -> bytes:
     """`source` with every file-opening directive blanked, for the cpp retry.
 
-    The retry only needs this file's own macros expanded, and its output is
-    only scored, never adopted. Following includes would let an untrusted file
-    point cpp at `/dev/zero`, a FIFO or any readable path on the machine.
-    Line numbers are irrelevant here (`-P` drops them anyway).
+    Security: following includes would let an untrusted file point cpp at
+    `/dev/zero`, a FIFO or any readable path. The retry only needs this file's
+    own macros, and its output is only scored, never adopted.
     """
     return _CPP_INCLUDE_RE.sub(b"", _CPP_SPLICE_RE.sub(b"", source))
 
 
 def _cpp_available() -> bool:
-    """Is a usable `cpp` on PATH? Memoizing only a successful probe.
+    """Is a usable `cpp` on PATH? Memoizes only a successful probe.
 
-    `cpp --version` answers the same thing for the life of the process, but it
-    used to be re-run per erroring C/C++ file -- two spawns per file instead of
-    one, which dominates the macro-aware retry's cost on a large C tree and on
-    Windows, where spawn is expensive and parse_all may be fanning this out
-    across a ProcessPoolExecutor.
-
-    Same shape as fetch._git_version, for the same reason: a transient failure
-    (fd exhaustion, fork failure, ...) must not be cached forever, or one bad
-    moment disables the cpp fallback for the rest of the process's life.
-    functools.lru_cache would cache exactly that, so this is a module global
-    with an explicit None sentinel -- only a successful probe is memoized, a
-    failed probe is retried on the next call.
-
-    stdin=DEVNULL for the reason spelled out at _git_files above: capture_output
-    redirects the child's stdout and stderr only, so cpp would otherwise inherit
-    our stdin, which under the MCP server is the client's JSON-RPC pipe.
+    Not lru_cache: a transient failure must not disable the fallback for the
+    life of the process. stdin=DEVNULL so cpp never inherits the MCP server's
+    JSON-RPC stdin.
     """
     global _cpp_available_cache
     if _cpp_available_cache:
@@ -1651,262 +1501,166 @@ def _cpp_available() -> bool:
     return True
 
 
-def parse_import_details(raw: str, lang: str) -> list[ImportDetail]:  # noqa: C901 - complexity 45; see CQ-01/CQ-03
+def _split_alias(item: str) -> tuple[str, str | None]:
+    """`orig as alias` -> (orig, alias); `orig` -> (orig, None)."""
+    if " as " in item:
+        orig, alias = item.split(" as ", 1)
+        return orig.strip(), alias.strip()
+    return item, None
+
+
+def _named_imports(
+    raw: str, names: str, module: str, module_is_name: bool = False
+) -> list[ImportDetail]:
+    """One detail per comma-separated `name [as alias]` in `names`."""
+    details = []
+    for item in names.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        orig, alias = _split_alias(item)
+        if orig:
+            mod = orig if module_is_name else module
+            details.append(ImportDetail(raw=raw, module=mod, name=orig, alias=alias))
+    return details
+
+
+_JS_MODULE_RE = re.compile(r"""(?:from\s+)?['"]([^'"]+)['"]""")
+_JS_NAMED_RE = re.compile(r"\{([^}]+)\}")
+_JS_NAMESPACE_RE = re.compile(r"\*\s+as\s+(\w+)")
+_JS_DEFAULT_RE = re.compile(r"^import\s+(\w+)(?:\s*,|\s+from)")
+_JS_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
+_GO_IMPORT_RE = re.compile(r"""(?:(\w+|\.)\s+)?['"]([^'"]+)['"]""")
+_USING_PREFIX_RE = re.compile(r"^(?:using|use)\s+(?:function\s+|const\s+|static\s+)?")
+_CS_ALIAS_RE = re.compile(r"^(\w+)\s*=\s*([\w.\\]+)$")
+_PHP_ALIAS_RE = re.compile(r"^([\w.\\]+)\s+as\s+(\w+)$")
+_HCL_SOURCE_RE = re.compile(r'source\s*=\s*"([^"]+)"')
+_C_INCLUDE_RE = re.compile(r"""([<"])([^>"]+)[>"]""")
+_RUST_USE_RE = re.compile(r"use\s+([\w:]+)(?:::\{([^}]+)\})?(?:\s+as\s+(\w+))?")
+_SWIFT_IMPORT_RE = re.compile(
+    r"^(?:@\w+\s+)?import\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?([\w.]+)"
+)
+_BASH_SOURCE_RE = re.compile(r"""^(?:source|\.)\s+['"]?([^'"\s]+)['"]?""")
+
+
+def without_comments(raw: str) -> str:
+    """A Python import statement without the comments between its names."""
+    return re.sub(r"#[^\n]*", "", raw)
+
+
+def _python_import_details(raw: str) -> list[ImportDetail] | None:
+    statement, raw = raw, without_comments(raw)
+    m = PY_FROM_IMPORT_RE.match(raw)
+    if m:
+        names = m.group(2).replace("(", " ").replace(")", " ")
+        return _named_imports(statement, names, m.group(1) or "")
+    m = PY_IMPORT_RE.match(raw)
+    if m:
+        return _named_imports(statement, m.group(1), "", module_is_name=True)
+    return None
+
+
+def _js_import_details(raw: str) -> list[ImportDetail]:
+    m = _JS_MODULE_RE.search(raw)
+    module = m.group(1) if m else ""
+    named = _JS_NAMED_RE.search(raw)
+    names = _JS_COMMENT_RE.sub("", named.group(1)) if named else ""
+    details = _named_imports(raw, names, module)
+    ns = _JS_NAMESPACE_RE.search(raw)
+    if ns:
+        details.append(ImportDetail(raw=raw, module=module, name="*", alias=ns.group(1)))
+    default = _JS_DEFAULT_RE.match(raw)
+    if default:
+        details.append(ImportDetail(raw=raw, module=module, name="default", alias=default.group(1)))
+    if not details and module:
+        details.append(ImportDetail(raw=raw, module=module))
+    return details
+
+
+def _jvm_import_details(raw: str) -> list[ImportDetail] | None:
+    m = JAVA_IMPORT_RE.search(raw)
+    if not m:
+        return None
+    full = m.group(1)
+    module, sep, name = full.rpartition(".")
+    if not sep:
+        return [ImportDetail(raw=raw, module=full, name=None)]
+    return [ImportDetail(raw=raw, module=module, name=name)]
+
+
+def _using_import_details(raw: str, lang: str) -> list[ImportDetail]:
+    # C# writes `using Alias = Target`; PHP writes `use Target as Alias`.
+    body = _USING_PREFIX_RE.sub("", raw).rstrip(";").strip()
+    m = (_CS_ALIAS_RE if lang == "csharp" else _PHP_ALIAS_RE).match(body)
+    if lang == "csharp":
+        module, alias = (m.group(2), m.group(1)) if m else (body, None)
+    else:
+        module, alias = (m.group(1), m.group(2)) if m else (body, None)
+    name = module.split("\\")[-1].split(".")[-1]
+    return [ImportDetail(raw=raw, module=module, name=name, alias=alias)]
+
+
+def _rust_import_details(raw: str) -> list[ImportDetail] | None:
+    m = _RUST_USE_RE.search(raw)
+    if not m:
+        return None
+    base_mod, group_items, alias = m.group(1), m.group(2), m.group(3)
+    if group_items:
+        return _named_imports(raw, group_items, base_mod)
+    mod_name, sep, sym_name = base_mod.rpartition("::")
+    if not sep:
+        return [ImportDetail(raw=raw, module=base_mod, name=None, alias=alias)]
+    return [ImportDetail(raw=raw, module=mod_name, name=sym_name, alias=alias)]
+
+
+def _path_import_detail(raw: str, m: re.Match[str] | None) -> list[ImportDetail] | None:
+    """Ruby `require` / bash `source`: the path is the module, its basename the name."""
+    if not m:
+        return None
+    mod = m.group(1)
+    return [ImportDetail(raw=raw, module=mod, name=mod.rsplit("/", 1)[-1])]
+
+
+def parse_import_details(raw: str, lang: str) -> list[ImportDetail]:
     """Extract structured import metadata (modules, names, aliases)."""
     raw_clean = raw.strip()
     if not raw_clean:
         return []
-
-    details: list[ImportDetail] = []
+    details: list[ImportDetail] | None = None
     if lang == "python":
-        # from ... import ...
-        m = PY_FROM_IMPORT_RE.match(raw_clean)
-        if m:
-            module = m.group(1) or ""
-            names_part = m.group(2).replace("(", " ").replace(")", " ")
-            for p in names_part.split(","):
-                p = p.strip()
-                if not p:
-                    continue
-                if " as " in p:
-                    orig, alias = p.split(" as ", 1)
-                    orig = orig.strip()
-                    alias = alias.strip()
-                else:
-                    orig = p
-                    alias = None
-                if orig:
-                    details.append(
-                        ImportDetail(
-                            raw=raw_clean,
-                            module=module,
-                            name=orig,
-                            alias=alias,
-                        )
-                    )
-            return details
-        # import a as b, c as d
-        m2 = PY_IMPORT_RE.match(raw_clean)
-        if m2:
-            for p in m2.group(1).split(","):
-                p = p.strip()
-                if not p:
-                    continue
-                if " as " in p:
-                    orig, alias = p.split(" as ", 1)
-                    orig = orig.strip()
-                    alias = alias.strip()
-                else:
-                    orig = p
-                    alias = None
-                if orig:
-                    details.append(
-                        ImportDetail(
-                            raw=raw_clean,
-                            module=orig,
-                            name=orig,
-                            alias=alias,
-                        )
-                    )
-            return details
-
+        details = _python_import_details(raw_clean)
     elif lang in ("javascript", "typescript", "tsx"):
-        m = re.search(r"""(?:from\s+)?['"]([^'"]+)['"]""", raw_clean)
-        module = m.group(1) if m else ""
-        named_m = re.search(r"\{([^}]+)\}", raw_clean)
-        if named_m:
-            for p in named_m.group(1).split(","):
-                p = p.strip()
-                if not p:
-                    continue
-                if " as " in p:
-                    orig, alias = p.split(" as ", 1)
-                    orig = orig.strip()
-                    alias = alias.strip()
-                else:
-                    orig = p
-                    alias = None
-                if orig:
-                    details.append(
-                        ImportDetail(
-                            raw=raw_clean,
-                            module=module,
-                            name=orig,
-                            alias=alias,
-                        )
-                    )
-        ns_m = re.search(r"\*\s+as\s+(\w+)", raw_clean)
-        if ns_m:
-            details.append(
-                ImportDetail(
-                    raw=raw_clean,
-                    module=module,
-                    name="*",
-                    alias=ns_m.group(1),
-                )
-            )
-        def_m = re.match(r"^import\s+(\w+)\s+from", raw_clean)
-        if def_m:
-            details.append(
-                ImportDetail(
-                    raw=raw_clean,
-                    module=module,
-                    name="default",
-                    alias=def_m.group(1),
-                )
-            )
-        if not details and module:
-            details.append(
-                ImportDetail(
-                    raw=raw_clean,
-                    module=module,
-                    name=None,
-                    alias=None,
-                )
-            )
-        return details
-
+        details = _js_import_details(raw_clean)
     elif lang == "go":
-        m = re.search(r"""(?:(\w+|\.)\s+)?['"]([^'"]+)['"]""", raw_clean)
+        m = _GO_IMPORT_RE.search(raw_clean)
         if m:
-            alias = m.group(1)
-            module = m.group(2)
-            details.append(
-                ImportDetail(
-                    raw=raw_clean,
-                    module=module,
-                    alias=alias,
-                )
-            )
-            return details
-
+            details = [ImportDetail(raw=raw_clean, module=m.group(2), alias=m.group(1))]
     elif lang in ("java", "kotlin", "scala"):
-        m = JAVA_IMPORT_RE.search(raw_clean)
-        if m:
-            full = m.group(1)
-            parts = full.rsplit(".", 1)
-            if len(parts) == 2:
-                module, name = parts
-            else:
-                module, name = full, None
-            details.append(
-                ImportDetail(
-                    raw=raw_clean,
-                    module=module,
-                    name=name,
-                )
-            )
-            return details
-
+        details = _jvm_import_details(raw_clean)
     elif lang in ("csharp", "php"):
-        # C# writes `alias = target` (using Foo = Bar.Baz); PHP writes
-        # `target as alias` (use Foo\Bar as Baz) -- the alias sits on opposite
-        # sides of the statement, so each language needs its own pattern.
-        body = re.sub(r"^(?:using|use)\s+(?:function\s+|const\s+|static\s+)?", "", raw_clean)
-        body = body.rstrip(";").strip()
-        if lang == "csharp":
-            m_eq = re.match(r"^(\w+)\s*=\s*([\w.\\]+)$", body)
-            module = m_eq.group(2) if m_eq else body
-            alias = m_eq.group(1) if m_eq else None
-        else:
-            m_as = re.match(r"^([\w.\\]+)\s+as\s+(\w+)$", body)
-            module = m_as.group(1) if m_as else body
-            alias = m_as.group(2) if m_as else None
-        details.append(
-            ImportDetail(
-                raw=raw_clean,
-                module=module,
-                name=module.split("\\")[-1].split(".")[-1],
-                alias=alias,
-            )
-        )
-        return details
-
+        details = _using_import_details(raw_clean, lang)
     elif lang == "hcl":
-        m = re.search(r'source\s*=\s*"([^"]+)"', raw_clean)
+        m = _HCL_SOURCE_RE.search(raw_clean)
         if m:
-            details.append(ImportDetail(raw=raw_clean, module=m.group(1)))
-            return details
-
+            details = [ImportDetail(raw=raw_clean, module=m.group(1))]
     elif lang in ("c", "cpp", "objc"):
-        m = re.search(r"""([<"])([^>"]+)[>"]""", raw_clean)
+        m = _C_INCLUDE_RE.search(raw_clean)
         if m:
-            module = m.group(2)
-            details.append(
-                ImportDetail(
-                    raw=raw_clean,
-                    module=module,
-                )
-            )
-            return details
-
+            details = [ImportDetail(raw=raw_clean, module=m.group(2))]
     elif lang == "rust":
-        m = re.search(r"use\s+([\w:]+)(?:::\{([^}]+)\})?(?:\s+as\s+(\w+))?", raw_clean)
-        if m:
-            base_mod = m.group(1)
-            group_items = m.group(2)
-            alias = m.group(3)
-            if group_items:
-                for item in group_items.split(","):
-                    item = item.strip()
-                    if not item:
-                        continue
-                    if " as " in item:
-                        orig, it_alias = item.split(" as ", 1)
-                        orig = orig.strip()
-                        it_alias = it_alias.strip()
-                    else:
-                        orig = item
-                        it_alias = None
-                    details.append(
-                        ImportDetail(
-                            raw=raw_clean,
-                            module=base_mod,
-                            name=orig,
-                            alias=it_alias,
-                        )
-                    )
-            else:
-                parts = base_mod.rsplit("::", 1)
-                mod_name = parts[0] if len(parts) == 2 else base_mod
-                sym_name = parts[1] if len(parts) == 2 else None
-                details.append(
-                    ImportDetail(
-                        raw=raw_clean,
-                        module=mod_name,
-                        name=sym_name,
-                        alias=alias,
-                    )
-                )
-            return details
-
+        details = _rust_import_details(raw_clean)
     elif lang == "swift":
-        m = re.match(
-            r"^(?:@\w+\s+)?import\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?([\w.]+)",
-            raw_clean,
-        )
+        m = _SWIFT_IMPORT_RE.match(raw_clean)
         if m:
             mod = m.group(1)
             name = mod.rsplit(".", 1)[-1] if "." in mod else None
-            details.append(ImportDetail(raw=raw_clean, module=mod, name=name))
-            return details
-
+            details = [ImportDetail(raw=raw_clean, module=mod, name=name)]
     elif lang == "ruby":
-        m = RUBY_REQUIRE_RE.search(raw_clean)
-        if m:
-            mod = m.group(1)
-            details.append(ImportDetail(raw=raw_clean, module=mod, name=mod.rsplit("/", 1)[-1]))
-            return details
-
+        details = _path_import_detail(raw_clean, RUBY_REQUIRE_RE.search(raw_clean))
     elif lang == "bash":
-        m = re.match(r"""^(?:source|\.)\s+['"]?([^'"\s]+)['"]?""", raw_clean)
-        if m:
-            mod = m.group(1)
-            details.append(ImportDetail(raw=raw_clean, module=mod, name=mod.rsplit("/", 1)[-1]))
-            return details
-
-    # Fallback default
-    details.append(ImportDetail(raw=raw_clean, module=raw_clean))
+        details = _path_import_detail(raw_clean, _BASH_SOURCE_RE.match(raw_clean))
+    if details is None:
+        details = [ImportDetail(raw=raw_clean, module=raw_clean)]
     return details
 
 
@@ -1923,7 +1677,237 @@ def normalize_source_bytes(source: bytes) -> bytes:
     return source
 
 
-def parse_source(  # noqa: C901 - complexity 67; see CQ-01/CQ-03
+def _count_errors(node: Node) -> int:
+    errs = 0
+    stack = [node]
+    while stack:
+        n = stack.pop()
+        if n.type == "ERROR":
+            errs += 1
+        stack.extend(n.children)
+    return errs
+
+
+def _cpp_retry_helps(parser: Parser, root: Node, source: bytes, filepath: Path | str) -> bool:
+    """Whether a macro-expanded (`cpp`) parse of an erroring C/C++ file has fewer ERRORs.
+
+    The expanded tree is only scored, never adopted: `-P` drops line markers,
+    so its rows cannot be mapped back to the file that chunks cite.
+    """
+    if Path(filepath).suffix.lower() not in (".c", ".cc", ".cpp", ".h", ".hpp"):
+        return False
+    errors = _count_errors(root)
+    if errors == 0 or not _cpp_available():
+        return False
+    try:
+        rc, cpp_bytes = _run_cpp(_strip_cpp_includes(source), 2 * len(source))
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if rc != 0:
+        return False
+    if cpp_bytes is None:
+        diagnostic(f"repo2graph: warning: cpp output for {filepath} is too large, skipping")
+        return False
+    return _count_errors(parser.parse(cpp_bytes).root_node) < errors
+
+
+#: Grammars whose imports are ordinary nodes, told apart by their text.
+_IMPORTS_BY_TEXT = {"ruby": {"call"}, "bash": {"command"}, "hcl": {"attribute"}}
+
+
+def _import_statement(
+    src: bytes, node: Node, lang: str, import_types: set[str], owner: Symbol | None
+) -> str:
+    """The stripped text of `node` if it is an import statement, else ""."""
+    ntype = node.type
+    if ntype in import_types:
+        return _text(src, node).strip()
+    if lang == "ruby" and ntype == "call":
+        if _callee_name(src, node) in ("require", "require_relative", "load"):
+            return _text(src, node).strip()
+    elif lang == "bash" and ntype == "command":
+        cmd_name = _callee_name(src, node)
+        if not cmd_name and node.children and _text(src, node.children[0]).strip() == ".":
+            cmd_name = "."
+        if cmd_name in ("source", "."):
+            return _text(src, node).strip()
+    elif (
+        lang == "hcl"
+        and ntype == "attribute"
+        and owner is not None
+        and owner.kind == "module"
+        and node.named_children
+        and _text(src, node.named_children[0]) == "source"
+    ):
+        return _text(src, node).strip()
+    return ""
+
+
+def _record_call(
+    src: bytes, node: Node, owner: Symbol, lang: str, self_names: frozenset[str], binds: Bindings
+) -> None:
+    callee = _callee_name(src, node)
+    if not callee:
+        return
+    call_kind = "static"
+    if node.type in ("macro_invocation", "macro_call"):
+        call_kind = "possible"
+    elif callee in DYNAMIC_CALLEES.get(lang, frozenset()):
+        call_kind = "dynamic"
+    owner.calls.append(callee)
+    recv_head, recv_static = _receiver_of(src, node)
+    detail = {
+        "name": callee,
+        "kind": call_kind,
+        "line": node.start_point[0] + 1,
+        **_receiver_fields(recv_head, recv_static, self_names, lang),
+    }
+    owner.call_details.append(detail)
+    binds.call(owner, detail, node)
+
+
+_FUNCTION_VALUES = ("arrow_function", "function", "function_expression")
+
+
+def _resolve_kind(
+    src: bytes,
+    node: Node,
+    lang: str,
+    kind: str,
+    name: str | None,
+    owner: Symbol | None,
+    rs: _RefState | None,
+) -> tuple[str | None, str | None]:
+    """Settle a provisional `maybe_*` / `hcl` kind into a real kind (or None) and name."""
+    if kind == "maybe_function":
+        value = node.child_by_field_name("value")
+        if value is not None and value.type in _FUNCTION_VALUES:
+            return "function", name
+        # An exported binding to a bare reference aliases an existing definition.
+        if _exported_declarator_alias(src, node):
+            return "alias", name
+        if rs is not None and name:
+            return _js_value_kind(node, owner, name), name
+        return None, name
+    if kind == "maybe_alias":
+        # The specifier's `name` field is the target; the symbol is the alias.
+        alias_name = _export_specifier_alias(src, node)
+        return ("alias", alias_name) if alias_name else (None, name)
+    if kind == "hcl":
+        return _hcl_symbol(src, node) if owner is None else (None, None)
+    if lang == "kotlin" and node.type == "class_declaration":
+        if any(c.type == "interface" for c in node.children):
+            return "interface", name
+    return kind, name
+
+
+def _add_decorator_call(src: bytes, sym: Symbol, dec: Node, text: str, binds: Bindings) -> None:
+    sym.calls.append(text)
+    sym.call_details.append(
+        detail := {
+            "name": text,
+            "kind": "decorator",
+            "line": dec.start_point[0] + 1,
+            **_decorator_receiver(src, dec),
+        }
+    )
+    expr = dec.named_children[0] if dec.named_children else None
+    if binds.python and expr is not None and detail["receiver"] == "other":
+        binds.call(sym, detail, expr)
+
+
+def _add_routes(src: bytes, sym: Symbol, dec: Node, lang: str) -> None:
+    sym.frameworks.extend(route_from_decorator(src, dec, lang))
+    prefix = mount_prefix(src, dec)
+    if prefix is not None:
+        sym.frameworks.append({"kind": "mount", "path": prefix, "line": dec.start_point[0] + 1})
+
+
+def _add_decorators(
+    src: bytes, node: Node, sym: Symbol, lang: str, want_fw: bool, binds: Bindings
+) -> None:
+    """Record `node`'s decorators/annotations as decorator calls (and routes, if wanted)."""
+    # The two branches must stay exclusive: a decorated Python function's
+    # prev_sibling is its decorator, which would otherwise be recorded twice.
+    if node.parent is not None and node.parent.type == "decorated_definition":
+        for child in node.parent.children:
+            if child.type != "decorator":
+                continue
+            dec_text = (
+                _callee_name(src, child)
+                or _text(src, child).strip().lstrip("@").split("(")[0].strip()
+            )
+            if dec_text:
+                _add_decorator_call(src, sym, child, dec_text, binds)
+            if want_fw:
+                _add_routes(src, sym, child, lang)
+        return
+    # Java annotations and JS/TS decorators are the previous sibling.
+    prev = node.prev_sibling
+    if prev is not None and prev.type in ("annotation", "decorator"):
+        ann_text = _text(src, prev).strip().lstrip("@").split("(")[0].strip()
+        if ann_text:
+            _add_decorator_call(src, sym, prev, ann_text, binds)
+    if not want_fw:
+        return
+    # Routes come from every stacked decorator (NestJS `@UseGuards` above
+    # `@Get`), skipping anonymous tokens such as `export` between them.
+    walk = node.prev_sibling
+    while walk is not None:
+        if walk.is_named:
+            if walk.type not in ("annotation", "decorator"):
+                break
+            _add_routes(src, sym, walk, lang)
+        walk = walk.prev_sibling
+
+
+def _new_symbol(
+    src: bytes,
+    node: Node,
+    lang: str,
+    kind: str,
+    name: str,
+    scope: tuple[str, ...],
+    owner: Symbol | None,
+    used_keys: set[str],
+) -> tuple[Symbol, tuple[str, ...]]:
+    """The Symbol for a definition node, and the scope it is qualified in."""
+    ntype = node.type
+    bases_list, base_details = _bases_with_details(src, node, lang)
+    for bd in base_details:
+        bd["line"] = node.start_point[0] + 1
+    # A Go method or Kotlin extension is declared outside its type; qualify it
+    # `<ReceiverType>.<name>` so same-named methods of two types do not collide.
+    recv_type = None
+    if lang == "go" and ntype == "method_declaration":
+        recv_type = _go_receiver_type(src, node)
+    elif lang == "kotlin" and ntype == "function_declaration" and not scope:
+        recv_type = _kotlin_receiver_type(src, node)
+    sym_scope = (*scope, clean_identifier(recv_type)) if recv_type else scope
+    qualname = clean_identifier(".".join((*sym_scope, name)), MAX_QUALNAME_CHARS)
+    start_line = node.start_point[0] + 1
+    sym = Symbol(
+        name=name,
+        qualname=qualname,
+        kind=kind,
+        start_line=start_line,
+        end_line=node.end_point[0] + 1,
+        parent=".".join(sym_scope) or None,
+        key=disambiguate_key(qualname, start_line, used_keys),
+        parent_key=(owner.key if owner is not None and owner.key and not recv_type else ""),
+        signature=_signature(src, node),
+        docstring=_docstring(src, node, lang),
+        bases=bases_list,
+        base_details=base_details,
+    )
+    if lang in BINDING_LANGS:
+        ret = node.child_by_field_name("return_type")
+        if ret is not None:
+            sym.returns = annotation_type(_text(src, ret), ts=lang != "python")
+    return sym, sym_scope
+
+
+def parse_source(
     source: bytes,
     lang: str,
     filepath: Path | str | None = None,
@@ -1933,11 +1917,8 @@ def parse_source(  # noqa: C901 - complexity 67; see CQ-01/CQ-03
     cfg = LANG_CFG.get(lang)
     parser = parser_for(lang)
     if cfg is None or parser is None:
-        # `cfg is None` means the language is not one we extract from -- an
-        # ordinary, expected outcome. `parser is None` with a cfg present means a
-        # grammar we *do* support could not be loaded, which is an environment
-        # fault and must stay distinguishable from a file that simply declares
-        # nothing. See `grammar_unavailable` on ParsedFile.
+        # No cfg: a language we do not extract from. No parser with a cfg: a
+        # supported grammar failed to load, which must stay visible.
         return ParsedFile(
             lang=lang,
             symbols=[],
@@ -1946,135 +1927,57 @@ def parse_source(  # noqa: C901 - complexity 67; see CQ-01/CQ-03
         )
     source = normalize_source_bytes(source)
     tree = parser.parse(source)
-
-    def _count_errors(node: Node) -> int:
-        errs = 0
-        stack = [node]
-        while stack:
-            n = stack.pop()
-            if n.type == "ERROR":
-                errs += 1
-            stack.extend(n.children)
-        return errs
-
-    errors = _count_errors(tree.root_node)
-    used_cpp = False
-
-    if errors > 0 and lang in ("c", "cpp") and filepath is not None:
-        if Path(filepath).suffix.lower() in (".c", ".cc", ".cpp", ".h", ".hpp") and (
-            _cpp_available()
-        ):
-            try:
-                rc, cpp_bytes = _run_cpp(_strip_cpp_includes(source), 2 * len(source))
-                if rc == 0 and cpp_bytes is None:
-                    diagnostic(
-                        f"repo2graph: warning: cpp output for {filepath} is too large, skipping"
-                    )
-                elif rc == 0 and cpp_bytes is not None:
-                    cpp_tree = parser.parse(cpp_bytes)
-                    cpp_errors = _count_errors(cpp_tree.root_node)
-                    if cpp_errors < errors:
-                        # Do not adopt cpp_bytes or cpp_tree. cpp is invoked
-                        # with -P, which strips `# <linenum> "<file>"` markers,
-                        # so preprocessed row numbers cannot be mapped back to
-                        # the on-disk file. chunks.py always slices the
-                        # original, and storing cpp rows desyncs every
-                        # citation. used_cpp still records that a macro-aware
-                        # retry produced fewer ERROR nodes.
-                        used_cpp = True
-            except (OSError, subprocess.SubprocessError):
-                pass
+    used_cpp = (
+        lang in ("c", "cpp")
+        and filepath is not None
+        and _cpp_retry_helps(parser, tree.root_node, source, filepath)
+    )
 
     kind_map, call_types, import_types = cfg["kind_map"], cfg["call_types"], cfg["import_types"]
     symbols: list[Symbol] = []
     imports: list[str] = []
-    # `imports` is capped per-entry below to bound the exported artifact size.
-    # parse_import_details needs the untruncated text -- a multi-binding import
-    # (`import { a, ..., z } from "mod"`) longer than the cap loses its closing
-    # brace and module path, so every regex in parse_import_details misses and
-    # import_details silently comes back empty for that statement.
+    # `imports` is capped for artifact size; import details need the full text.
     imports_full: list[tuple[str, int]] = []
     final_errors = 0
 
-    # Explicit stack rather than recursion: tree-sitter trees nest deeply enough
-    # (long chained expressions, big literals) to blow the interpreter's limit.
+    # Explicit stack: tree-sitter trees can nest past the recursion limit.
     stack: list[tuple[Node, tuple[str, ...], Symbol | None]] = [(tree.root_node, (), None)]
-    # id(Go method symbol) -> its receiver identifier: `c.find()` inside
-    # `func (c *Cache) Lookup()` is a call on the calling object.
+    # id(Go method symbol) -> its receiver identifier, Go's `self`.
     go_self: dict[int, frozenset[str]] = {}
-    # symbol keys already taken in this file -- see `disambiguate_key`.
     used_keys: set[str] = set()
     rs = _RefState() if refs and lang in REF_LANGS else None
     want_fw = frameworks and lang in FRAMEWORK_LANGS
     ref_of = _py_ref if lang == "python" else _js_ref
+    binds = Bindings(source, lang)
+    importing = import_types | _IMPORTS_BY_TEXT.get(lang, set())
     while stack:
         node, scope, owner = stack.pop()
         ntype = node.type
         if ntype == "ERROR":
             final_errors += 1
-        if ntype in import_types:
-            raw = _text(source, node).strip()
-            if raw:
-                imports.append(raw[:300])
-                imports_full.append((raw, node.start_point[0] + 1))
-        elif lang == "ruby" and ntype == "call":
-            callee = _callee_name(source, node)
-            if callee in ("require", "require_relative", "load"):
-                raw = _text(source, node).strip()
-                if raw:
-                    imports.append(raw[:300])
-                    imports_full.append((raw, node.start_point[0] + 1))
-        elif lang == "bash" and ntype == "command":
-            cmd_name = _callee_name(source, node)
-            if not cmd_name and node.children:
-                first = _text(source, node.children[0]).strip()
-                if first == ".":
-                    cmd_name = "."
-            if cmd_name in ("source", "."):
-                raw = _text(source, node).strip()
-                if raw:
-                    imports.append(raw[:300])
-                    imports_full.append((raw, node.start_point[0] + 1))
-        elif lang == "hcl" and owner is not None:
-            if ntype == "variable_expr" and (ref := _hcl_reference(source, node)):
-                # A reference between blocks is Terraform's dependency edge;
-                # it is recorded as a call so it resolves like one.
-                owner.calls.append(ref)
-                owner.call_details.append(
-                    {"name": ref, "kind": "static", "line": node.start_point[0] + 1}
-                    | _receiver_fields("", False)
-                )
-            elif (
-                ntype == "attribute"
-                and owner.kind == "module"
-                and node.named_children
-                and _text(source, node.named_children[0]) == "source"
-            ):
-                raw = _text(source, node).strip()
-                imports.append(raw[:300])
-                imports_full.append((raw, node.start_point[0] + 1))
-        if ntype in call_types:
-            callee = _callee_name(source, node)
-            # file-scope calls (owner is None) produce no edge in graph.build,
-            # so drop them here rather than accumulating dead data.
-            if callee and owner is not None:
-                call_kind = "static"
-                if ntype in ("macro_invocation", "macro_call"):
-                    call_kind = "possible"
-                elif callee in DYNAMIC_CALLEES.get(lang, frozenset()):
-                    call_kind = "dynamic"
-                owner.calls.append(callee)
-                recv_head, recv_static = _receiver_of(source, node)
-                owner.call_details.append(
-                    {
-                        "name": callee,
-                        "kind": call_kind,
-                        "line": node.start_point[0] + 1,
-                        **_receiver_fields(
-                            recv_head, recv_static, go_self.get(id(owner), frozenset()), lang
-                        ),
-                    }
-                )
+        raw = (
+            _import_statement(source, node, lang, import_types, owner) if ntype in importing else ""
+        )
+        if raw:
+            imports.append(raw[:300])
+            imports_full.append((raw, node.start_point[0] + 1))
+        elif (
+            lang == "hcl"
+            and owner is not None
+            and ntype == "variable_expr"
+            and (ref := _hcl_reference(source, node))
+        ):
+            # A reference between blocks is Terraform's dependency edge;
+            # recorded as a call so it resolves like one.
+            owner.calls.append(ref)
+            owner.call_details.append(
+                {"name": ref, "kind": "static", "line": node.start_point[0] + 1}
+                | _receiver_fields("", False)
+            )
+        if ntype in call_types and owner is not None:
+            # File-scope calls produce no edge, so are not recorded.
+            _record_call(source, node, owner, lang, go_self.get(id(owner), frozenset()), binds)
+        binds.visit(ntype, node, owner)
         if rs is not None and owner is not None:
             ref_of(source, node, owner, rs)
         kind = kind_map.get(ntype)
@@ -2084,181 +1987,37 @@ def parse_source(  # noqa: C901 - complexity 67; see CQ-01/CQ-03
         child_scope, child_owner = scope, owner
         if kind is not None:
             name = value_name or _name_of(source, node, lang)
-            if kind == "maybe_function":
-                value = node.child_by_field_name("value")
-                if value is None or value.type not in (
-                    "arrow_function",
-                    "function",
-                    "function_expression",
-                ):
-                    # Not a function, but an exported binding whose value is a
-                    # bare reference is an alias for an existing definition and
-                    # is the name consumers import.
-                    kind = "alias" if _exported_declarator_alias(source, node) else None
-                    if kind is None and rs is not None and name:
-                        kind = _js_value_kind(node, owner, name)
-                else:
-                    kind = "function"
-            elif kind == "maybe_alias":
-                alias_name = _export_specifier_alias(source, node)
-                # The specifier's `name` field is the target; the symbol is the
-                # alias, so `name` has to be replaced, not just the kind.
-                name, kind = (alias_name, "alias") if alias_name else (name, None)
-            elif kind == "hcl":
-                kind, name = _hcl_symbol(source, node) if owner is None else (None, None)
-            if kind and lang == "kotlin" and ntype == "class_declaration":
-                if any(c.type == "interface" for c in node.children):
-                    kind = "interface"
+            kind, name = _resolve_kind(source, node, lang, kind, name, owner, rs)
             if kind and name:
-                name = clean_identifier(name)
-                bases_list, base_details = _bases_with_details(source, node, lang)
-                # Every base in one class header cites that header's line.
-                for _bd in base_details:
-                    _bd["line"] = node.start_point[0] + 1
-                # Receiver-qualified top-level methods: a Go method and a Kotlin
-                # extension function are declared outside their type, so the
-                # lexical scope alone would give `func (a *A) Run()` and
-                # `func (b B) Run()` the same qualname `Run` -- one node id, one
-                # chunk, and the other body gone. Qualify them as
-                # `<ReceiverType>.<name>`, like every other language's methods,
-                # so the same_class tier can resolve `a.step()` to `A.step`.
-                sym_scope = scope
-                recv_type = None
-                if lang == "go" and ntype == "method_declaration":
-                    recv_type = _go_receiver_type(source, node)
-                elif lang == "kotlin" and ntype == "function_declaration" and not scope:
-                    recv_type = _kotlin_receiver_type(source, node)
-                if recv_type:
-                    sym_scope = (*scope, clean_identifier(recv_type))
-                qualname = clean_identifier(".".join((*sym_scope, name)), MAX_QUALNAME_CHARS)
-                start_line = node.start_point[0] + 1
-                sym = Symbol(
-                    name=name,
-                    qualname=qualname,
-                    kind=kind,
-                    start_line=start_line,
-                    end_line=node.end_point[0] + 1,
-                    parent=".".join(sym_scope) or None,
-                    key=disambiguate_key(qualname, start_line, used_keys),
-                    parent_key=(
-                        owner.key if owner is not None and owner.key and not recv_type else ""
-                    ),
-                    signature=_signature(source, node),
-                    docstring=_docstring(source, node, lang),
-                    bases=bases_list,
-                    base_details=base_details,
+                sym, sym_scope = _new_symbol(
+                    source, node, lang, kind, clean_identifier(name), scope, owner, used_keys
                 )
-                # Check for decorators on Python decorated_definition. This and
-                # the prev-sibling branch below must stay mutually exclusive:
-                # in tree-sitter-python a decorated function_definition's
-                # prev_sibling IS its decorator node, so running both branches
-                # recorded every Python decorator twice -- Counter(sym.calls)
-                # then reported count=2 on a single decorator CALLS edge.
-                if node.parent is not None and node.parent.type == "decorated_definition":
-                    for child in node.parent.children:
-                        if child.type == "decorator":
-                            dec_text = (
-                                _callee_name(source, child)
-                                or _text(source, child).strip().lstrip("@").split("(")[0].strip()
-                            )
-                            if dec_text:
-                                sym.calls.append(dec_text)
-                                sym.call_details.append(
-                                    {
-                                        "name": dec_text,
-                                        "kind": "decorator",
-                                        "line": child.start_point[0] + 1,
-                                        **_decorator_receiver(source, child),
-                                    }
-                                )
-                            if want_fw:
-                                sym.frameworks.extend(route_from_decorator(source, child, lang))
-                                prefix = mount_prefix(source, child)
-                                if prefix is not None:
-                                    sym.frameworks.append(
-                                        {
-                                            "kind": "mount",
-                                            "path": prefix,
-                                            "line": child.start_point[0] + 1,
-                                        }
-                                    )
-                else:
-                    # Java annotations or JS/TS decorators sit as the previous sibling.
-                    prev = node.prev_sibling
-                    if prev is not None and prev.type in ("annotation", "decorator"):
-                        ann_text = _text(source, prev).strip().lstrip("@").split("(")[0].strip()
-                        if ann_text:
-                            sym.calls.append(ann_text)
-                            sym.call_details.append(
-                                {
-                                    "name": ann_text,
-                                    "kind": "decorator",
-                                    "line": prev.start_point[0] + 1,
-                                    **_decorator_receiver(source, prev),
-                                }
-                            )
-                    if want_fw:
-                        # Every consecutive preceding decorator, not just the
-                        # nearest. NestJS stacks them -- `@UseGuards(AuthGuard)`
-                        # above `@Get(':id')` is the ordinary shape of a guarded
-                        # route -- so reading only `prev_sibling` found the
-                        # route on some methods and not others depending on
-                        # which decorator the author happened to put last.
-                        walk = node.prev_sibling
-                        while walk is not None:
-                            if not walk.is_named:
-                                # A keyword token, not a node: `export` sits
-                                # between `@Controller(...)` and the
-                                # `class_declaration` it decorates, so stopping
-                                # at the first non-decorator sibling found the
-                                # routes on a NestJS controller's methods and
-                                # never the controller's own mount prefix --
-                                # every route came out unprefixed.
-                                walk = walk.prev_sibling
-                                continue
-                            if walk.type not in ("annotation", "decorator"):
-                                break
-                            sym.frameworks.extend(route_from_decorator(source, walk, lang))
-                            prefix = mount_prefix(source, walk)
-                            if prefix is not None:
-                                sym.frameworks.append(
-                                    {
-                                        "kind": "mount",
-                                        "path": prefix,
-                                        "line": walk.start_point[0] + 1,
-                                    }
-                                )
-                            walk = walk.prev_sibling
-
+                _add_decorators(source, node, sym, lang, want_fw, binds)
                 if want_fw:
-                    # Read off the definition itself rather than its
-                    # decorators: a `Depends(...)` sits in the parameter list
-                    # and an ORM relation in the class body.
+                    # `Depends(...)` sits in the parameters, an ORM relation in the body.
                     sym.frameworks.extend(injected_dependencies(source, node))
                     if kind not in VALUE_KINDS:
                         sym.frameworks.extend(model_relations(source, node, lang))
-
                 if lang == "go" and ntype == "method_declaration":
                     go_recv = _go_receiver_name(source, node)
                     if go_recv:
                         go_self[id(sym)] = frozenset({go_recv})
                 symbols.append(sym)
                 if kind not in VALUE_KINDS:
-                    child_scope, child_owner = (*sym_scope, name), sym
-        # named_children skips punctuation and keyword tokens: no configured
-        # kind/call/import type is anonymous, and half the tree is those tokens.
-        # reversed: the stack pops last-pushed first, so this keeps source order
+                    child_scope, child_owner = (*sym_scope, sym.name), sym
+                    binds.enter(sym, owner)
+        # named_children: no configured node type is anonymous. Reversed so
+        # the stack pops in source order.
         for c in reversed(node.named_children):
             stack.append((c, child_scope, child_owner))
 
     if rs is not None:
         _finish_refs(symbols, rs)
+    binds.finish(symbols)
 
-    # Parse import details from the untruncated text -- see imports_full above.
     import_details: list[ImportDetail] = []
     for raw, raw_line in imports_full:
         for detail in parse_import_details(raw, lang):
-            # One statement can bind several names; they all cite the same line.
             detail.line = raw_line
             import_details.append(detail)
 
@@ -2298,3 +2057,124 @@ def __getattr__(name: str) -> object:
 
         return getattr(discovery, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+# --- The incremental parse cache: one file's parse result to JSON and back (#315).
+
+
+@dataclass
+class ChunkedParsedFile(ParsedFile):
+    """What `_chunk_and_parse` produces: a `ParsedFile` plus what it could not read.
+
+    `undecodable_slices` does not belong on `ParsedFile` itself -- it is
+    meaningless for the whole-file reader, which either decodes a file or does
+    not. Every reader of the field uses `getattr(pf, ..., 0)`, the same way
+    `build()` already reads `is_chunked` and `used_cpp`.
+    """
+
+    undecodable_slices: int = 0
+
+
+# Bump whenever extraction output or a cache entry's shape changes: an older
+# cache is ignored wholesale, never half-read, so an incremental build can never
+# differ from a full one. The per-version history is in git.
+PARSE_CACHE_FORMAT = 11
+
+
+def cache_entry(
+    lang: str | None, size: int, lines: int, pf: ParsedFile | None, digest: str
+) -> dict[str, Any]:
+    """Serialise one file's parse result for `parse.cache.json`.
+
+    Args:
+        lang: Language id the file was parsed as, or None for a non-code file.
+        size: Length in bytes of the file as indexed.
+        lines: Newline count + 1, as recorded on the file node.
+        pf: The `ParsedFile` for this file, or None if it was not parsed.
+        digest: sha256 hex digest of the bytes this entry describes.
+
+    Returns:
+        A JSON-serialisable dict holding everything `build()` needs to rebuild
+        this file's nodes and edges without re-reading or re-parsing it.
+    """
+    return {
+        "sha256": digest,
+        "lang": lang or "",
+        "size": size,
+        "lines": lines,
+        "parsed": None
+        if pf is None
+        else {
+            "lang": pf.lang,
+            "parse_errors": pf.parse_errors,
+            "used_cpp": pf.used_cpp,
+            "is_chunked": getattr(pf, "is_chunked", False),
+            # Only the chunked reader can lose a slice, and only it sets this.
+            "undecodable_slices": getattr(pf, "undecodable_slices", 0),
+            "imports": list(pf.imports),
+            # `refs` and `frameworks` only when there are some: a default
+            # build's cache is byte-unchanged by either feature existing.
+            "symbols": [
+                {
+                    k: v
+                    for k, v in asdict(s).items()
+                    if k not in ("refs", "frameworks", "returns", "attr_types") or v
+                }
+                for s in pf.symbols
+            ],
+            "import_details": [asdict(d) for d in getattr(pf, "import_details", [])],
+            # Index-aligned with "imports"; the IMPORTS edge's evidence.
+            "import_lines": list(getattr(pf, "import_lines", []) or []),
+        },
+    }
+
+
+def entry_read(entry: dict[str, Any]) -> tuple[int, int, ParsedFile | None, str] | None:
+    """Rebuild `_read_and_parse`'s result tuple from a cache entry.
+
+    Args:
+        entry: One record out of `parse.cache.json`.
+
+    Returns:
+        The `(size, lines, ParsedFile | None, digest)` tuple the build loop
+        consumes, or None if the entry is malformed. A malformed entry is a
+        cache miss, never an exception: a corrupt cache must cost a re-parse,
+        not the build.
+    """
+    try:
+        size, lines = int(entry["size"]), int(entry["lines"])
+        digest = str(entry["sha256"])
+        raw = entry.get("parsed")
+        if raw is None:
+            return size, lines, None, digest
+        symbols = [Symbol(**s) for s in raw["symbols"]]
+        import_details = [ImportDetail(**d) for d in raw.get("import_details", [])]
+        import_lines = [int(n) for n in raw.get("import_lines", [])]
+        pf: ParsedFile
+        # Same class as a fresh chunked read, so the two compare equal.
+        if raw.get("is_chunked"):
+            pf = ChunkedParsedFile(
+                lang=str(raw["lang"]),
+                symbols=symbols,
+                imports=[str(i) for i in raw["imports"]],
+                parse_errors=int(raw.get("parse_errors") or 0),
+                used_cpp=bool(raw.get("used_cpp") or False),
+                is_chunked=True,
+                undecodable_slices=int(raw.get("undecodable_slices") or 0),
+                import_details=import_details,
+                import_lines=import_lines,
+            )
+        else:
+            pf = ParsedFile(
+                lang=str(raw["lang"]),
+                symbols=symbols,
+                imports=[str(i) for i in raw["imports"]],
+                parse_errors=int(raw.get("parse_errors") or 0),
+                used_cpp=bool(raw.get("used_cpp") or False),
+                is_chunked=False,
+                import_details=import_details,
+                import_lines=import_lines,
+            )
+        return size, lines, pf, digest
+    except (KeyError, TypeError, ValueError):
+        return None

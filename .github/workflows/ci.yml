@@ -612,9 +612,7 @@ jobs:
           EDGES: ${{ steps.r2g.outputs.edges }}
           CHUNKS: ${{ steps.r2g.outputs.chunks }}
           PACK_CHARS: ${{ steps.r2g.outputs.pack-chars }}
-          # Reports each check's real outcome. Hardcoding "✅ Non-zero" under
-          # `if: always()` rendered a green row even when the counts check or
-          # the citations check had just failed.
+          # Real outcomes; a hardcoded pass under `if: always()` would lie.
           COUNTS_CHECK: ${{ steps.counts_check.outcome }}
           CITATIONS_CHECK: ${{ steps.citations_check.outcome }}
         shell: bash
@@ -652,3 +650,10 @@ jobs:
 
       - name: Build Rust release library
         run: cargo build --manifest-path rust-scanner/Cargo.toml --release --lib
+
+      - name: Check Rust and Python produce the same output
+        run: |
+          cp rust-scanner/target/release/lib_rust.so repo2graph/_rust.so
+          pip install -e ".[dev]"
+          python -c "from repo2graph._native import get_rust_core; assert get_rust_core()"
+          pytest -q tests/test_rust_core.py tests/test_native_export.py

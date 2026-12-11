@@ -7,7 +7,7 @@ capabilities across all supported tree-sitter languages.
 
 The default Markdown table is the one embedded in `docs/architecture.md` between its
 `BEGIN/END GENERATED: language-scorecard` markers. Scores are derived from `LANG_CFG`
-by introspection, so adding or extending a language moves them: regenerate and paste
+and from trying the import code, so adding or extending a language moves them: regenerate and paste
 the table back, or `test_doc_consistency.py::test_language_scorecard_matches_the_generator`
 fails.
 
@@ -34,17 +34,57 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import repo2graph.derived as derived_mod  # noqa: E402
-import repo2graph.graph as graph_mod  # noqa: E402
+import repo2graph.edgemeta as testpaths  # noqa: E402
+import repo2graph.imports as imports_mod  # noqa: E402
 import repo2graph.parse as parse_mod  # noqa: E402
-import repo2graph.testpaths as testpaths  # noqa: E402
-from repo2graph.frameworks import FRAMEWORK_LANGS  # noqa: E402
+from repo2graph.bindings import FRAMEWORK_LANGS  # noqa: E402
+
+# language -> (an import statement, the file it is written in, the file it names).
+# Every `LANG_CFG` language needs one, or its import support cannot be scored.
+IMPORT_PROBES: dict[str, tuple[str, str, str]] = {
+    "bash": ("source ./lib.sh", "bin/main.sh", "bin/lib.sh"),
+    "c": ('#include "util.h"', "src/main.c", "src/util.h"),
+    "cpp": ('#include "util.hpp"', "src/main.cpp", "src/util.hpp"),
+    "csharp": ("using App.Util;", "Program.cs", "App/Util.cs"),
+    "go": ('import "example.com/m/util"', "main.go", "util/util.go"),
+    "hcl": ('source = "./modules/util"', "main.tf", "modules/util/main.tf"),
+    "java": ("import app.Util;", "app/Main.java", "app/Util.java"),
+    "javascript": ('import { f } from "./util";', "src/main.js", "src/util.js"),
+    "kotlin": ("import app.Util", "app/Main.kt", "app/Util.kt"),
+    "lua": ('local util = require("util")', "main.lua", "util.lua"),
+    "objc": ('#import "Util.h"', "src/main.m", "src/Util.h"),
+    "php": ("use App\\Util;", "index.php", "app/Util.php"),
+    "python": ("from app.util import f", "main.py", "app/util.py"),
+    "ruby": ('require_relative "util"', "lib/main.rb", "lib/util.rb"),
+    "rust": ("use crate::util;", "src/main.rs", "src/util.rs"),
+    "scala": ("import app.Util", "app/Main.scala", "app/Util.scala"),
+    "swift": ("import Util", "Sources/App/main.swift", "Sources/Util/Util.swift"),
+    "tsx": ('import { f } from "./util";', "src/main.tsx", "src/util.tsx"),
+    "typescript": ('import { f } from "./util";', "src/main.ts", "src/util.ts"),
+}
+
+
+def probe_imports(lang: str) -> tuple[bool, bool]:
+    """(import details are structured, imports resolve to an in-repo file), by trying one."""
+    if lang not in IMPORT_PROBES:
+        return False, False
+    statement, importer, wanted = IMPORT_PROBES[lang]
+    # An unsupported language falls back to the whole statement as the "module".
+    structured = any(
+        d.module and d.module != statement for d in parse_mod.parse_import_details(statement, lang)
+    )
+    resolved = any(
+        imports_mod.resolve_import(target, importer, lang, {importer, wanted}) == wanted
+        for target in imports_mod.import_targets(statement, lang)
+    )
+    return structured, resolved
 
 
 def _test_suffixes_for(lang: str) -> set[str]:
     """Which of `testpaths`' filename suffixes belong to `lang`.
 
     Read out of the suffix tables rather than listed here, so a suffix added
-    to `testpaths.py` moves this score without touching the generator. Each
+    to `edgemeta.py` moves this score without touching the generator. Each
     suffix ends in a real extension, so `EXT_LANG` settles which language it
     is; the cased JVM table (`FooTest.java`) is read the same way.
     """
@@ -310,28 +350,13 @@ def evaluate_language(
         imports_score += 30
         imports_notes.append("Import AST statements extracted")
 
-    # parse_import_details coverage
-    pid_source = inspect_func_source(parse_mod.parse_import_details)
-    # A bare `lang in pid_source` substring check is almost always true: short
-    # language names like "go" or "c" are substrings of unrelated identifiers
-    # ("algorithm", "config"), so it never actually measures language-specific
-    # handling. Require the quoted literal as it appears in a real `lang ==
-    # "go"` comparison instead.
-    has_pid = f'"{lang}"' in pid_source or (
-        lang in ("javascript", "typescript", "tsx") and '"js"' in pid_source
-    )
+    has_pid, has_ri = probe_imports(lang)
     if has_pid:
         imports_score += 25
         imports_notes.append("Structured import details (modules, symbols, aliases, line numbers)")
     else:
         imports_notes.append("Lacks structured import details parsing")
 
-    # resolve_import candidate generation
-    ri_source = inspect_func_source(graph_mod.resolve_import)
-    # Same quoted-literal requirement as has_pid above, for the same reason.
-    has_ri = f'"{lang}"' in ri_source or (
-        lang in ("javascript", "typescript", "tsx") and '"js"' in ri_source
-    )
     if has_ri:
         imports_score += 25
         imports_notes.append("Target path candidate heuristics in resolve_import")
@@ -416,7 +441,7 @@ def evaluate_language(
     # 6. Framework-Specific Edges (10%)
     #
     # `ROUTES_TO` / `INJECTS` / `MODELS` ship behind `build --framework-edges`
-    # (`frameworks.py`, documented in docs/architecture.md section 2), so the
+    # (`bindings.py`, documented in docs/architecture.md section 2), so the
     # languages in `FRAMEWORK_LANGS` are no longer scored as having nothing.
     # Read off that frozenset rather than a list repeated here, so adding a
     # language to the capture moves this score with it.
@@ -496,7 +521,7 @@ def evaluate_language(
             gaps.append(
                 "Test files found only by directory, with no filename convention recognised"
             )
-            actions.append(f"Add {lang} test filename suffixes to `testpaths.py`")
+            actions.append(f"Add {lang} test filename suffixes to `edgemeta.py`")
         if calls_score < 80:
             gaps.append("TESTS edges limited by call resolution, not by test discovery")
             actions.append(f"Improve {lang} call resolution; TESTS edges are derived from CALLS")
@@ -546,16 +571,6 @@ def evaluate_language(
         gaps=gaps,
         priority_actions=actions,
     )
-
-
-def inspect_func_source(func: Any) -> str:
-    """Safely get function source as a string without crashing."""
-    import inspect
-
-    try:
-        return inspect.getsource(func)
-    except (OSError, TypeError):
-        return ""
 
 
 def generate_all_scorecards(tests_dir: Path | None = None) -> list[LanguageScorecard]:

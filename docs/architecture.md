@@ -92,7 +92,7 @@ A symbol node's id is `sym:<path>::<qualname>`. When two definitions in one file
 reads an assertion. A test symbol is any symbol defined in a file `testpaths.is_test_path`
 claims (`tests/`, `test/`, `__tests__/`, `spec/`, `test_*.py`, `*_test.py`, `*_test.go`,
 `*.test.ts`, `*.spec.ts`, `*Test.java`, `*_spec.rb`, ...), helpers and fixtures included.
-`graph.add_tests_edges` walks `CALLS` out of each one up to `TESTS_MAX_HOPS` (2), through test
+`derived.add_tests_edges` walks `CALLS` out of each one up to `TESTS_MAX_HOPS` (2), through test
 helpers and production code alike, and adds one edge per non-test symbol reached, never
 test -> test. `confidence` is the product of the `CALLS` confidences along the best path (so two
 0.5 guesses in a row read as 0.25, not 0.5), `evidence` is the call in the test where that path
@@ -137,7 +137,7 @@ Django 28% nodes, 8.5% edges and 13.5% output, for 7,688 `READS`, 219 `WRITES` a
 
 ### Framework edges (`--framework-edges`, off by default)
 
-`build --framework-edges` adds three edge types and one node type, for Python
+`build --framework-edges` adds four edge types and one node type, for Python
 and JS/TS only:
 
 | Edge | Meaning |
@@ -145,6 +145,7 @@ and JS/TS only:
 | `ROUTES_TO` | `route` -> the handler symbol whose decorator declares it; exact, confidence 1.0 |
 | `INJECTS` | function/method -> a dependency it declares (FastAPI `Depends`, `Security`) |
 | `MODELS` | model class -> a related model class, from an ORM relation field |
+| `USES_FIXTURE` | pytest test or fixture -> a fixture it receives (Python only) |
 
 | Node | Meaning |
 | --- | --- |
@@ -381,7 +382,7 @@ Four layers, applied in this order:
 3. **Secret paths** (`security.py`) — credential-shaped paths are refused by default, and secret
    content inside files that *are* indexed is redacted. `--include-secrets` lifts the path
    exclusion only; content redaction stays on.
-4. **Named exclusion groups** (`exclusions.py`) — `generated`, `vendor`, `build`, `dependencies`,
+4. **Named exclusion groups** (`config.py`) — `generated`, `vendor`, `build`, `dependencies`,
    `sensitive`, selected with `--exclude-group`. These are glob-shaped and independent of layer 3:
    `sensitive` is a second net for a tree that names its credentials something `security.py` does
    not recognise.
@@ -439,8 +440,12 @@ smaller of the two costs. The profile says the incremental work worth doing is *
 writing**: rewriting only the records whose files changed, rather than re-serialising 696 MB of
 `chunks.jsonl` on every rebuild. That is what would make `--incremental` faster than a full build at
 50,000 files instead of slower, and it is a change to `export.py`, not to resolution. Until then
-`--incremental` is for its correctness guarantee (byte-identical output), not for speed, and the
-perf README says so.
+`--incremental` is for its correctness guarantee (byte-identical output) at that size, not for speed,
+and the perf README says so. On a 260-file repo a one-file edit rebuilds in about 4 s.
+
+The secret scan is also reused. `local.json` holds a digest of each text that scanned clean, signed
+with this machine's key over the build key, the scanner's own code and the parse cache. The digest is
+of the exact text, so nothing unscanned can be skipped, and a downloaded index cannot vouch for itself.
 
 ### Staleness
 
@@ -567,81 +572,64 @@ Sizes are a rough guide to where the complexity is, not a target.
 
 | Module | Lines | Owns |
 |---|---:|---|
-| `graph.py` | 1,886 | Node and edge construction; call and inheritance resolution including the scoped-resolution tiers; the parse pass (`parse_all`, `parse_incremental`, chunked reads). |
-| `imports.py` | 437 | Import resolution: an import statement's text to the in-repo file it names, per language. |
-| `parsecache.py` | 169 | The incremental parse cache: one file's parse result to JSON and back (`PARSE_CACHE_FORMAT`). |
-| `derived.py` | 233 | What is derived from the resolved graph: `READS`/`WRITES`/`REFERENCES`, entrypoint marking, `TESTS`. |
-| `cochange.py` | 239 | `CO_CHANGE` (and `--git-authors`) from a bounded, timed read of `git log`. |
-| `parse.py` | 2,098 | The language table (`LANG_CFG`, `EXT_LANG`), content sniffing, tree-sitter invocation, symbol and import extraction, `_callee_name`. |
-| `discovery.py` | 727 | Which files a build indexes (`discover`, `_git_files`, `_walk_files`, exclusions) and `explain_path`. |
-| `_native.py` | 62 | Optional loader for the compiled PyO3 Rust core (`repo2graph._rust`) with `REPO2GRAPH_NO_RUST` opt-out and pure-Python fallback. |
-| `refcapture.py` | 280 | Reference capture for `--reference-edges`: reads, writes and type references per symbol. A leaf. |
-| `frameworks.py` | 366 | `--framework-edges` capture: routes, injected dependencies and ORM relation targets read off a decorated definition. All the framework knowledge lives in its tables. A leaf. |
-| `export.py` | 1,621 | Every artifact writer — JSONL, GraphML, Cypher, manifest, overview — plus the `.r2g` directory layout. |
-| `query.py` | 2,058 | `Index`: BM25 scoring, RRF fusion, `expand()` graph traversal, `retrieve()`, `pack_context()`. The whole retrieval layer, used identically by CLI, MCP and the Action. |
-| `store.py` | 460 | `GraphStore`: the one interface traversal and retrieval read the graph through (node by id, a node's incident edges, nodes and edges in file order). `MemoryGraphStore` is the default; `SqliteGraphStore` is a stdlib-only on-disk backend, selected with `query`/`rag --store sqlite` and cached at `<index>/graph.sqlite` (keyed on the index's `build_id`, never on mtime). It also carries a `chunks` table, so `--store sqlite` answers retrieval without holding `chunks.jsonl` resident. `open_graph_store` owns the cache's lifecycle: one builder at a time behind `BuildLock`, a per-process staging name so concurrent materialisation cannot collide, a symlink refusal on both the primary and relocated paths, and a per-uid `0700` fallback under the system temp directory when the index directory is read-only. Order is part of the contract. |
-| `viz.py` | 1,295 | `graph.html`: force-directed layout, the self-contained HTML template, escaping, and the `NODE_TYPES`/`EDGE_TYPES` descriptions `export.py` imports. |
-| `testpaths.py` | 59 | `is_test_path`: which paths are test code, shared by retrieval's test demotion and `TESTS` edges. |
-| `chunks.py` | 494 | Cutting source into retrieval units; the `_lines()` helper every slicer must use. |
-| `rerank.py` | 105 | `--rerank`: opt-in cross-encoder reordering of the first-stage candidates, before any budget is spent. A leaf. |
-| `tokenizers.py` | 67 | The token counters `--tokenizer` selects, each carrying the `token_count_method` it reports. A leaf. |
-| `federated.py` | 178 | `--index` more than once: per-index retrieval merged by reciprocal rank under one budget. |
+| `graph.py` | 2055 | Node and edge construction; call and inheritance resolution including the scoped-resolution tiers; the parse pass (`parse_all`, `parse_incremental`, chunked reads). |
+| `bindings.py` | 1375 | What each call's receiver is bound to, captured during the parse walk (Python, JS/TS). Also: Reference capture for `--reference-edges`: reads, writes and type references per symbol. A leaf. Also: `--framework-edges` capture: routes, injected dependencies and ORM relation targets read off a decorated definition. All the framework knowledge lives in its tables. A leaf. |
+| `imports.py` | 962 | Import resolution: an import statement's text to the in-repo file it names, per language. Also: Resolves those bindings to classes, modules and functions: the call targets the source itself proves. |
+| `derived.py` | 550 | What is derived from the resolved graph: `READS`/`WRITES`/`REFERENCES`, entrypoint marking, `TESTS`. |
+| `cochange.py` | 217 | `CO_CHANGE` (and `--git-authors`) from a bounded, timed read of `git log`. |
+| `parse.py` | 2144 | The language table (`LANG_CFG`, `EXT_LANG`), content sniffing, tree-sitter invocation, symbol and import extraction, `_callee_name`. Also: The incremental parse cache: one file's parse result to JSON and back (`PARSE_CACHE_FORMAT`). |
+| `discovery.py` | 769 | Which files a build indexes (`discover`, `_git_files`, `_walk_files`, exclusions) and `explain_path`. |
+| `_native.py` | 151 | Optional loader for the compiled PyO3 Rust core (`repo2graph._rust`) with `REPO2GRAPH_NO_RUST` opt-out and pure-Python fallback. Also: Native renderers for JSONL, GraphML, Cypher and BM25; each declines (returns None) so the Python writer runs instead. |
+| `export.py` | 1774 | Every artifact writer — JSONL, GraphML, Cypher, manifest, overview — plus the `.r2g` directory layout. Also: `build --neo4j-uri`: pushing `graph.cypher` to Neo4j's transactional endpoint in batches. A leaf. |
+| `query.py` | 2221 | `Index`: BM25 scoring, RRF fusion, `expand()` graph traversal, `retrieve()`, `pack_context()`. The whole retrieval layer, used identically by CLI, MCP and the Action. Also: The token counters `--tokenizer` selects, each carrying the `token_count_method` it reports. A leaf. |
+| `store.py` | 777 | `GraphStore`: the one interface traversal and retrieval read the graph through (node by id, a node's incident edges, nodes and edges in file order). `MemoryGraphStore` is the default; `SqliteGraphStore` is a stdlib-only on-disk backend, selected with `query`/`rag --store sqlite` and cached at `<index>/graph.sqlite` (keyed on the index's `build_id`, never on mtime). It also carries a `chunks` table, so `--store sqlite` answers retrieval without holding `chunks.jsonl` resident. `open_graph_store` owns the cache's lifecycle: one builder at a time behind `BuildLock`, a per-process staging name so concurrent materialisation cannot collide, a symlink refusal on both the primary and relocated paths, and a per-uid `0700` fallback under the system temp directory when the index directory is read-only. Order is part of the contract. |
+| `viz.py` | 1312 | `graph.html`: force-directed layout, the self-contained HTML template, escaping, and the `NODE_TYPES`/`EDGE_TYPES` descriptions `export.py` imports. |
+| `chunks.py` | 556 | Cutting source into retrieval units; the `_lines()` helper every slicer must use. |
 
 ### Surfaces
 
 | Module | Lines | Owns |
 |---|---:|---|
-| `cli.py` | 1,942 | Argument parsing and the build, github, query and rag commands. The widest module by fan-out. |
-| `cli_inspect.py` | 341 | Commands that inspect an index or explain a result: map, stats, diff, explain-path, explain, index-status, bug-report, doctor, demo, completion. |
-| `cli_embed.py` | 225 | `embed` and `--verify-rag`. |
+| `cli.py` | 1035 | Argument parsing and the build, github, query and rag commands. The widest module by fan-out. |
+| `cli_common.py` | 384 | Helpers the commands share: stdout (`_emit`), config-file merging, "is there an index here" checks. Also: Defaults the CLI states in `--help`, importable without the modules they configure. Also: argparse types and the flags more than one command takes. |
+| `cli_build.py` | 405 | `build`, `github`, and the index `rag <source-dir>` builds for itself. |
+| `cli_query.py` | 968 | `query` and `rag`. Also: `embed` and `--verify-rag`. Also: Commands that inspect an index or explain a result: map, stats, diff, explain-path, explain, index-status, bug-report, doctor, demo, completion. |
 | `mcp/` | 3,406 | The MCP server, split by concern — see below. |
-| `answer.py` | 762 | `rag --answer` only — the one network path in the package. |
-| `explain.py` | 363 | `explain edge` / `node` / `retrieval`. |
+| `answer.py` | 761 | `rag --answer` only — the one network path in the package. |
+| `explain.py` | 649 | `explain edge` / `node` / `retrieval`. Also: `--index` more than once: per-index retrieval merged by reciprocal rank under one budget. |
 
 ### `mcp/` package
 
 | Module | Lines | Owns |
 |---|---:|---|
-| `traversal.py` | 375 | `repo_path_between`, `repo_blast_radius`, and the doubly bounded graph walks behind them. |
 | `schemas.py` | 453 | Tool annotations, titles, descriptions and JSON schemas. Declaration only. |
 | `server.py` | 711 | Server lifecycle, stdio connection, SDK version gate. |
-| `retrieval.py` | 718 | `repo_map`, `repo_search`, `repo_neighbours`, `repo_find_symbol`, `repo_read`. |
-| `tools.py` | 304 | `dispatch()`, the cache and build-status tools, and the re-export surface. |
-| `indexes.py` | 185 | Index open/reopen, per-directory locking, auto-build. |
-| `guardrails.py` | 103 | Budget clamping, argument ceilings (`MCP_MAX_*`), path scrubbing. |
-| `nodes.py` | 164 | Node labelling and staleness helpers both retrieval and traversal need. |
-| `pagination.py` | 157 | Signed, self-contained continuation cursors for paged tool results. A leaf. |
-| `resources.py` | 133 | MCP resources and prompts: the index's own documents, beside the tools. |
+| `retrieval.py` | 1060 | `repo_map`, `repo_search`, `repo_neighbours`, `repo_find_symbol`, `repo_read`, and the bounded graph walks behind `repo_path_between` and `repo_blast_radius`. |
+| `common.py` | 540 | What the tools share: budget clamping and `MCP_MAX_*` ceilings, signed paging cursors, node labels, index opening and locking. |
+| `tools.py` | 370 | `dispatch()`, the cache and build-status tools, and the MCP resources and prompts. |
 
 ### Support
 
 | Module | Lines | Owns |
 |---|---:|---|
-| `security.py` | 1,181 | Credential path classification (`_is_secret_path`), content scanning and redaction, event/URL/header sanitisation. A leaf. |
-| `demo.py` | 687 | The bundled demo repository and its five starter questions. |
-| `status.py` | 644 | `repo2graph index-status` and the shared freshness computation. |
-| `integrity.py` | 752 | Output path hardening, artifact checksums, provenance, index verification (`valid` / `corrupt` / `stale` / `incompatible` / `partial`). |
-| `bugreport.py` | 403 | The redacted diagnostic bundle. |
-| `doctor.py` | 466 | Environment and artifact diagnostics. |
-| `fetch.py` | 443 | `repo2graph github` — clone, build, clean up. |
-| `exclusions.py` | 239 | The named exclusion groups and their glob/reason tables. |
-| `embed.py` | 344 | Vectors, and a stdlib-only `.npy` reader/writer. |
-| `scip.py` | 850 | `build --scip`: a bounded protobuf reader for SCIP indexes, symbol-to-node mapping, and the exact-edge merge. |
-| `lock.py` | 345 | Build locking and stale-lock recovery. A leaf. |
-| `audit.py` | 291 | Audit log sink. |
+| `security.py` | 974 | Credential path classification (`_is_secret_path`), content scanning and redaction, event/URL/header sanitisation. A leaf. |
+| `demo.py` | 671 | The bundled demo repository and its five starter questions. |
+| `status.py` | 847 | `repo2graph index-status` and the shared freshness computation. Also: Whether `build --incremental` would reproduce the index already on disk, and may therefore skip. |
+| `integrity.py` | 666 | Output path hardening, artifact checksums, provenance, index verification (`valid` / `corrupt` / `stale` / `incompatible` / `partial`). |
+| `doctor.py` | 812 | Environment and artifact diagnostics. Also: The redacted diagnostic bundle. |
+| `fetch.py` | 367 | `repo2graph github` — clone, build, clean up. |
+| `embed.py` | 491 | Vectors, and a stdlib-only `.npy` reader/writer. Also: `--rerank`: opt-in cross-encoder reordering of the first-stage candidates, before any budget is spent. A leaf. |
+| `scip.py` | 855 | `build --scip`: a bounded protobuf reader for SCIP indexes, symbol-to-node mapping, and the exact-edge merge. |
+| `lock.py` | 346 | Build locking and stale-lock recovery. A leaf. |
+| `audit.py` | 267 | Audit log sink. |
 | `schema.py` | 315 | The record shapes the artifacts promise. |
-| `tasks.py` | 260 | Background `--async-build` state. |
-| `autobuild.py` | 75 | Building an index on the tool's own initiative rather than on request: hardened output path, the repo's own config, the same `BuildLock`, and the `.gitignore` that keeps an unasked-for index out of a commit. Core, not MCP — `tasks.py` and the MCP server are both callers. |
-| `changelog.py` | 230 | The per-push structural graph diff in `human/CHANGELOG.md`. |
-| `cache.py` | 223 | The MCP result cache. A leaf. |
-| `events.py` | 190 | Structured event sink. |
-| `edgemeta.py` | 171 | Edge citation formatting. |
-| `limits.py` | 141 | Shared numeric ceilings. |
-| `parsepool.py` | 306 | Supervised parse workers: the per-file parse budget, the Linux worker memory cap, and pinning a crash on the file that caused it. A leaf. |
-| `config.py` | 247 | `[tool.repo2graph]` and `.repo2graph.toml`: the build options a repository can set for itself, validated, and where each one came from. A leaf. |
-| `graphdiff.py` | 639 | The structural diff between two builds, behind `repo2graph diff` and the per-build changelog. Also the semantic PR surface: `get_git_diff_spans` maps a `git diff` to touched line ranges, and `find_affected_tests` walks `CALLS`/`TESTS`/`INHERITS`/`ROUTES_TO` backwards from the touched symbols to the tests covering them. That walk is tuned for recall, not precision — a missed test means CI is green over unexercised code — so it keeps ambiguous (`confidence = 1/n`) edges and reports `truncated` when `max_hops` cut it short, rather than returning a short answer that looks complete. |
-| `watch.py` | 110 | `build --watch`: the polling snapshot and the quiet period before a rebuild. |
-| `neo4j.py` | 131 | `build --neo4j-uri`: pushing `graph.cypher` to Neo4j's transactional endpoint in batches. A leaf. |
+| `tasks.py` | 388 | Background `--async-build` state. Also: `build --watch`: the polling snapshot and the quiet period before a rebuild. Also: Building an index on the tool's own initiative rather than on request: hardened output path, the repo's own config, the same `BuildLock`, and the `.gitignore` that keeps an unasked-for index out of a commit. Core, not MCP — `tasks.py` and the MCP server are both callers. |
+| `cache.py` | 186 | The MCP result cache. A leaf. |
+| `events.py` | 188 | Structured event sink. |
+| `edgemeta.py` | 234 | Edge citation formatting. Also: `is_test_path`: which paths are test code, shared by retrieval's test demotion and `TESTS` edges. |
+| `parsepool.py` | 569 | Supervised parse workers: the per-file parse budget, the Linux worker memory cap, and pinning a crash on the file that caused it. A leaf. |
+| `config.py` | 584 | `[tool.repo2graph]` and `.repo2graph.toml`: the build options a repository can set for itself, validated, and where each one came from. A leaf. Also: Shared numeric ceilings. Also: The named exclusion groups and their glob/reason tables. |
+| `graphdiff.py` | 1020 | The structural diff between two builds, behind `repo2graph diff` and the per-build changelog. Also the semantic PR surface: `get_git_diff_spans` maps a `git diff` to touched line ranges, and `find_affected_tests` walks `CALLS`/`TESTS`/`INHERITS`/`ROUTES_TO` backwards from the touched symbols to the tests covering them. That walk is tuned for recall, not precision — a missed test means CI is green over unexercised code — so it keeps ambiguous (`confidence = 1/n`) edges and reports `truncated` when `max_hops` cut it short, rather than returning a short answer that looks complete. Also: The per-push structural graph diff in `human/CHANGELOG.md`. |
 
 **If you add a module, make it a leaf.** `security.py`, `cache.py` and `lock.py` import nothing
 from the package, which is why they are the easiest modules here to change safely.
@@ -664,7 +652,7 @@ already drifted.
 | Change how a call resolves | `graph.py` — the scoped-resolution tiers | `tests/test_scoped_resolution.py`, `tests/test_resolution_heuristics.py` |
 | Add an edge kind | `graph.py`, then `viz.py`'s `EDGE_TYPES` | The edge table above, and `query.py`'s `DEFAULT_EDGE_DIRS` if it should be traversable |
 | Change retrieval | `query.py` — **`pack_context()`, not `retrieve()`** | `retrieve()` is a pinned back-compat surface; see the two-budget-models invariant in CONTRIBUTING |
-| Add an MCP tool | `mcp/schemas.py`, then a handler in `retrieval.py` or `traversal.py`, then `dispatch()` | Clamp every numeric argument **in the handler**; `docs/mcp.md` (a test enforces the doc) |
+| Add an MCP tool | `mcp/schemas.py`, then a handler in `retrieval.py`, then `dispatch()` | Clamp every numeric argument **in the handler**; `docs/mcp.md` (a test enforces the doc) |
 | Add a CLI flag | `cli.py` | `docs/cli.md` and the README command table (both enforced by `tests/test_doc_consistency.py`) |
 | Add an artifact | `export.py` — a writer plus a `SECTIONS` entry | `manifest.json`'s description map, and the artifact table above |
 | Add an Action input | `action.yml` | `docs/cli.md`'s Action section (enforced); mind the shell/expression truthiness trap in CONTRIBUTING |

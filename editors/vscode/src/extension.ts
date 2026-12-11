@@ -50,6 +50,7 @@ function settings(scope?: vscode.Uri): Settings {
 class Session {
   private client: McpClient | undefined;
   private starting: Promise<McpClient> | undefined;
+  private disposed = false;
   navigator: SymbolNavigator | undefined;
 
   constructor(
@@ -73,6 +74,11 @@ class Session {
       }).finally(() => (this.starting = undefined));
     }
     const client = await this.starting;
+    if (this.disposed) {
+      // Disposed while starting (e.g. a settings change): do not leak the server.
+      client.dispose();
+      throw new Error("the repo2graph session was reset while the server was starting");
+    }
     this.client = client;
     client.onExit((error) => this.log.appendLine(`repo2graph-mcp stopped: ${error.message}`));
     this.navigator = new SymbolNavigator(client, { limit: this.config.limit });
@@ -80,6 +86,7 @@ class Session {
   }
 
   dispose(): void {
+    this.disposed = true;
     this.client?.dispose();
     this.client = undefined;
     this.navigator = undefined;
@@ -105,12 +112,16 @@ class Controller implements vscode.WebviewViewProvider {
     this.view = view;
     view.webview.options = { enableScripts: true, enableCommandUris: false, localResourceRoots: [] };
     view.webview.html = shellHtml(makeNonce(), "");
-    view.webview.onDidReceiveMessage((message) => this.onMessage(message));
+    view.webview.onDidReceiveMessage((message) => void this.guard(() => this.onMessage(message)));
     view.onDidChangeVisibility(() => view.visible && this.schedule(0));
     this.schedule(0);
   }
 
   dispose(): void {
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
+    }
     for (const session of this.sessions.values()) {
       session.dispose();
     }
@@ -287,8 +298,12 @@ class Controller implements vscode.WebviewViewProvider {
         return;
       case "more":
         if (this.current) {
+          const seq = this.sequence;
           const navigator = await this.current.session.ready();
           const model = await navigator.more(this.current.model);
+          if (seq !== this.sequence || !this.current) {
+            return; // the cursor moved on while this was in flight
+          }
           this.current = { ...this.current, model };
           this.render({ kind: "neighbourhood", model });
         }
@@ -362,9 +377,10 @@ class Controller implements vscode.WebviewViewProvider {
       );
       const { html, targets } = renderBody({ kind: "impact", node: found.node, impact });
       panel.webview.html = shellHtml(makeNonce(), html);
-      panel.webview.onDidReceiveMessage(async (message: { type?: unknown; ref?: unknown }) => {
+      panel.webview.onDidReceiveMessage((message: { type?: unknown; ref?: unknown }) => {
         if (message?.type === "open" && typeof message.ref === "number" && targets[message.ref]) {
-          await this.open(targets[message.ref], found.session, vscode.ViewColumn.One);
+          const target = targets[message.ref];
+          void this.guard(() => this.open(target, found.session, vscode.ViewColumn.One));
         }
       });
     });

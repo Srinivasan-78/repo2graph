@@ -12,6 +12,7 @@ title: repo2graph
 abstract: >-
   AST-driven code graphs and cited, token-bounded retrieval for AI coding agents,
   serving cited source over the Model Context Protocol within a hard token budget.
+  Every answer cites file and line, and the benchmark against grep shows where grep wins.
 type: software
 authors:
   - given-names: Srinivasan

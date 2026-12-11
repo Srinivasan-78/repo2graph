@@ -1,33 +1,17 @@
-<div align="center">
-
-# repo2graph
-
-**Cited, token-bounded answers about a codebase, for coding agents and CI.**
-
-[![PyPI](https://img.shields.io/pypi/v/repo2graph.svg?color=blue&label=PyPI)](https://pypi.org/project/repo2graph/)
-[![CI](https://github.com/Srinivasan-78/repo2graph/actions/workflows/ci.yml/badge.svg)](https://github.com/Srinivasan-78/repo2graph/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-
-<img src="docs/images/demo.gif" alt="repo2graph building a map of a repository, then answering a question about it, in a terminal" width="800" />
-
-</div>
-
+<h1 align="center">repo2graph</h1>
+<p align="center"><b>Cited, token-bounded answers about a codebase, for coding agents and CI.</b></p>
+<p align="center"><img src="https://raw.githubusercontent.com/Srinivasan-78/repo2graph/main/docs/images/demo.gif" alt="repo2graph building a map of a repository, then answering a question about it, in a terminal" width="800" /></p>
 <!-- mcp-name: io.github.Srinivasan-78/repo2graph -->
 
-Ask a repository a question and get back the source that answers it. Every block is headed
-`[cite: path:start-end]`, and the whole reply fits under a token ceiling that the tool enforces.
-One tree-sitter pass records who calls whom, who imports what, and which files keep changing
-together in git. Retrieval starts from BM25 matches and follows those links.
+**AI coding agents hallucinate about your codebase: they answer confidently about code they never read.**
+Every answer cites file and line, and the benchmark against grep shows where grep wins.
 
-It needs no model, no API key, no language server and no database. Building, querying and the
-MCP server make no network calls. Every exception is opt-in and asked for by name; they are
-enumerated once, in
-[SECURITY.md](.github/SECURITY.md#what-never-leaves-your-machine) — that list is the
-authoritative one and is deliberately not duplicated here, because the copy that used to live
-in this paragraph fell two exceptions behind it. Parsers are part of that promise:
-`tree-sitter-language-pack` is pinned below 1.0 so every grammar arrives compiled into the
-installed wheel, rather than being downloaded on first parse — see
-[SECURITY.md](.github/SECURITY.md#why-this-is-safe-for-enterprise-use). Use it from the CLI, as an MCP server in Claude Code or Cursor, or as a GitHub Action.
+- **Cited:** every block of source it returns is headed `[cite: path:start-end]`.
+- **Bounded:** replies fit a token ceiling the tool enforces, at most 12,000 tokens over MCP.
+- **Follows the code:** who calls whom, who imports what, and which files keep changing together in git.
+- **Where you already work:** the CLI, an MCP server for Claude Code and Cursor, or a GitHub Action.
+- **Measured against grep:** [where repo2graph wins, and where grep does](#is-it-better-than-grep).
+- **Local:** no model, no API key, no network calls by default ([details](.github/SECURITY.md#what-never-leaves-your-machine)).
 
 ## Try it
 
@@ -37,13 +21,22 @@ uvx repo2graph build . -o .r2g                        # index your own code
 uvx repo2graph rag "how does routing work" -o .r2g    # a cited, budget-bounded context pack
 ```
 
-Give an agent the same thing over MCP:
+No `uvx`? It comes with [uv](https://docs.astral.sh/uv/getting-started/installation/). Or
+`pip install "repo2graph[mcp]"` and leave `uvx` off these commands.
+
+Give your coding agent the same thing. Run this once in your project: it indexes the code and
+connects Claude Code, plus Cursor and VS Code if you use them there.
 
 ```bash
-claude mcp add repo2graph -- uvx --from "repo2graph[mcp]" repo2graph-mcp .
+uvx repo2graph setup
 ```
 
-Cursor, Claude Desktop and other clients: [docs/mcp.md](docs/mcp.md). Step-by-step with expected
+Ask a repository a question and get back the source that answers it. Every block is headed
+`[cite: path:start-end]`, and the whole reply fits under a token ceiling that the tool enforces.
+One tree-sitter pass records who calls whom, who imports what, and which files keep changing
+together in git. Retrieval starts from BM25 matches and follows those links.
+
+Claude Desktop and other clients: [docs/mcp.md](docs/mcp.md). Step-by-step with expected
 output: [`demo` in docs/cli.md](docs/cli.md#demo--the-first-command-to-run). What it produces on
 thirteen well-known repositories — Django, FastAPI, React, Kubernetes, Linux and others, each at a
 pinned commit with the command to reproduce it: [examples/](examples/README.md).
@@ -52,16 +45,51 @@ In VS Code, the extension in [`editors/vscode/`](editors/vscode/README.md) (a pr
 source) shows the callers, callees, base classes and co-changed files of the symbol at the cursor,
 through the same MCP server.
 
+[![PyPI](https://img.shields.io/pypi/v/repo2graph.svg?color=blue&label=PyPI)](https://pypi.org/project/repo2graph/)
+[![CI](https://github.com/Srinivasan-78/repo2graph/actions/workflows/ci.yml/badge.svg)](https://github.com/Srinivasan-78/repo2graph/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 ## Is it better than grep?
 
-**On cross-file structural questions, yes. On single-file lexical queries, no — grep is the
-better tool.** Both halves are measured on 40 lexical and 40 structural questions about Flask,
-requests, FastAPI and Hono that repo2graph was **not** tuned against, scored against the
-definitions that answer them, every retriever held to the same token budget
-([method, full tables and diagnosis](benchmarks/real/README.md); raw rows in
+**Yes, on average, for both kinds of question.** On 168 questions about twelve projects it was never
+tuned on, held to the same token budget, this is how much of the code that answers the question
+each one found:
+
+Single-file questions:
+
+<!-- bench-table: results_sealed3.json summary wide=evidence_recall methods=repo2graph,ripgrep -->
+
+| Budget | repo2graph | grep, then read around hits |
+|---:|---:|---:|
+| 2,000 tokens | **56%** | 47% |
+| 4,000 tokens | **65%** | 50% |
+| 6,000 tokens | **66%** | 54% |
+| 8,000 tokens | **67%** | 56% |
+
+Cross-file questions:
+
+<!-- bench-table: results_sealed3.json structural_summary wide=evidence_recall methods=repo2graph,ripgrep -->
+
+| Budget | repo2graph | grep, then read around hits |
+|---:|---:|---:|
+| 2,000 tokens | **45%** | 21% |
+| 4,000 tokens | **59%** | 32% |
+| 6,000 tokens | **64%** | 35% |
+| 8,000 tokens | **64%** | 39% |
+
+The lead is statistically clear at every budget. The single-file lead depends on the questions: on
+an earlier set of 60 ([`results_sealed2.json`](benchmarks/real/results_sealed2.json)), the previous
+version was level with grep. Neither does well when a question shares no words with the code:
+repo2graph found 14% of those answers at 8,000 tokens, grep 2%.
+
+The questions were written by a model, from source, and frozen before either tool ran on them
+([raw rows](benchmarks/real/results_sealed3.json)).
+
+The rest of this section measures **5.1.0**, before that work, on an earlier question set
+([method and diagnosis](benchmarks/real/README.md); raw rows in
 [`results_holdout_final.json`](benchmarks/real/results_holdout_final.json)).
 
-### Where repo2graph wins: cross-file structural questions
+### 5.1.0: cross-file structural questions
 
 grep structurally cannot traverse dependency edges, compute reverse call closures, or follow
 cross-module delegation. On questions whose evidence provably spans a cross-file graph edge:
@@ -81,7 +109,7 @@ it is given. It also gets there for **fewer tokens than grep** at every budget, 
 mean tokens, because a cited definition is a smaller thing to return than a window around every
 textual hit.
 
-### Where grep wins: single-file lexical questions
+### 5.1.0: single-file lexical questions
 
 <!-- bench-table: results_holdout_final.json summary wide=evidence_recall methods=repo2graph,ripgrep -->
 
@@ -91,8 +119,8 @@ textual hit.
 | 4,000 tokens | 29% | **48%** |
 | 8,000 tokens | 45% | **59%** |
 
-On purely lexical questions where the evidence sits in a single file, text search is grep's
-optimum, and this gap is real: −11/−19/−14 pp. We have not closed it. The remaining cause looks
+On purely lexical questions where the evidence sits in a single file, 5.1.0 trailed grep by
+−11/−19/−14 pp. The remaining cause looks
 like vocabulary mismatch rather than ranking — a question that says "datetime" does not match
 code that says "timestamp" — which is why the
 [dense-vector path](benchmarks/real/README.md#the-dense-result) closes it to −2 pp at 8,000
@@ -225,7 +253,7 @@ per-language coverage is scored, unevenly, in
 FastAPI) and TypeScript (Hono). Treat the rest as parsed-and-unmeasured. That is not a formality —
 the retrieval benchmark found two parse gaps in the *one* TypeScript repository as soon as it
 looked, one of which was hiding
-[Hono's entire public API](benchmarks/real/README.md#fixed-this-round), and neither would have
+[Hono's entire public API](benchmarks/real/README.md#fixed-and-uncontroversially), and neither would have
 been visible without a real repository to ask questions about.
 
 ## Status

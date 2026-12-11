@@ -1,35 +1,43 @@
 """`repo2graph index-status`: what is in this index, and does it still hold?
 
-The index is three JSONL files, a manifest and a stats blob, and until now
-answering "is this current, and what did it skip" meant opening all of them.
-This module joins them into one report and adds the two facts none of them
-records: how much disk the index occupies, and whether the working tree has
-moved since the build.
-
-Freshness lives here rather than in `doctor.py` because both commands need
-the same answer and two implementations of "is this stale" is exactly the
-kind of pair that drifts until they disagree in front of a user.
+Joins the manifest and stats into one report, adding the index's disk size and
+whether the tree has moved since the build. Freshness has one implementation,
+here, shared by every command that reports it.
 """
 
 from __future__ import annotations
 
+import argparse
 import hashlib
+import hmac
 import json
-from dataclasses import dataclass, field
+import os
+import sys
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .integrity import run_git
+from .export import LOCAL_FILE, SECTIONS, atomic_write
+from .export import path as artifact_path
+from .integrity import (
+    _is_link_like,
+    compute_file_checksum,
+    compute_machine_marker,
+    get_source_provenance,
+    is_foreign_index,
+    read_bounded,
+    run_git,
+)
+from .parse import BuildConfig
 
-# Re-hashing the whole tree is not free, and `index-status` is meant to be
-# cheap enough to put in a prompt. Past this many recorded files the
-# file-level comparison is skipped and the report says so -- the commit
-# comparison still applies and costs one `git rev-parse`.
+# Past this many recorded files the file-level check is skipped (and said
+# so); the commit comparison still runs.
 MAX_FRESHNESS_FILES = 50_000
 
-# How many changed paths to name before summarising. The count is always
-# exact; this bounds only the listing.
+# Changed paths named per category; the counts are always exact.
 MAX_LISTED_PATHS = 10
 
 
@@ -103,12 +111,9 @@ def _index_root_of(agent_dir: Path) -> Path:
 def stored_source_root(agent_dir: Path) -> Path | None:
     """The source root the build recorded, if it still exists.
 
-    Read from the machine-local `local.json` at the index root (never shipped;
-    see ../.github/SECURITY.md), else from `manifest.json`'s `source_root` for an
-    index built before that file existed. None for an index with neither, an
-    unreadable file, or a recorded root that is gone (the index was moved or
-    shipped to another machine) -- callers then fall back to the
-    `<repo>/.r2g` heuristic.
+    From the machine-local `local.json` (never shipped), else an older index's
+    `manifest.json`. None when neither has one or the root is gone; callers
+    then fall back to the `<repo>/.r2g` layout.
     """
     from .export import LOCAL_FILE
 
@@ -138,9 +143,8 @@ def remote_refresh_command(remote: str, out: Path | str) -> str:
 def remote_freshness(remote: str, agent_dir: Path, out: Path | str) -> Freshness:
     """Freshness for a remote build: not checkable, and says how to refresh.
 
-    The clone it was built from was deleted, so comparing against any local
-    tree -- the working directory, the index's parent -- reports every file as
-    added and suggests rebuilding the wrong directory.
+    Its clone is gone; comparing against any local tree would report every
+    file as added and suggest rebuilding the wrong directory.
     """
     fresh = Freshness(status="unknown")
     revision = _read_json(Path(agent_dir) / "manifest.json").get("source_revision") or {}
@@ -154,177 +158,82 @@ def remote_freshness(remote: str, agent_dir: Path, out: Path | str) -> Freshness
     return fresh
 
 
-def compute_freshness(repo: Path, idx_dir: Path, agent_dir: Path) -> Freshness:  # noqa: C901 - complexity 27; see CQ-01/CQ-03
-    """Three independent signals that the index no longer matches the tree.
-
-    Cheapest first, and each one degrades to a note rather than an error:
-
-    1. The commit recorded in `manifest.json` against the tree's `HEAD`. One
-       subprocess, exact for committed state, silent on a non-git tree.
-    2. The file set discovery finds now against the one `index.state.json`
-       recorded -- a set difference over paths, no file reads.
-    3. A real sha256 for each file whose mtime is newer than `manifest.json`.
-       The mtime *only chooses what to hash*: a file touched but not changed
-       hashes equal and is reported unchanged, so a fresh clone (which
-       rewrites every mtime) does not read as stale. The converse -- a file
-       edited with its mtime preserved -- is missed, which is why signal 1
-       exists and why `--incremental` re-hashes everything rather than
-       trusting this.
-    """
-    fresh = Freshness()
-
-    manifest_file = agent_dir / "manifest.json"
+def _index_prefix(idx_dir: Path, repo: Path) -> str:
+    """The index directory relative to `repo`, or "" when it lies outside it."""
     try:
-        manifest = json.loads(manifest_file.read_text(encoding="utf8", errors="replace"))
-    except (OSError, ValueError):
-        manifest = {}
-    revision = manifest.get("source_revision") or {}
-    fresh.indexed_commit = str(revision.get("commit") or "") or None
-    fresh.built_dirty = bool(revision.get("dirty"))
-
-    # --- Signal 1: HEAD ---
-    fresh.head_commit = _git_head(repo)
-    if fresh.indexed_commit and fresh.head_commit:
-        if fresh.indexed_commit != fresh.head_commit:
-            # Check if source code changed, or if HEAD only moved to commit index artifacts (W23).
-            source_changed = True
-            diff_out = run_git(
-                repo,
-                ["diff", "--name-only", fresh.indexed_commit, fresh.head_commit],
-                timeout=5,
-                allow_empty=True,
-            )
-            if diff_out is not None:
-                lines = diff_out.splitlines() if diff_out else []
-                idx_prefix = ""
-                try:
-                    idx_prefix = idx_dir.resolve().relative_to(repo.resolve()).as_posix()
-                except ValueError:
-                    pass
-                non_index = [
-                    l.strip()
-                    for l in lines
-                    if l.strip()
-                    and not (
-                        idx_prefix
-                        and (l.strip() == idx_prefix or l.strip().startswith(idx_prefix + "/"))
-                    )
-                ]
-                if not non_index:
-                    source_changed = False
-
-            if source_changed:
-                fresh.commit_moved = True
-                fresh.reasons.append("HEAD moved since the build")
-            else:
-                fresh.notes.append(
-                    f"HEAD moved ({fresh.indexed_commit[:8]}..{fresh.head_commit[:8]}) only to commit index artifacts"
-                )
-    elif not fresh.head_commit:
-        fresh.notes.append("not a git repository (commit comparison skipped)")
-    if revision.get("status_error"):
-        fresh.notes.append(
-            "git status failed or timed out when the index was built (dirty state unknown)"
-        )
-    elif fresh.built_dirty:
-        fresh.notes.append("the tree had uncommitted changes when the index was built")
-
-    # --- Signals 2 and 3 need index.state.json ---
-    state_file = agent_dir / "index.state.json"
-    if not state_file.exists():
-        fresh.notes.append(
-            "no index.state.json (built by an older version); file-level check skipped"
-        )
-        fresh.status = "stale" if fresh.reasons else "unknown"
-        return fresh
-
-    try:
-        state = json.loads(state_file.read_text(encoding="utf8", errors="replace"))
-        recorded: dict[str, str] = dict(state.get("files") or {})
-    except (OSError, ValueError) as exc:
-        fresh.notes.append(f"index.state.json is unreadable ({exc}); file-level check skipped")
-        fresh.reasons.append("change-detection state is unreadable")
-        fresh.status = "stale"
-        return fresh
-
-    if len(recorded) > MAX_FRESHNESS_FILES:
-        fresh.notes.append(
-            f"{len(recorded)} indexed files exceeds the {MAX_FRESHNESS_FILES} scan bound; "
-            "file-level check skipped"
-        )
-        fresh.status = "stale" if fresh.reasons else "unknown"
-        return fresh
-
-    # Re-discover with the filters the *build* used, not the defaults. A build
-    # with any `--exclude` or `--exclude-group` otherwise re-discovers every
-    # file it deliberately left out, reports them all as newly added, and so
-    # reads as permanently stale the instant it finishes.
-    filters = state.get("filters") if isinstance(state.get("filters"), dict) else None
-    if filters is None:
-        fresh.notes.append(
-            "index.state.json records no discovery filters (built by an older version); "
-            "comparing against defaults, so any --exclude may show as added files"
-        )
-    try:
-        from .discovery import discover
-        from .parse import BuildConfig
-
-        filter_dict = filters or {}
-        max_bytes = int(filter_dict.get("max_file_bytes") or 0)
-        if max_bytes > 0:
-            config = BuildConfig(
-                max_file_bytes=max_bytes,
-                include_vendor=bool(filter_dict.get("include_vendor")),
-                include_secrets=bool(filter_dict.get("include_secrets")),
-                extra_exclude_dirs=list(filter_dict.get("extra_exclude_dirs") or []),
-                extra_secret_keywords=list(filter_dict.get("extra_secret_keywords") or []),
-                extra_secret_dirs=list(filter_dict.get("extra_secret_dirs") or []),
-            )
-        else:
-            config = BuildConfig(
-                include_vendor=bool(filter_dict.get("include_vendor")),
-                include_secrets=bool(filter_dict.get("include_secrets")),
-                extra_exclude_dirs=list(filter_dict.get("extra_exclude_dirs") or []),
-                extra_secret_keywords=list(filter_dict.get("extra_secret_keywords") or []),
-                extra_secret_dirs=list(filter_dict.get("extra_secret_dirs") or []),
-            )
-        current = {
-            rel
-            for rel, _abs in discover(
-                repo,
-                include_globs=(filters or {}).get("include") or None,
-                exclude_globs=(filters or {}).get("exclude") or None,
-                config=config,
-            )
-        }
-    except (OSError, ValueError) as exc:
-        fresh.notes.append(f"could not re-discover the source tree ({exc}); file check skipped")
-        fresh.status = "stale" if fresh.reasons else "unknown"
-        return fresh
-
-    # Drop the index's own artifacts. `.r2g` is not in DEFAULT_SKIP_DIRS, and
-    # it did not exist when the build ran discovery -- so on a non-git tree
-    # (where `git ls-files` is not filtering it out via .gitignore) every
-    # artifact the build just wrote comes back as a newly "added" source file,
-    # and a brand-new index reports as stale.
-    try:
-        idx_prefix = idx_dir.resolve().relative_to(repo.resolve()).as_posix()
+        return idx_dir.resolve().relative_to(repo.resolve()).as_posix()
     except ValueError:
-        idx_prefix = ""
-    if idx_prefix:
-        current = {r for r in current if r != idx_prefix and not r.startswith(idx_prefix + "/")}
+        return ""
 
-    fresh.files_checked = len(recorded)
-    fresh.added = sorted(current - set(recorded))
-    fresh.removed = sorted(set(recorded) - current)
 
-    try:
-        cutoff = manifest_file.stat().st_mtime
-    except OSError:
-        cutoff = 0.0
+def _under(rel: str, prefix: str) -> bool:
+    return bool(prefix) and (rel == prefix or rel.startswith(prefix + "/"))
 
+
+def _check_head(fresh: Freshness, repo: Path, idx_dir: Path) -> None:
+    """Signal 1: the indexed commit against HEAD.
+
+    A HEAD that moved only to commit the index's own artifacts is a note, not staleness.
+    """
+    fresh.head_commit = _git_head(repo)
+    if not fresh.head_commit:
+        fresh.notes.append("not a git repository (commit comparison skipped)")
+        return
+    if not fresh.indexed_commit or fresh.indexed_commit == fresh.head_commit:
+        return
+    source_changed = True
+    diff_out = run_git(
+        repo,
+        ["diff", "--name-only", fresh.indexed_commit, fresh.head_commit],
+        timeout=5,
+        allow_empty=True,
+    )
+    if diff_out is not None:
+        prefix = _index_prefix(idx_dir, repo)
+        changed = (line.strip() for line in diff_out.splitlines())
+        source_changed = any(rel and not _under(rel, prefix) for rel in changed)
+    if source_changed:
+        fresh.commit_moved = True
+        fresh.reasons.append("HEAD moved since the build")
+    else:
+        fresh.notes.append(
+            f"HEAD moved ({fresh.indexed_commit[:8]}..{fresh.head_commit[:8]}) only to commit index artifacts"
+        )
+
+
+def _rediscover(repo: Path, filters: dict[str, Any]) -> set[str]:
+    """The paths discovery finds now, under the filters the build recorded."""
+    from .discovery import discover
+    from .parse import BuildConfig
+
+    size_limit: dict[str, Any] = {}
+    max_bytes = int(filters.get("max_file_bytes") or 0)
+    if max_bytes > 0:
+        size_limit["max_file_bytes"] = max_bytes
+    config = BuildConfig(
+        include_vendor=bool(filters.get("include_vendor")),
+        include_secrets=bool(filters.get("include_secrets")),
+        chunk_large_files=bool(filters.get("chunk_large_files")),
+        extra_exclude_dirs=list(filters.get("extra_exclude_dirs") or []),
+        extra_secret_keywords=list(filters.get("extra_secret_keywords") or []),
+        extra_secret_dirs=list(filters.get("extra_secret_dirs") or []),
+        **size_limit,
+    )
+    return {
+        rel
+        for rel, _abs in discover(
+            repo,
+            include_globs=filters.get("include") or None,
+            exclude_globs=filters.get("exclude") or None,
+            config=config,
+        )
+    }
+
+
+def _modified(repo: Path, recorded: dict[str, str], present: set[str], cutoff: float) -> list[str]:
+    """Signal 3: files newer than `cutoff` whose sha256 no longer matches the record."""
     modified: list[str] = []
-    for rel in sorted(set(recorded) & current):
+    for rel in sorted(set(recorded) & present):
         abspath = repo / rel
         try:
             if abspath.stat().st_mtime <= cutoff:
@@ -338,7 +247,98 @@ def compute_freshness(repo: Path, idx_dir: Path, agent_dir: Path) -> Freshness: 
             continue
         if digest != recorded[rel]:
             modified.append(rel)
-    fresh.modified = modified
+    return modified
+
+
+def _inconclusive(fresh: Freshness, note: str) -> Freshness:
+    """Stop after signal 1: stale if it already said so, else unknown."""
+    fresh.notes.append(note)
+    fresh.status = "stale" if fresh.reasons else "unknown"
+    return fresh
+
+
+def compute_freshness(repo: Path, idx_dir: Path, agent_dir: Path) -> Freshness:
+    """Three independent signals that the index no longer matches the tree.
+
+    Cheapest first, and each one degrades to a note rather than an error:
+
+    1. The commit recorded in `manifest.json` against the tree's `HEAD`.
+    2. The file set discovery finds now against the one `index.state.json`
+       recorded -- a set difference over paths, no file reads.
+    3. A real sha256 for each file whose mtime is newer than `manifest.json`.
+       The mtime only chooses what to hash, so a fresh clone (every mtime
+       rewritten) does not read as stale; an edit that preserves the mtime is
+       missed, which is why signal 1 exists and `--incremental` re-hashes all.
+    """
+    fresh = Freshness()
+
+    manifest_file = agent_dir / "manifest.json"
+    revision = _read_json(manifest_file).get("source_revision") or {}
+    if not isinstance(revision, dict):
+        revision = {}
+    fresh.indexed_commit = str(revision.get("commit") or "") or None
+    fresh.built_dirty = bool(revision.get("dirty"))
+
+    _check_head(fresh, repo, idx_dir)
+    if revision.get("status_error"):
+        fresh.notes.append(
+            "git status failed or timed out when the index was built (dirty state unknown)"
+        )
+    elif fresh.built_dirty:
+        fresh.notes.append("the tree had uncommitted changes when the index was built")
+
+    state_file = agent_dir / "index.state.json"
+    if not state_file.exists():
+        return _inconclusive(
+            fresh, "no index.state.json (built by an older version); file-level check skipped"
+        )
+    try:
+        state = json.loads(state_file.read_text(encoding="utf8", errors="replace"))
+        if not isinstance(state, dict):
+            raise ValueError("not a JSON object")
+        recorded: dict[str, str] = dict(state.get("files") or {})
+    except (OSError, ValueError, TypeError) as exc:
+        fresh.notes.append(f"index.state.json is unreadable ({exc}); file-level check skipped")
+        fresh.reasons.append("change-detection state is unreadable")
+        fresh.status = "stale"
+        return fresh
+
+    if len(recorded) > MAX_FRESHNESS_FILES:
+        return _inconclusive(
+            fresh,
+            f"{len(recorded)} indexed files exceeds the {MAX_FRESHNESS_FILES} scan bound; "
+            "file-level check skipped",
+        )
+
+    # Re-discover with the build's own filters, or every deliberately excluded
+    # file reads as newly added and the index as permanently stale.
+    filters = state.get("filters") if isinstance(state.get("filters"), dict) else None
+    if filters is None:
+        fresh.notes.append(
+            "index.state.json records no discovery filters (built by an older version); "
+            "comparing against defaults, so any --exclude may show as added files"
+        )
+    try:
+        current = _rediscover(repo, filters or {})
+    except (OSError, ValueError) as exc:
+        return _inconclusive(
+            fresh, f"could not re-discover the source tree ({exc}); file check skipped"
+        )
+
+    # Drop the index's own artifacts: on a non-git tree nothing filters them,
+    # and a brand-new index would report its own files as added.
+    prefix = _index_prefix(idx_dir, repo)
+    if prefix:
+        current = {r for r in current if not _under(r, prefix)}
+
+    fresh.files_checked = len(recorded)
+    fresh.added = sorted(current - set(recorded))
+    fresh.removed = sorted(set(recorded) - current)
+    try:
+        cutoff = manifest_file.stat().st_mtime
+    except OSError:
+        cutoff = 0.0
+    fresh.modified = _modified(repo, recorded, current, cutoff)
 
     for label, items in (
         ("added", fresh.added),
@@ -368,8 +368,7 @@ def _dir_size(path: Path) -> tuple[int, int]:
 
 
 def human_bytes(n: int) -> str:
-    """'1.4 MB'. Decimal units, because that is what `ls -lh --si` and every
-    cloud storage bill use, and this number is most often compared to one."""
+    """'1.4 MB', in decimal units like `ls -lh --si` and storage bills."""
     step = 1000.0
     value = float(n)
     for unit in ("B", "kB", "MB", "GB"):
@@ -379,9 +378,8 @@ def human_bytes(n: int) -> str:
     return f"{value:.1f} GB"
 
 
-# stats.json key -> label, same categories export._SKIP_STAT_LABELS uses for
-# the human overview. Duplicated as a local table only because the order here
-# is "most likely to surprise you first" rather than the overview's order.
+# stats.json key -> label: export._SKIP_STAT_LABELS's categories, reordered
+# "most likely to surprise you first".
 _SKIP_LABELS: tuple[tuple[str, str], ...] = (
     ("skipped_gitignore", "ignored by .gitignore"),
     ("skipped_vendor", "vendor/build directories"),
@@ -419,17 +417,12 @@ def index_status(out: Path | str, repo: Path | str | None = None) -> dict[str, A
         )
 
     manifest = json.loads(manifest_file.read_text(encoding="utf8", errors="replace"))
-    try:
-        stats = json.loads((agent / "stats.json").read_text(encoding="utf8", errors="replace"))
-    except (OSError, ValueError):
-        stats = {}
+    if not isinstance(manifest, dict):
+        raise ValueError("manifest.json is not a JSON object")
+    stats = _read_json(agent / "stats.json")
 
-    # `out` is normally the -o directory, with artifacts under `agent/`. It may
-    # also *be* the agent directory: `doctor` documents pointing at either, and
-    # a caller who already resolved the path should not get a different answer.
-    # Resolve the index root once, then derive everything from it -- the source
-    # tree is the index root's parent in the conventional `<repo>/.r2g` layout,
-    # which is one level up from `out` in the first case and two in the second.
+    # `out` may be the -o directory or the agent/ directory itself; both
+    # resolve to the same index root, whose parent is the default source tree.
     index_root = out.parent if (agent == out and out.name == "agent") else out
     remote = None
     if repo is not None:
@@ -440,6 +433,8 @@ def index_status(out: Path | str, repo: Path | str | None = None) -> dict[str, A
         repo_path = local_root or index_root.parent
 
     revision = manifest.get("source_revision") or {}
+    if not isinstance(revision, dict):
+        revision = {}
     size_bytes, artifact_count = _dir_size(index_root)
     if remote:
         fresh = remote_freshness(remote, agent, out)
@@ -481,7 +476,9 @@ def index_status(out: Path | str, repo: Path | str | None = None) -> dict[str, A
             "files_parsed": int(stats.get("parsed") or 0),
             "nodes": int(stats.get("nodes") or 0),
             "edges": int(stats.get("edges") or 0),
-            "symbols": int(stats.get("symbol:function") or 0) + int(stats.get("symbol:class") or 0),
+            "symbols": sum(
+                v for k, v in stats.items() if k.startswith("symbol:") and isinstance(v, int)
+            ),
             "symbols_by_kind": {
                 key.split(":", 1)[1]: int(value)
                 for key, value in sorted(stats.items())
@@ -642,3 +639,248 @@ def format_status(report: dict[str, Any]) -> str:
             f"  repo2graph build {src['path']} -o {idx['path']} --incremental",
         ]
     return "\n".join(lines)
+
+
+# --- Whether `build --incremental` would write the index that is already there.
+
+#: The key in `local.json` that `record` writes.
+RECORD = "unchanged_check"
+_MAX_LOCAL_BYTES = 1 << 20
+_MAX_CLEAN_TEXTS = 20_000  # about 800 kB of local.json, which must stay under that
+
+# Flags that cannot change an artifact. Every other flag, including one added
+# later and not listed here, is part of the key. `repo` and `out` go in resolved.
+_NEUTRAL_FLAGS = frozenset(
+    "allow_symlink_out cmd debug explicit_flags force func incremental jobs lock_timeout "
+    "neo4j_database neo4j_uri out repo watch watch_interval watch_quiet".split()
+)
+# Build outcomes that depend on timing, or that the next build should retry.
+_UNREPEATABLE_STATS = (
+    "grammar_unavailable",
+    "parse_cache_invalidated",
+    "scip_error",
+    "skipped_parse_crash",
+    "skipped_parse_timeout",
+)
+
+
+def _ineligible(args: argparse.Namespace, config: BuildConfig) -> bool:
+    return bool(
+        # Co-change reads history through replace refs, grafts, .mailmap and a timeout.
+        getattr(args, "git_history", 0)
+        # Depend on the clock, or on a rebuild's own warnings.
+        or config.max_build_seconds
+        or config.max_memory_mb
+        or config.parse_policy == "warn"
+        # A build that writes secrets through also re-applies restrictive file modes.
+        or config.include_secrets
+        or config.secret_policy not in ("redact-match", "exclude-file")
+    )
+
+
+def _code_fingerprint() -> list[tuple[str, int, int]]:
+    """This package's own files: a source checkout changes without a version bump."""
+    out = []
+    with os.scandir(Path(__file__).parent) as entries:
+        for e in entries:
+            if e.name.endswith((".py", ".pyd", ".so")):
+                st = e.stat()
+                out.append((e.name, st.st_size, st.st_mtime_ns))
+    return sorted(out)
+
+
+def build_key(
+    args: argparse.Namespace,
+    config: BuildConfig,
+    repo: Path,
+    outdir: Path,
+    exclude: Sequence[str] | None,
+) -> str | None:
+    """Digest of everything but file contents and git state that decides the artifacts.
+
+    None when this build cannot be proved repeatable. Computed before the build
+    starts, so an input that changes while it runs no longer matches.
+    """
+    if _ineligible(args, config):
+        return None
+    from . import __version__
+    from ._native import get_rust_core
+    from .imports import repo_context
+    from .parse import PARSE_CACHE_FORMAT, parse_cache_identity
+
+    flags = {k: v for k, v in vars(args).items() if k not in _NEUTRAL_FLAGS}
+    try:
+        scip = compute_file_checksum(config.scip_index) if config.scip_index else None
+        parts = [
+            __version__,
+            sys.version,
+            _code_fingerprint(),
+            get_rust_core() is not None,
+            sorted((k, v) for k, v in os.environ.items() if k.startswith("REPO2GRAPH_")),
+            str(repo.resolve()),
+            str(outdir.resolve()),
+            sorted(flags.items()),
+            sorted(asdict(config).items()),
+            list(exclude or []),
+            PARSE_CACHE_FORMAT,
+            sorted(parse_cache_identity(config).items()),
+            # go.mod and Cargo.toml decide imports even when they are not indexed.
+            sorted(repo_context(repo).items()),
+            scip,
+        ]
+    except OSError:
+        return None
+    return hashlib.sha256(repr(parts).encode("utf8", "surrogateescape")).hexdigest()
+
+
+def record(outdir: Path, key: str | None, g: Any, performance: dict[str, Any]) -> None:
+    """Note in `local.json` that `key` produced the index now in `outdir`."""
+    if key is None or g.limits_hit or any(g.stats.get(s) for s in _UNREPEATABLE_STATS):
+        return
+    try:
+        local = json.loads(read_bounded(outdir / LOCAL_FILE, _MAX_LOCAL_BYTES))
+        if not isinstance(local, dict):
+            return
+        local[RECORD] = {
+            "key": key,
+            "manifest": compute_file_checksum(artifact_path(outdir, "manifest.json")),
+            "performance": performance,
+        }
+        clean = sorted(g.clean_texts.digests)
+        if len(clean) <= _MAX_CLEAN_TEXTS:
+            local[RECORD]["scan"] = {"clean": clean, "seal": _seal(outdir, key, clean)}
+        with atomic_write(outdir / LOCAL_FILE, "w", encoding="utf8", newline="\n") as fh:
+            fh.write(json.dumps(local, indent=2) + "\n")
+    except (OSError, ValueError):
+        pass  # no record only means the next build is a full one
+
+
+def _seal(outdir: Path, key: str, clean: list[str]) -> str:
+    """This machine's signature over a build's secret-scan verdicts.
+
+    Covers the parse cache too, since the MCP server reuses both unasked, and
+    the scanner by content, which `key` knows only by size and mtime.
+    """
+    here = Path(__file__).parent
+    parts = [
+        "scan-1",
+        key,
+        clean,
+        compute_file_checksum(artifact_path(outdir, "parse.cache.json")),
+        *(compute_file_checksum(here / f) for f in ("security.py", "chunks.py", "graph.py")),
+    ]
+    return compute_machine_marker(json.dumps(parts))
+
+
+def scan_clean(outdir: Path, key: str | None) -> list[str] | None:
+    """Digests of the texts the last build scanned for secrets and found none in.
+
+    None unless this machine signed them for exactly this build key and this
+    code, so nothing an index brings from elsewhere can switch a scan off.
+    """
+    if key is None or is_foreign_index(outdir):
+        return None
+    try:
+        scan = json.loads(read_bounded(outdir / LOCAL_FILE, _MAX_LOCAL_BYTES))[RECORD]["scan"]
+        clean = scan["clean"]
+        if hmac.compare_digest(str(scan["seal"]).encode(), _seal(outdir, key, clean).encode()):
+            return list(clean)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def check(
+    outdir: Path,
+    key: str | None,
+    repo: Path,
+    include: Sequence[str] | None,
+    exclude: Sequence[str] | None,
+    config: BuildConfig,
+) -> dict[str, Any] | None:
+    """The build report to give instead of building, or None to build."""
+    if key is None:
+        return None
+    try:
+        manifest, performance = _recorded(outdir, key)
+        state = json.loads(artifact_path(outdir, "index.state.json").read_bytes())
+        # Sources before artifacts: usually the ones that changed, and the smaller.
+        if not _sources_match(repo, state["files"], manifest["counts"], include, exclude, config):
+            return None
+        if not _artifacts_intact(outdir, manifest):
+            return None
+        # Last: a dozen git processes.
+        if manifest["source_revision"] != get_source_provenance(repo):
+            return None
+        return {
+            "out": str(outdir),
+            "written": manifest["written"],
+            "stats": manifest["counts"],
+            "chunks": state["chunks"],
+            "incremental": {"cached": len(state["files"]), "reparsed": 0},
+            "unchanged": True,
+            "build_id": manifest["build_id"],
+            "performance": performance,
+        }
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def _recorded(outdir: Path, key: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(manifest, performance) of the build `key` describes; ValueError if it is not this one."""
+    # The marker is keyed to this machine, so a shipped index cannot vouch for itself.
+    if is_foreign_index(outdir):
+        raise ValueError("foreign index")
+    noted = json.loads(read_bounded(outdir / LOCAL_FILE, _MAX_LOCAL_BYTES))[RECORD]
+    manifest_path = artifact_path(outdir, "manifest.json")
+    if noted["key"] != key or noted["manifest"] != compute_file_checksum(manifest_path):
+        raise ValueError("another build")
+    manifest = json.loads(manifest_path.read_bytes())
+    # A status git could not give is not a state to compare against.
+    if manifest["source_revision"].get("status_error"):
+        raise ValueError("git status unknown")
+    return manifest, dict(noted["performance"])
+
+
+def _artifacts_intact(outdir: Path, manifest: dict[str, Any]) -> bool:
+    """Every artifact the manifest lists is still the file that was checksummed."""
+    known = {f"{section}/{name}" for name, sections in SECTIONS.items() for section in sections}
+    if any(_is_link_like(p) for p in (outdir, outdir / "agent", outdir / "human")):
+        return False
+    for rel in manifest["written"]:
+        if rel == "agent/manifest.json":
+            continue  # checked against the record
+        path = outdir / rel
+        if rel not in known or _is_link_like(path):
+            return False
+        if manifest["checksums"][rel] != compute_file_checksum(path):
+            return False
+    return True
+
+
+def _sources_match(
+    repo: Path,
+    hashes: dict[str, str],
+    counts: dict[str, Any],
+    include: Sequence[str] | None,
+    exclude: Sequence[str] | None,
+    config: BuildConfig,
+) -> bool:
+    """Discovery finds the same files, skips the same others, and no file's bytes changed."""
+    from .discovery import discover
+
+    found: Counter[str] = Counter()
+    files = list(discover(repo, include, exclude, stats=found, config=config, announce=False))
+    if [rel for rel, _ in files] != list(hashes):
+        return False
+    skips = {k: v for k, v in counts.items() if k.startswith(("skipped_", "discovery"))}
+    if skips != dict(found):
+        return False
+    return all(_sha256(path) == hashes[rel] for rel, path in files)
+
+
+def _sha256(path: Path) -> str:
+    from .graph import _safe_open
+
+    with _safe_open(path) as fh:
+        return hashlib.file_digest(fh, "sha256").hexdigest()  # type: ignore[arg-type]

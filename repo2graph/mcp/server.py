@@ -9,6 +9,7 @@ import ipaddress
 import os
 import re
 import sys
+import time
 from pathlib import Path
 from typing import Any, Protocol, cast
 
@@ -16,8 +17,7 @@ from .. import __version__
 from ..audit import timer as audit_timer
 from ..cache import DEFAULT_MAX_SIZE, DEFAULT_TTL, ResultCache
 from ..events import diagnostic
-from .guardrails import INDEX_DIRNAME
-from .pagination import PagedText
+from .common import INDEX_DIRNAME, PagedText
 from .tools import (
     SERVER_INSTRUCTIONS,
     TOOL_DESCRIPTIONS,
@@ -46,10 +46,8 @@ SDK_SPEC = "mcp>=2.0,<3.0"
 class _ASGIResponse(Protocol):
     """Structural stand-in for `starlette.responses.Response`, typing-only.
 
-    starlette is loaded with `importlib` in `create_sse_app` below, never
-    imported at module scope: `tests/test_http_surface_removed.py` asserts
-    repo2graph has no static dependency on an HTTP framework, including under
-    `TYPE_CHECKING`.
+    starlette is only ever loaded with `importlib`: there must be no static
+    dependency on an HTTP framework (tests/test_http_surface_removed.py).
     """
 
 
@@ -212,18 +210,13 @@ def run_tool(
                 index_dir, repo, name, args, cache, tasks, allow_foreign_index=allow_foreign_index
             )
         except (SystemExit, ValueError) as exc:
-            # open_index() exits the process when it finds no index and has no
-            # repo to build one from, or raises ValueError when the index is foreign.
-            # That is right for the startup preflight and for a direct call, but this
-            # is the per-request path: an index deleted or rejected while the server runs
-            # should fail the tool call with a ToolError rather than crashing the server.
+            # open_index() exits on a missing index and raises ValueError on a
+            # foreign one; per request, that fails the call, not the server.
             text = ToolError(str(exc) or "the index is no longer available")
             _audit(audit, name, args, elapsed, text=text, error=exc)
             return text
         except Exception as exc:
-            # The record has to survive a failing tool, and it is the only
-            # place the failure is reported when stderr is the sole sink.
-            _audit(audit, name, args, elapsed, error=exc)
+            _audit(audit, name, args, elapsed, error=exc)  # the record survives a failing tool
             raise
     _audit(audit, name, args, elapsed, text=text)
     return text
@@ -247,9 +240,8 @@ def _dispatch_tool(
     if pending is not None:
         return pending
     text = dispatch(index, name, args, cache=cache, tasks=tasks)
-    # repo_map already leads with this note. Every other tool that cites line
-    # numbers or reports edges is just as wrong on a stale index -- "no callers"
-    # reads as fact -- so it carries the same warning.
+    # repo_map already leads with this note; every tool citing lines or edges
+    # is as wrong on a stale index, so it carries the same warning.
     if (
         index is not None
         and name in _STALENESS_NOTED_TOOLS
@@ -257,6 +249,11 @@ def _dispatch_tool(
         and not isinstance(text, ToolError)
     ):
         note = _staleness_note(index)
+        if note and repo is not None:
+            from ..tasks import refresh_in_background
+
+            if refresh_in_background(Path(repo), Path(index_dir)):
+                note = REFRESHING_NOTE
         if note:
             # `note + text` is a plain str; keep a page's cursor for _meta.nextCursor.
             cursor = getattr(text, "next_cursor", None)
@@ -266,6 +263,11 @@ def _dispatch_tool(
                 text.next_cursor = cursor
     return text
 
+
+REFRESHING_NOTE = (
+    "_note: files changed since this index was built; it is being refreshed now, so line "
+    "numbers here may be a little off._\n\n"
+)
 
 _STALENESS_NOTED_TOOLS = frozenset(
     {
@@ -291,7 +293,7 @@ def run_resource_read(
     Raises:
         ValueError: An unknown URI, or no index to read it from yet.
     """
-    from .resources import read_resource
+    from .tools import read_resource
 
     args = {"uri": uri}
     with audit_timer() as elapsed:
@@ -335,10 +337,7 @@ def _audit(
         from ..events import reraise_if_debug
 
         reraise_if_debug()
-        # An unwritable sink must not turn a working tool call into a failure;
-        # AuditLogger.record already sanitizes and degrades internally, so
-        # reaching here means the sink itself is gone.
-        pass
+        # An unwritable sink must not turn a working tool call into a failure.
 
 
 def build_mcp_server(
@@ -362,30 +361,22 @@ def build_mcp_server(
     from mcp.server import Server
     from mcp.types import TextContent
 
-    async def _list_tools_handler(*args: Any, **kwargs: Any) -> list[Any]:
-        return get_tools(mcp.types, auto_build=(repo is not None))
+    server_cls: Any = Server
 
-    async def _call_tool_handler(ctx: Any, params: Any) -> str:
-        name = params.name
-        arguments = params.arguments
-        return run_tool(
+    async def _list_tools_2x(ctx: Any, params: Any) -> Any:
+        return mcp.types.ListToolsResult(tools=get_tools(mcp.types, auto_build=repo is not None))
+
+    async def _call_tool_2x(ctx: Any, params: Any) -> Any:
+        text = run_tool(
             index_dir,
             repo,
-            name,
-            arguments,
+            params.name,
+            params.arguments,
             cache=cache,
             tasks=tasks,
             audit=audit,
             allow_foreign_index=allow_foreign_index,
         )
-
-    server_cls: Any = Server
-
-    async def _list_tools_2x(ctx: Any, params: Any) -> Any:
-        return mcp.types.ListToolsResult(tools=await _list_tools_handler())
-
-    async def _call_tool_2x(ctx: Any, params: Any) -> Any:
-        text = await _call_tool_handler(ctx, params)
         content = [TextContent(type="text", text=text)]
         is_error = isinstance(text, ToolError)
         next_cursor = getattr(text, "next_cursor", None)
@@ -400,7 +391,7 @@ def build_mcp_server(
                 pass
         return mcp.types.CallToolResult(content=content, isError=is_error)
 
-    from .resources import get_prompt, list_prompts, list_resources
+    from .tools import get_prompt, list_prompts, list_resources
 
     async def _list_resources(ctx: Any, params: Any) -> Any:
         return mcp.types.ListResourcesResult(
@@ -444,14 +435,8 @@ def build_mcp_server(
         "on_list_prompts": _list_prompts,
         "on_get_prompt": _get_prompt,
     }
-    # Newest registration first. An SDK without the resource and prompt hooks
-    # still gets the tools; only one with no keyword handlers at all falls back
-    # to a bare server.
-    # `instructions` is tried before the same handler set without it: it is the
-    # one place a server-wide output convention can be stated once instead of
-    # once per tool. Every JSON reply can be led by `_note: ..._` paragraphs,
-    # and TOOL_DESCRIPTIONS cannot absorb that sentence four times -- they are
-    # capped at 800 chars each because they ship on every session.
+    # Newest registration first: with `instructions`, then without; with the
+    # resource and prompt hooks, then tools only; a bare server last.
     mcp_server: Any = None
     attempts: list[dict[str, Any]] = []
     for handlers in ({**tool_handlers, **extra_handlers}, tool_handlers):
@@ -471,10 +456,8 @@ def build_mcp_server(
 def _binds_beyond_loopback(host: str) -> bool:
     """Whether `--host` exposes the index past this machine.
 
-    An empty host and `*` are uvicorn's spellings of "every interface". A name
-    rather than a literal cannot be classified without resolving it, and this
-    runs before the socket is opened, so it is treated as exposed -- the safe
-    direction for a check whose only effect is to demand a token.
+    "" and `*` mean every interface; a name other than localhost is treated as
+    exposed, the safe direction for a check whose only effect is to demand a token.
     """
     if host in ("", "*"):
         return True
@@ -491,15 +474,8 @@ def _binds_beyond_loopback(host: str) -> bool:
 def require_sse_auth(host: str, auth_token: str | None) -> None:
     """Refuse to serve the index to a network without a bearer token.
 
-    `--transport sse` turns a local, single-client stdio tool into a server,
-    and `/sse` and `/messages` hand out the same cited file content the stdio
-    transport does. Binding `0.0.0.0` without `--auth-token` therefore serves
-    the whole index to anything that can route to the port -- and because
-    `create_sse_app` installs its middleware only `if auth_token`, the
-    unauthenticated case was silent rather than refused.
-
-    Loopback stays open with no token: that is the documented container-local
-    and port-forward case, where the socket is already as private as stdin.
+    Loopback stays open with no token: the documented container-local and
+    port-forward case, where the socket is as private as stdin.
     """
     if auth_token or not _binds_beyond_loopback(host):
         return
@@ -512,17 +488,19 @@ def require_sse_auth(host: str, auth_token: str | None) -> None:
     )
 
 
+# Wrong tokens one address may send before further ones get a 429, and for how long.
+AUTH_MAX_FAILURES = 5
+AUTH_LOCKOUT_S = 60.0
+AUTH_MAX_CLIENTS = 1024  # addresses remembered
+
+
 def create_sse_app(
     mcp_server: Any, auth_token: str | None = None, bind_host: str | None = None
 ) -> Any:
     """Create a Starlette ASGI application serving MCP over Server-Sent Events (SSE).
 
-    `bind_host` is only used to decide whether an absent `auth_token` deserves a
-    warning. This function does not open the socket, so it cannot otherwise know
-    whether the app is about to be exposed: pass the host you are going to bind,
-    and loopback stays silent because loopback with no token is the documented
-    container-local and port-forward case. Leave it unset and an absent token
-    warns, since an unknown bind has to be assumed to be a public one.
+    `bind_host` only decides whether an absent `auth_token` warns: loopback is
+    silent, and an unknown bind is assumed public.
     """
     import importlib
 
@@ -553,12 +531,7 @@ def create_sse_app(
     ]
     app = Starlette(routes=routes)
     if not auth_token and (bind_host is None or _binds_beyond_loopback(bind_host)):
-        # `create_sse_app` is exported from `repo2graph.mcp`, so an embedder can
-        # reach it without going through `serve()` and therefore without
-        # `require_sse_auth`'s refusal. It must not hand back an
-        # unauthenticated index in silence -- but it must also stay quiet for
-        # the documented loopback default, or every ordinary local user is
-        # warned for doing the sanctioned thing.
+        # Exported, so reachable without `serve()`'s `require_sse_auth` refusal.
         diagnostic(
             "warning: the SSE app was built with no auth token; every caller that can reach "
             "its port may read the index, including cited file content. Bind it to loopback "
@@ -570,6 +543,8 @@ def create_sse_app(
             def __init__(self, inner: Any, token: str) -> None:
                 self.inner = inner
                 self.token = token
+                # client address -> (wrong tokens, when the last one came)
+                self.failures: dict[str, tuple[int, float]] = {}
 
             async def __call__(self, scope: Any, receive: Any, send: Any) -> Any:
                 if scope["type"] != "http":
@@ -579,28 +554,46 @@ def create_sse_app(
                     return await self.inner(scope, receive, send)
                 headers = dict(scope.get("headers", []))
                 raw = headers.get(b"authorization", b"")
-                # Compare *bytes*, never str. `compare_digest` raises TypeError
-                # on a str holding any non-ASCII character, and `latin-1`
-                # decodes every byte 0x80-0xFF into one -- so a single garbage
-                # byte in the header crashed the middleware instead of being
-                # rejected. This wrapper sits outside Starlette's
-                # ServerErrorMiddleware, so nothing turned that into a clean
-                # 500 either: it surfaced as an unhandled ASGI exception, which
-                # an unauthenticated caller could trigger on every request.
-                #
-                # `compare_digest`, not `==`: this is the only credential
-                # gating the SSE surface, and `==` returns as soon as two bytes
-                # differ, leaking the token's matching prefix length to anyone
-                # who can time the 401s.
-                presented = raw[7:].strip() if raw.startswith(b"Bearer ") else b""
-                if not hmac.compare_digest(presented, self.token.encode("utf-8")):
+                # Bytes, never str: `compare_digest` raises TypeError on a
+                # non-ASCII str, which crashed outside any error middleware.
+                # `compare_digest`, not `==`, so timing cannot leak the token.
+                # The scheme is case-insensitive (RFC 7235); the token is not.
+                scheme, _, token = raw.partition(b" ")
+                presented = token.strip() if scheme.lower() == b"bearer" else b""
+                # Compared before any throttling: an address can be a whole NAT or
+                # ingress, so one guesser must not lock the others out. Success
+                # leaves the count alone, or it would refill a guesser's attempts.
+                if hmac.compare_digest(presented, self.token.encode("utf-8")):
+                    return await self.inner(scope, receive, send)
+                # Only a token that was sent counts: clients probe without one first.
+                client = str((scope.get("client") or ("unknown",))[0])
+                count, last = self.failures.get(client, (0, 0.0))
+                waited = time.monotonic() - last
+                if waited >= AUTH_LOCKOUT_S:
+                    count = 0
+                if presented and count >= AUTH_MAX_FAILURES:
                     resp = Response(
-                        "Unauthorized",
-                        status_code=401,
-                        headers={"WWW-Authenticate": "Bearer"},
+                        "Too Many Requests",
+                        status_code=429,
+                        headers={"Retry-After": str(int(AUTH_LOCKOUT_S - waited) + 1)},
                     )
                     return await resp(scope, receive, send)
-                return await self.inner(scope, receive, send)
+                if presented:
+                    self.failures.pop(client, None)
+                    while len(self.failures) >= AUTH_MAX_CLIENTS:
+                        del self.failures[next(iter(self.failures))]
+                    self.failures[client] = (count + 1, time.monotonic())
+                    if count + 1 == AUTH_MAX_FAILURES:
+                        diagnostic(
+                            f"warning: {client} sent {AUTH_MAX_FAILURES} wrong auth tokens; "
+                            f"throttling its wrong tokens for {AUTH_LOCKOUT_S:.0f} s"
+                        )
+                resp = Response(
+                    "Unauthorized",
+                    status_code=401,
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+                return await resp(scope, receive, send)
 
         return AuthMiddleware(app, token=auth_token)
     return app
@@ -677,17 +670,8 @@ def resolve_paths(repo: str | None = None, out: str | None = None) -> tuple[Path
     if out_path.name == INDEX_DIRNAME and out_path.parent.is_dir():
         inferred = out_path.parent
         if out is None:
-            # Neither `repo` nor `--out` was given, so `out_path` is a bare
-            # `.r2g` and `inferred` is the process's working directory. That is
-            # how `repo2graph-mcp` with no arguments came to index whatever
-            # directory the MCP client happened to launch it in: Claude Desktop
-            # and Cursor do not inherit a project cwd, so for a client started
-            # in the user's home folder, a desktop, a mounted drive or a
-            # OneDrive root, the first tool call walked that entire tree.
-            #
-            # An explicit `--out <repo>/.r2g` is a deliberate choice of parent
-            # and is left alone; so is an explicit `repo`. Only the directory
-            # nobody named gets checked.
+            # Inferred from the working directory alone, which MCP clients often
+            # set to a home folder or drive root: check it is a project root.
             _assert_inferable_repo_root(inferred)
         return out_path, inferred
     return out_path, None
@@ -847,9 +831,7 @@ def main(argv: list[str] | None = None) -> int:
     log.add_argument(
         "--audit-log-level",
         choices=("none", "errors", "all"),
-        # `all` records every query's text and up to 512 chars of arguments,
-        # on stderr that MCP clients often keep in their own logs. Recording
-        # successful calls is an opt-in for operators who want that trail.
+        # `all` records every query's text, on stderr clients often keep: opt-in.
         default="errors",
         help="which tool calls produce an audit record (default: errors)",
     )
@@ -883,8 +865,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = p.parse_args(argv)
     index_dir, repo = resolve_paths(args.repo, args.out)
-    from .indexes import SECRET_RULES
-    from .nodes import STALENESS_TTL
+    from .common import SECRET_RULES, STALENESS_TTL
 
     SECRET_RULES["keywords"] = list(args.extra_secret_keywords)
     SECRET_RULES["dirs"] = list(args.extra_secret_dirs)

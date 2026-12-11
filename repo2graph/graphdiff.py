@@ -1,7 +1,7 @@
 """What changed structurally between two builds of a graph (#395).
 
 One computation behind three outputs: `repo2graph diff`, the per-build
-`human/CHANGELOG.md` (`changelog.py`), and through that file the GitHub
+`human/CHANGELOG.md` (`graphdiff.py`), and through that file the GitHub
 Action's job summary.
 
 Two choices make the output readable rather than merely complete:
@@ -20,6 +20,7 @@ Two choices make the output readable rather than merely complete:
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import subprocess
 from collections import defaultdict
@@ -27,7 +28,16 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from .edgemeta import counts_as_call
+from .export import atomic_write, make_path
+from .export import path as artifact_path
+from .graph import Graph
+from .query import read_jsonl
+from .security import MAX_QUALNAME_CHARS, clean_identifier
+
 Record = dict[str, Any]
+
+GIT_DIFF_TIMEOUT = 120
 
 
 def body_hashes(chunks: Iterable[Record]) -> dict[str, str]:
@@ -171,8 +181,9 @@ def diff_graphs(
     def callers(edges: Iterable[Record]) -> dict[str, set[str]]:
         out: dict[str, set[str]] = defaultdict(set)
         for e in edges:
-            if e.get("type") == "CALLS":
-                out[e["dst"]].add(e["src"])
+            src, dst = e.get("src"), e.get("dst")
+            if e.get("type") == "CALLS" and src is not None and dst is not None:
+                out[dst].add(src)
         return out
 
     old_callers, new_callers = callers(old_e.values()), callers(new_e.values())
@@ -287,60 +298,366 @@ def _format_sym(nid: str) -> str:
     return nid
 
 
+_C_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+_C_ESCAPE_RE = re.compile(r"\\([0-7]{3}|.)")
+_HUNK_RE = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def _unquote_git_path(name: str) -> str:
+    """A path as git prints it: plain, or C-quoted with octal-escaped bytes."""
+    name = name.rstrip("\t")  # git ends a `+++` name that holds a space with a tab
+    if len(name) < 2 or not (name.startswith('"') and name.endswith('"')):
+        return name
+    out = bytearray()
+    pos = 0
+    body = name[1:-1]
+    for m in _C_ESCAPE_RE.finditer(body):
+        out += body[pos : m.start()].encode("utf8", "surrogateescape")
+        esc = m.group(1)
+        out.append(int(esc, 8) & 0xFF if len(esc) == 3 else _C_ESCAPES.get(esc, ord(esc) & 0xFF))
+        pos = m.end()
+    out += body[pos:].encode("utf8", "surrogateescape")
+    return out.decode("utf8", "surrogateescape")
+
+
+def _header_path(header: list[str]) -> str | None:
+    """The file one `diff --git` block is about, from its lines before the first hunk.
+
+    The `diff --git` line itself is the last resort: it separates the two names
+    with a space that the names may hold too, so it is only unambiguous when
+    they are equal (which every block without the other lines has).
+    """
+    by_prefix: dict[str, str] = {}
+    for line in header[1:]:
+        for prefix in ("rename to ", "copy to ", "+++ ", "--- "):
+            if line.startswith(prefix):
+                by_prefix.setdefault(prefix, _unquote_git_path(line[len(prefix) :]))
+    for prefix in ("rename to ", "copy to "):
+        if prefix in by_prefix:
+            return by_prefix[prefix]
+    for prefix, side in (("+++ ", "b/"), ("--- ", "a/")):
+        if by_prefix.get(prefix, "").startswith(side):
+            return by_prefix[prefix][2:]
+    names = header[0][len("diff --git ") :]
+    half = len(names) // 2
+    old, new = _unquote_git_path(names[:half]), _unquote_git_path(names[half + 1 :])
+    if names[half : half + 1] == " " and old[:2] == "a/" and new[:2] == "b/" and old[2:] == new[2:]:
+        return new[2:]
+    _, sep, new = names.rpartition(" b/")
+    return new or None if sep else None
+
+
 def parse_git_diff_ranges(diff_text: str) -> dict[str, list[tuple[int, int]]]:
-    """Parse unified git diff output into file -> list of (start_line, end_line) spans."""
-    spans: dict[str, list[tuple[int, int]]] = defaultdict(list)
-    current_file: str | None = None
+    """Parse unified git diff output into file -> list of (start_line, end_line) spans.
 
-    for line in diff_text.splitlines():
+    A renamed file is listed under its new name, a deleted one under its old name.
+    """
+    spans: dict[str, list[tuple[int, int]]] = {}
+    current: list[tuple[int, int]] | None = None
+    header: list[str] = []
+
+    def end_header() -> None:
+        nonlocal current
+        if header:
+            path = _header_path(header)
+            current = None if path is None else spans.setdefault(path.replace("\\", "/"), [])
+            header.clear()
+
+    # split("\n"), not splitlines(): a form feed or U+2028 in a changed line
+    # would otherwise start a new "line" that could read as a header.
+    for raw in diff_text.split("\n"):
+        line = raw.rstrip("\r")
         if line.startswith("diff --git "):
-            parts = line.split(" ")
-            if len(parts) >= 4 and parts[3].startswith("b/"):
-                b_path = parts[3][2:].strip()
-                if b_path != "dev/null":
-                    current_file = b_path.replace("\\", "/")
-                    if current_file not in spans:
-                        spans[current_file] = []
-                elif parts[2].startswith("a/"):
-                    a_path = parts[2][2:].strip().replace("\\", "/")
-                    if a_path not in spans:
-                        spans[a_path] = []
-                    current_file = None
-            else:
-                current_file = None
-            continue
-
-        if current_file and line.startswith("@@ "):
-            m = re.search(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", line)
-            if m:
+            end_header()
+            header.append(line)
+        elif line.startswith("@@ "):
+            end_header()
+            m = _HUNK_RE.match(line)
+            if m and current is not None:
                 start = int(m.group(3))
                 count = int(m.group(4)) if m.group(4) is not None else 1
-                end = start + max(1, count) - 1
-                spans[current_file].append((start, end))
-
-    return dict(spans)
+                current.append((start, start + max(1, count) - 1))
+        elif header:
+            header.append(line)
+    end_header()
+    return spans
 
 
 def get_git_diff_spans(
     base_commit: str, repo_path: str | Path = "."
 ) -> dict[str, list[tuple[int, int]]]:
     """Get modified file spans by running git diff against base_commit."""
-    cmd = ["git", "diff", "-U0", base_commit]
+    from .integrity import GIT_HARDENING_ARGS, _no_repo_filters
+
+    # An option-shaped value would be parsed by git as a flag
+    # (`--output=<file>` writes anywhere).
+    if base_commit.startswith("-"):
+        raise ValueError(f"failed to run git diff against '{base_commit}': not a revision")
+    env = _no_repo_filters(repo_path)
+    if env is None:
+        raise ValueError(
+            f"failed to run git diff against '{base_commit}': unreadable git config, "
+            "or it defines filter programs, which need git >= 2.31 to turn off"
+        )
     try:
         proc = subprocess.run(
-            cmd,
+            # --no-ext-diff/--no-textconv: porcelain `diff` would otherwise run
+            # the checkout's configured external diff and textconv programs.
+            [
+                "git",
+                *GIT_HARDENING_ARGS,
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--ignore-submodules=dirty",
+                # The user's color, prefix and relative-path settings would
+                # otherwise change the format parsed below.
+                "--no-color",
+                "--no-relative",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                "-U0",
+                base_commit,
+            ],
             cwd=str(repo_path),
             capture_output=True,
-            text=True,
-            check=True,
             stdin=subprocess.DEVNULL,
+            timeout=GIT_DIFF_TIMEOUT,
+            env=env,
         )
-        return parse_git_diff_ranges(proc.stdout)
-    except (subprocess.CalledProcessError, FileNotFoundError, OSError) as exc:
+    except (OSError, subprocess.TimeoutExpired) as exc:
         raise ValueError(f"failed to run git diff against '{base_commit}': {exc}") from exc
+    if proc.returncode != 0:
+        failed = subprocess.CalledProcessError(proc.returncode, proc.args, proc.stdout, proc.stderr)
+        raise ValueError(f"failed to run git diff against '{base_commit}': {failed}") from failed
+    return parse_git_diff_ranges(proc.stdout.decode("utf8", "surrogateescape"))
 
 
-def find_affected_tests(  # noqa: C901 - complexity 58; see CQ-01/CQ-03
+#: Edge types a reverse walk follows from a node to the things that depend on it.
+_WALKED_EDGE_TYPES = ("TESTS", "CALLS", "INHERITS", "ROUTES_TO", "USES_FIXTURE")
+
+
+def _spans_to_check(
+    index: Any,
+    base_commit: str | None,
+    repo_path: str | Path | None,
+    modified_files: Iterable[str] | None,
+    modified_spans: dict[str, list[tuple[int, int]]] | None,
+    old_index_dir: str | Path | None,
+) -> dict[str, list[tuple[int, int]]]:
+    """path -> changed line spans (empty: the whole file), from whichever source was given."""
+    if modified_spans is not None:
+        return {k.replace("\\", "/"): v for k, v in modified_spans.items()}
+    if base_commit is not None:
+        return get_git_diff_spans(base_commit, repo_path=repo_path or ".")
+    if modified_files is not None:
+        return {f.replace("\\", "/"): [] for f in modified_files}
+    if old_index_dir is None:
+        return {}
+    delta = diff_indexes(old_index_dir, index.dir)
+    touched: set[str] = set()
+    for n in delta.get("added_nodes", []) + delta.get("removed_nodes", []):
+        if n.get("path"):
+            touched.add(n["path"])
+    for r in delta.get("renamed", []) + delta.get("possible_renames", []):
+        for end in (r.get("from", ""), r.get("to", "")):
+            if end.startswith("file:"):
+                touched.add(end[5:])
+    for c in delta.get("callers_changed", []):
+        nid = c.get("node", "")
+        if nid.startswith("sym:"):
+            touched.add(nid[4:].split("::")[0])
+    return {f.replace("\\", "/"): [] for f in touched}
+
+
+def _modified_symbols(index: Any, spans: dict[str, list[tuple[int, int]]]) -> set[str]:
+    """Symbols overlapping a changed span; every symbol of a file with no span hit."""
+    by_path: dict[str, list[Record]] = defaultdict(list)
+    for n in index.nodes.values():
+        if n.get("type") == "symbol":
+            by_path[(n.get("path") or "").replace("\\", "/")].append(n)
+    ids: set[str] = set()
+    for rel_path, line_spans in spans.items():
+        sym_nodes = by_path.get(rel_path.replace("\\", "/"), [])
+        hit = [
+            s
+            for s in sym_nodes
+            if line_spans
+            and isinstance(s.get("start_line"), int)
+            and isinstance(s.get("end_line"), int)
+            and any(
+                not (end < s["start_line"] or start > s["end_line"]) for start, end in line_spans
+            )
+        ]
+        ids.update(s["id"] for s in hit or sym_nodes)
+    return ids
+
+
+class _TestWalk:
+    """The reverse walk from modified symbols to the callers and tests that reach them."""
+
+    def __init__(self, index: Any, min_confidence: float, follow_shadowed_builtins: bool) -> None:
+        from .edgemeta import is_test_path
+
+        self.index = index
+        self.is_test_path = is_test_path
+        self.min_confidence = min_confidence
+        self.follow_shadowed_builtins = follow_shadowed_builtins
+        self.reverse_edges: dict[str, list[Record]] = defaultdict(list)
+        for e in index.edges:
+            self.reverse_edges[e["dst"]].append(e)
+        self.tests: set[str] = set()
+        # Kept out of `tests`: pytest collects nothing from a conftest, but
+        # reaching one means fixture consumers may be invisible (#513).
+        self.conftests: set[str] = set()
+        # `visited` is the blast radius; `expanded` is whether a node's own
+        # callers were queued. They must differ: a node visited but never
+        # expanded (a helper under `tests/`) made the real tests unreachable.
+        self.visited: set[str] = set()
+        self.expanded: set[str] = set()
+        self.impacted: set[str] = set()
+        self.next_frontier: list[str] = []
+        self.pruned_low_confidence = 0
+        self.shadowed_builtin_skipped = 0
+
+    def record_test_path(self, path: str) -> None:
+        if path.rsplit("/", 1)[-1] == "conftest.py":
+            self.conftests.add(path)
+        else:
+            self.tests.add(path)
+
+    def _path_of(self, nid: str) -> str:
+        return ((self.index.store.node(nid) or {}).get("path") or "").replace("\\", "/")
+
+    def note(self, src: str) -> None:
+        """Record `src`, and queue its own callers if they are still unexplored."""
+        self.visited.add(src)
+        src_path = self._path_of(src)
+        if not src_path and src.startswith("sym:"):
+            src_path = src[4:].split("::")[0].replace("\\", "/")
+        if src_path and self.is_test_path(src_path):
+            # Not a sink: fixtures and helpers under `tests/` define no test of
+            # their own, and the real tests are their callers.
+            self.record_test_path(src_path)
+        else:
+            self.impacted.add(src)
+        if src not in self.expanded:
+            self.expanded.add(src)
+            self.next_frontier.append(src)
+
+    def follows(self, e: Record) -> bool:
+        """Whether the walk crosses `e`; counts what it declines to cross."""
+        etype = e.get("type")
+        if etype not in _WALKED_EDGE_TYPES:
+            return False
+        if etype != "CALLS":
+            return True
+        # Dropped unconditionally, unlike the confidence floor: an ambiguous edge
+        # is a candidate call, a shadowed-builtin edge almost certainly went to
+        # the builtin (an edit to a local `len` must not select every test).
+        if e.get("shadowed_builtin") and not self.follow_shadowed_builtins:
+            self.shadowed_builtin_skipped += 1
+            return False
+        if self.min_confidence > 0:
+            try:
+                conf = float(e.get("confidence", 1.0))
+            except (TypeError, ValueError):
+                conf = 1.0
+            if conf < self.min_confidence or e.get("untyped_receiver"):
+                self.pruned_low_confidence += 1
+                return False
+        return True
+
+    def note_test_importers(self, path: str) -> None:
+        """Record the test files that import `path`."""
+        file_id = f"file:{path}"
+        self.visited.add(file_id)
+        for e in self.reverse_edges.get(file_id, []):
+            if e.get("type") != "IMPORTS":
+                continue
+            imp_src = e.get("src", "")
+            imp_path = (self.index.store.node(imp_src) or {}).get("path") or imp_src.removeprefix(
+                "file:"
+            )
+            imp_path = imp_path.replace("\\", "/")
+            if imp_path and self.is_test_path(imp_path):
+                self.record_test_path(imp_path)
+                self.visited.add(imp_src)
+
+    def run(self, start: set[str], max_hops: int) -> list[str]:
+        """Walk up to `max_hops`; return the frontier still unexpanded at the limit."""
+        self.visited |= start
+        self.expanded |= start
+        frontier = list(start)
+        hop = 0
+        while frontier and hop < max_hops:
+            hop += 1
+            self.next_frontier = []
+            for u in frontier:
+                for e in self.reverse_edges.get(u, []):
+                    src = e.get("src")
+                    if not src or not self.follows(e):
+                        continue
+                    if (
+                        e.get("type") == "TESTS"
+                        or src not in self.visited
+                        or src not in self.expanded
+                    ):
+                        self.note(src)
+                u_path = self._path_of(u)
+                if u_path:
+                    self.note_test_importers(u_path)
+            frontier = self.next_frontier
+        return frontier
+
+    def fixture_reasons(self, conftests: list[str]) -> list[str]:
+        """Why reaching `conftests` leaves the selection incomplete, if it does.
+
+        A test that receives a fixture never calls it by name, so with no
+        USES_FIXTURE tracking its consumers are invisible.
+        """
+        index = self.index
+        tracking = any(e.get("type") == "USES_FIXTURE" for e in index.edges) or any(
+            bool(n.get("is_fixture")) for n in index.nodes.values()
+        )
+        reached = ", ".join(conftests)
+        if not tracking:
+            return [
+                f"the walk reached {reached}, and a test that consumes a fixture by "
+                "injection rather than by calling it has no call edge to follow, so such tests "
+                "cannot be detected"
+            ]
+        conftest_set = {cf.replace("\\", "/") for cf in conftests}
+        reachable_conftest_syms = [
+            s
+            for s in self.visited
+            if s.startswith("sym:")
+            and (
+                (index.store.node(s) or {}).get("path", s[4:].split("::")[0]).replace("\\", "/")
+                in conftest_set
+            )
+        ]
+
+        def fixture_edges(s: str) -> list[Record]:
+            return [e for e in self.reverse_edges.get(s, []) if e.get("type") == "USES_FIXTURE"]
+
+        reachable_fixtures = [
+            s
+            for s in reachable_conftest_syms
+            if (index.store.node(s) or {}).get("is_fixture") or fixture_edges(s)
+        ]
+        if not reachable_fixtures:
+            return [f"the walk reached {reached}, but no fixture consumers could be identified"]
+        unconsumed = [_format_sym(fix) for fix in reachable_fixtures if not fixture_edges(fix)]
+        if unconsumed:
+            return [
+                f"the walk reached {reached}, but unconsumed fixture(s) "
+                f"({', '.join(sorted(unconsumed))}) have no identified test consumers"
+            ]
+        return []
+
+
+def find_affected_tests(
     index_or_dir: Any,
     *,
     base_commit: str | None = None,
@@ -354,337 +671,75 @@ def find_affected_tests(  # noqa: C901 - complexity 58; see CQ-01/CQ-03
 ) -> dict[str, Any]:
     """Identify modified symbols, impacted callers, and the tests that cover them.
 
-    **The two error directions are not symmetric here.** Selecting a test that
-    did not need to run costs CI a few seconds. *Missing* one means the run is
-    green on code nobody exercised, which is the whole failure this feature is
-    supposed to prevent -- so the reverse walk is tuned for recall, and anything
-    that would narrow it has to be asked for.
+    **Tuned for recall.** An extra test costs CI seconds; a missed one makes a
+    green run on unexercised code. So `min_confidence` defaults to 0.0: an
+    ambiguous call (confidence `1/n`) is a candidate call and is followed, as
+    are `untyped_receiver` edges. A `min_confidence > 0` narrows the walk and is
+    reported in `pruned_low_confidence`.
 
-    That is why `min_confidence` defaults to 0.0 rather than 0.5. A call to a
-    symbol with `n` definitions in scope is recorded at `confidence = 1/n`, so a
-    three-way-ambiguous call sits at 0.33: a 0.5 floor pruned the edge, severed
-    the walk at that hop, and silently dropped every test reachable only
-    through it. An ambiguous edge is a *candidate* call, and a candidate is
-    exactly what test selection must keep. `untyped_receiver` edges are
-    followed for the same reason.
+    `shadowed_builtin` CALLS edges are dropped unconditionally (the builtin is
+    almost always what ran), counted in `shadowed_builtin_skipped`, and mark
+    the result `truncated`; `follow_shadowed_builtins=True` keeps them for code
+    that really defines its own `len`.
 
-    `shadowed_builtin` is the one exclusion, and it is dropped *unconditionally*
-    rather than by the floor, because it is a different claim: an ambiguous edge
-    says "one of these n real definitions was called", while a shadowed-builtin
-    edge says "this call used a name that a local symbol happens to share with
-    a builtin", and the builtin is almost always what ran. Following them made
-    an edit to a function named `len` select every test that calls `len()`.
-    The count is still reported in `shadowed_builtin_skipped`, and it marks the
-    result `truncated`, because the classification is a heuristic and dropping a
-    real edge on a heuristic is exactly what this function promises to admit to.
-    `follow_shadowed_builtins=True` keeps them, which is the escape hatch for a
-    codebase that really does define and call its own `len` or `open`: a
-    heuristic with no override is one the caller cannot correct when it is
-    wrong about their code.
+    A reached `conftest.py` is reported in `conftests_reached`, never in
+    `affected_tests`, which stays a list a caller can pass to `pytest` (#513).
 
-    A `conftest.py` the walk reaches is reported in `conftests_reached` and
-    marks the result `truncated`, but is kept *out* of `affected_tests`: pytest
-    collects no test from a conftest, so handing one to a runner selects
-    nothing, while reaching one is the signal that fixture consumers are
-    invisible (#513). The list stays something a caller can pipe straight to
-    `pytest`; the caveat goes in the warning.
-
-    `max_hops` still bounds the walk, so the result can still be incomplete --
-    but it says so now. When the frontier is still non-empty at the limit,
-    `truncated` is True and `incomplete_reason` names the cause; a CI caller
-    that sees it should run the full suite rather than trust the subset. Pass a
-    `min_confidence > 0` to get the old narrowing back, and it is reported in
-    `pruned_low_confidence` so the trade is visible rather than implicit.
+    Whenever the subset is not provably complete (frontier left at `max_hops`,
+    pruned or skipped edges, invisible fixture consumers) `truncated` is True and
+    `incomplete_reason` says why; a CI caller should then run the full suite.
     """
     from .query import Index
-    from .testpaths import is_test_path
 
-    if isinstance(index_or_dir, Index):
-        index = index_or_dir
-    else:
-        index = Index(index_or_dir)
+    index = index_or_dir if isinstance(index_or_dir, Index) else Index(index_or_dir)
+    spans = _spans_to_check(
+        index, base_commit, repo_path, modified_files, modified_spans, old_index_dir
+    )
 
-    spans: dict[str, list[tuple[int, int]]] = {}
-    if modified_spans is not None:
-        spans = {k.replace("\\", "/"): v for k, v in modified_spans.items()}
-    elif base_commit is not None:
-        spans = get_git_diff_spans(base_commit, repo_path=repo_path or ".")
-    elif modified_files is not None:
-        spans = {f.replace("\\", "/"): [] for f in modified_files}
-    elif old_index_dir is not None:
-        delta = diff_indexes(old_index_dir, index.dir)
-        touched_files: set[str] = set()
-        for n in delta.get("added_nodes", []) + delta.get("removed_nodes", []):
-            if n.get("path"):
-                touched_files.add(n["path"])
-        for r in delta.get("renamed", []) + delta.get("possible_renames", []):
-            f_from = r.get("from", "")
-            f_to = r.get("to", "")
-            if f_from.startswith("file:"):
-                touched_files.add(f_from[5:])
-            if f_to.startswith("file:"):
-                touched_files.add(f_to[5:])
-        for c in delta.get("callers_changed", []):
-            nid = c.get("node", "")
-            if nid.startswith("sym:"):
-                touched_files.add(nid[4:].split("::")[0])
-        spans = {f.replace("\\", "/"): [] for f in touched_files}
-
-    modified_sym_ids: set[str] = set()
-    affected_tests_set: set[str] = set()
-    # Reached `conftest.py` files. Kept apart from `affected_tests_set` because
-    # pytest never collects a test from a conftest -- handing one to a runner
-    # selects nothing -- while reaching one is exactly the signal that fixture
-    # consumers are invisible. So it belongs in the warning, not in the list a
-    # caller pipes to `pytest`.
-    conftests_reached: set[str] = set()
-
-    def _record_test_path(path: str) -> None:
-        if path.rsplit("/", 1)[-1] == "conftest.py":
-            conftests_reached.add(path)
-        else:
-            affected_tests_set.add(path)
-
-    for rel_path, line_spans in spans.items():
-        rel_norm = rel_path.replace("\\", "/")
-        if is_test_path(rel_norm):
-            _record_test_path(rel_norm)
-
-        sym_nodes = [
-            n
-            for n in index.nodes.values()
-            if n.get("type") == "symbol" and (n.get("path") or "").replace("\\", "/") == rel_norm
-        ]
-
-        if line_spans:
-            matched_any = False
-            for s in sym_nodes:
-                s_start = s.get("start_line")
-                s_end = s.get("end_line")
-                if isinstance(s_start, int) and isinstance(s_end, int):
-                    if any(
-                        not (span_end < s_start or span_start > s_end)
-                        for span_start, span_end in line_spans
-                    ):
-                        modified_sym_ids.add(s["id"])
-                        matched_any = True
-            if not matched_any and sym_nodes:
-                for s in sym_nodes:
-                    modified_sym_ids.add(s["id"])
-        else:
-            for s in sym_nodes:
-                modified_sym_ids.add(s["id"])
-
-    reverse_edges: dict[str, list[Record]] = defaultdict(list)
-    for e in index.edges:
-        reverse_edges[e["dst"]].append(e)
-
-    visited_nodes: set[str] = set(modified_sym_ids)
-    impacted_callers_set: set[str] = set()
-
-    frontier = list(modified_sym_ids)
-    hop = 0
-    pruned_low_confidence = 0
-    shadowed_builtin_skipped = 0
-
-    # `visited_nodes` is the blast radius -- everything the walk touched, which
-    # is what the risk numbers are counted from. `expanded` is the separate
-    # question of whether a node's own callers have been looked at. They have to
-    # be separate sets: the `TESTS` branch used to mark a node visited without
-    # ever expanding it, and the `CALLS` branch then skipped it as already seen,
-    # so a helper module under `tests/` became a dead end and the real tests
-    # calling it were never found -- while the frontier still drained, so
-    # nothing reported the answer as incomplete.
-    expanded: set[str] = set(modified_sym_ids)
-
-    def _note(src: str) -> None:
-        """Record `src`, and queue its own callers if they are still unexplored."""
-        visited_nodes.add(src)
-        src_node = index.store.node(src) or {}
-        src_path = (src_node.get("path") or "").replace("\\", "/")
-        if not src_path and src.startswith("sym:"):
-            src_path = src[4:].split("::")[0].replace("\\", "/")
-
-        if src_path and is_test_path(src_path):
-            _record_test_path(src_path)
-            # Deliberately not a sink. `is_test_path` is true of every module
-            # under `tests/`, including `conftest.py`, fixtures and assertion
-            # helpers that define no test of their own -- for those the real
-            # tests are the callers, one hop further out.
-        else:
-            impacted_callers_set.add(src)
-        if src not in expanded:
-            expanded.add(src)
-            next_frontier.append(src)
-
-    while frontier and hop < max_hops:
-        hop += 1
-        next_frontier: list[str] = []
-        for u in frontier:
-            for e in reverse_edges.get(u, []):
-                etype = e.get("type")
-                src = e.get("src")
-                if not src:
-                    continue
-
-                if etype == "TESTS":
-                    _note(src)
-
-                elif etype in ("CALLS", "INHERITS", "ROUTES_TO", "USES_FIXTURE"):
-                    if etype == "CALLS":
-                        # `shadowed_builtin` is dropped unconditionally, and it
-                        # is not the same judgement as the confidence floor. An
-                        # ambiguous edge is a *candidate* -- one of n real
-                        # definitions that share the name, and the call went to
-                        # one of them. A shadowed-builtin edge is a
-                        # probably-wrong edge: the call almost certainly went to
-                        # the builtin, and the user symbol merely shares its
-                        # name. Following them made a two-line edit to a
-                        # function named `len` select every test in the repo
-                        # that calls `len()`, which is the feature failing in
-                        # the other direction.
-                        if e.get("shadowed_builtin") and not follow_shadowed_builtins:
-                            shadowed_builtin_skipped += 1
-                            continue
-                        if min_confidence > 0:
-                            try:
-                                conf = float(e.get("confidence", 1.0))
-                            except (TypeError, ValueError):
-                                conf = 1.0
-                            if conf < min_confidence or e.get("untyped_receiver"):
-                                pruned_low_confidence += 1
-                                continue
-
-                    if src not in visited_nodes or src not in expanded:
-                        _note(src)
-
-            u_node = index.store.node(u) or {}
-            u_path = (u_node.get("path") or "").replace("\\", "/")
-            if u_path:
-                file_id = f"file:{u_path}"
-                visited_nodes.add(file_id)
-                for e in reverse_edges.get(file_id, []):
-                    if e.get("type") == "IMPORTS":
-                        imp_src = e.get("src", "")
-                        imp_path = (index.store.node(imp_src) or {}).get(
-                            "path"
-                        ) or imp_src.removeprefix("file:")
-                        imp_path = imp_path.replace("\\", "/")
-                        if imp_path and is_test_path(imp_path):
-                            _record_test_path(imp_path)
-                            visited_nodes.add(imp_src)
-
-        frontier = next_frontier
-
+    walk = _TestWalk(index, min_confidence, follow_shadowed_builtins)
     for rel_path in spans:
         rel_norm = rel_path.replace("\\", "/")
-        file_id = f"file:{rel_norm}"
-        visited_nodes.add(file_id)
-        for e in reverse_edges.get(file_id, []):
-            if e.get("type") == "IMPORTS":
-                imp_src = e.get("src", "")
-                imp_path = (index.store.node(imp_src) or {}).get("path") or imp_src.removeprefix(
-                    "file:"
-                )
-                imp_path = imp_path.replace("\\", "/")
-                if imp_path and is_test_path(imp_path):
-                    _record_test_path(imp_path)
-                    visited_nodes.add(imp_src)
+        if walk.is_test_path(rel_norm):
+            walk.record_test_path(rel_norm)
+    modified_sym_ids = _modified_symbols(index, spans)
+    frontier = walk.run(modified_sym_ids, max_hops)
+    for rel_path in spans:
+        walk.note_test_importers(rel_path.replace("\\", "/"))
 
-    blast_radius = len(visited_nodes)
-    risk_score = round(min(1.0, len(impacted_callers_set) * 0.08 + blast_radius * 0.02), 2)
-    high_risk = bool(blast_radius >= 20 or len(impacted_callers_set) >= 8)
+    blast_radius = len(walk.visited)
+    risk_score = round(min(1.0, len(walk.impacted) * 0.08 + blast_radius * 0.02), 2)
+    high_risk = bool(blast_radius >= 20 or len(walk.impacted) >= 8)
 
-    # Say so when the subset is not provably complete, rather than returning a
-    # short list that reads exactly like a complete one. A caller that selects
-    # tests from `affected_tests` must treat `truncated` as "run everything".
     reasons: list[str] = []
     if frontier:
         reasons.append(
             f"the reverse walk still had {len(frontier)} node(s) to expand at the "
             f"max_hops={max_hops} limit"
         )
-    if pruned_low_confidence:
+    if walk.pruned_low_confidence:
         reasons.append(
-            f"{pruned_low_confidence} ambiguous CALLS edge(s) were pruned by "
+            f"{walk.pruned_low_confidence} ambiguous CALLS edge(s) were pruned by "
             f"min_confidence={min_confidence}"
         )
-    if shadowed_builtin_skipped:
+    if walk.shadowed_builtin_skipped:
         reasons.append(
-            f"{shadowed_builtin_skipped} CALLS edge(s) were skipped as calls to a "
+            f"{walk.shadowed_builtin_skipped} CALLS edge(s) were skipped as calls to a "
             "shadowed builtin, which is a heuristic"
         )
-    # Reaching a `conftest.py` means the walk is standing on pytest's fixture
-    # mechanism, and that is the one incompleteness no bookkeeping here can
-    # measure: a test that *receives* a fixture never calls it by name, so there
-    # is no edge to follow and the consumers are invisible. The walk finishes
-    # with an empty frontier and would otherwise report a complete answer whose
-    # only entry is the conftest itself.
-    #
-    # Conditioned on actually having reached one, rather than on the repository
-    # merely containing fixtures -- flagging every run would make `truncated`
-    # noise, which is the failure the flag exists to avoid.
-    conftests = sorted(conftests_reached)
+    conftests = sorted(walk.conftests)
     if conftests:
-        fixture_tracking_active = any(e.get("type") == "USES_FIXTURE" for e in index.edges) or any(
-            bool(n.get("is_fixture")) for n in index.nodes.values()
-        )
-
-        if not fixture_tracking_active:
-            reasons.append(
-                f"the walk reached {', '.join(conftests)}, and a test that consumes a fixture by "
-                "injection rather than by calling it has no call edge to follow, so such tests "
-                "cannot be detected"
-            )
-        else:
-            conftest_set = {cf.replace("\\", "/") for cf in conftests}
-            reachable_conftest_syms = [
-                s
-                for s in visited_nodes
-                if s.startswith("sym:")
-                and (
-                    (index.store.node(s) or {}).get("path", s[4:].split("::")[0]).replace("\\", "/")
-                    in conftest_set
-                )
-            ]
-
-            reachable_fixtures = [
-                s
-                for s in reachable_conftest_syms
-                if (index.store.node(s) or {}).get("is_fixture")
-                or any(e.get("type") == "USES_FIXTURE" for e in reverse_edges.get(s, []))
-            ]
-
-            if not reachable_fixtures:
-                reasons.append(
-                    f"the walk reached {', '.join(conftests)}, but no fixture consumers could be identified"
-                )
-            else:
-                unconsumed = []
-                for fix in reachable_fixtures:
-                    incoming_fixture_edges = [
-                        e for e in reverse_edges.get(fix, []) if e.get("type") == "USES_FIXTURE"
-                    ]
-                    if not incoming_fixture_edges:
-                        unconsumed.append(_format_sym(fix))
-                if unconsumed:
-                    reasons.append(
-                        f"the walk reached {', '.join(conftests)}, but unconsumed fixture(s) "
-                        f"({', '.join(sorted(unconsumed))}) have no identified test consumers"
-                    )
+        reasons += walk.fixture_reasons(conftests)
 
     return {
         "modified_symbols": sorted({_format_sym(nid) for nid in modified_sym_ids}),
-        "impacted_callers": sorted({_format_sym(nid) for nid in impacted_callers_set}),
-        "affected_tests": sorted(affected_tests_set),
+        "impacted_callers": sorted({_format_sym(nid) for nid in walk.impacted}),
+        "affected_tests": sorted(walk.tests),
         "blast_radius_nodes": blast_radius,
         "risk_score": risk_score,
         "high_risk": high_risk,
         "truncated": bool(reasons),
         "incomplete_reason": "; ".join(reasons),
-        "shadowed_builtin_skipped": shadowed_builtin_skipped,
-        # Reported separately from `affected_tests`, which stays a list a caller
-        # can hand to `pytest` unfiltered.
+        "shadowed_builtin_skipped": walk.shadowed_builtin_skipped,
         "conftests_reached": conftests,
     }
 
@@ -729,6 +784,11 @@ def render_pr_summary_markdown(result: dict[str, Any]) -> str:
     high_risk = result.get("high_risk", False)
     risk_label = "🔴 High Risk" if high_risk else "🟢 Low Risk"
 
+    def item(name: str) -> str:
+        # Names come from the diff and the checkout: a backtick or newline would
+        # end the code span and let the rest render as markdown.
+        return f"- `{clean_identifier(name, MAX_QUALNAME_CHARS).replace('`', chr(39))}`"
+
     lines = [
         "### 🎯 Semantic PR Blast Radius & Test Selection",
         "",
@@ -750,17 +810,216 @@ def render_pr_summary_markdown(result: dict[str, Any]) -> str:
         ]
     if mod_syms:
         lines.append("#### 📝 Directly Modified Symbols")
-        for s in mod_syms:
-            lines.append(f"- `{s}`")
+        lines += [item(s) for s in mod_syms]
         lines.append("")
     if tests:
         lines.append("#### 🧪 Selected Test Files to Run")
-        for t in tests:
-            lines.append(f"- `{t}`")
+        lines += [item(t) for t in tests]
         lines.append("")
     if callers:
         lines.append("<details><summary><b>Impacted Callers & Routes</b></summary>\n")
-        for c in callers:
-            lines.append(f"- `{c}`")
+        lines += [item(c) for c in callers]
         lines.append("\n</details>\n")
     return "\n".join(lines)
+
+
+# --- `human/CHANGELOG.md`: a per-push structural diff of the graph.
+
+MAX_ITEMS = 50
+
+INITIAL_MESSAGE = "## Initial build — no previous index to diff against.\n"
+
+# Same edge types as export.write_overview's hub ranking, so a node counted as
+# a hub there and a node counted as a "hotspot" here agree with each other.
+INDEGREE_EDGE_TYPES = ("IMPORTS", "CALLS")
+
+# A hotspot is a node whose in-degree grew by at least this many since the
+# previous build.
+HOTSPOT_DELTA = 3
+
+
+def previous_state(
+    outdir: str | Path,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:
+    """Snapshot the previous build's nodes/edges, or None if there is none.
+
+    Must be called before `export.dump_all` runs: `dump_all` overwrites
+    `agent/nodes.jsonl` and `agent/edges.jsonl` with the *new* build's data,
+    and by the time this function's return value is used the on-disk files no
+    longer hold what it needs to read.
+
+    Returns:
+        `(prev_nodes, prev_edges)` read from `agent/nodes.jsonl` and
+        `agent/edges.jsonl`, or None when either file is missing or
+        unreadable -- the "no previous build" case, which callers must render
+        as `INITIAL_MESSAGE` rather than an empty diff.
+    """
+    nodes_path = artifact_path(outdir, "nodes.jsonl")
+    edges_path = artifact_path(outdir, "edges.jsonl")
+    if not nodes_path.exists() or not edges_path.exists():
+        return None
+    try:
+        prev_nodes = read_jsonl(nodes_path)
+        prev_edges = read_jsonl(edges_path)
+    except (OSError, ValueError):
+        return None
+    return prev_nodes, prev_edges
+
+
+def _prev_commit_sha(outdir: str | Path) -> str | None:
+    """A previously recorded commit sha, if one exists.
+
+    `agent/index.json` is written only by `repo2graph github`/`fetch.py`, so a
+    plain `repo2graph build` run over the same `-o` directory has usually never
+    recorded one; that is expected, not an error -- the header then shows only
+    the current sha.
+    """
+    idx_path = artifact_path(outdir, "index.json")
+    if not idx_path.exists():
+        return None
+    try:
+        data = json.loads(idx_path.read_text(encoding="utf8"))
+    except (OSError, ValueError):
+        return None
+    sha = data.get("commit") if isinstance(data, dict) else None
+    return sha if isinstance(sha, str) and sha and sha != "unknown" else None
+
+
+def resolve_shas(repo_path: str | Path, outdir: str | Path) -> tuple[str | None, str | None]:
+    """(current_short_sha, previous_short_sha) for the CHANGELOG.md header.
+
+    Call before `dump_all` writes a new `agent/index.json` (`build` itself
+    never writes one, but a directory reused from a prior `repo2graph github`
+    run might already carry one) -- same "read the old state first" ordering
+    as `previous_state`.
+    """
+    from .fetch import head_sha
+
+    prev_sha = _prev_commit_sha(outdir)
+    sha = head_sha(Path(repo_path))
+    current = sha if sha and sha != "unknown" else None
+    return current, prev_sha
+
+
+def _indegree(edges: list[dict[str, Any]]) -> dict[str, int]:
+    deg: dict[str, int] = {}
+    for e in edges:
+        if e.get("type") in INDEGREE_EDGE_TYPES:
+            # Same gate as the repo map: a low-confidence CALLS guess (e.g.
+            # `d.get()` capped as an untyped receiver) is not a caller.
+            if e.get("type") == "CALLS" and not counts_as_call(e):
+                continue
+            dst = e.get("dst")
+            if dst is not None:
+                deg[dst] = deg.get(dst, 0) + 1
+    return deg
+
+
+def _escape_md(text: Any) -> str:
+    return str(text or "").replace("`", "'").replace("|", "\\|")
+
+
+def _node_line(n: dict[str, Any]) -> str:
+    return f"- {_escape_md(n.get('id'))}  ({_escape_md(n.get('type', ''))})"
+
+
+def _edge_line(e: dict[str, Any]) -> str:
+    conf = e.get("confidence")
+    suffix = f"  (confidence: {conf})" if conf is not None else ""
+    return f"- {_escape_md(e.get('type'))}: {_escape_md(e.get('src'))} → {_escape_md(e.get('dst'))}{suffix}"
+
+
+def _section(lines: list[str], count: int) -> list[str]:
+    """Cap a section at MAX_ITEMS lines, appending the "... and N more" line."""
+    if count > MAX_ITEMS:
+        lines = [*lines[:MAX_ITEMS], f"... and {count - MAX_ITEMS} more"]
+    return lines
+
+
+def build_changelog_markdown(
+    g: Graph,
+    prev_nodes: list[dict[str, Any]],
+    prev_edges: list[dict[str, Any]],
+    short_sha: str | None,
+    prev_short_sha: str | None,
+    build_date: str,
+) -> str:
+    """The CHANGELOG.md body for a build that has a previous index to diff.
+
+    `g` is the just-built `Graph` (its `.nodes`/`.edges` are the *new* state);
+    `prev_nodes`/`prev_edges` is the snapshot `previous_state` took before this
+    build's `dump_all` overwrote them.
+    """
+    # The same computation as `repo2graph diff`, without rename pairing: this
+    # file has always listed what moved as removed + added, and the Action's
+    # job summary parses its section counts.
+    delta = diff_graphs(prev_nodes, prev_edges, g.nodes.values(), g.edges, detect_renames=False)
+    new_nodes = delta["added_nodes"]
+    removed_nodes = delta["removed_nodes"]
+    new_edges = delta["added_edges"]
+    removed_edges = delta["removed_edges"]
+
+    prev_indeg = _indegree(prev_edges)
+    curr_indeg = _indegree(g.edges)
+    hotspots = sorted(
+        (
+            (nid, prev_indeg.get(nid, 0), new_deg)
+            for nid, new_deg in curr_indeg.items()
+            if new_deg - prev_indeg.get(nid, 0) >= HOTSPOT_DELTA
+        ),
+        key=lambda t: (-(t[2] - t[1]), t[0]),
+    )
+
+    if short_sha and prev_short_sha:
+        header = f"## Graph delta — {short_sha} vs {prev_short_sha}  ({build_date})"
+    elif short_sha:
+        header = f"## Graph delta — {short_sha}  ({build_date})"
+    else:
+        header = f"## Graph delta  ({build_date})"
+
+    out = [header]
+    if new_nodes:
+        out += ["", f"### New nodes (+{len(new_nodes)})"]
+        out += _section([_node_line(n) for n in new_nodes], len(new_nodes))
+    if removed_nodes:
+        out += ["", f"### Removed nodes (-{len(removed_nodes)})"]
+        out += _section([_node_line(n) for n in removed_nodes], len(removed_nodes))
+    if new_edges:
+        out += ["", f"### New edges (+{len(new_edges)})"]
+        out += _section([_edge_line(e) for e in new_edges], len(new_edges))
+    if removed_edges:
+        out += ["", f"### Removed edges (-{len(removed_edges)})"]
+        out += _section([_edge_line(e) for e in removed_edges], len(removed_edges))
+    if hotspots:
+        out += ["", "### New hotspots (nodes that gained 3+ in-degree since last build)"]
+        lines = [f"- {_escape_md(nid)}  (was {old}, now {new})" for nid, old, new in hotspots]
+        out += _section(lines, len(hotspots))
+
+    return "\n".join(out) + "\n"
+
+
+def write_changelog(
+    outdir: str | Path,
+    g: Graph,
+    prev_state: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None,
+    short_sha: str | None,
+    prev_short_sha: str | None,
+    build_date: str,
+) -> Path:
+    """Write `human/CHANGELOG.md` via the shared `atomic_write`.
+
+    `prev_state` is `previous_state(outdir)`'s return value, captured before
+    `dump_all` ran; None means "no previous build" and produces the
+    `INITIAL_MESSAGE` file verbatim.
+    """
+    target = make_path(outdir, "CHANGELOG.md")
+    if prev_state is None:
+        text = INITIAL_MESSAGE
+    else:
+        prev_nodes, prev_edges = prev_state
+        text = build_changelog_markdown(
+            g, prev_nodes, prev_edges, short_sha, prev_short_sha, build_date
+        )
+    with atomic_write(target, "w", encoding="utf8", newline="\n") as fh:
+        fh.write(text)
+    return target

@@ -66,7 +66,7 @@ export const LANGUAGES: readonly string[] = [
   "typescript",
 ];
 
-/** Node types and what each one is (repo2graph.viz.NODE_TYPES). */
+/** Node types and what each one is (repo2graph.viz.NODE_TYPES, FRAMEWORK_NODE_TYPES). */
 export const NODE_TYPES: Readonly<Record<string, string>> = {
   "repo": "the repository itself; one per index",
   "dir": "a directory",
@@ -74,9 +74,10 @@ export const NODE_TYPES: Readonly<Record<string, string>> = {
   "symbol": "a function, method, class, struct, trait, interface, type or module",
   "module": "an import target that is not a file in this repo",
   "external": "a call target that could not be resolved in this repo (stdlib or third-party)",
+  "route": "an HTTP endpoint declared by a decorator, named `<METHOD> <path>` with the mount prefix already joined on",
 };
 
-/** Edge types and what each one is (repo2graph.viz.EDGE_TYPES, REFERENCE_EDGE_TYPES). */
+/** Edge types and what each one is (repo2graph.viz.EDGE_TYPES, REFERENCE_EDGE_TYPES, FRAMEWORK_EDGE_TYPES). */
 export const EDGE_TYPES: Readonly<Record<string, string>> = {
   "CONTAINS": "repo -> dir -> file",
   "DEFINES": "file -> symbol, and symbol -> symbol nested inside it",
@@ -89,4 +90,7 @@ export const EDGE_TYPES: Readonly<Record<string, string>> = {
   "READS": "symbol -> module-level variable/constant or class field it reads",
   "WRITES": "symbol -> module-level variable (Python: under `global`) or class field it assigns",
   "REFERENCES": "symbol -> class/interface/type it names in a type annotation",
+  "ROUTES_TO": "route -> the handler symbol its decorator is attached to; exact, confidence 1.0. Decorator-declared routing only (FastAPI, Flask, Starlette, Sanic, NestJS); a call-registered route has no edge",
+  "INJECTS": "symbol -> a dependency it declares (FastAPI `Depends`/`Security`)",
+  "MODELS": "model class -> a related model class, from an ORM relation field (Django `ForeignKey`/`ManyToManyField`, SQLAlchemy `relationship`); carries `relation` and the declaring `field`",
 };

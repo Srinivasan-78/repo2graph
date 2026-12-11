@@ -1,0 +1,1036 @@
+{
+ "tasks": [
+  {
+   "id": "sl-str-scrapy-01",
+   "repo": "scrapy",
+   "kind": "structural",
+   "relation": "callers",
+   "query": "what calls warn_on_generator_with_return_value before handing a response to the spider",
+   "evidence": [
+    {
+     "path": "core/scraper.py",
+     "symbol": "Scraper.call_spider",
+     "lines": [
+      199,
+      223
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-scrapy-02",
+   "repo": "scrapy",
+   "kind": "structural",
+   "relation": "callers",
+   "query": "which code relies on url_is_from_any_domain to decide whether a url belongs to the configured domains",
+   "evidence": [
+    {
+     "path": "downloadermiddlewares/httpauth.py",
+     "symbol": "HttpAuthMiddleware.process_request",
+     "lines": [
+      41,
+      48
+     ]
+    },
+    {
+     "path": "linkextractors/lxmlhtml.py",
+     "symbol": "LxmlLinkExtractor._link_allowed",
+     "lines": [
+      215,
+      235
+     ]
+    },
+    {
+     "path": "linkextractors/lxmlhtml.py",
+     "symbol": "LxmlLinkExtractor.matches",
+     "lines": [
+      237,
+      249
+     ]
+    },
+    {
+     "path": "utils/url.py",
+     "symbol": "url_is_from_spider",
+     "lines": [
+      40,
+      44
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-scrapy-03",
+   "repo": "scrapy",
+   "kind": "structural",
+   "relation": "callee",
+   "query": "what computes the hash that RFPDupeFilter uses to tell whether a request was seen before",
+   "evidence": [
+    {
+     "path": "utils/request.py",
+     "symbol": "fingerprint",
+     "lines": [
+      38,
+      98
+     ]
+    },
+    {
+     "path": "utils/request.py",
+     "symbol": "RequestFingerprinter.fingerprint",
+     "lines": [
+      138,
+      139
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-scrapy-04",
+   "repo": "scrapy",
+   "kind": "structural",
+   "relation": "inheritance",
+   "query": "ImagesPipeline does not define process_item itself, so which implementation runs for each item",
+   "evidence": [
+    {
+     "path": "pipelines/media.py",
+     "symbol": "MediaPipeline.process_item",
+     "lines": [
+      177,
+      186
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-scrapy-05",
+   "repo": "scrapy",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "query": "after the engine takes a request off the scheduler, where is it put into a per-domain download queue",
+   "evidence": [
+    {
+     "path": "core/downloader/__init__.py",
+     "symbol": "Downloader.fetch",
+     "lines": [
+      117,
+      126
+     ]
+    },
+    {
+     "path": "core/downloader/__init__.py",
+     "symbol": "Downloader._enqueue_request",
+     "lines": [
+      167,
+      182
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-jinja-01",
+   "repo": "jinja",
+   "kind": "structural",
+   "relation": "callee",
+   "query": "what does Environment.handle_exception use to make an error point at the template line instead of the generated python",
+   "evidence": [
+    {
+     "path": "debug.py",
+     "symbol": "rewrite_traceback_stack",
+     "lines": [
+      14,
+      73
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-jinja-02",
+   "repo": "jinja",
+   "kind": "structural",
+   "relation": "callers",
+   "query": "who calls get_bucket and set_bucket on the bytecode cache",
+   "evidence": [
+    {
+     "path": "loaders.py",
+     "symbol": "BaseLoader.load",
+     "lines": [
+      108,
+      149
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-jinja-03",
+   "repo": "jinja",
+   "kind": "structural",
+   "relation": "inheritance",
+   "query": "NativeCodeGenerator overrides _output_child_to_const, which base class method ends up calling that override",
+   "evidence": [
+    {
+     "path": "compiler.py",
+     "symbol": "CodeGenerator.visit_Output",
+     "lines": [
+      1503,
+      1580
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-jinja-04",
+   "repo": "jinja",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "query": "follow Environment.compile from template source text to python source, what parses it and what generates the code",
+   "evidence": [
+    {
+     "path": "parser.py",
+     "symbol": "Parser.parse",
+     "lines": [
+      1045,
+      1049
+     ]
+    },
+    {
+     "path": "compiler.py",
+     "symbol": "generate",
+     "lines": [
+      101,
+      122
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-jinja-05",
+   "repo": "jinja",
+   "kind": "structural",
+   "relation": "callee",
+   "query": "where do constant expressions get evaluated ahead of time while the code generator is visiting nodes",
+   "evidence": [
+    {
+     "path": "optimizer.py",
+     "symbol": "Optimizer.generic_visit",
+     "lines": [
+      31,
+      48
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-rq-01",
+   "repo": "rq",
+   "kind": "structural",
+   "relation": "callers",
+   "query": "what calls Queue.enqueue_dependents",
+   "evidence": [
+    {
+     "path": "job.py",
+     "symbol": "Job.cancel",
+     "lines": [
+      1147,
+      1200
+     ]
+    },
+    {
+     "path": "worker.py",
+     "symbol": "BaseWorker.handle_job_failure",
+     "lines": [
+      691,
+      744
+     ]
+    },
+    {
+     "path": "worker.py",
+     "symbol": "Worker.handle_job_success",
+     "lines": [
+      1544,
+      1604
+     ]
+    },
+    {
+     "path": "registry.py",
+     "symbol": "StartedJobRegistry.cleanup",
+     "lines": [
+      244,
+      306
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-rq-02",
+   "repo": "rq",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "query": "when a stop job message comes in over pubsub, which functions handle it after the worker receives the payload",
+   "evidence": [
+    {
+     "path": "command.py",
+     "symbol": "handle_command",
+     "lines": [
+      85,
+      97
+     ]
+    },
+    {
+     "path": "command.py",
+     "symbol": "handle_stop_job_command",
+     "lines": [
+      128,
+      143
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-rq-03",
+   "repo": "rq",
+   "kind": "structural",
+   "relation": "delegation",
+   "query": "perform_job runs the job with a time limit, what actually interrupts it when the limit is passed",
+   "evidence": [
+    {
+     "path": "timeouts.py",
+     "symbol": "UnixSignalDeathPenalty.handle_death_penalty",
+     "lines": [
+      62,
+      63
+     ]
+    },
+    {
+     "path": "timeouts.py",
+     "symbol": "UnixSignalDeathPenalty.setup_death_penalty",
+     "lines": [
+      65,
+      70
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-rq-04",
+   "repo": "rq",
+   "kind": "structural",
+   "relation": "callee",
+   "query": "how does Queue.enqueue_many work out which jobs still have unfinished dependencies",
+   "evidence": [
+    {
+     "path": "dependency.py",
+     "symbol": "Dependency.get_jobs_with_met_dependencies",
+     "lines": [
+      11,
+      27
+     ]
+    },
+    {
+     "path": "job.py",
+     "symbol": "Job.dependencies_are_met",
+     "lines": [
+      1616,
+      1675
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-rq-05",
+   "repo": "rq",
+   "kind": "structural",
+   "relation": "callers",
+   "query": "what calls ScheduledJobRegistry.get_jobs_to_schedule to move due jobs onto their queue",
+   "evidence": [
+    {
+     "path": "scheduler.py",
+     "symbol": "RQScheduler.enqueue_scheduled_jobs",
+     "lines": [
+      132,
+      159
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-alembic-01",
+   "repo": "alembic",
+   "kind": "structural",
+   "relation": "callers",
+   "query": "what calls ScriptDirectory._stamp_revs",
+   "evidence": [
+    {
+     "path": "command.py",
+     "symbol": "stamp",
+     "lines": [
+      635,
+      699
+     ]
+    },
+    {
+     "path": "runtime/migration.py",
+     "symbol": "MigrationContext.stamp",
+     "lines": [
+      555,
+      569
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-alembic-02",
+   "repo": "alembic",
+   "kind": "structural",
+   "relation": "inheritance",
+   "query": "which database dialects override DefaultImpl.compare_server_default with their own version",
+   "evidence": [
+    {
+     "path": "ddl/mssql.py",
+     "symbol": "MSSQLImpl.compare_server_default",
+     "lines": [
+      227,
+      247
+     ]
+    },
+    {
+     "path": "ddl/mysql.py",
+     "symbol": "MySQLImpl.compare_server_default",
+     "lines": [
+      186,
+      251
+     ]
+    },
+    {
+     "path": "ddl/oracle.py",
+     "symbol": "OracleImpl.compare_server_default",
+     "lines": [
+      59,
+      85
+     ]
+    },
+    {
+     "path": "ddl/postgresql.py",
+     "symbol": "PostgresqlImpl.compare_server_default",
+     "lines": [
+      105,
+      148
+     ]
+    },
+    {
+     "path": "ddl/sqlite.py",
+     "symbol": "SQLiteImpl.compare_server_default",
+     "lines": [
+      99,
+      124
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-alembic-03",
+   "repo": "alembic",
+   "kind": "structural",
+   "relation": "callee",
+   "query": "after generate_revision writes a new file, what runs formatters such as black on it",
+   "evidence": [
+    {
+     "path": "script/write_hooks.py",
+     "symbol": "_run_hooks",
+     "lines": [
+      66,
+      92
+     ]
+    },
+    {
+     "path": "script/write_hooks.py",
+     "symbol": "_invoke",
+     "lines": [
+      45,
+      63
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-alembic-04",
+   "repo": "alembic",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "query": "when autogenerate compares column types, how does the check get from _compare_type down to the dialect",
+   "evidence": [
+    {
+     "path": "runtime/migration.py",
+     "symbol": "MigrationContext._compare_type",
+     "lines": [
+      705,
+      722
+     ]
+    },
+    {
+     "path": "ddl/impl.py",
+     "symbol": "DefaultImpl.compare_type",
+     "lines": [
+      584,
+      598
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-alembic-05",
+   "repo": "alembic",
+   "kind": "structural",
+   "relation": "delegation",
+   "query": "a migration calls op.create_index, what code carries out the CreateIndexOp and emits the DDL",
+   "evidence": [
+    {
+     "path": "operations/toimpl.py",
+     "symbol": "create_index",
+     "lines": [
+      104,
+      114
+     ]
+    },
+    {
+     "path": "ddl/impl.py",
+     "symbol": "DefaultImpl.create_index",
+     "lines": [
+      434,
+      435
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-fastify-01",
+   "repo": "fastify",
+   "kind": "structural",
+   "relation": "callers",
+   "query": "what calls wrapThenable to deal with an async function's promise",
+   "evidence": [
+    {
+     "path": "handleRequest.js",
+     "symbol": "preHandlerCallbackInner",
+     "lines": [
+      144,
+      183
+     ]
+    },
+    {
+     "path": "error-handler.js",
+     "symbol": "handleError",
+     "lines": [
+      30,
+      80
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-fastify-02",
+   "repo": "fastify",
+   "kind": "structural",
+   "relation": "callee",
+   "query": "when a HEAD route is created automatically for a GET route, what sets its content-length without sending the body",
+   "evidence": [
+    {
+     "path": "headRoute.js",
+     "symbol": "headRouteOnSendHandler",
+     "lines": [
+      2,
+      22
+     ]
+    },
+    {
+     "path": "headRoute.js",
+     "symbol": "parseHeadOnSendHandlers",
+     "lines": [
+      24,
+      27
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-fastify-03",
+   "repo": "fastify",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "query": "trace a POST from handleRequest, what reads the body and what then checks it against the schema",
+   "evidence": [
+    {
+     "path": "contentTypeParser.js",
+     "symbol": "ContentTypeParser.run",
+     "lines": [
+      173,
+      218
+     ]
+    },
+    {
+     "path": "validation.js",
+     "symbol": "validate",
+     "lines": [
+      138,
+      195
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-fastify-04",
+   "repo": "fastify",
+   "kind": "structural",
+   "relation": "delegation",
+   "query": "what does pluginOverride call to give each plugin its own copy of the hooks, request and reply",
+   "evidence": [
+    {
+     "path": "hooks.js",
+     "symbol": "buildHooks",
+     "lines": [
+      73,
+      91
+     ]
+    },
+    {
+     "path": "request.js",
+     "symbol": "buildRequest",
+     "lines": [
+      57,
+      63
+     ]
+    },
+    {
+     "path": "reply.js",
+     "symbol": "buildReply",
+     "lines": [
+      854,
+      882
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-fastify-05",
+   "repo": "fastify",
+   "kind": "structural",
+   "relation": "callee",
+   "query": "when reply.send gets an Error, which function picks the error handler to run",
+   "evidence": [
+    {
+     "path": "error-handler.js",
+     "symbol": "handleError",
+     "lines": [
+      30,
+      80
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-socketio-01",
+   "repo": "socketio",
+   "kind": "structural",
+   "relation": "callers",
+   "query": "which parts of the server call persistSession and restoreSession on the adapter",
+   "evidence": [
+    {
+     "path": "socket.io/lib/socket.ts",
+     "symbol": "Socket._onclose",
+     "lines": [
+      650,
+      673
+     ]
+    },
+    {
+     "path": "socket.io/lib/namespace.ts",
+     "symbol": "Namespace._createSocket",
+     "lines": [
+      378,
+      402
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-socketio-02",
+   "repo": "socketio",
+   "kind": "structural",
+   "relation": "inheritance",
+   "query": "calling socketsJoin with a cluster adapter, which adapter methods make matching sockets on every server join the room",
+   "evidence": [
+    {
+     "path": "socket.io-adapter/lib/cluster-adapter.ts",
+     "symbol": "ClusterAdapter.addSockets",
+     "lines": [
+      506,
+      524
+     ]
+    },
+    {
+     "path": "socket.io-adapter/lib/in-memory-adapter.ts",
+     "symbol": "Adapter.addSockets",
+     "lines": [
+      303,
+      307
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-socketio-03",
+   "repo": "socketio",
+   "kind": "structural",
+   "relation": "callee",
+   "query": "what turns the raw data into a packet when the client Manager.ondata receives it",
+   "evidence": [
+    {
+     "path": "socket.io-parser/lib/index.ts",
+     "symbol": "Decoder.add",
+     "lines": [
+      161,
+      197
+     ]
+    },
+    {
+     "path": "socket.io-parser/lib/index.ts",
+     "symbol": "Decoder.decodeString",
+     "lines": [
+      205,
+      270
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-socketio-04",
+   "repo": "socketio",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "query": "what runs between Client.doConnect and the connection event firing on the namespace",
+   "evidence": [
+    {
+     "path": "socket.io/lib/namespace.ts",
+     "symbol": "Namespace._add",
+     "lines": [
+      331,
+      376
+     ]
+    },
+    {
+     "path": "socket.io/lib/namespace.ts",
+     "symbol": "Namespace._doConnect",
+     "lines": [
+      404,
+      423
+     ]
+    },
+    {
+     "path": "socket.io/lib/socket.ts",
+     "symbol": "Socket._onconnect",
+     "lines": [
+      508,
+      520
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-socketio-05",
+   "repo": "socketio",
+   "kind": "structural",
+   "relation": "callee",
+   "query": "what does the client's Polling transport use to pack several packets into one http body and split a response back up",
+   "evidence": [
+    {
+     "path": "engine.io-parser/lib/index.ts",
+     "symbol": "encodePayload",
+     "lines": [
+      13,
+      31
+     ]
+    },
+    {
+     "path": "engine.io-parser/lib/index.ts",
+     "symbol": "decodePayload",
+     "lines": [
+      33,
+      47
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-mobx-01",
+   "repo": "mobx",
+   "kind": "structural",
+   "relation": "callers",
+   "query": "what calls deepEqual to compare values structurally",
+   "evidence": [
+    {
+     "path": "utils/comparer.ts",
+     "symbol": "structuralComparer",
+     "lines": [
+      11,
+      13
+     ]
+    },
+    {
+     "path": "utils/comparer.ts",
+     "symbol": "shallowComparer",
+     "lines": [
+      15,
+      17
+     ]
+    },
+    {
+     "path": "types/modifiers.ts",
+     "symbol": "refStructEnhancer",
+     "lines": [
+      85,
+      93
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-mobx-02",
+   "repo": "mobx",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "query": "after an atom reports it changed, what marks its observers stale and gets an autorun queued to run again",
+   "evidence": [
+    {
+     "path": "core/observable.ts",
+     "symbol": "propagateChanged",
+     "lines": [
+      185,
+      203
+     ]
+    },
+    {
+     "path": "core/reaction.ts",
+     "symbol": "Reaction.schedule_",
+     "lines": [
+      118,
+      124
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-mobx-03",
+   "repo": "mobx",
+   "kind": "structural",
+   "relation": "callee",
+   "query": "what does ComputedValue.computeValue_ use to record which observables were read during the computation",
+   "evidence": [
+    {
+     "path": "core/derivation.ts",
+     "symbol": "trackDerivedFunction",
+     "lines": [
+      167,
+      198
+     ]
+    },
+    {
+     "path": "core/derivation.ts",
+     "symbol": "bindDependencies",
+     "lines": [
+      225,
+      285
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-mobx-04",
+   "repo": "mobx",
+   "kind": "structural",
+   "relation": "inheritance",
+   "query": "where are the reportChanged and reportObserved methods that ObservableValue inherits",
+   "evidence": [
+    {
+     "path": "core/atom.ts",
+     "symbol": "Atom.reportChanged",
+     "lines": [
+      92,
+      96
+     ]
+    },
+    {
+     "path": "core/atom.ts",
+     "symbol": "Atom.reportObserved",
+     "lines": [
+      85,
+      87
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-mobx-05",
+   "repo": "mobx",
+   "kind": "structural",
+   "relation": "callee",
+   "query": "how does observe() find the internal object that holds the listeners for the thing it was given",
+   "evidence": [
+    {
+     "path": "types/type-utils.ts",
+     "symbol": "getAdministration",
+     "lines": [
+      68,
+      85
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-bbolt-01",
+   "repo": "bbolt",
+   "kind": "structural",
+   "relation": "callers",
+   "query": "what calls the freelist's Free method to give pages back",
+   "evidence": [
+    {
+     "path": "bucket.go",
+     "symbol": "Bucket.free",
+     "lines": [
+      898,
+      912
+     ]
+    },
+    {
+     "path": "node.go",
+     "symbol": "node.free",
+     "lines": [
+      494,
+      499
+     ]
+    },
+    {
+     "path": "node.go",
+     "symbol": "node.spill",
+     "lines": [
+      295,
+      361
+     ]
+    },
+    {
+     "path": "tx.go",
+     "symbol": "Tx.Commit",
+     "lines": [
+      170,
+      283
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-bbolt-02",
+   "repo": "bbolt",
+   "kind": "structural",
+   "relation": "inheritance",
+   "query": "what are the implementations of mergeSpans that the shared freelist's release ends up calling",
+   "evidence": [
+    {
+     "path": "internal/freelist/array.go",
+     "symbol": "array.mergeSpans",
+     "lines": [
+      71,
+      99
+     ]
+    },
+    {
+     "path": "internal/freelist/hashmap.go",
+     "symbol": "hashMap.mergeSpans",
+     "lines": [
+      171,
+      203
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-bbolt-03",
+   "repo": "bbolt",
+   "kind": "structural",
+   "relation": "callee",
+   "query": "how does DB.meta decide whether a meta page is corrupt, including the checksum",
+   "evidence": [
+    {
+     "path": "internal/common/meta.go",
+     "symbol": "Meta.Validate",
+     "lines": [
+      25,
+      34
+     ]
+    },
+    {
+     "path": "internal/common/meta.go",
+     "symbol": "Meta.Sum64",
+     "lines": [
+      61,
+      65
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-bbolt-04",
+   "repo": "bbolt",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "query": "during Tx.Commit, what chain of spill calls writes changed buckets and nodes out to new pages",
+   "evidence": [
+    {
+     "path": "bucket.go",
+     "symbol": "Bucket.spill",
+     "lines": [
+      742,
+      798
+     ]
+    },
+    {
+     "path": "node.go",
+     "symbol": "node.spill",
+     "lines": [
+      295,
+      361
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-str-bbolt-05",
+   "repo": "bbolt",
+   "kind": "structural",
+   "relation": "multi-hop",
+   "query": "once a read-only transaction is closed, what lets the next writer reuse the pages it was holding on to",
+   "evidence": [
+    {
+     "path": "db.go",
+     "symbol": "DB.removeTx",
+     "lines": [
+      852,
+      882
+     ]
+    },
+    {
+     "path": "internal/freelist/shared.go",
+     "symbol": "shared.RemoveReadonlyTXID",
+     "lines": [
+      124,
+      133
+     ]
+    },
+    {
+     "path": "internal/freelist/shared.go",
+     "symbol": "shared.ReleasePendingPages",
+     "lines": [
+      141,
+      158
+     ]
+    }
+   ]
+  }
+ ]
+}

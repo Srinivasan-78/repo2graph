@@ -1,0 +1,529 @@
+"""The `repo2graph` commands that write an index: `build`, `github`, and `rag`'s auto-build."""
+
+import argparse
+import json
+import os
+import shutil
+import sys
+import time
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+from .chunks import iter_chunks
+from .cli_common import PARSE_TIMEOUT_S, _effective_exclude, _emit, _with_repo_config, parse_formats
+from .events import diagnostic
+from .export import atomic_write, dump_all, load_parse_cache_report, register_written
+from .export import path as artifact_path
+from .export import rel as artifact_rel
+from .graph import Graph, build
+from .parse import BuildConfig, ParseError
+from .status import build_key, scan_clean
+from .status import check as check_unchanged
+from .status import record as record_build
+
+
+def _scip_index(args: argparse.Namespace, from_config: bool, repo_path: Path) -> str | None:
+    """`--scip` as typed, or the config key's path inside the repo (#380)."""
+    from .scip import ScipError, index_path
+
+    try:
+        return index_path(getattr(args, "scip", None), repo_path, from_config)
+    except ScipError as exc:
+        raise SystemExit(f"error: {exc}") from None
+
+
+def _require_history_for_authors(args: argparse.Namespace) -> None:
+    if getattr(args, "git_authors", False) and not getattr(args, "git_history", 0):
+        raise SystemExit(
+            "error: --git-authors reads the commits --git-history walks; pass --git-history N too"
+        )
+
+
+def _validated_outdir(args: argparse.Namespace, repo_root: Path | None = None) -> Path:
+    """`-o` hardened by `validate_outdir` before any work begins."""
+    from .integrity import validate_outdir
+
+    try:
+        return validate_outdir(
+            Path(args.out),
+            repo_root=repo_root,
+            allow_symlink=getattr(args, "allow_symlink_out", False),
+            force=getattr(args, "force", False),
+        )
+    except ValueError as exc:
+        raise SystemExit(f"error: {exc}") from None
+
+
+def _validate_auto_build_out(out: Path, repo_root: Path | None) -> None:
+    """Harden an implicitly built index's `-o` the way `build` hardens its own.
+
+    dump_all's directory swap deletes whatever was at `out`, so without this
+    `repo2graph rag . -o .` deleted the working tree. No `force`: nobody typed
+    an override for an implicit build.
+    """
+    from .integrity import validate_outdir
+
+    try:
+        validate_outdir(out, repo_root=repo_root)
+    except ValueError as exc:
+        raise SystemExit(
+            f"error: {exc}\n"
+            "       This directory would have been replaced by an automatically built "
+            "index. Point -o at a dedicated index directory (e.g. -o .r2g), or run "
+            "`repo2graph build` yourself if you really mean this path."
+        ) from None
+
+
+def auto_build(args: argparse.Namespace, repo: Path, out: Path) -> None:
+    """Index `repo` into `out` because `rag <srcdir>` was asked about it."""
+    from .config import build_options
+
+    _validate_auto_build_out(out, repo)
+    # rag's own secret flags win over the repo's config file, which fills
+    # in the rest of what `repo2graph build` there would have used.
+    bargs, applied = _with_repo_config(args, repo)
+    config_kw, build_kw = build_options(applied.values)
+    config_kw.update(
+        include_secrets=getattr(bargs, "include_secrets", False),
+        secret_policy=getattr(bargs, "secret_policy", "redact-match"),
+        extra_secret_keywords=getattr(bargs, "extra_secret_keywords", None) or [],
+        extra_secret_dirs=getattr(bargs, "extra_secret_dirs", None) or [],
+    )
+    cfg = BuildConfig(output_dir=str(out), **config_kw)
+    with _build_lock(out, args):
+        g = build(repo, config=cfg, **build_kw)
+        dump_all(g, iter_chunks(g), out, {"jsonl", "overview"})
+
+
+def _build_config(args: argparse.Namespace, **extra: Any) -> BuildConfig:
+    """The `BuildConfig` that `build` and `github` share, warning on `--include-secrets`."""
+    include_secrets = getattr(args, "include_secrets", False)
+    if include_secrets:
+        from .events import emit
+
+        emit("secrets_inclusion_enabled", level="warning")
+        if sys.stderr.isatty():
+            diagnostic(
+                "warning: --include-secrets is enabled; sensitive credentials may be indexed into artifacts"
+            )
+    return BuildConfig(
+        max_file_bytes=int(args.max_file_mb * 1_000_000),
+        extra_exclude_dirs=args.extra_exclude_dirs or [],
+        include_vendor=args.include_vendor,
+        chunk_large_files=args.chunk_large_files,
+        reference_edges=getattr(args, "reference_edges", False),
+        framework_edges=getattr(args, "framework_edges", False),
+        max_nodes=getattr(args, "max_nodes", 0),
+        max_edges=getattr(args, "max_edges", 0),
+        max_chunks=getattr(args, "max_chunks", 0),
+        max_bytes=getattr(args, "max_bytes", 0),
+        max_memory_mb=getattr(args, "max_memory_mb", 0.0),
+        max_build_seconds=getattr(args, "max_build_seconds", 0.0),
+        limit_policy=getattr(args, "limit_policy", None),
+        include_secrets=include_secrets,
+        secret_policy=getattr(args, "secret_policy", "redact-match"),
+        extra_secret_keywords=getattr(args, "extra_secret_keywords", None) or [],
+        extra_secret_dirs=getattr(args, "extra_secret_dirs", None) or [],
+        parse_policy=getattr(args, "parse_policy", "best-effort"),
+        parse_timeout=getattr(args, "parse_timeout", PARSE_TIMEOUT_S),
+        **extra,
+    )
+
+
+def _limit_kwargs(args: argparse.Namespace) -> dict[str, Any]:
+    """The resource-limit keywords `graph.build` and `fetch.index_github` both take."""
+    return {
+        "cochange_min": getattr(args, "cochange_min", 3),
+        "max_bytes": getattr(args, "max_bytes", 0),
+        "max_edges": getattr(args, "max_edges", 0),
+        "limit_policy": getattr(args, "limit_policy", None),
+        "max_memory_mb": getattr(args, "max_memory_mb", 0.0),
+        "max_build_seconds": getattr(args, "max_build_seconds", 0.0),
+    }
+
+
+@contextmanager
+def _build_lock(outdir: Path, args: argparse.Namespace) -> Iterator[None]:
+    """Hold the output directory's build lock; a lock timeout or parse failure exits."""
+    from .lock import BuildLock, LockTimeoutError
+
+    try:
+        with BuildLock(outdir, timeout=getattr(args, "lock_timeout", 60.0)):
+            yield
+    except (LockTimeoutError, ParseError) as exc:
+        raise SystemExit(f"error: {exc}") from None
+
+
+def cmd_build(args: argparse.Namespace) -> int:
+    if getattr(args, "neo4j_uri", None) and "cypher" not in parse_formats(args.formats):
+        raise SystemExit("error: --neo4j-uri pushes graph.cypher; add cypher to --formats")
+    repo_path = Path(args.repo)
+    if not repo_path.is_dir():
+        raise SystemExit(
+            f"error: repository directory does not exist or is not a directory: {repo_path}"
+        )
+    args, applied = _with_repo_config(args, repo_path)
+    # After the config merge: both flags are also `[tool.repo2graph]` keys.
+    _require_history_for_authors(args)
+    scip_index = _scip_index(args, "scip" in applied.values, repo_path)
+    formats = parse_formats(args.formats)
+    # Before the lock: `--exclude-group help` exits without touching -o.
+    exclude_globs = _effective_exclude(args)
+    outdir = _validated_outdir(args, repo_root=repo_path)
+    config = _build_config(args, output_dir=str(outdir), scip_index=scip_index)
+    started = time.monotonic()
+    key = build_key(args, config, repo_path, outdir, exclude_globs)
+    if getattr(args, "incremental", False):
+        with _build_lock(outdir, args):
+            report = check_unchanged(outdir, key, repo_path, args.include, exclude_globs, config)
+        if report is not None:
+            report["performance"].update(
+                build_seconds=round(time.monotonic() - started, 3),
+                write_seconds=0.0,
+                peak_rss_mb=_peak_rss_mb(),
+            )
+            return _finish_build(args, report, repo_path, outdir, config)
+    cache = None
+    cache_invalidated = None
+    if getattr(args, "incremental", False):
+        cache, cache_invalidated = load_parse_cache_report(outdir, config)
+        if cache_invalidated:
+            diagnostic(
+                f"note: --incremental is doing a full build; the parse cache was "
+                f"discarded: {cache_invalidated}"
+            )
+
+    # CHANGELOG.md diffs against the previous build, so snapshot it before
+    # dump_all overwrites it -- and only when a changelog will be written, since
+    # previous_state holds a second copy of the graph in memory (#205).
+    from concurrent.futures import ThreadPoolExecutor
+
+    from .graphdiff import previous_state, resolve_shas, write_changelog
+
+    write_human_changelog = "overview" in formats
+    prev_state = None
+    short_sha = prev_short_sha = None
+    if write_human_changelog:
+        # In the background: where a scanner checks new files, opening them is slow.
+        pool = ThreadPoolExecutor(1)
+        prev_state = pool.submit(previous_state, outdir)
+        pool.shutdown(wait=False)
+        short_sha, prev_short_sha = resolve_shas(repo_path, outdir)
+
+    started = time.monotonic()  # the build alone, as before
+    chunk_chars = [0]
+    chunk_list: list[dict[str, Any]] = []
+    with _build_lock(outdir, args):
+        g = build(
+            repo_path,
+            include=args.include,
+            exclude=exclude_globs,
+            git_history=args.git_history,
+            git_authors=args.git_authors,
+            max_files=args.max_files,
+            jobs=args.jobs,
+            cache=cache,
+            max_call_candidates=args.max_call_candidates,
+            config=config,
+            clean=(scan_clean(outdir, key) if cache else None) or (),
+            **_limit_kwargs(args),
+        )
+        if cache_invalidated:
+            g.stats["parse_cache_invalidated"] = cache_invalidated  # type: ignore[assignment]
+        built = time.monotonic()
+        chunks = (
+            None
+            if args.no_chunks
+            else _counting_text(
+                iter_chunks(g, max_chunks=getattr(args, "max_chunks", 0)), chunk_chars, chunk_list
+            )
+        )
+        prev = prev_state.result() if prev_state else None  # before dump_all replaces it
+        written, n_chunks = dump_all(g, chunks, outdir, formats, args.viz_nodes)
+
+        # Still under the lock: both rewrite files of the index just published.
+        if write_human_changelog:
+            from datetime import date
+
+            write_changelog(outdir, g, prev, short_sha, prev_short_sha, date.today().isoformat())
+            cl_rel = artifact_rel("CHANGELOG.md")
+            register_written(outdir, [cl_rel])
+            if cl_rel not in written:
+                written.append(cl_rel)
+        performance = _build_performance(
+            g, outdir, written, built - started, time.monotonic() - built, chunk_chars[0]
+        )
+        record_build(outdir, key, g, performance)
+    report = {"out": str(outdir), "written": written, "stats": dict(g.stats), "chunks": n_chunks}
+    if g.incremental is not None:
+        report["incremental"] = g.incremental
+    report["performance"] = performance
+    records = {"nodes.jsonl": g.nodes.values(), "edges.jsonl": g.edges, "chunks.jsonl": chunk_list}
+    return _finish_build(args, report, repo_path, outdir, config, (g.build_id, records))
+
+
+def _finish_build(
+    args: argparse.Namespace,
+    report: dict[str, Any],
+    repo_path: Path,
+    outdir: Path,
+    config: BuildConfig,
+    built: tuple[Any, ...] = (),
+) -> int:
+    """What follows a build, or the decision that none was needed: push, report, watch."""
+    if getattr(args, "neo4j_uri", None):
+        report["neo4j"] = _push_neo4j(args, outdir)
+    _emit(json.dumps(report, indent=2))
+    _save_query_cache(outdir, *built)
+    if getattr(args, "watch", False):
+        _watch_and_rebuild(args, repo_path, outdir, config)
+    return 0
+
+
+def _push_neo4j(args: argparse.Namespace, outdir: Path) -> dict[str, Any]:
+    from .export import PushError, push
+
+    try:
+        applied = push(artifact_path(outdir, "graph.cypher"), args.neo4j_uri, args.neo4j_database)
+    except (PushError, ValueError, OSError) as exc:
+        raise SystemExit(f"error: {exc}") from None
+    return {"statements": applied, "database": args.neo4j_database}
+
+
+# Below this many bytes of edges, loading the JSONL is already fast.
+_CACHE_WORTH_BYTES = 2_000_000
+
+
+def _save_query_cache(out: Path, *built: Any) -> None:
+    """Save the sqlite cache with the build, so every query is fast.
+
+    `built` is what `refresh_cache` takes to skip parsing the JSONL just written.
+
+    Optional, so never fatal. Not in CI, where an index is shipped, not requeried.
+    """
+    if os.environ.get("CI"):
+        return
+    import sqlite3
+
+    from .export import path as artifact_path
+    from .store import refresh_cache
+
+    try:
+        if artifact_path(out, "edges.jsonl").stat().st_size >= _CACHE_WORTH_BYTES:
+            refresh_cache(out, *built)
+    except (OSError, ValueError, sqlite3.Error):
+        pass
+
+
+def _watch_and_rebuild(
+    args: argparse.Namespace, repo_path: Path, outdir: Path, config: BuildConfig
+) -> None:
+    """After the first build, rebuild incrementally on every settled change."""
+    from .parse import DEFAULT_SKIP_DIRS
+    from .tasks import poll_interval, snapshot, watch
+
+    skip = set(DEFAULT_SKIP_DIRS) | set(config.extra_exclude_dirs)
+    if config.include_vendor:
+        skip.discard("vendor")
+
+    def take() -> dict[str, tuple[int, int]]:
+        return snapshot(repo_path, skip, outdir)
+
+    interval = poll_interval(len(take()), args.watch_interval)
+    diagnostic(
+        f"watching {repo_path} every {interval:g}s; rebuilding {args.watch_quiet:g}s after "
+        "the last change (Ctrl-C to stop)"
+    )
+    again = argparse.Namespace(**{**vars(args), "watch": False, "incremental": True})
+    try:
+        watch(take, lambda: cmd_build(again), interval=interval, quiet=args.watch_quiet)
+    except KeyboardInterrupt:
+        diagnostic("stopped watching")
+
+
+def _counting_text(
+    chunks: Iterable[dict[str, Any]], total: list[int], kept: list[dict[str, Any]]
+) -> Iterator[dict[str, Any]]:
+    """Pass chunks through into `kept`, adding up their text length into total[0]."""
+    for c in chunks:
+        total[0] += len(c.get("text") or "")
+        kept.append(c)
+        yield c
+
+
+def _build_performance(
+    g: Graph,
+    outdir: Path,
+    written: list[str],
+    build_s: float,
+    write_s: float,
+    chunk_chars: int,
+) -> dict[str, Any]:
+    """Timings and sizes for one build, for regression gates.
+
+    Reported here rather than in stats.json, which must stay byte-identical
+    between a full and an incremental build of the same tree.
+    """
+    out_bytes = 0
+    for rel in written:
+        try:
+            out_bytes += (Path(outdir) / rel).stat().st_size
+        except OSError:
+            pass
+    source = sum(n.get("size") or 0 for n in g.nodes.values() if n.get("type") == "file")
+    return {
+        "build_seconds": round(build_s, 3),
+        "write_seconds": round(write_s, 3),
+        "peak_rss_mb": _peak_rss_mb(),
+        "source_bytes": source,
+        "output_bytes": out_bytes,
+        # How much bigger chunks.jsonl's text is than the code (overlap, headers).
+        "chunk_text_ratio": round(chunk_chars / source, 3) if source else None,
+    }
+
+
+def _peak_rss_mb() -> float | None:
+    """Peak resident set of this process and its parse workers, or None (Windows).
+
+    The `sys.platform` test is what mypy narrows on (typeshed guards
+    `getrusage` as non-win32, #484); the ImportError guard is for a platform
+    that has the module but not the call.
+    """
+    if sys.platform == "win32":
+        return None
+    try:
+        import resource
+    except ImportError:
+        return None
+    peak = max(
+        resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+        resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,
+    )
+    # ru_maxrss is KiB on Linux and bytes on macOS.
+    return round(peak / (1 << 20 if sys.platform == "darwin" else 1 << 10), 1)
+
+
+def cmd_github(args: argparse.Namespace) -> int:
+    _require_history_for_authors(args)
+    from .fetch import index_github, parse_spec
+
+    try:
+        parse_spec(args.repo)
+    except ValueError as exc:
+        raise SystemExit(f"error: {exc}") from None
+    parse_formats(args.formats)  # fail before the clone, not after
+    exclude_globs = _effective_exclude(args)  # and `--exclude-group help` before it too
+    outdir = _validated_outdir(args)
+    config = _build_config(args)
+    with _build_lock(outdir, args):
+        meta = index_github(
+            args.repo,
+            outdir,
+            ref=args.ref,
+            depth=args.depth,
+            git_history=args.git_history,
+            git_authors=args.git_authors,
+            formats=args.formats,
+            include=args.include,
+            exclude=exclude_globs,
+            max_files=args.max_files,
+            keep_clone=args.keep_clone,
+            token=args.token,
+            viz_nodes=args.viz_nodes,
+            jobs=args.jobs,
+            config=config,
+            max_call_candidates=args.max_call_candidates,
+            no_chunks=args.no_chunks,
+            force=getattr(args, "force", False),
+            allow_symlink=getattr(args, "allow_symlink_out", False),
+            max_chunks=getattr(args, "max_chunks", 0),
+            **_limit_kwargs(args),
+        )
+    _emit(json.dumps(meta, indent=2))
+    _save_query_cache(outdir)
+    return 0
+
+
+# Where each client reads its MCP servers: (file, top-level key, the project
+# folder as that client spells it).
+SETUP_CLIENTS = {
+    "claude": (".mcp.json", "mcpServers", "."),
+    "cursor": (".cursor/mcp.json", "mcpServers", "${workspaceFolder}"),
+    "vscode": (".vscode/mcp.json", "servers", "${workspaceFolder}"),
+}
+
+
+def _mcp_launcher() -> tuple[str, list[str]] | None:
+    """A command this machine has that starts the MCP server, or None."""
+    from importlib.util import find_spec
+
+    if shutil.which("uvx"):
+        return "uvx", ["--from", "repo2graph[mcp]", "repo2graph-mcp"]
+    if shutil.which("pipx"):
+        return "pipx", ["run", "--spec", "repo2graph[mcp]", "repo2graph-mcp"]
+    if find_spec("mcp"):
+        return sys.executable, ["-m", "repo2graph.mcp"]
+    return None
+
+
+def _add_mcp_server(file: Path, key: str, folder: str, launcher: tuple[str, list[str]]) -> str:
+    """Add repo2graph to a client's config file; returns what happened."""
+    if file.is_symlink() or file.parent.is_symlink():
+        return "skipped: it is a symlink"
+    config: Any = {}
+    if file.exists():
+        try:
+            config = json.loads(file.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError, RecursionError):
+            return "skipped: not plain JSON, so add repo2graph to it by hand"
+    servers = config.setdefault(key, {}) if isinstance(config, dict) else None
+    if not isinstance(servers, dict):
+        return "skipped: not plain JSON, so add repo2graph to it by hand"
+    if "repo2graph" in servers:
+        return "already has repo2graph"
+    servers["repo2graph"] = {
+        "type": "stdio",
+        "command": launcher[0],
+        "args": [*launcher[1], folder],
+    }
+    with atomic_write(file, "w", encoding="utf8", newline="\n") as fh:
+        fh.write(json.dumps(config, indent=2, ensure_ascii=False) + "\n")
+    return "added"
+
+
+def cmd_setup(args: argparse.Namespace) -> int:
+    """Index a project and connect the coding agents used in it."""
+    from .tasks import build_index
+
+    root = Path(args.path)
+    if not root.is_dir():
+        raise SystemExit(f"error: not a directory: {root}")
+    launcher = _mcp_launcher()
+    if launcher is None:
+        raise SystemExit(
+            "error: nothing here can start the MCP server. Install uv "
+            "(https://docs.astral.sh/uv/getting-started/installation/), or run: "
+            f'"{sys.executable}" -m pip install "repo2graph[mcp]"'
+        )
+    clients = args.client or [
+        name
+        for name, (file, _, _) in SETUP_CLIENTS.items()
+        if name == "claude" or (root / file).parent.is_dir()
+    ]
+    # Before the build: a file added after it would make the new index stale.
+    for name in clients:
+        file, key, folder = SETUP_CLIENTS[name]
+        _emit(f"{name:7} {file}: {_add_mcp_server(root / file, key, folder, launcher)}")
+    out = root / ".r2g"
+    if artifact_path(out, "manifest.json").is_file():
+        _emit(f"index   {out}: already there")
+    else:
+        try:
+            build_index(root, out)
+        except ValueError as exc:
+            raise SystemExit(f"error: {exc}") from None
+        _emit(f"index   {out}: built")
+    _emit("\nRestart your agent, then ask it about this code.")
+    return 0

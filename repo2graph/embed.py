@@ -12,11 +12,14 @@ the wrong text after any rebuild. `query.Index` translates id -> current list
 index at load time and drops ids the current chunks.jsonl no longer holds.
 """
 
+from __future__ import annotations
+
 import ast
 import hashlib
 import json
+import math
 import struct
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -102,11 +105,7 @@ def _npy_read(path: Path) -> tuple[list[list[float]], int]:
     """
     from .integrity import MAX_VECTORS_BYTES, read_bounded
 
-    # Bounded: `path` belongs to an index that may have been built elsewhere,
-    # so its size is attacker-chosen and a plain `.read()` is an allocation
-    # somebody else picks. ValueError is what the rest of this reader already
-    # raises, and load_vectors' callers turn it into "no vectors" with BM25 as
-    # the floor.
+    # Bounded: the index may have been built elsewhere, so its size is untrusted.
     raw = read_bounded(path, MAX_VECTORS_BYTES, what="vectors.npy")
     if len(raw) < 10 or not raw.startswith(_NPY_MAGIC):
         raise ValueError(f"{path}: not an .npy file")
@@ -281,9 +280,7 @@ def load_vectors(path: str | Path) -> tuple[dict[str, list[float]], dict[str, An
     if path.is_symlink() or meta_path(path).is_symlink():
         raise ValueError(f"Refusing to load symlinked vectors artifact: {path}")
 
-    # Bounded, and bounded *here* in particular: the sidecar is read before the
-    # array, so a ceiling on vectors.npy alone would leave the whole allocation
-    # reachable through this file instead.
+    # Bounded: the sidecar is read before the (also bounded) array.
     meta = json.loads(
         read_bounded(meta_path(path), MAX_METADATA_BYTES, what="vectors.meta.json").decode(
             "utf8", "replace"
@@ -291,17 +288,8 @@ def load_vectors(path: str | Path) -> tuple[dict[str, list[float]], dict[str, An
     )
     if not isinstance(meta, dict):
         raise ValueError(f"{meta_path(path)}: expected a JSON object")
-    # The format marker is checked before anything is read out of the pair, and
-    # an absent marker counts as a mismatch: every vectors.meta.json this
-    # package has ever written carries it, so the only files without one are
-    # hand-made or from a future layout, and neither is a file whose fields can
-    # be trusted to still mean what this reader assumes. A later format could
-    # keep the same key names while changing what they denote -- and because
-    # query.Index turns every exception from here into "no vectors" instead of
-    # an error, reusing a pair we do not understand would not fail loudly, it
-    # would produce plausible, wrong rankings that nothing downstream can
-    # detect. Refusing an unrecognised marker is the only safe answer; BM25 is
-    # always the floor underneath it.
+    # An absent or unknown format marker is refused: a pair we do not understand
+    # would yield plausible, wrong rankings rather than an error. BM25 is the floor.
     fmt = meta.get("format")
     if fmt != VECTORS_FORMAT:
         raise ValueError(f"{meta_path(path)}: format is {fmt!r}, expected {VECTORS_FORMAT!r}")
@@ -372,21 +360,8 @@ def split_model_spec(spec: str) -> tuple[str, str | None]:
     return repo_id, revision
 
 
-class _StaticEmbedder:
-    """Adapter: model2vec's `StaticModel` -> plain float lists.
-
-    The same shape as `_SentenceTransformerEmbedder`, so `build_vectors`,
-    `model_id_of`, `embedder_dim` and `Index.fuse_ok` need no backend
-    awareness at all -- the `Embedder` protocol was already the seam.
-    """
-
-    def __init__(self, model: Any, model_id: str) -> None:
-        self._model = model
-        self.model_id = model_id
-
-    def encode(self, texts: Iterable[str]) -> list[list[float]]:
-        encoded = self._model.encode(list(texts))
-        return [[float(x) for x in vec] for vec in encoded]
+class _StaticEmbedder(_SentenceTransformerEmbedder):
+    """Adapter: model2vec's `StaticModel` -> plain float lists (same `encode` shape)."""
 
 
 def static_embedder(name: str | None = None) -> _StaticEmbedder:
@@ -406,13 +381,9 @@ def static_embedder(name: str | None = None) -> _StaticEmbedder:
             'pip install "repo2graph[rag-static]"'
         ) from None
     if revision:
-        # `StaticModel.from_pretrained` takes no `revision`, so passing one
-        # through would have been *silently dropped* -- an `@<commit>` pin that
-        # does nothing is worse than one that is refused, because
-        # `vectors.meta.json` would record the pin and the vectors would not
-        # honour it. Resolve the revision to a local snapshot first and load
-        # that path instead; `huggingface_hub` is a model2vec dependency, so it
-        # is present whenever this backend is.
+        # `from_pretrained` takes no `revision`, so the pin is honoured by
+        # loading a local snapshot of that commit (huggingface_hub ships with
+        # model2vec).
         from huggingface_hub import snapshot_download
 
         local = snapshot_download(repo_id=repo_id, revision=revision)
@@ -440,3 +411,78 @@ def make_embedder(name: str | None = None, backend: str | None = None) -> Embedd
     if backend == "static":
         return static_embedder(name)
     return default_embedder(name)
+
+
+# --- Opt-in cross-encoder reranking of first-stage candidates (#381).
+
+#: A small MS MARCO cross-encoder (~90 MB). Pin a commit with `name@<sha>`.
+DEFAULT_RERANK_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+#: How many first-stage candidates the cross-encoder re-orders.
+CROSS_ENCODER_CANDIDATES = 50
+#: Characters of each chunk it reads; the model's 512-token window truncates the rest.
+RERANK_TEXT_CHARS = 2_000
+
+
+class Reranker(Protocol):
+    """Scores (query, text) pairs jointly; higher means more relevant."""
+
+    model_id: str
+
+    def score(self, query: str, texts: Sequence[str]) -> Sequence[float]: ...
+
+
+class _CrossEncoderReranker:
+    def __init__(self, model: Any, model_id: str) -> None:
+        self.model = model
+        self.model_id = model_id
+
+    def score(self, query: str, texts: Sequence[str]) -> Sequence[float]:
+        return [float(x) for x in self.model.predict([(query, t) for t in texts])]
+
+
+def default_reranker(name: str | None = None) -> Reranker:
+    """Load a sentence-transformers CrossEncoder, or raise RuntimeError saying why."""
+
+    spec = name or DEFAULT_RERANK_MODEL
+    repo_id, revision = split_model_spec(spec)
+    try:
+        from sentence_transformers import CrossEncoder
+    except ImportError as exc:
+        raise RuntimeError(
+            "reranking needs the `rag` extra: pip install 'repo2graph[rag]'"
+        ) from exc
+    kwargs = {"revision": revision} if revision else {}
+    try:
+        model = CrossEncoder(repo_id, **kwargs)
+    except Exception as exc:  # any load failure (network, disk, format) is reported, never fatal
+        raise RuntimeError(f"could not load reranker {spec}: {type(exc).__name__}: {exc}") from exc
+    return _CrossEncoderReranker(model, spec)
+
+
+def rerank(
+    query: str,
+    ranked: list[tuple[float, int]],
+    text_of: Callable[[int], str],
+    reranker: Reranker,
+    limit: int = CROSS_ENCODER_CANDIDATES,
+) -> tuple[list[tuple[float, int]], str]:
+    """Re-order the top `limit` of `ranked` by `reranker`; `(ranked, reason)`.
+
+    `ranked` is `(score, chunk_index)` in descending score order. On success
+    `reason` is empty; on any failure the input comes back unchanged with the
+    reason, for the caller to report.
+    """
+    head = ranked[:limit]
+    if len(head) < 2:
+        return ranked, ""
+    try:
+        scores = list(reranker.score(query, [text_of(i)[:RERANK_TEXT_CHARS] for _, i in head]))
+    except Exception as exc:  # noqa: BLE001 - a failing reranker degrades to the first-stage order, loudly
+        return ranked, f"{type(exc).__name__}: {exc}"
+    if len(scores) != len(head):
+        return ranked, f"reranker returned {len(scores)} scores for {len(head)} candidates"
+    if not all(isinstance(s, (int, float)) and math.isfinite(s) for s in scores):
+        return ranked, "reranker returned a non-finite score"
+    order = sorted(range(len(head)), key=lambda p: (-scores[p], p))
+    values = [s for s, _ in head]
+    return [(values[r], head[p][1]) for r, p in enumerate(order)] + ranked[limit:], ""

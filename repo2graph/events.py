@@ -130,8 +130,6 @@ def diagnostic(text: str) -> None:
     `emit()` is for structured events a program reads; this is for sentences.
     Resolves `sys.stderr` at call time and, like `write_safe`, never raises.
     """
-    import sys
-
     write_safe(sys.stderr, text)
 
 

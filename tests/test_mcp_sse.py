@@ -320,6 +320,24 @@ def test_sse_auth_rejects_wrong_and_prefix_tokens(mini_index):
     assert client.get("/sse", headers={"Authorization": "supersecrettoken"}).status_code == 401
 
 
+def test_sse_auth_scheme_is_case_insensitive_but_the_token_is_not(mini_index):
+    """RFC 7235: `bearer` and `BEARER` name the same scheme as `Bearer`."""
+    app = create_sse_app(build_mcp_server(mini_index), auth_token="supersecrettoken")
+    client = TestClient(app)
+
+    def status(header: str) -> int:
+        # An unknown session: past the auth check it is a client error, never a 401.
+        return client.post(
+            "/messages?session_id=123", headers={"Authorization": header}
+        ).status_code
+
+    for scheme in ("Bearer", "bearer", "BEARER"):
+        assert status(f"{scheme} supersecrettoken") != 401, scheme
+        assert status(f"{scheme} SUPERSECRETTOKEN") == 401, scheme
+    for header in ("Basic supersecrettoken", "bearersupersecrettoken", "bearer"):
+        assert status(header) == 401, header
+
+
 def test_sse_auth_rejects_non_ascii_bearer_without_crashing(mini_index):
     """A garbage byte in the Authorization header must 401, not raise.
 
@@ -389,3 +407,33 @@ def test_create_sse_app_warns_when_built_without_a_token(mini_index, capsys):
     for host in ("0.0.0.0", "", "192.168.1.10"):
         create_sse_app(build, bind_host=host)
         assert "no auth token" in capsys.readouterr().err, host
+
+
+def test_sse_auth_locks_out_a_client_that_keeps_guessing(mini_index, monkeypatch, capsys):
+    import sys
+    from types import SimpleNamespace
+
+    server = sys.modules[create_sse_app.__module__]
+    now = [1000.0]
+    monkeypatch.setattr(server, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    app = create_sse_app(build_mcp_server(mini_index), auth_token="supersecrettoken")
+    client, other = TestClient(app), TestClient(app, client=("other", 1))
+
+    def status(token: str | None, who=client) -> int:
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        return who.post("/messages?session_id=123", headers=headers).status_code
+
+    # Asking without a token never counts.
+    assert {status(None) for _ in range(20)} == {401}
+    assert {status("wrong") for _ in range(server.AUTH_MAX_FAILURES)} == {401}
+    assert "wrong auth tokens" in capsys.readouterr().err
+    # Only wrong tokens are throttled: others may share the guesser's address.
+    assert status("wrong") == 429
+    assert status("supersecrettoken") not in (401, 429)
+    # Nor does a right one give the guesser fresh attempts.
+    assert status("wrong") == 429
+    assert status("supersecrettoken", other) not in (401, 429)
+    assert client.get("/healthz").status_code == 200
+    now[0] += server.AUTH_LOCKOUT_S
+    assert status("supersecrettoken") not in (401, 429)
+    assert status("wrong") == 401 and status("supersecrettoken") not in (401, 429)

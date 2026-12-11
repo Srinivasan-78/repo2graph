@@ -1,10 +1,4 @@
-# Named for what it does. This was `provenance.yml`, which promised build
-# attestation it never produced: both jobs below are compliance audits -- REUSE
-# licensing and a zizmor audit of the workflows. The attestation that does exist
-# is produced where the artifacts are, in `publish.yml`: PyPI trusted publishing
-# via OIDC and `npm publish --provenance`. A workflow whose name claims a
-# supply-chain control it does not implement is worse than one with a dull name,
-# because the name is what a reader audits against.
+# REUSE licensing and zizmor workflow audits. Build attestation lives in publish.yml.
 name: compliance
 
 on:
@@ -40,9 +34,7 @@ jobs:
         if: always()
         shell: bash
         env:
-          # Reports the lint's real outcome. Hardcoding "✅ Passed" under
-          # `if: always()` rendered a green row in the summary of a run whose
-          # lint had just failed.
+          # Real outcome; a hardcoded pass under `if: always()` would lie.
           LINT: ${{ steps.reuse_lint.outcome }}
         run: |
           if [ "$LINT" = "success" ]; then
@@ -50,12 +42,7 @@ jobs:
           else
             status="❌ Failed ($LINT)"
           fi
-          # `printf '%s'`, not an unquoted heredoc. The summary now interpolates a
-          # variable, and `cat << EOF` (unquoted, as it must be for that) also
-          # performs command substitution -- so a single backtick or `$(` added to
-          # a table cell later would execute. A quoted `<< 'EOF'` cannot expand
-          # `$status` at all, so the table is printed with placeholders instead
-          # and nothing in it is ever evaluated.
+          # printf, not an unquoted heredoc, which would run `$(` in a row.
           {
             printf '### 📜 License & Copyright Compliance (REUSE/SPDX)\n\n'
             printf '| Policy | Status | Standard |\n'
@@ -76,13 +63,8 @@ jobs:
         with:
           persist-credentials: false
 
-      # Two passes, because `--format sarif` makes zizmor exit 0 even when it
-      # has findings -- verified A/B on this tree at this pinned version:
-      # `--format plain` exits 12, `--format sarif` exits 0. Running only the
-      # SARIF pass therefore made this job structurally incapable of failing,
-      # and a real `self-repository` finding sat unsuppressed behind it. The
-      # SARIF pass still runs first and unconditionally so Code Scanning gets
-      # the upload even when the gate below fails.
+      # Two passes: `--format sarif` exits 0 even with findings, so the plain
+      # pass is the gate. SARIF runs first so Code Scanning always gets it.
       - name: Audit workflows and the composite action (SARIF for Code Scanning)
         run: |
           pipx run "zizmor==1.30.1" --config .github/zizmor.yml \
@@ -98,9 +80,7 @@ jobs:
         if: always()
         shell: bash
         env:
-          # Reports what the gate actually did. The previous hardcoded
-          # "✅ Passed" was written under `if: always()`, so a failed audit
-          # still rendered a green row in the run summary.
+          # Real outcome; a hardcoded pass under `if: always()` would lie.
           GATE: ${{ steps.zizmor_gate.outcome }}
         run: |
           if [ "$GATE" = "success" ]; then
@@ -110,8 +90,7 @@ jobs:
             status="❌ Failed ($GATE)"
             detail="zizmor reported unsuppressed findings -- see the job log"
           fi
-          # printf with placeholders rather than an unquoted heredoc -- see the
-          # REUSE summary above for why.
+          # printf, not an unquoted heredoc (see above).
           {
             printf '### 🛡️ Workflow Security Audit (zizmor)\n\n'
             printf '| Target | Status | Standard |\n'
@@ -121,6 +100,6 @@ jobs:
 
       - name: Upload SARIF to Code Scanning
         if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea  # v4.39.4
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
         with:
           sarif_file: zizmor.sarif

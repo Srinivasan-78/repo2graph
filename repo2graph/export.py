@@ -1,6 +1,12 @@
 """Serialize the graph: JSONL, GraphML, Cypher, overview, HTML map."""
 
+from __future__ import annotations
+
+import base64
 import errno
+import functools
+import hashlib
+import io
 import json
 import math
 import os
@@ -9,20 +15,21 @@ import re
 import shutil
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid as _uuid_mod
-import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
-# edgemeta is stdlib-only (typing), so importing it here does not pull the
-# tree-sitter stack into a query-only install -- the constraint the graph
-# import below is deferred for.
-from .edgemeta import EDGE_SCHEMA_VERSION, METHOD_SCIP, counts_as_call
-from .security import escape_hidden_unicode
+from . import _native as _native_export
+from .edgemeta import EDGE_SCHEMA_VERSION, METHOD_SCIP, counts_as_call, is_test_path
+from .events import diagnostic
+from .security import escape_hidden_unicode, sanitize_url
 from .viz import (
     EDGE_TYPES,
     FRAMEWORK_EDGE_TYPES,
@@ -37,11 +44,121 @@ from .viz import (
 )
 
 if TYPE_CHECKING:
-    # Type-only: `graph` imports the tree-sitter stack, and this module is the
-    # lower of the two -- query.py imports export.py, and a query-only install
-    # must not pull a parser in. The two runtime uses below are function-local
-    # imports for exactly that reason.
+    # Type-only: `graph` pulls in tree-sitter, and query.py imports this module,
+    # so a query-only install must not; runtime uses are function-local.
     from .graph import Graph
+
+
+# --- Push `graph.cypher` into Neo4j over its HTTP API (#401).
+
+BATCH_STATEMENTS = 500
+TIMEOUT = 60
+
+
+class PushError(RuntimeError):
+    """A push that stopped part-way; the message says how far it got."""
+
+
+def read_statements(path: str | Path) -> list[str]:
+    """The statements of a `graph.cypher` file, one per line, without the `;`."""
+    out = []
+    for line in Path(path).read_text(encoding="utf8").split("\n"):
+        line = line.strip()
+        if line:
+            out.append(line[:-1] if line.endswith(";") else line)
+    return out
+
+
+def endpoint(uri: str, database: str) -> str:
+    parts = urllib.parse.urlsplit(uri.rstrip("/"))
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise ValueError(
+            "--neo4j-uri must be an http(s) URL such as http://localhost:7474, "
+            f"got {sanitize_url(uri)!r}"
+        )
+    if parts.username or parts.password:
+        raise ValueError(
+            "--neo4j-uri must not carry credentials; set NEO4J_USER and NEO4J_PASSWORD"
+        )
+    db = urllib.parse.quote(database, safe="")
+    return f"{parts.scheme}://{parts.netloc}{parts.path}/db/{db}/tx/commit"
+
+
+def _headers(env: Any) -> dict[str, str]:
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    password = env.get("NEO4J_PASSWORD")
+    if password:
+        user = env.get("NEO4J_USER") or "neo4j"
+        token = base64.b64encode(f"{user}:{password}".encode()).decode("ascii")
+        headers["Authorization"] = f"Basic {token}"
+    return headers
+
+
+def _post(url: str, headers: dict[str, str], statements: list[str]) -> None:
+    from .answer import _OPENER
+
+    body = json.dumps({"statements": [{"statement": s} for s in statements]}).encode("utf8")
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")  # noqa: S310 - scheme checked by the caller
+    with _OPENER.open(req, timeout=TIMEOUT) as resp:
+        reply = json.loads(resp.read(8 << 20) or b"{}")
+    errors = reply.get("errors") if isinstance(reply, dict) else None
+    if errors:
+        # The reply is the server's to shape; anything but a list is one error.
+        item = errors[0] if isinstance(errors, list) else errors
+        first = item if isinstance(item, dict) else {}
+        raise PushError(f"{first.get('code', 'error')}: {first.get('message', item)}")
+
+
+def push(
+    cypher_path: str | Path,
+    uri: str,
+    database: str = "neo4j",
+    *,
+    env: Any = None,
+    batch: int = BATCH_STATEMENTS,
+) -> int:
+    """Send every statement in `cypher_path`; return how many were applied.
+
+    Raises:
+        ValueError: A malformed URI.
+        PushError: The server refused, or the connection failed, part-way.
+    """
+    env = os.environ if env is None else env
+    url = endpoint(uri, database)
+    statements = read_statements(cypher_path)
+    host = urllib.parse.urlsplit(url).hostname or "?"
+    diagnostic(
+        f"repo2graph: pushing {len(statements)} Cypher statements to neo4j at {host} "
+        f"(database {database})"
+    )
+    headers = _headers(env)
+    # The constraint is schema; Neo4j will not run it in a transaction that
+    # also writes data, so it goes alone.
+    batches = [statements[:1]] + [
+        statements[i : i + batch] for i in range(1, len(statements), max(1, batch))
+    ]
+    applied = 0
+    for chunk in batches:
+        if not chunk:
+            continue
+        try:
+            _post(url, headers, chunk)
+        except (PushError, urllib.error.URLError, OSError, ValueError) as exc:
+            reason = getattr(exc, "reason", None) or exc
+            if isinstance(exc, urllib.error.HTTPError):
+                reason = f"HTTP {exc.code}"
+            raise PushError(
+                f"neo4j push stopped after {applied} of {len(statements)} statements: {reason}. "
+                f"{Path(cypher_path).name} is complete on disk; pushing again is safe."
+            ) from None
+        applied += len(chunk)
+    return applied
+
+
+# edgemeta is stdlib-only (typing), so importing it here does not pull the
+# tree-sitter stack into a query-only install -- the constraint the graph
+# import below is deferred for.
+
 
 HUMAN_DIR = "human"
 AGENT_DIR = "agent"
@@ -53,39 +170,92 @@ Point = tuple[float, float]
 Size = tuple[float, float]
 
 
+class _Sha256Writer(io.RawIOBase):
+    """A write-only raw file that hashes exactly the bytes it stores."""
+
+    def __init__(self, raw: io.FileIO) -> None:
+        self._raw = raw
+        self.sha256 = hashlib.sha256()
+
+    def writable(self) -> bool:
+        return True
+
+    def fileno(self) -> int:
+        return self._raw.fileno()
+
+    def write(self, data: Any) -> int:
+        written = self._raw.write(data)
+        self.sha256.update(memoryview(data)[:written])
+        return written
+
+    def close(self) -> None:
+        if not self.closed:
+            self._raw.close()
+            super().close()
+
+
+# path -> (size, mtime_ns, "sha256:<hex>") of text artifacts as they were
+# written, so `artifact_checksum` need not read a file back: re-opening a file
+# just written is the slowest step of a build wherever an on-access scanner
+# holds new files. Bounded; an entry is used once.
+_WRITE_DIGESTS: dict[str, tuple[int, int, str]] = {}
+_WRITE_DIGESTS_MAX = 512
+
+
 @contextmanager
 def atomic_write(path: Path, mode: str = "w", **open_kw: Any) -> Iterator[IO[Any]]:
-    """Context manager for writing files via a temporary sibling file.
+    """Write `path` through a temporary sibling, renamed into place on clean exit.
 
-    Atomically renames the temporary file to target path upon clean exit,
-    preventing partially written or corrupt files on error.
-
-    Args:
-        path: Target file path.
-        mode: File open mode ('w', 'wb', etc.).
-        **open_kw: Additional keyword arguments passed to open().
-
-    Yields:
-        Open file handle for writing.
+    Yields the open file handle; on any error the temporary file is removed
+    and `path` is left untouched. A text-mode ("w") write is hashed on the way
+    to disk for `artifact_checksum`.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    hashed = _Sha256Writer(open(tmp, "wb", buffering=0)) if mode == "w" else None
     try:
-        with open(tmp, mode, **open_kw) as fh:
+        with (
+            io.TextIOWrapper(io.BufferedWriter(hashed, 1 << 20), **open_kw)
+            if hashed is not None
+            else open(tmp, mode, **open_kw)
+        ) as fh:
             yield fh
-            # Flushed to disk before the rename makes it visible: otherwise a
-            # power loss can leave the new name pointing at an empty file, which
-            # then passes every "does the index exist" check.
+            # fsync before the rename, or a power loss can leave the new name
+            # pointing at an empty file that passes every "index exists" check.
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, path)
     except BaseException:
+        if hashed is not None:
+            hashed.close()
         try:
             tmp.unlink(missing_ok=True)
         except OSError:
             pass
         raise
+    if hashed is not None:
+        st = path.stat()
+        while len(_WRITE_DIGESTS) >= _WRITE_DIGESTS_MAX:
+            del _WRITE_DIGESTS[next(iter(_WRITE_DIGESTS))]
+        _WRITE_DIGESTS[str(path)] = (
+            st.st_size,
+            st.st_mtime_ns,
+            f"sha256:{hashed.sha256.hexdigest()}",
+        )
+
+
+def artifact_checksum(path: Path) -> str:
+    """`sha256:<hex>` of an artifact: the digest taken while writing it when the
+    file is still that write (same size and mtime), else a fresh read."""
+    known = _WRITE_DIGESTS.pop(str(path), None)
+    if known is not None:
+        st = path.stat()
+        if (st.st_size, st.st_mtime_ns) == known[:2]:
+            return known[2]
+    from .integrity import compute_file_checksum
+
+    return compute_file_checksum(path)
 
 
 SECTIONS: dict[str, tuple[str, ...]] = {
@@ -153,29 +323,27 @@ def _flat(d: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+# One encoder: json.dumps builds a new one per call when given options.
+_encode_row = json.JSONEncoder(ensure_ascii=False, default=str).encode
+
+
+def _jsonl_line(row: Any) -> str:
+    line = _encode_row(row)
+    if line.isascii():  # nothing below to escape
+        return line + "\n"
+    line = line.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+    return escape_hidden_unicode(line) + "\n"
+
+
 def write_jsonl(path: Path, rows: Iterable[Any]) -> int:
-    """Stream rows to path as JSONL.
-
-    Ensures LF newlines across platforms and atomic file replacement
-    so crashes mid-write do not produce truncated lines.
-
-    Args:
-        path: Target file path.
-        rows: Iterable of serializable records to write.
-
-    Returns:
-        Number of rows written.
-    """
-    n = 0
+    """Stream rows to `path` as LF-terminated JSONL, atomically. Returns the row count."""
     with atomic_write(path, "w", encoding="utf8", errors="surrogateescape", newline="\n") as fh:
-        for r in rows:
-            line = escape_hidden_unicode(
-                json.dumps(r, ensure_ascii=False, default=str)
-                .replace("\u2028", "\\u2028")
-                .replace("\u2029", "\\u2029")
-            )
-            fh.write(line + "\n")
-            n += 1
+        n = _native_export.write_jsonl_rows(fh, rows, _jsonl_line)
+        if n is None:
+            n = 0
+            for r in rows:
+                fh.write(_jsonl_line(r))
+                n += 1
     return n
 
 
@@ -186,8 +354,7 @@ Y_NS = "http://www.yworks.com/xml/graphml"
 GRAPHML_NS = "http://graphml.graphdrawing.org/xmlns"
 NODE_HEIGHT = 26.0
 CHAR_WIDTH = 7.0
-# GraphML label length is not set here: _graphml_label delegates to
-# viz.node_label, which trims to viz.LABEL_CHARS.
+# Label length comes from viz.node_label (viz.LABEL_CHARS).
 
 
 _NEIGHBOR_CELLS = ((1, 0), (1, 1), (0, 1), (-1, 1))
@@ -222,11 +389,8 @@ def _spring(
     the all-pairs form costs O(n^2) per iteration and dominates big exports.
     """
     n = len(nodes)
-
-    # positions for the force-directed layout, and byte-identical
-    # artifacts across machines is a documented guarantee (see
-    # architecture.md section 3, Determinism), which a cryptographic
-    # source would break. Nothing here is a secret or a token.
+    # Seeded: byte-identical artifacts across machines are a documented
+    # guarantee (docs/architecture.md, Determinism). Not a secret.
     rng = random.Random(17)  # noqa: S311
     pos = {nid: [rng.uniform(-1.0, 1.0), rng.uniform(-1.0, 1.0)] for nid in nodes}
     k = 1.0 / math.sqrt(n)
@@ -293,7 +457,7 @@ def _shelf(nodes: list[str], sizes: Mapping[str, Size], pad: float = 24.0) -> di
 SPRING_MAX_NODES = 1500
 
 
-def _layout(g: "Graph", sizes: Mapping[str, Size]) -> dict[str, Point]:
+def _layout(g: Graph, sizes: Mapping[str, Size]) -> dict[str, Point]:
     """Node positions in points, spread so labels do not collide."""
     nodes = list(g.nodes)
     n = len(nodes)
@@ -375,169 +539,178 @@ def _separate(
     return pos
 
 
+# Everything XML 1.0 forbids: C0 controls, surrogates, and the U+xFFFE/U+xFFFF
+# non-characters of every plane.
+_XML_ILLEGAL_RE = re.compile(
+    r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff"
+    + "".join(f"\\U{plane << 16 | low:08x}" for plane in range(1, 17) for low in (0xFFFE, 0xFFFF))
+    + "]"
+)
+
+
 def _xml_safe(text: str) -> str:
-    """Drop characters that are not legal in XML 1.0.
+    """Drop characters that are not legal in XML 1.0 (C0 controls, surrogates, U+FFFE/F)."""
+    return _XML_ILLEGAL_RE.sub("", text)
 
-    Filters out C0 control characters that would make XML unparseable.
-    Permitted characters: tab, LF, CR, and legal Unicode ranges up to 0x10FFFF.
 
-    Args:
-        text: Input string.
+def _xml_text(text: str) -> str:
+    """Escape element text."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
-    Returns:
-        Sanitized XML-safe string.
-    """
-    return "".join(
-        c
-        for c in text
-        if c in "\t\n\r"
-        or 0x20 <= ord(c) <= 0xD7FF
-        or 0xE000 <= ord(c) <= 0xFFFD
-        or (0x10000 <= ord(c) <= 0x10FFFF and (ord(c) & 0xFFFE) != 0xFFFE)
+
+def _xml_attr(text: str) -> str:
+    """Escape an attribute value; whitespace becomes character references."""
+    return (
+        _xml_text(text)
+        .replace('"', "&quot;")
+        .replace("\r", "&#13;")
+        .replace("\n", "&#10;")
+        .replace("\t", "&#09;")
     )
 
 
-def write_graphml(g: "Graph", path: Path) -> None:
-    """Export graph structure and node coordinates to GraphML format.
+def _graphml_type(value: Any) -> str:
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int):
+        return "long"
+    return "double" if isinstance(value, float) else "string"
 
-    Args:
-        g: Graph instance to export.
-        path: Target file path for GraphML output.
+
+_NODE_GRAPHICS_TAIL = (
+    '          <y:BorderStyle color="#4a4f57" type="line" width="1.0" />\n'
+    '          <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true"'
+)
+_EDGE_GRAPHICS = (
+    '      <data key="d_edgegraphics">\n'
+    "        <y:PolyLineEdge>\n"
+    '          <y:LineStyle color="#a5adba" type="line" width="1.0" />\n'
+    '          <y:Arrows source="none" target="standard" />\n'
+    '          <y:BendStyle smoothed="false" />\n'
+    "        </y:PolyLineEdge>\n"
+    "      </data>\n"
+    "    </edge>\n"
+)
+
+
+def write_graphml(g: Graph, path: Path) -> None:
+    """Export the graph to GraphML, with a layout and yFiles graphics for yEd.
+
+    Written as text, line by line: building an element tree first cost several
+    times the graph's size in memory and most of the export's time. The layout
+    is two-space indented, attributes in the order given, empty elements as
+    `<tag />`.
     """
     degree = Counter(e["src"] for e in g.edges) + Counter(e["dst"] for e in g.edges)
     labels = {nid: node_label(n) for nid, n in g.nodes.items()}
     sizes = {nid: _node_size(labels[nid], degree.get(nid, 0)) for nid in g.nodes}
     pos = _layout(g, sizes)
+    native = _native_export.graphml(g.nodes, g.edges, labels, sizes, pos, NODE_COLORS, OTHER_COLOR)
 
-    ET.register_namespace("", GRAPHML_NS)
-    ET.register_namespace("y", Y_NS)
-    root = ET.Element(f"{{{GRAPHML_NS}}}graphml")
-
-    ET.SubElement(
-        root,
-        f"{{{GRAPHML_NS}}}key",
-        {"id": "d_nodegraphics", "for": "node", "yfiles.type": "nodegraphics"},
-    )
-    ET.SubElement(
-        root,
-        f"{{{GRAPHML_NS}}}key",
-        {"id": "d_edgegraphics", "for": "edge", "yfiles.type": "edgegraphics"},
-    )
-
-    # One data key per attribute name, typed from the values it carries.
+    # One data key per attribute name, typed from the first value it carries
+    # and declared in first-seen order, ahead of the graph.
     keys: dict[tuple[str, str], str] = {}
+    key_lines = [
+        '  <key id="d_nodegraphics" for="node" yfiles.type="nodegraphics" />\n',
+        '  <key id="d_edgegraphics" for="edge" yfiles.type="edgegraphics" />\n',
+    ]
 
-    def key_for(scope: str, name: str, value: Any) -> str:
-        ident = keys.get((scope, name))
-        if ident is None:
-            ident = f"d{len(keys)}"
-            keys[(scope, name)] = ident
-            kind = (
-                "boolean"
-                if isinstance(value, bool)
-                else "long"
-                if isinstance(value, int)
-                else "double"
-                if isinstance(value, float)
-                else "string"
+    def data_line(scope: str, name: str, value: Any) -> str:
+        key = keys.get((scope, name))
+        if key is None:
+            key = keys[(scope, name)] = f"d{len(keys)}"
+            key_lines.append(
+                f'  <key id="{key}" for="{scope}" attr.name="{_xml_attr(name)}" '
+                f'attr.type="{_graphml_type(value)}" />\n'
             )
-            ET.SubElement(
-                root,
-                f"{{{GRAPHML_NS}}}key",
-                {"id": ident, "for": scope, "attr.name": name, "attr.type": kind},
-            )
-        return ident
+        if value is True or value is False:
+            text = "true" if value else "false"
+        else:
+            text = _xml_text(_xml_safe(str(value)))
+        return (
+            f'      <data key="{key}">{text}</data>\n' if text else f'      <data key="{key}" />\n'
+        )
 
-    # Apply _xml_safe to graph, node and edge id/source/target attributes
-    graph = ET.Element(
-        f"{{{GRAPHML_NS}}}graph", {"id": _xml_safe(str(g.name)), "edgedefault": "directed"}
-    )
+    # Cached: an edge's attributes repeat the same few values. Typed, as 1 == 1.0 == True,
+    # and never for a falsy value, as 0.0 == -0.0.
+    cached_line = functools.lru_cache(maxsize=1 << 16, typed=True)(data_line)
 
-    def add_data(parent: ET.Element, scope: str, attrs: Mapping[str, Any]) -> None:
-        for name, value in attrs.items():
-            data = ET.SubElement(
-                parent, f"{{{GRAPHML_NS}}}data", {"key": key_for(scope, name, value)}
-            )
-            data.text = (
-                "true" if value is True else "false" if value is False else _xml_safe(str(value))
-            )
+    @functools.lru_cache(maxsize=1 << 16)
+    def xml_id(nid: str) -> str:
+        return _xml_attr(_xml_safe(nid))
 
-    for nid, n in g.nodes.items():
+    body: list[str] = []
+    for nid, n in () if native else g.nodes.items():
         attrs = _flat(n)
-        node = ET.SubElement(graph, f"{{{GRAPHML_NS}}}node", {"id": _xml_safe(nid)})
-        add_data(node, "node", attrs)
-        label = labels[nid]
         x, y = pos.get(nid, (0.0, 0.0))
         width, height = sizes[nid]
-        gfx = ET.SubElement(node, f"{{{GRAPHML_NS}}}data", {"key": "d_nodegraphics"})
-        shape = ET.SubElement(gfx, f"{{{Y_NS}}}ShapeNode")
-        ET.SubElement(
-            shape,
-            f"{{{Y_NS}}}Geometry",
-            {
-                "x": f"{x - width / 2:.2f}",
-                "y": f"{y - height / 2:.2f}",
-                "width": f"{width:.2f}",
-                "height": f"{height:.2f}",
-            },
+        label = _xml_text(_xml_safe(labels[nid]))
+        colour = NODE_COLORS.get(attrs.get("type") or "", OTHER_COLOR)
+        shape = "ellipse" if attrs.get("type") == "symbol" else "roundrectangle"
+        body.append(f'    <node id="{xml_id(nid)}">\n')
+        body.extend([(cached_line if v else data_line)("node", k, v) for k, v in attrs.items()])
+        body.append(
+            '      <data key="d_nodegraphics">\n'
+            "        <y:ShapeNode>\n"
+            f'          <y:Geometry x="{x - width / 2:.2f}" y="{y - height / 2:.2f}" '
+            f'width="{width:.2f}" height="{height:.2f}" />\n'
+            f'          <y:Fill color="{_xml_attr(colour)}" transparent="false" />\n'
+            + _NODE_GRAPHICS_TAIL
+            + (f">{label}</y:NodeLabel>\n" if label else " />\n")
+            + f'          <y:Shape type="{shape}" />\n'
+            "        </y:ShapeNode>\n"
+            "      </data>\n"
+            "    </node>\n"
         )
-        ET.SubElement(
-            shape,
-            f"{{{Y_NS}}}Fill",
-            {
-                "color": NODE_COLORS.get(attrs.get("type") or "", OTHER_COLOR),
-                "transparent": "false",
-            },
-        )
-        ET.SubElement(
-            shape, f"{{{Y_NS}}}BorderStyle", {"color": "#4a4f57", "type": "line", "width": "1.0"}
-        )
-        text = ET.SubElement(
-            shape,
-            f"{{{Y_NS}}}NodeLabel",
-            {"alignment": "center", "fontSize": "11", "textColor": "#1c2330", "visible": "true"},
-        )
-        text.text = _xml_safe(label)
-        ET.SubElement(
-            shape,
-            f"{{{Y_NS}}}Shape",
-            {"type": "ellipse" if attrs.get("type") == "symbol" else "roundrectangle"},
-        )
+    for e in () if native else g.edges:
+        attrs = _flat(e)
+        del attrs["src"], attrs["dst"]
+        body.append(f'    <edge source="{xml_id(e["src"])}" target="{xml_id(e["dst"])}">\n')
+        body.extend([(cached_line if v else data_line)("edge", k, v) for k, v in attrs.items()])
+        body.append(_EDGE_GRAPHICS)
 
-    for e in g.edges:
-        src, dst = e["src"], e["dst"]
-        attrs = _flat({k: v for k, v in e.items() if k not in ("src", "dst")})
-        edge = ET.SubElement(
-            graph, f"{{{GRAPHML_NS}}}edge", {"source": _xml_safe(src), "target": _xml_safe(dst)}
+    graph_open = f'  <graph id="{_xml_attr(_xml_safe(str(g.name)))}" edgedefault="directed"'
+    # The yFiles namespace is declared only when something uses it.
+    has_body = bool(native[1] if native else body)
+    y_ns = f' xmlns:y="{Y_NS}"' if has_body else ""
+    # xmlcharrefreplace: a lone surrogate in an attribute name must not abort the export.
+    with atomic_write(path, "w", encoding="utf-8", errors="xmlcharrefreplace", newline="\n") as fh:
+        fh.write(
+            f"<?xml version='1.0' encoding='utf-8'?>\n<graphml xmlns=\"{GRAPHML_NS}\"{y_ns}>\n"
         )
-        add_data(edge, "edge", attrs)
-        gfx = ET.SubElement(edge, f"{{{GRAPHML_NS}}}data", {"key": "d_edgegraphics"})
-        poly = ET.SubElement(gfx, f"{{{Y_NS}}}PolyLineEdge")
-        ET.SubElement(
-            poly, f"{{{Y_NS}}}LineStyle", {"color": "#a5adba", "type": "line", "width": "1.0"}
-        )
-        ET.SubElement(poly, f"{{{Y_NS}}}Arrows", {"source": "none", "target": "standard"})
-        ET.SubElement(poly, f"{{{Y_NS}}}BendStyle", {"smoothed": "false"})
+        if native:
+            _native_export.emit(fh, native[0])
+        else:
+            fh.writelines(key_lines)
+        if has_body:
+            fh.write(graph_open + ">\n")
+            if native:
+                _native_export.emit(fh, native[1])
+            else:
+                fh.writelines(body)
+            fh.write("  </graph>\n")
+        else:
+            fh.write(graph_open + " />\n")
+        fh.write("</graphml>\n")
 
-    root.append(graph)
-    ET.indent(root, space="  ")
-    with atomic_write(path, "wb") as fh:
-        ET.ElementTree(root).write(fh, encoding="utf-8", xml_declaration=True)
-        fh.write(b"\n")
+
+# What `json.dumps` does to a str, minus the per-call setup.
+_json_str = json.encoder.encode_basestring_ascii
 
 
 def _cy(v: Any) -> str:
-    return json.dumps(v if isinstance(v, SCALAR) else json.dumps(v))
+    if isinstance(v, str):
+        return _json_str(v)
+    return json.dumps(v) if isinstance(v, SCALAR) else _json_str(json.dumps(v))
 
 
 def _cy_key(k: str) -> str:
-    # Always backtick-quote: covers Cypher reserved words (order, match, where,
-    # distinct, ...) and any other non-bare-identifier-safe key. Doubling an
-    # embedded backtick is Cypher's own escape for it inside a quoted
-    # identifier, so a key containing one can't break out of the quoting.
+    # Always backtick-quote (reserved words, odd keys); a doubled backtick is
+    # Cypher's escape, so a key containing one cannot break out of the quoting.
     return "`" + k.replace("`", "``") + "`"
 
 
+@functools.cache
 def _cy_label(value: str) -> str:
     """Backtick-quote a label/reltype. Types are internal constants; anything
     else reaching here is a bug, not a value to escape our way out of."""
@@ -546,65 +719,64 @@ def _cy_label(value: str) -> str:
     return "`" + value + "`"
 
 
-def write_cypher(g: "Graph", path: Path) -> None:
-    """Export graph nodes and edges as Cypher statements for Neo4j.
-
-    Args:
-        g: Graph instance to export.
-        path: Target file path for Cypher script.
-    """
+def write_cypher(g: Graph, path: Path) -> None:
+    """Export the graph as an idempotent Cypher MERGE script for Neo4j."""
+    native = _native_export.cypher(g.nodes, g.edges)
+    if native is not None:
+        with atomic_write(path, "w", encoding="utf8", newline="\n") as fh:
+            _native_export.emit(fh, native)
+        return
     lines = ["CREATE CONSTRAINT r2g_id IF NOT EXISTS FOR (n:R2G) REQUIRE n.id IS UNIQUE;"]
     for nid, n in g.nodes.items():
         lab = _cy_label(n["type"].capitalize())
         props = ", ".join(f"{_cy_key(k)}: {_cy(v)}" for k, v in n.items() if k != "type")
         lines.append(f"MERGE (n:R2G:{lab} {{id: {_cy(nid)}}}) SET n += {{{props}}};")
+
+    def prop(key: str, value: Any) -> str:
+        return f"{_cy_key(key)}: {_cy(value)}"
+
+    # Cached as in write_graphml.
+    cached_prop = functools.lru_cache(maxsize=1 << 16, typed=True)(prop)
+
     for e in g.edges:
         rel_type = _cy_label(e["type"])
-        edge_props = {k: v for k, v in e.items() if k not in ("src", "dst", "type")}
-        pstr = (
-            (" {" + ", ".join(f"{_cy_key(k)}: {_cy(v)}" for k, v in edge_props.items()) + "}")
-            if edge_props
-            else ""
+        props = ", ".join(
+            [
+                (cached_prop if v else prop)(k, v if isinstance(v, SCALAR) else json.dumps(v))
+                for k, v in e.items()
+                if k not in ("src", "dst", "type")
+            ]
         )
+        pstr = f" {{{props}}}" if props else ""
         lines.append(
             f"MATCH (a:R2G {{id: {_cy(e['src'])}}}), (b:R2G {{id: {_cy(e['dst'])}}}) "
             f"MERGE (a)-[:{rel_type}{pstr}]->(b);"
         )
-    # newline="\n" on every artifact writer: a Windows rebuild must
-    # produce the same bytes as a Linux CI run, or the commit-branch push is all
-    # CRLF churn. atomic_write: no half-written file for a reader.
+    # newline="\n" on every artifact writer: Windows and Linux builds must be byte-identical.
     with atomic_write(path, "w", encoding="utf8", newline="\n") as fh:
         fh.write("\n".join(lines) + "\n")
 
 
-def write_overview(g: "Graph", path: Path, top: int = 25) -> None:
-    """Write human/LLM-readable repo map highlighting hub files and entry points.
-
-    Args:
-        g: Graph instance containing parsed nodes and edges.
-        path: File path for overview markdown output.
-        top: Maximum number of hub files and symbols to list.
-    """
+def write_overview(g: Graph, path: Path, top: int = 25) -> None:
+    """Write agent/overview.md: languages, the `top` hub files and most-called symbols."""
     indeg: Counter[str] = Counter()
     outdeg: Counter[str] = Counter()
     for e in g.edges:
         if e["type"] in ("IMPORTS", "CALLS"):
-            # A guess (a builtin method name on an untyped receiver, or a
-            # repo-wide name split) is not a call. Counting guesses is what
-            # ranked Flask's `_AppCtxGlobals.get` second by `dict.get`s.
-            # Overload fan-outs still count: see edgemeta.counts_as_call.
+            # A guessed target (untyped receiver, repo-wide name split) is not
+            # a call; overload fan-outs still count (edgemeta.counts_as_call).
             if e["type"] == "CALLS" and not counts_as_call(e):
                 continue
             indeg[e["dst"]] += 1
             outdeg[e["src"]] += 1
     files = [n for n in g.nodes.values() if n["type"] == "file"]
     langs = Counter(n.get("lang") for n in files)
-    hubs = sorted(
-        (n for n in g.nodes.values() if n["type"] == "file"), key=lambda n: -indeg[n["id"]]
-    )[:top]
-    key_syms = sorted(
-        (n for n in g.nodes.values() if n["type"] == "symbol"), key=lambda n: -indeg[n["id"]]
-    )[:top]
+    # Test helpers are used a lot and say nothing about the code's layout.
+    code = [n for n in g.nodes.values() if not is_test_path(n.get("path") or "")]
+    hubs = sorted((n for n in code if n["type"] == "file"), key=lambda n: -indeg[n["id"]])[:top]
+    key_syms = sorted((n for n in code if n["type"] == "symbol"), key=lambda n: -indeg[n["id"]])[
+        :top
+    ]
     out = [
         f"# Repo map: {g.name}",
         "",
@@ -623,9 +795,7 @@ def write_overview(g: "Graph", path: Path, top: int = 25) -> None:
     out += [f"- {n['path']} (in={indeg[n['id']]})" for n in hubs if indeg[n["id"]]]
     out += ["", "## Most called symbols"]
     out += [
-        # The node id minus `sym:` -- `path::qualname` for a first definition,
-        # `path::qualname@L<line>` for a later one (an overload), so two
-        # overloads never print the same label (chunks.label does the same).
+        # The id minus `sym:`, so two overloads (`...@L<line>`) never share a label.
         f"- {n['id'].removeprefix('sym:')} ({n['kind']}, in={indeg[n['id']]})"
         for n in key_syms
         if indeg[n["id"]]
@@ -635,17 +805,7 @@ def write_overview(g: "Graph", path: Path, top: int = 25) -> None:
 
 
 def _git_short_sha(root: Path | str) -> str | None:
-    """Get the short git commit SHA at the repository root.
-
-    Executes git rev-parse with safe subprocess decoding and bounded timeout.
-    Returns None if not in a git repo or if git is unavailable.
-
-    Args:
-        root: Root path of the repository.
-
-    Returns:
-        Short commit SHA string, or None.
-    """
+    """The short HEAD sha at `root`, or None outside a git checkout."""
     from .integrity import run_git
 
     sha = run_git(root, ["rev-parse", "--short", "HEAD"])
@@ -668,16 +828,11 @@ _SKIP_STAT_LABELS = (
 )
 
 
-def write_overview_human(g: "Graph", path: Path, top: int = 25) -> None:
-    """Write structured markdown repo overview for human inspection.
+def write_overview_human(g: Graph, path: Path, top: int = 25, *, sha: str | None = None) -> None:
+    """Write human/overview.md: tables of counts, hubs, co-change and skips for a person.
 
-    Reads edge-type and symbol-kind counts directly from graph stats
-    for consistent reporting.
-
-    Args:
-        g: Graph instance containing parsed nodes, edges, and statistics.
-        path: File path for human overview markdown output.
-        top: Maximum number of top-connected files to display.
+    Edge-type and symbol-kind counts come from `g.stats`, so they match stats.json.
+    `sha` is HEAD's short sha when the caller already has it, "" when there is none.
     """
     files = [n for n in g.nodes.values() if n["type"] == "file"]
     langs = Counter(n.get("lang") for n in files)
@@ -699,7 +854,8 @@ def write_overview_human(g: "Graph", path: Path, top: int = 25) -> None:
     out.append(f"| Total edges | {g.stats.get('edges', len(g.edges))} |")
     lang_str = ", ".join(f"{k}={v}" for k, v in langs.most_common(12) if k) or "none detected"
     out.append(f"| Languages | {lang_str} |")
-    sha = _git_short_sha(g.root)
+    if sha is None:
+        sha = _git_short_sha(g.root)
     if sha:
         out.append(f"| Built at | {sha} |")
     out.append("")
@@ -784,14 +940,8 @@ def write_overview_human(g: "Graph", path: Path, top: int = 25) -> None:
         fh.write("\n".join(out) + "\n")
 
 
-# NODE_TYPES / EDGE_TYPES (issue #349): one definition, in viz.py -- see the
-# comment there for why that's the direction that avoids a circular import --
-# imported above so both this module's manifest.json and viz.py's own legend
-# panel describe the same six node types and eight edge types the same way.
-
-# Every edge carries these, whatever its type -- see repo2graph/edgemeta.py
-# and docs/architecture.md. Written into manifest.json so a consumer reading
-# an index does not have to find the source to learn what the fields mean.
+# Every edge carries these (repo2graph/edgemeta.py). Written into manifest.json
+# so a consumer can learn what the fields mean without the source.
 EDGE_FIELDS = {
     "type": "the relationship; one of the edge_types above",
     "method": (
@@ -864,12 +1014,8 @@ FILE_NOTES = {
     "graph.graphml": "the graph with a layout and yFiles node graphics, for yEd, Gephi, NetworkX or igraph",
 }
 
-# Manifest prose templates. `{n}` stands for the ambiguous-call fan-out limit
-# this build used (`graph.build(max_call_candidates=)`, `--max-call-candidates`)
-# and is substituted by _fanout() in write_manifest -- the number is a per-index
-# choice, and stating a constant 5 made the manifest contradict the very index
-# it ships with (#245). Read these module constants as templates, not as copy;
-# the resolved text is what reaches manifest.json.
+# Manifest prose templates: `{n}` is the build's --max-call-candidates,
+# substituted by _fanout() so the prose matches the index it ships with (#245).
 HOW_TO_READ = [
     "Start with overview.md: it names the languages, the hub files and the most called symbols.",
     "To trace a flow, start at a node with entrypoint: true — nothing in the repo calls it — and follow CALLS edges forward; nodes.jsonl also carries `reach`, the number of symbols an entry point can reach, for the busiest 200 of them.",
@@ -881,9 +1027,7 @@ HOW_TO_READ = [
 ]
 
 
-# Static orientation copy for manifest.json's usage_hints. Kept separate from
-# HOW_TO_READ (prose, read top to bottom) as a keyed lookup an agent can index
-# into directly by tool name or question ("what does confidence 0.5 mean?").
+# manifest.json's usage_hints: a keyed lookup, unlike the HOW_TO_READ prose.
 TOOL_DECISION_TREE = {
     "orient_first": (
         "Call repo_map once to get languages, hub files and entry points before any other tool."
@@ -931,18 +1075,29 @@ DYNAMIC_CALLS_NOTE = (
 def _fanout(text: str, max_call_candidates: int) -> str:
     """Substitute a build's fan-out limit into one manifest prose template.
 
-    `str.replace`, not `str.format`: these are prose strings that an editor may
-    well one day want a literal brace in (a JSON snippet, a dict example), and
-    `format` would raise KeyError on it here -- turning a typo in documentation
-    copy into a failed build. A template that loses its `{n}` degrades to a
-    sentence with no number, which the top-level `max_call_candidates` key
-    still answers.
+    `str.replace`, not `str.format`: a literal brace in the prose must not fail a build.
     """
     return text.replace("{n}", str(max_call_candidates))
 
 
+def _source_revision(g: Any) -> dict[str, Any]:
+    """The git provenance of the tree `g` was built from; {} when there is none."""
+    try:
+        from .integrity import get_source_provenance
+
+        root = getattr(g, "root", None)
+        return {} if root is None else get_source_provenance(root)
+    except OSError:
+        return {}
+
+
 def write_manifest(
-    g: Any, path: Path, written: list[str], *, checksums: dict[str, Any] | None = None
+    g: Any,
+    path: Path,
+    written: list[str],
+    *,
+    checksums: dict[str, Any] | None = None,
+    source_revision: dict[str, Any] | None = None,
 ) -> None:
     """Write manifest.json describing index metadata, schemas, and statistics.
 
@@ -951,17 +1106,11 @@ def write_manifest(
         path: Target file path for the manifest.
         written: List of relative artifact paths generated during export.
         checksums: Optional mapping of relative artifact paths to SHA-256 hashes.
+        source_revision: The git provenance, when the caller already has it.
     """
-    # Imported here, not at module scope, for the same reason PARSE_CACHE_FORMAT
-    # is below: export is the lower layer of the two and query.py imports it.
     from .graph import DEFAULT_MAX_CALL_CANDIDATES
 
-    # build() records the fan-out limit it resolved under on the Graph. Anything
-    # else that reaches write_manifest -- a Graph assembled by hand in a test, or
-    # any object that merely quacks like one, which is all this function has ever
-    # asked of `g` -- gets the same default build() would have applied. A wrong
-    # number is the bug being fixed, but a manifest that raises instead of being
-    # written is strictly worse than one carrying the default.
+    # A hand-built or duck-typed `g` gets build()'s default rather than failing.
     mcc = getattr(g, "max_call_candidates", DEFAULT_MAX_CALL_CANDIDATES)
     if not isinstance(mcc, int) or isinstance(mcc, bool) or mcc < 1:
         mcc = DEFAULT_MAX_CALL_CANDIDATES
@@ -991,21 +1140,13 @@ def write_manifest(
             getattr(cfg, "secret_policy", "redact-match") if cfg else "redact-match"
         )
 
-    # --- Provenance: build ID, tool version, and source revision ---
     try:
         from . import __version__ as _tool_ver
     except ImportError:
         _tool_ver = "unknown"
 
-    source_revision: dict[str, Any] = {}
-    try:
-        from .integrity import get_source_provenance
-
-        root = getattr(g, "root", None)
-        if root is not None:
-            source_revision = get_source_provenance(root)
-    except OSError:
-        pass
+    if source_revision is None:
+        source_revision = _source_revision(g)
 
     build_id = getattr(g, "build_id", None) or str(_uuid_mod.uuid4())
     g.build_id = build_id
@@ -1025,12 +1166,9 @@ def write_manifest(
         "limits_hit": limits_hit,
         "checksums": checksums or {},
         "repo": g.name,
-        # No absolute `source_root` here: this file ships (committed `.r2g`,
-        # Action artifacts, orphan branches), and the build machine's path is
-        # not the reader's business. It lives in the machine-local LOCAL_FILE
-        # beside the index instead. A remote build (`repo2graph github`)
-        # records where it came from -- `github:owner/repo@sha` -- because its
-        # temp clone is gone and there is no local tree to compare against.
+        # Never an absolute source root: this file ships, and the build
+        # machine's path is private (it lives in LOCAL_FILE). A remote build
+        # records `github:owner/repo@sha` since its clone is gone.
         "source_remote": getattr(g, "source_remote", None),
         "written": written,
         "secret_filter_policy": secret_filter_policy,
@@ -1090,27 +1228,22 @@ def write_manifest(
                 "kind": n["kind"],
                 "reach": n.get("reach"),
             }
-            for n in entry[:25]
+            # Tests are entry points too, but not what a reader is looking for.
+            for n in sorted(entry, key=lambda n: is_test_path(n["path"]))[:25]
         ],
         "entrypoint_rule": (
             "a function or method that no CALLS edge points at and that is "
             "not nested inside another function"
         ),
-        # The fan-out limit as a number, so a consumer calibrating a confidence
-        # filter can read it instead of parsing it back out of the prose below.
-        # It is recorded in no other artifact.
+        # As a number, for consumers calibrating a confidence filter; in no other artifact.
         "max_call_candidates": mcc,
         "how_to_read": [_fanout(s, mcc) for s in HOW_TO_READ],
         "approximations": [_fanout(s, mcc) for s in APPROXIMATIONS],
         "usage_hints": {
             "tool_decision_tree": TOOL_DECISION_TREE,
             "confidence_semantics": {k: _fanout(v, mcc) for k, v in CONFIDENCE_SEMANTICS.items()},
-            # Same EDGE_TYPES dict manifest.json's top-level "edge_types" key
-            # already carries -- one authored copy, not a second one to drift.
             "edge_type_meanings": edge_types,
-            # Same labels write_overview_human's "## What was skipped" section
-            # counts against (_SKIP_STAT_LABELS) -- what's excluded by policy,
-            # not just what this particular build happened to skip.
+            # Everything excluded by policy, not just what this build skipped.
             "what_is_not_indexed": [label for _, label in _SKIP_STAT_LABELS]
             + ["dynamic dispatch -- code that decides at runtime which function to call"],
             "dynamic_calls_note": DYNAMIC_CALLS_NOTE,
@@ -1125,13 +1258,8 @@ STATE_FORMAT = "repo2graph/state-1"
 INDEX_SCHEMA_VERSION = "2"
 
 
-def _stats_extra(g: "Graph") -> dict[str, Any]:
-    """Additive stats.json fields, computed live from `g` at write time.
-
-    Never re-read from nodes.jsonl/edges.jsonl -- dump_all always has the
-    Graph in memory here, and re-deriving from the files it is about to write
-    would be a circular dependency for no reason.
-    """
+def _stats_extra(g: Graph, sha: str | None = None) -> dict[str, Any]:
+    """Additive stats.json fields, computed from the in-memory graph at write time."""
     indeg: Counter[str] = Counter()
     for e in g.edges:
         if e["type"] in ("IMPORTS", "CALLS"):
@@ -1158,25 +1286,20 @@ def _stats_extra(g: "Graph") -> dict[str, Any]:
                 n.get("lang") for n in g.nodes.values() if n["type"] == "file" and n.get("lang")
             ).most_common()
         ),
-        # Flipped to True by _mark_has_vectors once `embed` (a separate,
-        # later command) writes vectors.npy -- false is correct at build time.
+        # Flipped by _mark_has_vectors when the later `embed` command runs.
         "has_vectors": False,
         "index_schema_version": INDEX_SCHEMA_VERSION,
-        # Which resource ceilings actually bound this build; empty when none
-        # did. Written under both `--limit-policy` values: `truncate` suppresses
-        # the stderr warning, never the record. A reader asking "are there
-        # really no callers of f, or was that edge dropped at the ceiling?" has
-        # no other way to tell, and an index that cannot answer that is worse
-        # than one that was never bounded.
+        # Which resource ceilings bound this build. Recorded under every
+        # --limit-policy (truncate silences stderr, never this): it is the only
+        # way to tell a dropped edge from a missing one.
         "limits_hit": dict(getattr(g, "limits_hit", {}) or {}),
-        # Share of non-test functions and methods with at least one incoming
-        # TESTS edge -- reachability from a test, which is an upper bound on
-        # coverage, never a measure of it.
+        # Non-test functions reachable from a test: an upper bound on coverage, not a measure.
         "tested_symbol_fraction": (
             round(g.stats.get("tested_symbols", 0) / testable, 3) if testable else 0.0
         ),
     }
-    sha = _git_short_sha(g.root)
+    if sha is None:
+        sha = _git_short_sha(g.root)
     if sha:
         extra["built_at_commit"] = sha
     cochange = sorted(
@@ -1195,12 +1318,7 @@ def _stats_extra(g: "Graph") -> dict[str, Any]:
 
 
 def _mark_has_vectors(outdir: Path | str) -> None:
-    """Flip stats.json's has_vectors to True after `embed` writes vectors.npy.
-
-    Best-effort, same as register_written: a missing or unreadable stats.json
-    (e.g. a fixture built with --formats that never writes one) is not
-    embed's problem to fix, so any failure here is silently skipped.
-    """
+    """Flip stats.json's has_vectors to True after `embed`. Best-effort, like register_written."""
     target = path(outdir, "stats.json")
     try:
         with open(target, encoding="utf8", newline="\n") as fh:
@@ -1217,10 +1335,8 @@ def _mark_has_vectors(outdir: Path | str) -> None:
 def register_written(outdir: Path | str, names: Iterable[str]) -> bool:
     """Merge `names` into an existing manifest's `written`, `files`, and `checksums`.
 
-    `embed` runs after `build` as a separate command, so it must append to the
-    manifest dump_all already wrote rather than rewrite it: every other key --
-    counts, entrypoints, how_to_read -- is left exactly as it was. Returns
-    False when there is no readable manifest to append to.
+    For commands that run after `build` (embed, the changelog): every other
+    manifest key is left as it was. False when there is no readable manifest.
     """
     name_list = list(names)
     target = path(outdir, "manifest.json")
@@ -1240,13 +1356,10 @@ def register_written(outdir: Path | str, names: Iterable[str]) -> bool:
         base = name.split("/", 1)[-1]
         if base in FILE_NOTES:
             files[base] = FILE_NOTES[base]
-        # Compute checksum for the newly registered file if it exists
         artifact_file = Path(outdir) / name
         if artifact_file.exists():
             try:
-                from .integrity import compute_file_checksum
-
-                checksums[name] = compute_file_checksum(artifact_file)
+                checksums[name] = artifact_checksum(artifact_file)
             except OSError:
                 pass
     manifest["written"] = written
@@ -1259,14 +1372,11 @@ def register_written(outdir: Path | str, names: Iterable[str]) -> bool:
     return True
 
 
-def write_state(g: "Graph", path: Path, n_chunks: int) -> None:
+def write_state(g: Graph, path: Path, n_chunks: int) -> None:
     """The per-file content hashes a later incremental build reads back.
 
-    `filters` records the discovery filters this build used. Anything that
-    re-runs discovery to compare the tree against the index -- `index-status`,
-    `doctor`'s freshness check -- must apply the same ones, or a build with
-    any `--exclude` reports every deliberately excluded file as newly added
-    and therefore reads as permanently stale.
+    `filters` records this build's discovery filters: a freshness check that
+    re-discovers with different ones reports every excluded file as added.
     """
     cfg = getattr(g, "config", None)
     state = {
@@ -1282,31 +1392,29 @@ def write_state(g: "Graph", path: Path, n_chunks: int) -> None:
             "extra_secret_keywords": list(getattr(cfg, "extra_secret_keywords", None) or []),
             "extra_secret_dirs": list(getattr(cfg, "extra_secret_dirs", None) or []),
             "max_file_bytes": int(getattr(cfg, "max_file_bytes", 0) or 0),
+            "chunk_large_files": bool(getattr(cfg, "chunk_large_files", False)),
         },
     }
     with atomic_write(path, "w", encoding="utf8", newline="\n") as fh:
         fh.write(json.dumps(state, indent=2) + "\n")
 
 
-def write_parse_cache(g: "Graph", path: Path) -> None:
+def write_parse_cache(g: Graph, path: Path) -> None:
     """Write the per-file parse cache the next `--incremental` build reads.
 
     Args:
         g: The Graph just built; its `parse_cache` is the payload.
         path: Destination for `parse.cache.json`.
     """
-    from .parse import grammar_fingerprint, parse_cache_identity
-    from .parsecache import PARSE_CACHE_FORMAT
+    from .parse import PARSE_CACHE_FORMAT, grammar_fingerprint, parse_cache_identity
 
     payload = {
         "format": STATE_FORMAT,
         "cache_format": PARSE_CACHE_FORMAT,
-        # Part of the cache key, not metadata: a grammar upgrade changes what
-        # the same bytes parse to without changing PARSE_CACHE_FORMAT. See
-        # `parse.grammar_fingerprint`.
+        # Cache key, not metadata: a grammar upgrade changes what the same bytes
+        # parse to without bumping PARSE_CACHE_FORMAT.
         "grammars": grammar_fingerprint(),
-        # The rest of the key: language tables and the parse options that
-        # change what a cached entry holds (#302).
+        # The rest of the key: language tables and parse options (#302).
         "identity": parse_cache_identity(getattr(g, "config", None)),
         "files": dict(getattr(g, "parse_cache", {}) or {}),
     }
@@ -1322,21 +1430,10 @@ def load_parse_cache(outdir: Path, config: Any = None) -> dict[str, Any]:
 def load_parse_cache_report(outdir: Path, config: Any = None) -> tuple[dict[str, Any], str | None]:
     """Read a previous build's parse cache out of an index directory.
 
-    Every failure mode -- no index, no cache file, unreadable, malformed JSON,
-    a format bump, a grammar upgrade -- returns an empty dict, which makes the
-    next build a full one. An incremental build that silently reuses entries it
-    does not understand is the failure this whole feature was deferred to avoid,
-    so the only safe response to an unrecognised cache is to ignore it.
-
-    The grammar check is the one that does not depend on anyone remembering to
-    bump a constant: `PARSE_CACHE_FORMAT` tracks changes to our own extraction,
-    while `grammar_fingerprint()` tracks the tree-sitter versions that decide
-    what the extraction is handed. A cache written before a grammar upgrade is
-    not wrong in any way this function could detect from its contents -- it is
-    simply no longer reproducible -- so it is discarded on identity, not on
-    inspection. Entries written before this field existed have no `grammars`
-    key and so can never match, which is the intended outcome: they were
-    produced by an unknown grammar version.
+    Every failure mode -- missing, foreign, unreadable, malformed, a format
+    bump, a grammar or parse-option change -- returns an empty dict and so a
+    full build: silently reusing entries it does not understand is the one
+    unsafe outcome. A cache with no `grammars` key never matches, by design.
 
     Args:
         outdir: The index directory (the one holding `agent/`).
@@ -1349,8 +1446,7 @@ def load_parse_cache_report(outdir: Path, config: Any = None) -> tuple[dict[str,
         (None when there was simply no cache).
     """
     from .integrity import is_foreign_index
-    from .parse import grammar_fingerprint, parse_cache_identity
-    from .parsecache import PARSE_CACHE_FORMAT
+    from .parse import PARSE_CACHE_FORMAT, grammar_fingerprint, parse_cache_identity
 
     out = Path(outdir)
     cache_path = path(out, "parse.cache.json")
@@ -1413,10 +1509,8 @@ _RENAME_RETRY_DELAYS = (0.1, 0.2, 0.4, 0.8, 1.6)
 def _rename(src: Path, dst: Path) -> None:
     """`src.rename(dst)`, retried on Windows while something holds a file open.
 
-    OneDrive, antivirus scanners and editors briefly open files in a fresh
-    index; NTFS then refuses the rename with a sharing violation (WinError 5 or
-    32) that clears on its own. Elsewhere, and once the retries are spent, the
-    error is raised as it was.
+    OneDrive, antivirus and editors briefly open fresh files, and NTFS refuses
+    the rename with a transient sharing violation. Elsewhere it raises at once.
     """
     for delay in (*_RENAME_RETRY_DELAYS, None):
         try:
@@ -1428,36 +1522,19 @@ def _rename(src: Path, dst: Path) -> None:
             time.sleep(delay)
 
 
-#: Errnos that mean "this directory cannot be written at all", as opposed to a
-#: transient failure worth retrying. `ENOENT`/`ENOTDIR` are deliberately absent:
-#: here the parent of `outdir` is what failed, and those two would mean the path
-#: is wrong rather than read-only, which should still be an error.
+#: Errnos meaning the parent of `outdir` is read-only. ENOENT/ENOTDIR are
+#: deliberately absent: they mean a wrong path, which must stay an error.
 _UNWRITABLE_PARENT_ERRNOS = frozenset({errno.EROFS, errno.EACCES, errno.EPERM})
 
 
 def _merge_staging_into(staging: Path, target: Path) -> None:
     """Move staged entries into `target`, replacing what is there.
 
-    The fallback for a read-only parent, where `_atomic_dir_swap` cannot work:
-    renaming a directory needs write permission on the parent of *both* names,
-    and `staging` lives inside `target` here precisely because the parent is not
-    writable.
-
-    The guarantee is therefore weaker and worth stating. Each top-level entry
-    (`agent/`, `human/`, `local.json`) is replaced in one `rename`, so no
-    individual artifact is ever half-written, but the directory as a whole is
-    not swapped in one step. The build lock keeps other *builds* out, not
-    concurrent readers.
-
-    `AGENT_DIR` is moved **last**, which narrows that window to nothing for the
-    readers that matter. Everything `query`, `rag` and the MCP server consume
-    lives under `agent/` -- including `manifest.json`, and so the `build_id`
-    that identifies the build -- and that whole subtree arrives in a single
-    `rename`. A concurrent reader therefore sees the previous index, complete
-    and self-consistent, right up to the instant the new one replaces it. What
-    can still be observed mid-merge is a new `human/` (a CHANGELOG, an HTML
-    graph) beside an old `agent/`, which is a cosmetic inconsistency rather than
-    a reader-visible one.
+    The fallback for a read-only parent, where `_atomic_dir_swap` cannot rename.
+    Each top-level entry is replaced in one rename, but not the directory as a
+    whole. `AGENT_DIR` goes **last**: everything query/rag/MCP read (manifest
+    and build_id included) arrives in a single rename, so a concurrent reader
+    sees the old index or the new one, at worst beside a newer `human/`.
     """
     entries = sorted(staging.iterdir(), key=lambda p: (p.name == AGENT_DIR, p.name))
     for entry in entries:
@@ -1474,12 +1551,37 @@ def _merge_staging_into(staging: Path, target: Path) -> None:
     shutil.rmtree(staging, ignore_errors=True)
 
 
-def _atomic_dir_swap(staging: Path, target: Path) -> None:
-    """Atomically replace target directory with staging directory.
+def _swap_entries(staging: Path, target: Path) -> None:
+    """Replace each entry of `target` that `staging` holds, `AGENT_DIR`
+    second to last and the build id that vouches for it last.
 
-    On Windows, os.replace doesn't work for non-empty directories, so we use
-    a rename dance: target -> backup, staging -> target, then remove backup.
-    If the staging rename fails, we restore the backup.
+    Each old entry is moved aside before its replacement arrives, so one that
+    is in use fails with the old index still in place.
+    """
+    late = {AGENT_DIR: 1, LOCAL_FILE: 2}
+    for entry in sorted(staging.iterdir(), key=lambda p: (late.get(p.name, 0), p.name)):
+        dest, old = target / entry.name, target / f".{entry.name}.old.{os.getpid()}"
+        had = dest.exists()
+        if had:
+            _rename(dest, old)
+        try:
+            _rename(entry, dest)
+        except OSError:
+            if had:
+                _rename(old, dest)
+            raise
+        if old.is_dir():
+            shutil.rmtree(old, ignore_errors=True)
+        else:
+            old.unlink(missing_ok=True)
+    shutil.rmtree(staging, ignore_errors=True)
+
+
+def _atomic_dir_swap(staging: Path, target: Path) -> None:
+    """Replace `target` with `staging`: target -> backup, staging -> target, drop backup.
+
+    A rename dance because os.replace cannot replace a non-empty directory on
+    Windows. If the second rename fails the backup is restored.
     """
     for d in (staging, *(p for p in staging.rglob("*") if p.is_dir())):
         _fsync_dir(d)
@@ -1489,20 +1591,24 @@ def _atomic_dir_swap(staging: Path, target: Path) -> None:
         return
 
     backup = target.parent / f".{target.name}.backup.{os.getpid()}"
-    # Ensure no stale backup from a prior crash
-    if backup.exists():
+    if backup.exists():  # a stale backup from a crashed build
         shutil.rmtree(backup, ignore_errors=True)
-    _rename(target, backup)
+    try:
+        _rename(target, backup)
+    except PermissionError:
+        if not _WINDOWS or not (target / "graph.sqlite").exists():
+            raise
+        # A running query holds the cache open, and Windows will not rename a
+        # directory around an open file. Replace what is beside it instead.
+        _swap_entries(staging, target)
+        return
     try:
         _rename(staging, target)
     except OSError as swap_exc:
         try:
             _rename(backup, target)
         except OSError as restore_exc:
-            # Both halves failed, so the previous index is no longer at
-            # `target` and could not be put back. Swallowing this left an
-            # operator with a vanished index and a dot-directory they had no
-            # reason to look in; name it instead.
+            # The previous index is neither at `target` nor restorable: say where it is.
             raise RuntimeError(
                 f"failed to swap the new index into {target}, and failed to restore the "
                 f"previous one: it is still at {backup} -- move it back by hand. "
@@ -1519,15 +1625,16 @@ def _atomic_dir_swap(staging: Path, target: Path) -> None:
 LOCAL_FILE = "local.json"
 _LOCAL_GITIGNORE = (
     f"# written by repo2graph: machine-local build facts, never commit them\n{LOCAL_FILE}\n"
+    "graph.sqlite\n"
 )
+# This file as any release wrote it: 5.1.0 and earlier had no graph.sqlite.
+LOCAL_GITIGNORES = (_LOCAL_GITIGNORE, _LOCAL_GITIGNORE.removesuffix("graph.sqlite\n"))
 
 
-def write_local(g: Any, index_root: Path) -> None:
-    """Write machine-local build metadata and ignore file to index root.
+def write_local(g: Any, index_root: Path, auto_built: bool = False) -> None:
+    """Write `local.json` (build id, machine marker, source root) and a `.gitignore` for it.
 
-    Args:
-        g: Graph instance or object with root/source_remote attributes.
-        index_root: Destination root directory of the index.
+    `auto_built` marks an index nobody asked for by hand, which may be rebuilt unasked.
     """
     root = getattr(g, "root", None)
     build_id = getattr(g, "build_id", None)
@@ -1536,7 +1643,7 @@ def write_local(g: Any, index_root: Path) -> None:
         from .integrity import compute_machine_marker
 
         machine_marker = compute_machine_marker(str(build_id))
-    local = {
+    local: dict[str, Any] = {
         "note": "machine-local; do not commit or ship",
         "build_id": build_id,
         "machine_marker": machine_marker,
@@ -1544,55 +1651,40 @@ def write_local(g: Any, index_root: Path) -> None:
             str(Path(root).resolve()) if root and not getattr(g, "source_remote", None) else None
         ),
     }
+    if auto_built:
+        local["auto_built"] = True
     index_root = Path(index_root)
     with atomic_write(index_root / LOCAL_FILE, "w", encoding="utf8", newline="\n") as fh:
         fh.write(json.dumps(local, indent=2) + "\n")
     ignore = index_root / ".gitignore"
-    if not ignore.exists():
+    if (
+        not ignore.exists()
+        or ignore.read_text(encoding="utf8", errors="replace") in LOCAL_GITIGNORES
+    ):
         with atomic_write(ignore, "w", encoding="utf8", newline="\n") as fh:
             fh.write(_LOCAL_GITIGNORE)
 
 
-# Files produced by commands OTHER than dump_all (embed, github) that must be
-# preserved when the staging dir is swapped in over the real outdir.
+# Files written by commands other than dump_all (embed, github), plus a user's
+# own .gitignore edits, carried across the staging swap.
 _PRESERVE_ACROSS_BUILDS = (
     "agent/vectors.npy",
     "agent/vectors.meta.json",
     "agent/index.json",
-    # A user's own edits to the index root's .gitignore survive a rebuild;
-    # write_local only creates one where none exists.
     ".gitignore",
 )
 
 
-def _restrict_if_unredacted(g: "Graph", staging_dir: Path) -> None:
+def _restrict_if_unredacted(g: Graph, staging_dir: Path) -> None:
     """`chmod 0600` the artifacts when this build was told not to redact.
 
-    The default `--secret-policy redact-match`, and `exclude-file`, mean a
-    matched secret never reaches an artifact, so the ordinary file mode is the
-    right one. `warn-only` and `off` both write the matched content through,
-    and `--include-secrets` indexes credential *files* wholesale. In those
-    cases the index is exactly as sensitive as the repository's secrets, and
-    leaving it at the umask's discretion -- 0644 under a typical one, readable
-    by every local account -- is not a decision the operator made when they
-    passed the flag.
-
-    Applied in staging, before the directory swap, so the restricted mode is
-    already in place when the artifacts first become reachable at `outdir`
-    rather than briefly world-readable there.
-
-    Best-effort by design. On Windows `chmod` moves only the read-only bit, so
-    this is a POSIX-permissions measure; it is a second line behind the
-    redaction itself, never a substitute for it.
-
-    The staging tree is walked rather than the manifest's `written` list. That
-    list is the set of artifacts the manifest accounts for, which is not the
-    set of files in the index: `write_local` adds `local.json` and
-    `.gitignore` *after* the manifest is written, so keying off `written` left
-    both at 0644 -- and `local.json` carries the source root and the machine
-    marker. Walking the directory is also the version that stays correct when
-    a future artifact is added, since it describes the goal (nothing in this
-    index is group/other-readable) rather than a list to keep in sync.
+    `warn-only`, `off` and `--include-secrets` write matched secrets through,
+    so the index is as sensitive as the repository's secrets and must not be
+    left at the umask's 0644. Applied in staging, so the mode is in place
+    before the artifacts become reachable at `outdir`. The whole staging tree
+    is walked rather than the manifest's `written` list, because `local.json`
+    (source root, machine marker) is written after the manifest. Best-effort,
+    and POSIX-only in effect: a second line behind redaction, never a substitute.
     """
     cfg = getattr(g, "config", None)
     if cfg is None:
@@ -1604,37 +1696,131 @@ def _restrict_if_unredacted(g: "Graph", staging_dir: Path) -> None:
         return
     for p in staging_dir.rglob("*"):
         try:
-            # Directories keep owner `x` so the owner can still traverse; the
-            # point is to drop group and other, not to lock out the builder.
+            # Directories keep owner `x` so the owner can still traverse them.
             p.chmod(0o700 if p.is_dir() else 0o600)
         except OSError:
-            # A filesystem that refuses the mode change must not fail a build
-            # that otherwise succeeded; the artifacts are already written.
+            # A refused mode change must not fail a build whose artifacts are written.
             pass
 
 
-def dump_all(  # noqa: C901 - complexity 21; see CQ-01/CQ-03
-    g: "Graph",
+def _make_staging(outdir: Path) -> tuple[Path, bool]:
+    """A staging directory for `outdir`, and whether it had to go inside it.
+
+    A sibling makes the final swap atomic but needs a writable parent. A
+    read-only container that mounts only `-o` writable cannot create one, so
+    stage inside the target instead and give up whole-directory atomicity for
+    per-entry replacement (`_merge_staging_into`).
+    """
+    suffix = f"staging.{os.getpid()}.{_uuid_mod.uuid4().hex[:8]}"
+    staging_dir = outdir.parent / f".{outdir.name}.{suffix}"
+    try:
+        staging_dir.mkdir(parents=True, exist_ok=True)
+        return staging_dir, False
+    except OSError as exc:
+        if exc.errno not in _UNWRITABLE_PARENT_ERRNOS:
+            raise
+    outdir.mkdir(parents=True, exist_ok=True)
+    staging_dir = outdir / f".{suffix}"
+    staging_dir.mkdir(parents=True, exist_ok=True)
+    return staging_dir, True
+
+
+def _preserve_into(outdir: Path, staging_dir: Path) -> None:
+    """Copy the files other commands wrote (embed, github) so they survive the swap."""
+    if not outdir.is_dir():
+        return
+    for preserved in _PRESERVE_ACROSS_BUILDS:
+        src = outdir / preserved
+        if src.exists():
+            dst = staging_dir / preserved
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+
+
+def _write_artifacts(
+    g: Graph,
+    chunks: Iterable[Record] | None,
+    formats: set[str],
+    viz_nodes: int | None,
+    out: Callable[[str], list[Path]],
+    short_sha: Callable[[], str | None],
+) -> int:
+    """Write every artifact except the manifest; returns the chunk count.
+
+    `out(name)` records the artifact as written and returns its staging paths.
+    """
+    n_chunks = 0
+    if "jsonl" in formats:
+        write_jsonl(out("nodes.jsonl")[0], g.nodes.values())
+        write_jsonl(out("edges.jsonl")[0], g.edges)
+    if chunks is not None:
+        # Written whenever chunks are built, regardless of --formats (see FILE_NOTES).
+        chunk_list = list(chunks)
+        n_chunks = write_jsonl(out("chunks.jsonl")[0], chunk_list)
+        from .query import write_bm25
+
+        write_bm25(chunk_list, out("bm25.jsonl")[0], out("bm25.meta.json")[0])
+    if "graphml" in formats:
+        write_graphml(g, out("graph.graphml")[0])
+    if "cypher" in formats:
+        write_cypher(g, out("graph.cypher")[0])
+    sha = short_sha() or ""
+    if "overview" in formats:
+        # human/ gets the tables; agent/ keeps the terse prose that the
+        # GraphRAG repo-map protocol (query.Index.overview) reads.
+        human, agent = out("overview.md")
+        write_overview_human(g, human, sha=sha)
+        write_overview(g, agent)
+    if "html" in formats:
+        write_html(g, out("graph.html")[0], viz_nodes)
+    with atomic_write(out("stats.json")[0], "w", encoding="utf8", newline="\n") as fh:
+        fh.write(json.dumps({**dict(g.stats), **_stats_extra(g, sha)}, indent=2) + "\n")
+    write_state(g, out("index.state.json")[0], n_chunks)
+    write_parse_cache(g, out("parse.cache.json")[0])
+    return n_chunks
+
+
+def _checksums(staging_dir: Path, written: list[str]) -> dict[str, str]:
+    """sha256 of each written artifact; one that cannot be read is left out."""
+    checksums: dict[str, str] = {}
+    for rel_path in written:
+        p = staging_dir / rel_path
+        if p.exists():
+            try:
+                checksums[rel_path] = artifact_checksum(p)
+            except OSError:
+                pass
+    return checksums
+
+
+def dump_all(
+    g: Graph,
     chunks: Iterable[Record] | None,
     outdir: Path,
     formats: set[str],
-    viz_nodes: int = MAX_NODES,
+    viz_nodes: int | None = MAX_NODES,
+    *,
+    auto_built: bool = False,
 ) -> tuple[list[str], int]:
     """Write all requested index artifacts to the output directory.
 
-    Artifacts are staged in a temporary sibling directory and atomically
-    swapped into outdir on completion.
+    Artifacts are staged in a temporary directory and swapped into `outdir`
+    only once every write has succeeded; on any failure the staging directory
+    is removed and the previous build is left intact.
 
     Args:
         g: Graph instance containing nodes, edges, and build statistics.
         chunks: Optional iterable of code chunks to export.
         outdir: Output directory path.
         formats: Set of format strings to write ('jsonl', 'graphml', 'cypher', 'overview', 'html').
-        viz_nodes: Maximum number of nodes to include in HTML visualization.
+        viz_nodes: Maximum number of nodes to include in HTML visualization (None: all).
+        auto_built: Whether the tool, not the user, asked for this index.
 
     Returns:
         Tuple of (list of written artifact relative paths, count of chunks written).
     """
+    from concurrent.futures import ThreadPoolExecutor
+
     outdir = Path(outdir).resolve()
     if outdir.exists() and not outdir.is_dir():
         raise ValueError(f"output path exists and is not a directory: {outdir}")
@@ -1642,107 +1828,38 @@ def dump_all(  # noqa: C901 - complexity 21; see CQ-01/CQ-03
     if not getattr(g, "build_id", None):
         g.build_id = str(_uuid_mod.uuid4())
 
-    # Create a sibling staging directory for atomic swap
-    suffix = f"staging.{os.getpid()}.{_uuid_mod.uuid4().hex[:8]}"
-    staging_dir = outdir.parent / f".{outdir.name}.{suffix}"
-    # A sibling is what makes the swap atomic, but it needs a writable *parent*.
-    # The documented read-only-container run mounts only `-o /out` writable with
-    # `/` read-only, so the sibling cannot be created and the build died after
-    # doing all of its work. Fall back to staging inside the target, which gives
-    # up whole-directory atomicity for per-entry replacement -- the right trade
-    # when the alternative is not writing the index at all.
-    in_target_staging = False
-    try:
-        staging_dir.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        if exc.errno not in _UNWRITABLE_PARENT_ERRNOS:
-            raise
-        outdir.mkdir(parents=True, exist_ok=True)
-        staging_dir = outdir / f".{suffix}"
-        staging_dir.mkdir(parents=True, exist_ok=True)
-        in_target_staging = True
-
-    # Preserve files written by other commands (embed, github) so they survive
-    # the directory swap.
-    if outdir.is_dir():
-        for preserved in _PRESERVE_ACROSS_BUILDS:
-            src = outdir / preserved
-            if src.exists():
-                dst = staging_dir / preserved
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dst)
-
+    staging_dir, in_target_staging = _make_staging(outdir)
     written: list[str] = []
-    n_chunks = 0
 
     def out(name: str) -> list[Path]:
         written.extend(rels(name))
         return make_paths(staging_dir, name)
 
+    # A dozen git processes, run while this one renders.
+    pool = ThreadPoolExecutor(2)
     try:
-        if "jsonl" in formats:
-            write_jsonl(out("nodes.jsonl")[0], g.nodes.values())
-            write_jsonl(out("edges.jsonl")[0], g.edges)
-        if chunks is not None:
-            # written whenever chunks are built, regardless of --formats (see FILE_NOTES)
-            chunk_list = list(chunks)
-            n_chunks = write_jsonl(out("chunks.jsonl")[0], chunk_list)
-            from .query import write_bm25
-
-            write_bm25(
-                chunk_list,
-                out("bm25.jsonl")[0],
-                out("bm25.meta.json")[0],
-            )
-        if "graphml" in formats:
-            write_graphml(g, out("graph.graphml")[0])
-        if "cypher" in formats:
-            write_cypher(g, out("graph.cypher")[0])
-        if "overview" in formats:
-            # SECTIONS["overview.md"] = (HUMAN_DIR, AGENT_DIR): human/ gets the
-            # structured, scannable map for a person; agent/ keeps the terse prose
-            # write_overview has always produced -- GraphRAG's repo-map protocol
-            # (query.Index.overview / pack_context) reads the agent copy and must
-            # not see the new tables.
-            human, agent = out("overview.md")
-            write_overview_human(g, human)
-            write_overview(g, agent)
-        if "html" in formats:
-            write_html(g, out("graph.html")[0], viz_nodes)
-        with atomic_write(out("stats.json")[0], "w", encoding="utf8", newline="\n") as fh:
-            fh.write(json.dumps({**dict(g.stats), **_stats_extra(g)}, indent=2) + "\n")
-        write_state(g, out("index.state.json")[0], n_chunks)
-        write_parse_cache(g, out("parse.cache.json")[0])
-
-        # Compute checksums for all artifacts written so far (before manifest)
-        checksums: dict[str, str] = {}
-        try:
-            from .integrity import compute_file_checksum
-
-            for rel_path in written:
-                p = staging_dir / rel_path
-                if p.exists():
-                    try:
-                        checksums[rel_path] = compute_file_checksum(p)
-                    except OSError:
-                        pass
-        except (OSError, ValueError):
-            pass  # Checksum failure is non-fatal; manifest still gets written
-
-        write_manifest(g, out("manifest.json")[0], written, checksums=checksums)
-        write_local(g, staging_dir)
-
+        sha = pool.submit(_git_short_sha, g.root)
+        revision = pool.submit(_source_revision, g)
+        _preserve_into(outdir, staging_dir)
+        n_chunks = _write_artifacts(g, chunks, formats, viz_nodes, out, sha.result)
+        checksums = _checksums(staging_dir, written)  # before the manifest joins `written`
+        write_manifest(
+            g,
+            out("manifest.json")[0],
+            written,
+            checksums=checksums,
+            source_revision=revision.result(),
+        )
+        write_local(g, staging_dir, auto_built)
         _restrict_if_unredacted(g, staging_dir)
-
-        # All writes succeeded: swap staging -> outdir atomically
         if in_target_staging:
             _merge_staging_into(staging_dir, outdir)
         else:
             _atomic_dir_swap(staging_dir, outdir)
-
     except BaseException:
-        # Clean up staging on any failure, leaving the previous build intact
         shutil.rmtree(staging_dir, ignore_errors=True)
         raise
+    finally:
+        pool.shutdown()
 
     return written, n_chunks

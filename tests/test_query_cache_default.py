@@ -1,0 +1,50 @@
+"""A build saves the sqlite query cache for a large index, not for a small one or in CI."""
+
+import pytest
+
+import repo2graph.cli_build as cli_build
+from repo2graph.chunks import iter_chunks
+from repo2graph.export import dump_all
+from repo2graph.graph import build
+
+
+@pytest.fixture
+def index(tmp_path, monkeypatch):
+    monkeypatch.delenv("CI", raising=False)
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "m.py").write_text("def f():\n    return g()\n\n\ndef g():\n    return 1\n")
+    out = tmp_path / "out"
+    g = build(src, jobs=1)
+    dump_all(g, iter_chunks(g), out, {"jsonl"})
+    return out
+
+
+def _save(out):
+    cli_build._save_query_cache(out)
+    return (out / "graph.sqlite").exists()
+
+
+def test_a_large_index_gets_a_cache(index, monkeypatch):
+    monkeypatch.setattr(cli_build, "_CACHE_WORTH_BYTES", 0)
+    assert _save(index)
+
+
+def test_a_small_index_does_not(index):
+    assert not _save(index)
+
+
+def test_ci_does_not(index, monkeypatch):
+    monkeypatch.setattr(cli_build, "_CACHE_WORTH_BYTES", 0)
+    monkeypatch.setenv("CI", "true")
+    assert not _save(index)
+
+
+def test_a_failed_save_never_breaks_the_query(index, monkeypatch):
+    monkeypatch.setattr(cli_build, "_CACHE_WORTH_BYTES", 0)
+
+    def boom(_):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("repo2graph.store.refresh_cache", boom)
+    assert not _save(index)

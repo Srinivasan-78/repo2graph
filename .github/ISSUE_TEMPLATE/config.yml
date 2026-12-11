@@ -18,7 +18,7 @@ contact_links:
     url: https://github.com/Srinivasan-78/repo2graph/discussions/categories/ideas
     about: Half-formed directions are welcome here. Ideas that firm up become feature proposals.
   - name: Documentation
-    url: https://github.com/Srinivasan-78/repo2graph/blob/main/docs/README.md
+    url: https://github.com/Srinivasan-78/repo2graph/blob/main/README.md#contributing
     about: Architecture, CLI/MCP reference, and the known limitations — worth a look before filing, especially docs/architecture.md.
   - name: Security vulnerability
     url: https://github.com/Srinivasan-78/repo2graph/security/advisories/new

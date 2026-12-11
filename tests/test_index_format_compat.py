@@ -50,12 +50,12 @@ from repo2graph.store import SQLITE_CACHE_NAME, SQLITE_STORE_FORMAT, SqliteGraph
 #                             literal and not currently enforced by any reader.
 #   INDEX_SCHEMA_VERSION   -- "2". The index/stats payload shape.
 #   EDGE_SCHEMA_VERSION    -- "2". The edge record shape.
-#   SQLITE_STORE_FORMAT    -- 2. The derived cache, which *is* enforced.
+#   SQLITE_STORE_FORMAT    -- 3. The derived cache, which *is* enforced.
 EXPECTED_INDEX_FORMATS = {"repo2graph/1"}
 EXPECTED_MANIFEST_SCHEMA_VERSION = 1
 EXPECTED_INDEX_SCHEMA_VERSION = "2"
 EXPECTED_EDGE_SCHEMA_VERSION = "2"
-EXPECTED_SQLITE_STORE_FORMAT = 2
+EXPECTED_SQLITE_STORE_FORMAT = 3
 
 
 @pytest.fixture

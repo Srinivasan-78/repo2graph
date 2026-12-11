@@ -147,6 +147,7 @@ code provided by that author, because a hostile index can serve fabricated code 
 `[cite: ...]` citations.
 
 Indexes should be built locally from a trusted checkout rather than downloaded from unverified sources.
+`repo2graph-mcp` refuses an index built on another machine unless `--allow-foreign-index` is passed.
 
 ## How credential files are excluded
 
@@ -280,6 +281,13 @@ image:
   build time: the documented run mounts a host checkout there, git refuses a tree owned by another
   UID with "detected dubious ownership", and `--read-only` leaves no writable `HOME` for a config
   file. Mount the repository anywhere else and git will refuse it rather than trust it.
+
+An index is only served by `repo2graph-mcp` on the machine that built it, which is checked with a
+key in the user's home directory. With no writable `HOME` there is nowhere to keep that key, so each
+process uses a random one of its own: `build`, `query` and `rag` work as above, and an MCP server
+serves the index it built itself, but one built by an earlier container is refused as foreign. Either
+give the container a writable, persistent `HOME`, or pass `--allow-foreign-index` if you trust the
+volume.
 
 The image never calls an LLM. It opens no listening socket on any documented entry point —
 `build`, `query` and `rag` — and the only way to make it listen is to ask for it by name with

@@ -98,7 +98,7 @@ export class ToolCallError extends Error {
 }
 
 // Section labels, in display order. Every edge type the core defines must
-// have both directions here (tables.test.ts checks it against generated.ts).
+// have both directions here (core.test.ts checks it against generated.ts).
 export const SECTION_LABELS: ReadonlyArray<readonly [string, string, string]> = [
   ["CALLS", "in", "Callers"],
   ["CALLS", "out", "Callees"],
@@ -122,6 +122,14 @@ export const SECTION_LABELS: ReadonlyArray<readonly [string, string, string]> = 
   ["WRITES", "in", "Written by"],
   ["REFERENCES", "out", "References"],
   ["REFERENCES", "in", "Referenced by"],
+  ["ROUTES_TO", "out", "Handled by"],
+  ["ROUTES_TO", "in", "Routes"],
+  ["INJECTS", "out", "Injects"],
+  ["INJECTS", "in", "Injected into"],
+  ["MODELS", "out", "Related models"],
+  ["MODELS", "in", "Related from"],
+  ["USES_FIXTURE", "out", "Uses fixtures"],
+  ["USES_FIXTURE", "in", "Used by tests"],
 ];
 
 /** Group rows into labelled sections, in SECTION_LABELS order; unknown edges last. */

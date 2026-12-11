@@ -1,16 +1,9 @@
 #!/usr/bin/env python3
 """Reject a hardcoded "Passed" status in a workflow's job summary.
 
-A `GITHUB_STEP_SUMMARY` block written under `if: always()` with a literal
-"[check mark] Passed" renders a green row even when the step it describes
-just failed. That bug shipped in `.github/workflows/ci.yml` four times
-because it was copy-pasted; this check is the two-line grep the audit
-(issue #460) asked for, so the pattern cannot be reintroduced the same way.
-
-A workflow is allowed to render "Passed" only when it is computed from a
-step's real `outcome` (e.g. via a shell variable). What is never allowed is
-the literal checkmark-plus-"Passed" string appearing directly in the YAML,
-because that can only mean it was written as a constant.
+A summary row written under `if: always()` must be derived from a step's real
+`outcome`; a literal check-mark-plus-"Passed" table cell can only be a constant
+that renders green even when the step failed (#460).
 """
 
 from __future__ import annotations
@@ -25,12 +18,8 @@ WORKFLOWS_DIR = Path(__file__).resolve().parent.parent / ".github" / "workflows"
 # itself is never flagged by the check it implements.
 BANNED = "✅" + " Passed"
 
-# Matches the status literally sitting inside a markdown table cell, e.g.
-# `| ✅ Passed |`. This is deliberately narrower than "the string appears
-# anywhere": a shell variable assignment like `status="✅ Passed"` (guarded
-# by an `if [ "$OUTCOME" = success ]`) or a comment that merely mentions the
-# phrase while explaining the fix are legitimate and must not be flagged --
-# only the table cell written directly as a constant is the bug.
+# Only a table cell holding the literal is flagged; a guarded shell assignment
+# or a comment mentioning the phrase is legitimate.
 TABLE_CELL = re.compile(r"\|\s*" + re.escape(BANNED) + r"\s*\|")
 
 
