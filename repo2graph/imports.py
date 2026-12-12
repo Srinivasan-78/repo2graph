@@ -923,10 +923,11 @@ class ReceiverResolver:
             complete = complete and ok
             seqs.append(list(order))
         # Python's own order (C3), so `C(A, B)` finds `A`'s ancestors before `B`.
-        order = _c3(cid, seqs, bases)
-        if order is None:  # a hierarchy Python itself would reject
-            order = list(dict.fromkeys([cid, *(c for s in seqs for c in s)]))
+        linear = _c3(cid, seqs, bases)
+        if linear is None:  # a hierarchy Python itself would reject
+            linear = list(dict.fromkeys([cid, *(c for s in seqs for c in s)]))
             complete = False
+        order = linear
         if len(order) > 64:
             order, complete = order[:64], False
         self._chains[cid] = (order, complete)

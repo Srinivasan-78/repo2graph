@@ -117,6 +117,7 @@ def test_every_further_neighbour_is_reached_or_reported(index):
 
 
 def test_wrong_tokens_never_lock_out_the_right_one(index, monkeypatch, capsys):
+    pytest.importorskip("mcp")  # the lookup and neighbour tests above need no MCP extra
     from starlette.testclient import TestClient
 
     from repo2graph.mcp.server import build_mcp_server, create_sse_app

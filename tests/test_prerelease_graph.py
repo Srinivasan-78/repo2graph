@@ -73,7 +73,9 @@ LAUNCH = "class Base0:\n    def launch(self): pass\n"
 )
 def test_an_unresolved_base_leaves_the_call_to_the_tiers(tmp_path, imports, base):
     files = {"a.py": imports + WIDGET.format(base), "pkg/__init__.py": "", "pkg/b.py": LAUNCH}
-    assert "external:launch" not in edges(make(tmp_path, files), "a.py::f")
+    got = edges(make(tmp_path, files), "a.py::f")
+    assert "external:launch" not in got
+    assert got["sym:pkg/b.py::Base0.launch"]["type"] == "CALLS"  # the tiers' fallback target
 
 
 def test_a_base_only_guessed_by_name_is_not_a_known_one(tmp_path):
@@ -83,7 +85,9 @@ def test_a_base_only_guessed_by_name_is_not_a_known_one(tmp_path):
         "pkg/b.py": LAUNCH,
         "x/z.py": "class Gone: pass\n",
     }
-    assert "external:launch" not in edges(make(tmp_path, files), "a.py::f")
+    got = edges(make(tmp_path, files), "a.py::f")
+    assert "external:launch" not in got
+    assert got["sym:pkg/b.py::Base0.launch"]["type"] == "CALLS"  # the tiers' fallback target
 
 
 @pytest.mark.parametrize(

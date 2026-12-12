@@ -1106,7 +1106,16 @@ class Index:
         if total is None or not str(chunk.get("node_id", "")).startswith("file:"):
             return False
         parts = self.by_node.get(chunk["node_id"], [])
-        held = sum(_without_header(p.get("text") or "").count("\n") + 1 for p in parts)
+        spans = [
+            (a, b)
+            for p in parts
+            if isinstance(a := p.get("start_line"), int) and isinstance(b := p.get("end_line"), int)
+        ]
+        if spans and len(spans) == len(parts):
+            # Unique lines: the chunker overlaps adjacent parts by a few lines.
+            held = len({ln for a, b in spans for ln in range(a, b + 1)})
+        else:
+            held = sum(_without_header(p.get("text") or "").count("\n") + 1 for p in parts)
         return held * 2 > int(total.group(1))
 
     @staticmethod
@@ -1935,12 +1944,10 @@ class Index:
             )
         head = shown_map.rstrip("\n") + PACK_SEPARATOR if shown_map.strip() else ""
 
-        graph_neighbours, more = _without_copies(seeds, graph_neighbours, more)
-
         def forms(c: Record) -> list[Record]:
             return self._pack_forms(c, redact=secret is not None)
 
-        picked, fitted_seeds, cut = _fit_pack(
+        picked, fitted_seeds, cut, rejected_fill = _fit_pack(
             head if repo_map else "",
             [forms(c) for c in seeds],
             [forms(c) for c in graph_neighbours],
@@ -1960,7 +1967,6 @@ class Index:
         picked = _pack_order(picked)
         markdown = head + "".join(_cite_block(c, text) for c, text in picked)
         chunks = [{**c, "text": text} for c, text in picked]
-        packed_nodes = {c["node_id"] for c in chunks}
         paging: dict[str, Any] = {}
         if paged:
             # A seed too large for the whole page budget can never fit, so it is
@@ -1988,9 +1994,10 @@ class Index:
             "source_text_chars": sum(len(text) for _, text in picked),
             "rendered_context_chars": len(markdown),
             "budget_exhausted": truncated,
-            "omitted_chunk_count": sum(
-                1 for c in (*seeds, *graph_neighbours) if c["node_id"] not in packed_nodes
-            ),
+            # Per selected part, not per node: two parts of one file are two
+            # candidates, and a whole symbol rendered covers each of its parts.
+            "omitted_chunk_count": rejected_fill
+            + sum(1 for c in (*seeds, *graph_neighbours) if not _covered(c, picked)),
             "token_count_method": getattr(measure_tokens, "token_count_method", "caller-supplied"),
             "token_safety_margin": token_margin if use_tokens else 0.0,
         }
@@ -2043,21 +2050,14 @@ def _expansion_policy(
     return types, dirs, min_confidence
 
 
-def _without_copies(seeds: list[Record], *others: list[Record]) -> Iterator[list[Record]]:
-    """Each of `others` without chunks whose code an earlier chunk already shows."""
-
-    def body(c: Record) -> str:
-        return " ".join(_without_header(c.get("text") or "").split())
-
-    seen = {body(c) for c in seeds}
-    for group in others:
-        kept = []
-        for c in group:
-            code = body(c)
-            if code not in seen or len(code) < MIN_COPY_CHARS:
-                kept.append(c)
-            seen.add(code)
-        yield kept
+def _covered(c: Record, picked: list[tuple[Record, str]]) -> bool:
+    """Whether a rendered form shows candidate `c`: itself, or a whole symbol holding it."""
+    return any(
+        p.get("node_id") == c.get("node_id")
+        and (p.get("start_line") or 0) <= (c.get("start_line") or 0)
+        and (c.get("end_line") or 0) <= (p.get("end_line") or 0)
+        for p, _text in picked
+    )
 
 
 def _pack_order(picked: list[tuple[Record, str]]) -> list[tuple[Record, str]]:
@@ -2099,7 +2099,7 @@ def _join_parts(parts: Sequence[Record]) -> str | None:
     return "\n".join(lines) if lines else None
 
 
-def _fit_pack(
+def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budget order
     head: str,
     seeds: list[list[Record]],
     graph_neighbours: list[list[Record]],
@@ -2108,36 +2108,42 @@ def _fit_pack(
     budget: int,
     measure: Callable[[str], int],
     paged: bool,
-) -> tuple[list[tuple[Record, str]], int, bool]:
-    """(picked (record, text) pairs, seeds fitted, truncated) under `budget`.
+) -> tuple[list[tuple[Record, str]], int, bool, int]:
+    """(picked (record, text) pairs, seeds fitted, truncated, fillers the budget
+    rejected) under `budget`.
 
     Each candidate is a list of forms, the first that fits being taken. Seeds
     are spent first, then their neighbours, then `more`. A budget <= 0 is
     unbounded. Measured cumulatively (`head + body + block`), since a token
-    counter need not be additive.
+    counter need not be additive. A candidate whose code an *admitted* form
+    already shows is a copy and is skipped; a rejected seed suppresses nothing.
     """
     bounded = budget > 0
     picked: list[tuple[Record, str]] = []
+    bodies: set[str] = set()  # the code admitted so far, for copy suppression
     body = ""
     truncated = False
+    rejected_fill = 0
 
     def take(rec: Record, text: str) -> bool:
         nonlocal body
-        if not bounded:
-            picked.append((rec, text))
-            return True
-        block = _cite_block(rec, text)
-        if measure(head + body + block) > budget:
-            return False
+        if bounded:
+            block = _cite_block(rec, text)
+            if measure(head + body + block) > budget:
+                return False
+            body += block
         picked.append((rec, text))
-        body += block
+        bodies.add(text.strip())
         return True
 
     def take_any(forms: list[Record]) -> bool:
         return any(take(c, c.get("text") or "") for c in forms)
 
     def shown(c: Record) -> bool:
-        """Is this already picked, or inside a symbol that is (a packed class's method)?"""
+        """Already picked, inside a symbol that is (a packed class's method), or a copy of one."""
+        code = (c.get("text") or "").strip()
+        if len(code) >= MIN_COPY_CHARS and code in bodies:
+            return True
         return any(p.get("id") == c.get("id") for p, _text in picked) or any(
             c.get("type") == p.get("type") == "symbol"
             and p.get("path") == c.get("path")
@@ -2158,21 +2164,23 @@ def _fit_pack(
             break
     if graph_neighbours and not picked:
         # A neighbour without a seed is context without a question.
-        return picked, fitted_seeds, True
+        return picked, fitted_seeds, True, 0
     if cite_neighbours:
         for forms in graph_neighbours:
             c = forms[-1]
+            if shown(c):
+                continue
             if not take({**c, "citation_only": True}, _chunk_signature(c.get("text") or "")):
                 truncated = True
-        return picked, fitted_seeds, truncated
+        return picked, fitted_seeds, truncated, 0
     ahead = FILL_NEIGHBOURS if more else len(graph_neighbours)
     missed: list[Record] = []
     for forms in graph_neighbours[:ahead]:
-        if not take_any(forms):
+        if not shown(forms[-1]) and not take_any(forms):
             missed.append(forms[-1])
     for forms in more:
-        if not shown(forms[-1]):
-            take_any(forms)
+        if not shown(forms[-1]) and not take_any(forms):
+            rejected_fill += 1  # selected, distinct, and cut by the budget: omitted
     for forms in graph_neighbours[ahead:]:
         if not shown(forms[-1]) and not take_any(forms):
             missed.append(forms[-1])
@@ -2183,7 +2191,7 @@ def _fit_pack(
         text = c.get("text") or ""
         short = _compress(text)
         take(_excerpt_record(c, text, short), short)
-    return picked, fitted_seeds, truncated
+    return picked, fitted_seeds, truncated, rejected_fill
 
 
 def _first(seq: Iterable[_T]) -> _T | None:

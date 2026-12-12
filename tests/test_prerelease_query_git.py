@@ -72,7 +72,20 @@ def repo(tmp_path):
 
 def _git(root, *args):
     subprocess.run(
-        ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        # gpgsign off: an ambient signing setup with no signer makes the fixture
+        # commit fail before anything is asserted.
+        [
+            "git",
+            "-C",
+            str(root),
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+            *args,
+        ],
         check=True,
         capture_output=True,
     )

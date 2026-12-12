@@ -232,7 +232,9 @@ class _Sources:
             batch.append(path)
             raw_list = self._rust.read_files_bytes([str(self._g.root / p) for p in batch])
             for bp, raw in zip(batch, raw_list, strict=True):
-                self._cache[bp] = _decode_raw(bp, self._as_parsed(bp, raw)) if raw is not None else ""
+                self._cache[bp] = (
+                    _decode_raw(bp, self._as_parsed(bp, raw)) if raw is not None else ""
+                )
             return self._cache[path]
         from .graph import _safe_read_bytes
 

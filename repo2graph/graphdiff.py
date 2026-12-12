@@ -402,9 +402,7 @@ def parse_git_diff_ranges(diff_text: str) -> DiffSpans:
     return spans
 
 
-def get_git_diff_spans(
-    base_commit: str, repo_path: str | Path = "."
-) -> DiffSpans:
+def get_git_diff_spans(base_commit: str, repo_path: str | Path = ".") -> DiffSpans:
     """Get modified file spans by running git diff against base_commit."""
     from .integrity import GIT_HARDENING_ARGS, _no_repo_filters
 
@@ -748,7 +746,7 @@ def find_affected_tests(
     conftests = sorted(walk.conftests)
     if conftests:
         reasons += walk.fixture_reasons(conftests)
-    deleted = getattr(spans, "deleted", set())
+    deleted: set[str] = getattr(spans, "deleted", set())
     if deleted:
         # The index is of the new tree: a deleted file's symbols, and so the
         # callers and tests that reached them, cannot seed the walk.

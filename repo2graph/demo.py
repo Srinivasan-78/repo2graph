@@ -676,7 +676,9 @@ def run_demo(
         if keep or not ephemeral:
             emit(f"Demo repo kept at {root}. Try it yourself:")
             emit(f"  {run} rag 'what calls charge?' -o {index_dir}")
-            emit(f"  {run} explain node 'sym:app/service.py::OrderService.place_order' -o {index_dir}")
+            emit(
+                f"  {run} explain node 'sym:app/service.py::OrderService.place_order' -o {index_dir}"
+            )
             emit(f"  open {index_dir / 'human' / 'graph.html'}")
         else:
             emit("Now run it on your own code:")

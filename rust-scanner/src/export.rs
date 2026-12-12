@@ -480,6 +480,9 @@ pub fn graphml(
     let mut out = Vec::new();
     for (nid, n) in nodes.iter() {
         let n = n.cast_exact::<PyDict>().map_err(|_| Unsupported)?;
+        // An exact str first: a str subclass with its own __hash__ would run
+        // Python code from inside the dict lookups below before being rejected.
+        let nid_text = text(&nid)?;
         let (x, y) = pair(pos, &nid)?;
         let (w, h) = pair(sizes, &nid)?;
         let label = labels.get_item(&nid)?.ok_or(Unsupported)?;
@@ -492,7 +495,7 @@ pub fn graphml(
         let colour = colour.as_ref().map(text).transpose()?.unwrap_or(other_colour);
 
         out.extend_from_slice(b"    <node id=\"");
-        xml(&mut out, text(&nid)?, true, true);
+        xml(&mut out, nid_text, true, true);
         out.extend_from_slice(b"\">\n");
         keys.data(&mut out, Scope::Node, n, &[])?;
         out.extend_from_slice(b"      <data key=\"d_nodegraphics\">\n        <y:ShapeNode>\n");
