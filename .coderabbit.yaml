@@ -40,7 +40,8 @@ reviews:
     enabled: true
     drafts: false
     auto_incremental_review: true
-    base_branches: [main]
+    # develop is where work lands; main only receives promotions from it.
+    base_branches: [main, develop]
     ignore_title_keywords: ["[skip review]", "wip"]
     ignore_usernames: ["dependabot[bot]"]
   path_filters:
