@@ -143,3 +143,13 @@ def test_wrong_tokens_never_lock_out_the_right_one(index, monkeypatch, capsys):
     assert send("wrong").status_code == 429
     Clock.now += 60
     assert send("wrong").status_code == 401
+
+
+def test_the_file_qualifier_is_applied_before_the_next_name_tier(tmp_path):
+    """`a.py::save` reaches `a.py`'s `Save`, past the exact `save` in `b.py`."""
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "a.py").write_text("def Save():\n    return 1\n", encoding="utf8")
+    (root / "b.py").write_text("def save():\n    return 2\n", encoding="utf8")
+    tasks.build_index(root, root / ".r2g")
+    assert resolve_node(Index(root / ".r2g"), "a.py::save") == "sym:a.py::Save"

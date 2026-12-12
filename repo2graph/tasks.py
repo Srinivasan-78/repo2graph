@@ -32,19 +32,26 @@ DEFAULT_QUIET = 1.0
 FILES_PER_INTERVAL_SECOND = 50_000
 
 
-def snapshot(root: Path, skip_dirs: Iterable[str], out_dir: Path | None = None) -> Snapshot:
+def snapshot(
+    root: Path,
+    skip_dirs: Iterable[str],
+    out_dir: Path | None = None,
+    include_globs: Iterable[str] | None = None,
+) -> Snapshot:
     """{relative path: (mtime_ns, size)} for every file a build could look at.
 
     The candidate set is discovery's own, not a second approximation of it (#483).
-    Its path-level exclusions are repeated here; the content-level ones (binary,
+    Its path-level exclusions are repeated here, `include_globs` rescuing a
+    skipped directory as they do there; the content-level ones (binary,
     over-size, secret path) are not, because they would cost a read per file per
     poll and a needless rebuild is cheaper than one that never happens.
     """
-    from .discovery import candidate_files
+    from .discovery import candidate_files, matches_any, walk_skip_dirs
     from .parse import _SWAP_DIR_RE
 
     root = root.resolve()
     skip = set(skip_dirs)
+    include = list(include_globs or ())
     # A path prefix computed once: resolving each file would cost a syscall per
     # file per poll, and would drop symlinks that point out of the tree.
     out_parts: tuple[str, ...] | None = None
@@ -54,13 +61,15 @@ def snapshot(root: Path, skip_dirs: Iterable[str], out_dir: Path | None = None) 
         except ValueError:
             out_parts = None  # an outdir outside the tree excludes nothing in it
     found: Snapshot = {}
-    for p in candidate_files(root, skip):
+    for p in candidate_files(root, walk_skip_dirs(skip, include)):
         try:
             rel = p.relative_to(root)
         except ValueError:
             continue
         parts = rel.parts
-        if any(part in skip for part in parts[:-1]):
+        if any(part in skip for part in parts[:-1]) and not (
+            include and matches_any(rel.as_posix(), include)
+        ):
             continue
         if out_parts is not None and parts[: len(out_parts)] == out_parts:
             continue
@@ -92,9 +101,16 @@ def watch(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], object] = time.sleep,
     max_rebuilds: int | None = None,
+    baseline: Snapshot | None = None,
 ) -> int:
-    """Poll until interrupted (or `max_rebuilds` rebuilds); return how many ran."""
-    last = take_snapshot()
+    """Poll until interrupted (or `max_rebuilds` rebuilds); return how many ran.
+
+    `baseline` is the tree as the index being watched saw it, taken before that
+    build, so an edit made while it ran is noticed by the first poll. The
+    snapshot is never retaken after a rebuild for the same reason: `last` is
+    what the rebuild read, and anything newer must still count as a change.
+    """
+    last = take_snapshot() if baseline is None else baseline
     changed_at: float | None = None
     rebuilds = 0
     while max_rebuilds is None or rebuilds < max_rebuilds:
@@ -107,7 +123,6 @@ def watch(
             changed_at = None
             rebuild()
             rebuilds += 1
-            last = take_snapshot()
     return rebuilds
 
 
@@ -143,8 +158,45 @@ def _is_users_own(out: Path) -> bool:
     return artifact_path(out, "manifest.json").is_file() and not _is_auto_built(out)
 
 
-def build_index(repo: Path, out: Path) -> None:
-    """Index `repo` into `out`, in-process, silent on stdout."""
+def _may_refresh(repo: Path, out: Path) -> bool:
+    """Whether `out` is this module's own index *of `repo`*: the auto-built mark
+    says who built it, `source_root` says from what, and a refresh needs both,
+    or two servers sharing one `--out` would overwrite each other's index."""
+    from .export import LOCAL_FILE
+    from .status import _read_json
+
+    local = _read_json(out / LOCAL_FILE)
+    root = local.get("source_root")
+    return (
+        local.get("auto_built") is True
+        and isinstance(root, str)
+        and bool(root)
+        and Path(root).resolve() == Path(repo).resolve()
+    )
+
+
+def _redaction_floor(out: Path, config_kw: dict[str, Any]) -> None:
+    """Keep a refresh from weakening the redaction the served index already has.
+
+    The repository's config is reloaded on every refresh; a `secret-policy`
+    change to `warn-only` or `off` is an operator decision for `repo2graph
+    build`, not something a background rebuild adopts on its own.
+    """
+    from .export import path as artifact_path
+    from .status import _read_json
+
+    held = _read_json(artifact_path(out, "manifest.json")).get("secret_filter_policy")
+    if held == "redact-match" and config_kw.get("secret_policy", held) != held:
+        config_kw["secret_policy"] = held
+
+
+def build_index(repo: Path, out: Path, *, refresh: bool = False) -> None:
+    """Index `repo` into `out`, in-process, silent on stdout.
+
+    `refresh` is the background rebuild of an index this module built: it
+    stops, under the build lock, if that index has meanwhile been replaced by
+    one it may not touch (built by hand, or from another repository).
+    """
     import argparse
 
     from .chunks import iter_chunks
@@ -176,6 +228,10 @@ def build_index(repo: Path, out: Path) -> None:
     with BuildLock(out):
         if _is_users_own(out) and not was_users_own:
             return  # the user built one while this got ready or waited for the lock
+        if refresh:
+            if not _may_refresh(repo, out):
+                return  # superseded since the refresh was admitted
+            _redaction_floor(out, config_kw)
         config = BuildConfig(output_dir=str(out), **config_kw)
         # Nobody asked for --incremental, so reuse only what this machine signed.
         key = build_key(argparse.Namespace(**build_kw), config, repo, out, None)
@@ -214,21 +270,24 @@ _refresh_lock = threading.Lock()
 
 
 def refresh_in_background(repo: Path, out: Path) -> bool:
-    """Rebuild a stale index on a thread; True when one is running or just ran.
+    """Rebuild a stale index on a thread; True when one is running now.
 
-    False after a failed one, though it is tried again: the caller should not be
-    told of a refresh that is not working.
+    False in the gap after one finished (nothing is running, so the caller
+    must not promise a refresh), and after a failed one, though that is tried
+    again once the gap has passed.
 
-    Only an index this module built itself: rebuilding one the user made would
-    drop the formats they asked for.
+    Only an index this module built itself, from `repo`: rebuilding one the
+    user made would drop the formats they asked for, and one from another
+    repository is not this server's to replace.
     """
-    out = out.resolve()
-    if not _is_auto_built(out):
+    if not _may_refresh(repo, out):
         return False
+    out = out.resolve()
     with _refresh_lock:
         working = out not in _refresh_failed
         if time.monotonic() < _next_refresh.get(out, 0.0):
-            return working
+            # Running, not merely cooling down after the last one.
+            return working and _next_refresh[out] == float("inf")
         _next_refresh[out] = float("inf")
 
     def run() -> None:
@@ -236,7 +295,7 @@ def refresh_in_background(repo: Path, out: Path) -> bool:
 
         failed = True
         try:
-            build_index(repo, out)
+            build_index(repo, out, refresh=True)
             failed = False
         except Exception as exc:  # noqa: BLE001 - the old index still serves; say why it is old
             diagnostic(f"repo2graph: could not refresh {out}: {exc}")

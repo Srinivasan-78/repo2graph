@@ -241,27 +241,51 @@ def _dispatch_tool(
         return pending
     text = dispatch(index, name, args, cache=cache, tasks=tasks)
     # repo_map already leads with this note; every tool citing lines or edges
-    # is as wrong on a stale index, so it carries the same warning.
-    if (
-        index is not None
-        and name in _STALENESS_NOTED_TOOLS
-        and isinstance(text, str)
-        and not isinstance(text, ToolError)
-    ):
+    # is as wrong on a stale index, so it carries the same warning. A failure
+    # gets no note but still schedules the refresh: a symbol the old index
+    # cannot find may be one the working tree just gained.
+    if index is None or name not in _STALENESS_NOTED_TOOLS or not isinstance(text, str):
+        return text
+    if _generation_moved(index, index_dir):
+        note = MOVED_NOTE  # the answer came from an index a refresh has since replaced
+    else:
         note = _staleness_note(index)
         if note and repo is not None:
             from ..tasks import refresh_in_background
 
             if refresh_in_background(Path(repo), Path(index_dir)):
                 note = REFRESHING_NOTE
-        if note:
-            # `note + text` is a plain str; keep a page's cursor for _meta.nextCursor.
-            cursor = getattr(text, "next_cursor", None)
-            text = note + text
-            if cursor:
-                text = PagedText(text)
-                text.next_cursor = cursor
+    if not note or isinstance(text, ToolError):
+        return text
+    if name == "repo_map":  # already leads with the stale note; swap it, never stack
+        head, sep, rest = text.partition("._\n\n")
+        return note + rest if sep and head.startswith("_note: index may be stale") else text
+    # `note + text` is a plain str; keep a page's cursor for _meta.nextCursor.
+    cursor = getattr(text, "next_cursor", None)
+    text = note + text
+    if cursor:
+        text = PagedText(text)
+        text.next_cursor = cursor
     return text
+
+
+def _generation_moved(index: Any, index_dir: str | Path) -> bool:
+    """Whether a refresh published a new index while `index` answered."""
+    from ..export import path as artifact_path
+    from ..status import _read_json
+
+    on_disk = _read_json(artifact_path(Path(index_dir), "manifest.json")).get("build_id")
+    try:
+        held = index.manifest
+    except (OSError, ValueError, AttributeError):
+        return False
+    return bool(on_disk) and isinstance(held, dict) and on_disk != held.get("build_id")
+
+
+MOVED_NOTE = (
+    "_note: the index was refreshed while this call ran, so these line numbers come from "
+    "the previous build; repeat the call for current citations._\n\n"
+)
 
 
 REFRESHING_NOTE = (
@@ -271,6 +295,7 @@ REFRESHING_NOTE = (
 
 _STALENESS_NOTED_TOOLS = frozenset(
     {
+        "repo_map",
         "repo_search",
         "repo_neighbours",
         "repo_find_symbol",

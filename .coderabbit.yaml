@@ -1,0 +1,177 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit review config for repo2graph. Goal: every finding is actionable and
+# gets resolved in the PR (autofix, fix-ci, agent prompts), not just reported.
+language: en-US
+tone_instructions: >-
+  Be direct and concrete. Every finding must name the file and line, say what breaks
+  and for which input, and give the exact replacement code. Skip style nits that ruff
+  or ruff format already enforce. Do not praise.
+
+reviews:
+  profile: assertive
+  request_changes_workflow: true
+  high_level_summary: true
+  review_status: true
+  commit_status: true
+  fail_commit_status: false
+  collapse_walkthrough: true
+  sequence_diagrams: false
+  poem: false
+  estimate_code_review_effort: true
+  assess_linked_issues: true
+  related_issues: true
+  related_prs: true
+  suggested_labels: true
+  auto_apply_labels: true
+  enable_prompt_for_ai_agents: true
+  abort_on_close: true
+  labeling_instructions:
+    - label: bug
+      instructions: PR fixes incorrect behaviour or a crash.
+    - label: security
+      instructions: PR touches security.py, secret redaction, path traversal guards, or subprocess calls.
+    - label: performance
+      instructions: PR changes rust-scanner, parse.py, graph.py, chunks.py or the benchmarks.
+    - label: mcp
+      instructions: PR changes repo2graph/mcp/** or server.json.
+    - label: docs
+      instructions: PR only changes Markdown, docs/, or docstrings.
+  auto_review:
+    enabled: true
+    drafts: false
+    auto_incremental_review: true
+    base_branches: [main]
+    ignore_title_keywords: ["[skip review]", "wip"]
+    ignore_usernames: ["dependabot[bot]"]
+  path_filters:
+    - "!benchmarks/corpus/**"
+    - "!**/*.lock"
+    - "!uv.lock"
+    - "!editors/vscode/package-lock.json"
+    - "!**/target/**"
+    - "!assets/**"
+    - "!LICENSES/**"
+  path_instructions:
+    - path: "repo2graph/**/*.py"
+      instructions: >-
+        Python 3.11, mypy --strict, ruff rules E F W BLE B S I UP RUF C901 (line-length 100).
+        Flag: swallowed exceptions without a written reason, subprocess with shell=True,
+        unredacted secrets or paths in output, Windows path or encoding assumptions
+        (the package runs on linux, darwin and win32), and any public-function change
+        without a matching test in tests/. query.py, chunks.py, graph.py and parse.py have
+        documented footguns in CONTRIBUTING.md; check changes there against those invariants.
+    - path: "repo2graph/mcp/**"
+      instructions: >-
+        MCP server. Tool names, argument schemas and PROTOCOL_VERSION are a public contract
+        shared with editors/vscode; flag any change not mirrored there and in server.json.
+        Tool errors must be ToolError, never raw tracebacks to the client.
+    - path: "rust-scanner/**/*.rs"
+      instructions: >-
+        PyO3 extension. Flag unwrap/expect on untrusted input, panics across the FFI
+        boundary, and any output that diverges from the pure-Python fallback path.
+    - path: "editors/vscode/**/*.ts"
+      instructions: >-
+        Strict TypeScript. Keep protocol constants in sync with repo2graph/mcp. Flag
+        unhandled promise rejections and shell-string concatenation of user paths.
+    - path: "tests/**"
+      instructions: >-
+        Tests must assert behaviour, not implementation. Flag tests that only check no
+        exception was raised, tests that depend on dict ordering or wall-clock time, and
+        missing negative cases for guards.
+    - path: ".github/workflows/**"
+      instructions: >-
+        Actions are SHA-pinned with a version comment; flag any tag-only pin, any
+        write permission not needed by the job, and any untrusted input in run blocks.
+    - path: "pyproject.toml"
+      instructions: Version must match scripts/check_version.py expectations and CHANGELOG.md.
+  pre_merge_checks:
+    title:
+      mode: warning
+      requirements: Conventional Commits prefix (feat, fix, docs, test, chore, perf, refactor) and under 72 chars.
+    description:
+      mode: warning
+    issue_assessment:
+      mode: warning
+    custom_checks:
+      - name: tests-for-behaviour-change
+        mode: warning
+        instructions: Any change under repo2graph/ that alters behaviour has a test added or updated under tests/.
+      - name: changelog-for-user-facing
+        mode: warning
+        instructions: User-facing changes (CLI flags, MCP tools, output format) add a CHANGELOG.md entry.
+  finishing_touches:
+    docstrings:
+      enabled: true
+    unit_tests:
+      enabled: true
+    autofix:
+      enabled: true
+    fix_ci:
+      enabled: true
+    resolve_merge_conflict:
+      enabled: true
+  tools:
+    ruff:
+      enabled: true
+    clippy:
+      enabled: true
+    gitleaks:
+      enabled: true
+    semgrep:
+      enabled: true
+    actionlint:
+      enabled: true
+    zizmor:
+      enabled: true
+    hadolint:
+      enabled: true
+    shellcheck:
+      enabled: true
+    yamllint:
+      enabled: true
+    markdownlint:
+      enabled: true
+    github-checks:
+      enabled: true
+    osvScanner:
+      enabled: true
+    eslint:
+      enabled: true
+    biome:
+      enabled: false
+    flake8:
+      enabled: false
+    pylint:
+      enabled: false
+
+knowledge_base:
+  opt_out: false
+  web_search:
+    enabled: true
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - "CONTRIBUTING.md"
+      - ".github/CONTRIBUTING.md"
+      - "docs/**/*.md"
+  learnings:
+    scope: auto
+  issues:
+    scope: auto
+  pull_requests:
+    scope: auto
+
+code_generation:
+  docstrings:
+    language: en-US
+    path_instructions:
+      - path: "repo2graph/**/*.py"
+        instructions: Google-style docstrings; one line unless the function has non-obvious failure modes.
+  unit_tests:
+    path_instructions:
+      - path: "repo2graph/**/*.py"
+        instructions: pytest, under tests/, using existing fixtures; cover the refusal side of every guard.
+
+chat:
+  auto_reply: true
+  art: false

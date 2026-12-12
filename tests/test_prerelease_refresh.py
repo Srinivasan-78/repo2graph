@@ -163,4 +163,6 @@ def test_a_refresh_that_fails_stops_being_promised(project, monkeypatch):
     ask()  # this retry works
     assert not ask().startswith("_note")
     (project / "newer.py").write_text("x = 1\n", encoding="utf8")
+    assert ask().startswith("_note: index may be stale")  # cooling down: nothing is running
+    monkeypatch.setattr(tasks, "_next_refresh", {})
     assert ask().startswith(REFRESHING_NOTE)

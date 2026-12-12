@@ -173,6 +173,10 @@ def cmd_build(args: argparse.Namespace) -> int:
     exclude_globs = _effective_exclude(args)
     outdir = _validated_outdir(args, repo_root=repo_path)
     config = _build_config(args, output_dir=str(outdir), scip_index=scip_index)
+    # Before the build, so an edit made while it runs is a change the watch sees.
+    baseline = (
+        _watch_snapshot(args, repo_path, outdir, config) if getattr(args, "watch", False) else None
+    )
     started = time.monotonic()
     key = build_key(args, config, repo_path, outdir, exclude_globs)
     if getattr(args, "incremental", False):
@@ -184,7 +188,7 @@ def cmd_build(args: argparse.Namespace) -> int:
                 write_seconds=0.0,
                 peak_rss_mb=_peak_rss_mb(),
             )
-            return _finish_build(args, report, repo_path, outdir, config)
+            return _finish_build(args, report, repo_path, outdir, config, baseline=baseline)
     cache = None
     cache_invalidated = None
     if getattr(args, "incremental", False):
@@ -261,7 +265,9 @@ def cmd_build(args: argparse.Namespace) -> int:
         report["incremental"] = g.incremental
     report["performance"] = performance
     records = {"nodes.jsonl": g.nodes.values(), "edges.jsonl": g.edges, "chunks.jsonl": chunk_list}
-    return _finish_build(args, report, repo_path, outdir, config, (g.build_id, records))
+    return _finish_build(
+        args, report, repo_path, outdir, config, (g.build_id, records), baseline=baseline
+    )
 
 
 def _finish_build(
@@ -271,6 +277,7 @@ def _finish_build(
     outdir: Path,
     config: BuildConfig,
     built: tuple[Any, ...] = (),
+    baseline: dict[str, tuple[int, int]] | None = None,
 ) -> int:
     """What follows a build, or the decision that none was needed: push, report, watch."""
     if getattr(args, "neo4j_uri", None):
@@ -278,7 +285,7 @@ def _finish_build(
     _emit(json.dumps(report, indent=2))
     _save_query_cache(outdir, *built)
     if getattr(args, "watch", False):
-        _watch_and_rebuild(args, repo_path, outdir, config)
+        _watch_and_rebuild(args, repo_path, outdir, config, baseline)
     return 0
 
 
@@ -317,28 +324,44 @@ def _save_query_cache(out: Path, *built: Any) -> None:
         pass
 
 
-def _watch_and_rebuild(
+def _watch_snapshot(
     args: argparse.Namespace, repo_path: Path, outdir: Path, config: BuildConfig
+) -> dict[str, tuple[int, int]]:
+    """The tree as `build --watch` compares it, with the build's own include globs."""
+    from .discovery import _build_skip_dirs
+    from .tasks import snapshot
+
+    skip, _walk = _build_skip_dirs(config, args.include)
+    return snapshot(repo_path, skip, outdir, include_globs=args.include)
+
+
+def _watch_and_rebuild(
+    args: argparse.Namespace,
+    repo_path: Path,
+    outdir: Path,
+    config: BuildConfig,
+    baseline: dict[str, tuple[int, int]] | None = None,
 ) -> None:
     """After the first build, rebuild incrementally on every settled change."""
-    from .parse import DEFAULT_SKIP_DIRS
-    from .tasks import poll_interval, snapshot, watch
-
-    skip = set(DEFAULT_SKIP_DIRS) | set(config.extra_exclude_dirs)
-    if config.include_vendor:
-        skip.discard("vendor")
+    from .tasks import poll_interval, watch
 
     def take() -> dict[str, tuple[int, int]]:
-        return snapshot(repo_path, skip, outdir)
+        return _watch_snapshot(args, repo_path, outdir, config)
 
-    interval = poll_interval(len(take()), args.watch_interval)
+    interval = poll_interval(len(baseline if baseline is not None else take()), args.watch_interval)
     diagnostic(
         f"watching {repo_path} every {interval:g}s; rebuilding {args.watch_quiet:g}s after "
         "the last change (Ctrl-C to stop)"
     )
     again = argparse.Namespace(**{**vars(args), "watch": False, "incremental": True})
     try:
-        watch(take, lambda: cmd_build(again), interval=interval, quiet=args.watch_quiet)
+        watch(
+            take,
+            lambda: cmd_build(again),
+            interval=interval,
+            quiet=args.watch_quiet,
+            baseline=baseline,
+        )
     except KeyboardInterrupt:
         diagnostic("stopped watching")
 

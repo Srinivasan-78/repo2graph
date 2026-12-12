@@ -290,14 +290,25 @@ def _build_skip_dirs(
     skip_dirs = set(DEFAULT_SKIP_DIRS) | set(config.extra_exclude_dirs)
     if config.include_vendor:
         skip_dirs.discard("vendor")
-    walk_skip_dirs = set(skip_dirs)
-    if include_globs:
-        for pat in include_globs:
-            for part in pat.strip("/").split("/"):
-                if "*" in part or "?" in part or "[" in part:
-                    break
-                walk_skip_dirs.discard(part)
-    return skip_dirs, walk_skip_dirs
+    return skip_dirs, walk_skip_dirs(skip_dirs, include_globs)
+
+
+def walk_skip_dirs(skip_dirs: Iterable[str], include_globs: Iterable[str] | None) -> set[str]:
+    """`skip_dirs` less every directory an include glob names outright.
+
+    `vendor/**` and `**/vendor/**` both open `vendor` to the walk; a `**` says
+    nothing about a level, so it is stepped over rather than ending the glob.
+    Shared with `tasks.snapshot`, so a watch sees the files a build does.
+    """
+    walk = set(skip_dirs)
+    for pat in include_globs or ():
+        for part in pat.strip("/").split("/"):
+            if part == "**":
+                continue
+            if "*" in part or "?" in part or "[" in part:
+                break
+            walk.discard(part)
+    return walk
 
 
 def _should_keep_candidate(

@@ -150,16 +150,40 @@ def test_an_index_the_user_built_is_left_alone(project):
 
 def test_one_refresh_runs_at_a_time(project, index, monkeypatch):
     monkeypatch.setattr(tasks, "_next_refresh", {})
-    started, release = [], threading.Event()
+    started, entered, release = [], threading.Event(), threading.Event()
 
-    def slow(repo, out):
+    def slow(repo, out, **_kw):
         started.append(out)
+        entered.set()
         release.wait(5)
 
     monkeypatch.setattr(tasks, "build_index", slow)
-    assert all(tasks.refresh_in_background(project, project / ".r2g") for _ in range(5))
-    release.set()
-    assert len(started) == 1
+    try:
+        assert all(tasks.refresh_in_background(project, project / ".r2g") for _ in range(5))
+        assert entered.wait(5), "the refresh worker never started"
+        assert len(started) == 1
+    finally:
+        # Release and join: the worker's cleanup must not write to restored globals.
+        release.set()
+        for t in threading.enumerate():
+            if t.name == "r2g-refresh":
+                t.join(5)
+
+
+def test_a_finished_refresh_is_not_reported_as_running(project, index, monkeypatch):
+    monkeypatch.setattr(tasks, "_next_refresh", {})
+    monkeypatch.setattr(tasks, "build_index", lambda repo, out, **_kw: None)
+    out = project / ".r2g"
+    assert tasks.refresh_in_background(project, out)
+    assert _wait(lambda: tasks._next_refresh.get(out.resolve()) != float("inf"))
+    assert not tasks.refresh_in_background(project, out), "cooling down, nothing is running"
+
+
+def test_a_refresh_is_only_for_the_repository_the_index_was_built_from(project, index, tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "x.py").write_text("x = 1\n", encoding="utf8")
+    assert not tasks.refresh_in_background(other, project / ".r2g")
 
 
 def test_a_failed_refresh_is_reported_and_does_not_retry_at_once(
@@ -168,7 +192,7 @@ def test_a_failed_refresh_is_reported_and_does_not_retry_at_once(
     monkeypatch.setattr(tasks, "_next_refresh", {})
     calls = []
 
-    def broken(repo, out):
+    def broken(repo, out, **_kw):
         calls.append(out)
         raise RuntimeError("no disk")
 
