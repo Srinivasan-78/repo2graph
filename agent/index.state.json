@@ -1,6 +1,7 @@
 {
   "format": "repo2graph/state-1",
   "files": {
+    ".coderabbit.yaml": "d553077b23f8324304b01dbba635da55a90544c4cecb62d0af4125cd52157753",
     ".dockerignore": "3ee08f61e5ab128a9febb942f2f5833fa5ec7a7a16f53133d1a9d50c7200cd9f",
     ".gitattributes": "53725b412e08ca11d57e4c6915cb7c0465f55c028cc006c2a0fbb76677bf620d",
     ".github/CODEOWNERS": "646806daae5d3d4c9d126dc6ec6333a10b371b7af36839abbc8fcdd025f60511",
@@ -440,7 +441,7 @@
     "tests/test_workflow_summaries.py": "e7ac7a3fc05ada78ca40d1d10b7420d8a9c787b96d998be630a52de72ab6e51b",
     "uv.lock": "ae70251a7243246f2e574f60b5f86bc945741ec308a1957f158b742326bf3582"
   },
-  "chunks": 6288,
+  "chunks": 6290,
   "filters": {
     "include": null,
     "exclude": null,

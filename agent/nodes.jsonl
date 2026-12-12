@@ -1,4 +1,5 @@
 {"id": "repo:repo2graph", "type": "repo", "name": "repo2graph", "path": "."}
+{"id": "file:.coderabbit.yaml", "type": "file", "name": ".coderabbit.yaml", "path": ".coderabbit.yaml", "lang": "yaml", "file_type": "config", "size": 5955, "lines": 178, "parse_errors": 0, "chunked": false}
 {"id": "file:.dockerignore", "type": "file", "name": ".dockerignore", "path": ".dockerignore", "lang": "", "file_type": "other", "size": 81, "lines": 11, "parse_errors": 0, "chunked": false}
 {"id": "file:.gitattributes", "type": "file", "name": ".gitattributes", "path": ".gitattributes", "lang": "", "file_type": "other", "size": 310, "lines": 10, "parse_errors": 0, "chunked": false}
 {"id": "file:.github/CODEOWNERS", "type": "file", "name": "CODEOWNERS", "path": ".github/CODEOWNERS", "lang": "", "file_type": "other", "size": 68, "lines": 3, "parse_errors": 0, "chunked": false}

@@ -4,12 +4,12 @@
 
 | Metric | Value |
 | --- | --- |
-| Files indexed | 438 |
+| Files indexed | 439 |
 | Functions | 3734 |
 | Classes | 240 |
-| Total edges | 46537 |
-| Languages | python=230, md=83, json=41, typescript=25, yml=24, tsx=8, toml=4, rust=3, javascript=2, yaml=2, txt=2 |
-| Built at | 8cca103 |
+| Total edges | 46538 |
+| Languages | python=230, md=83, json=41, typescript=25, yml=24, tsx=8, toml=4, yaml=3, rust=3, javascript=2, txt=2 |
+| Built at | 5e70a70 |
 
 ## Top 10 most-connected files (by in-degree)
 
@@ -48,7 +48,7 @@ These files are frequently edited together — treat as implicit dependencies ev
 | DEFINES | 4089 | 8.8% |
 | IMPORTS | 2027 | 4.4% |
 | CO_CHANGE | 625 | 1.3% |
-| CONTAINS | 525 | 1.1% |
+| CONTAINS | 526 | 1.1% |
 | INHERITS | 19 | 0.0% |
 
 ## What was skipped

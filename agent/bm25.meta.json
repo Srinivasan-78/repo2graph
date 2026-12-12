@@ -1,7 +1,7 @@
 {
   "format": "repo2graph/bm25-1",
-  "count": 6288,
-  "avgdl": 263.3062977099237,
+  "count": 6290,
+  "avgdl": 263.358346581876,
   "chunk_ids": [
     "sym:.github/scripts/prod-igy.js::isTrustedCommenter",
     "sym:.github/scripts/prod-igy.js::isBotComment",
@@ -4240,6 +4240,8 @@
     "sym:tests/test_workflow_summaries.py::test_real_workflows_have_no_hardcoded_status",
     "sym:tests/test_workflow_summaries.py::test_flags_hardcoded_table_cell",
     "sym:tests/test_workflow_summaries.py::test_allows_outcome_derived_status",
+    "file:.coderabbit.yaml",
+    "file:.coderabbit.yaml#1",
     "file:.dockerignore",
     "file:.gitattributes",
     "file:.github/CODEOWNERS",
@@ -10530,6 +10532,8 @@
     102,
     119,
     110,
+    554,
+    300,
     21,
     51,
     18,

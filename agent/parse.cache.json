@@ -1,6 +1,13 @@
 {
   "cache_format": 9,
   "files": {
+    ".coderabbit.yaml": {
+      "lang": "",
+      "lines": 178,
+      "parsed": null,
+      "sha256": "d553077b23f8324304b01dbba635da55a90544c4cecb62d0af4125cd52157753",
+      "size": 5955
+    },
     ".dockerignore": {
       "lang": "",
       "lines": 11,

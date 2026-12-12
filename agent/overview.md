@@ -1,7 +1,7 @@
 # Repo map: repo2graph
 
-files: 438  nodes: 5642  edges: 46537
-languages: python=230, md=83, json=41, typescript=25, yml=24, tsx=8, toml=4, rust=3, javascript=2, yaml=2, txt=2
+files: 439  nodes: 5643  edges: 46538
+languages: python=230, md=83, json=41, typescript=25, yml=24, tsx=8, toml=4, yaml=3, rust=3, javascript=2, txt=2
 
 ## Most depended-on files
 - repo2graph/query.py (in=65)
