@@ -44,6 +44,7 @@ resolution.
 
 from __future__ import annotations
 
+import hashlib
 import stat
 from collections import Counter
 from collections.abc import Collection, Iterator, Mapping
@@ -376,13 +377,13 @@ def _document(
     doc = index.documents.get(path)
     if doc is None:
         doc = index.documents[path] = ScipDocument(path=path, language=language)
+    # One walk: the two field types fill separate lists, each kept in wire order.
     for number, _wire, x, y in _fields(buf, a, b):
         if number == 2:
             occ = _occurrence(buf, x, y, strings)
             if occ is not None:
                 doc.occurrences.append(occ)
-    for number, _wire, x, y in _fields(buf, a, b):
-        if number == 3:
+        elif number == 3:
             _symbol_information(buf, x, y, strings, doc)
 
 
@@ -831,7 +832,11 @@ class ScipResolver:
         for k in STAT_KEYS:
             g.stats[k] += 0
         try:
-            index = decode_index(read_index_bytes(Path(source)), wanted=parsed.keys())
+            raw = read_index_bytes(Path(source))
+            # What the build actually read, for `status.record`: a key hashed
+            # earlier must not vouch for edges from a file swapped in between.
+            g.scip_digest = f"sha256:{hashlib.sha256(raw).hexdigest()}"  # type: ignore[attr-defined]
+            index = decode_index(raw, wanted=parsed.keys())
         except ScipError as exc:
             _reject(g, source, str(exc))
             return None

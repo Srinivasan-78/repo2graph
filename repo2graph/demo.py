@@ -555,12 +555,29 @@ def _check_demo_index_dir(root: Path) -> None:
     Raises:
         FileExistsError: When `root/.r2g` is a symlink or holds non-repo2graph files.
     """
-    from .integrity import validate_outdir
+    from .export import LOCAL_FILE
+    from .integrity import INDEX_MARKERS, validate_outdir
 
+    out = root / ".r2g"
     try:
-        validate_outdir(root / ".r2g", repo_root=root)
+        validate_outdir(out, repo_root=root)
     except ValueError as exc:
         raise FileExistsError(str(exc)) from None
+    # validate_outdir accepts any directory with an index marker in it; the demo
+    # has no --force, so a file beside the index (`notes.txt`) must stop it too.
+    known = {*INDEX_MARKERS, LOCAL_FILE, ".gitignore", "graph.sqlite"}
+    if out.is_dir() and not (out / "agent").is_dir() and (out / "manifest.json").is_file():
+        return  # an index in the old flat layout: every file in it is the exporter's
+    strangers = (
+        sorted(p.name for p in out.iterdir() if p.name not in known and not p.name.startswith("."))
+        if out.is_dir()
+        else []
+    )
+    if strangers:
+        raise FileExistsError(
+            f"{out} holds files that are not a repo2graph index ({', '.join(strangers[:5])}); "
+            "the demo would delete them. Move them, or point --out elsewhere."
+        )
 
 
 def run_demo(
@@ -654,16 +671,14 @@ def run_demo(
 
         emit("")
         emit("-" * 72)
+        # uvx runs from a throwaway environment, so a bare `repo2graph` will not be found.
+        run = "uvx repo2graph" if "archive-v0" in Path(sys.prefix).parts else "repo2graph"
         if keep or not ephemeral:
             emit(f"Demo repo kept at {root}. Try it yourself:")
-            emit(f"  repo2graph rag 'what calls charge?' -o {index_dir}")
-            emit(
-                f"  repo2graph explain node 'sym:app/service.py::OrderService.place_order' -o {index_dir}"
-            )
+            emit(f"  {run} rag 'what calls charge?' -o {index_dir}")
+            emit(f"  {run} explain node 'sym:app/service.py::OrderService.place_order' -o {index_dir}")
             emit(f"  open {index_dir / 'human' / 'graph.html'}")
         else:
-            # uvx runs from a throwaway environment, so a bare `repo2graph` will not be found.
-            run = "uvx repo2graph" if "archive-v0" in Path(sys.prefix).parts else "repo2graph"
             emit("Now run it on your own code:")
             emit(f"  {run} build . -o .r2g")
             emit(f'  {run} rag "where is authentication enforced?" -o .r2g')

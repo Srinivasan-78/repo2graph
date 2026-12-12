@@ -371,6 +371,9 @@ def add_url_pattern_edges(
     def emit(rel: str, prefix: str, trail: tuple[str, ...]) -> None:
         for fact in patterns.get(rel, ()):
             full = join_path(prefix, fact["path"])
+            # Django routes `items` and `items/` apart; join_path strips the slash.
+            if fact["path"].endswith("/") and not full.endswith("/"):
+                full += "/"
             if fact["include"]:
                 target = receivers.module_file(rel, fact["include"])
                 if target is not None and target not in trail and len(trail) < 8:

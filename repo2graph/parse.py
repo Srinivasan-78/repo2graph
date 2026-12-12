@@ -151,17 +151,19 @@ def component_script(raw: bytes) -> tuple[str, bytes]:
     """
     text = raw.decode("utf-8", "replace")
     parts: list[str] = []
-    lang, pos = "javascript", 0
+    lang, pos, resume = "javascript", 0, 0
     # Found step by step: one regex for the whole block is quadratic on a file
-    # of unclosed tags.
-    while tag := _SCRIPT_OPEN_RE.search(text, pos):
+    # of unclosed tags. `pos` counts newlines from; `resume` is where the next
+    # opening tag is looked for: past the closing tag, whose attributes may
+    # themselves spell `<script>`.
+    while tag := _SCRIPT_OPEN_RE.search(text, resume):
         start = text.find(">", tag.end()) + 1
         close = _SCRIPT_CLOSE_RE.search(text, start) if start else None
-        if close is None or text.find(">", close.end()) == -1:
+        if close is None or (close_end := text.find(">", close.end())) == -1:
             break
         parts.append("\n" * text.count("\n", pos, start))
         parts.append(text[start : close.start()])
-        pos = close.start()
+        pos, resume = close.start(), close_end + 1
         attr = _TS_LANG_ATTR_RE.search(text, tag.end(), start)
         if attr:
             lang = "tsx" if attr.group(1).lower() == "tsx" else "typescript"

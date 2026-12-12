@@ -174,6 +174,8 @@ MAX_WORD_FORMS = 6
 # "keep" should also find `set_keepalive`, as grep would.
 INNER_WORD_WEIGHT = 0.5
 MAX_INNER_WORDS = 64
+# Query words given an inner-word pass: each one is a scan of the vocabulary.
+MAX_INNER_TERMS = 12
 # A chunk with more of the question's different words beats one repeating a few.
 COVERAGE_WEIGHT = 0.5
 # Chunks over this many terms are scaled down: one big one costs several small ones.
@@ -630,7 +632,16 @@ def read_bm25(
         if meta.get("count") != len(chunk_ids) or meta.get("chunk_ids") != list(chunk_ids):
             return None
         lengths = meta.get("lengths")
-        if not isinstance(lengths, list) or len(lengths) != len(chunk_ids):
+        n = len(chunk_ids)
+        # Validated here, for both readers: a posting past the last chunk or a
+        # null length would otherwise surface as IndexError/TypeError in scoring
+        # (or abort the SQLite cache); invalid data means "rebuild from the chunks".
+        if not isinstance(lengths, list) or len(lengths) != n:
+            return None
+        if not all(type(x) is int and x >= 0 for x in lengths):
+            return None
+        avgdl = meta.get("avgdl", BM25_AVG_LEN)
+        if type(avgdl) not in (int, float) or not avgdl > 0:
             return None
 
         postings: Postings = defaultdict(list)
@@ -641,9 +652,17 @@ def read_bm25(
             raw_p = rec.get("p")
             if not isinstance(term, str) or not isinstance(raw_p, list):
                 continue
-            postings[term] = [(int(idx), int(cnt)) for idx, cnt in raw_p]
-        return postings, [int(x) for x in lengths], float(meta.get("avgdl", BM25_AVG_LEN))
-    except (OSError, ValueError, KeyError):
+            pairs: list[tuple[int, int]] = []
+            for pair in raw_p:
+                if not (isinstance(pair, list) and len(pair) == 2):
+                    return None
+                idx, cnt = pair
+                if type(idx) is not int or type(cnt) is not int or not 0 <= idx < n or cnt <= 0:
+                    return None
+                pairs.append((idx, cnt))
+            postings[term] = pairs
+        return postings, list(lengths), float(avgdl)
+    except (OSError, ValueError, KeyError, TypeError):
         return None
 
 
@@ -1197,7 +1216,10 @@ class Index:
         for s, i in self.score(" ".join(others)) if others else ():
             total[i] = total.get(i, 0.0) + WORD_FORM_WEIGHT * s
         terms = sorted(self.query_content_terms(query))
-        for term in terms:
+        # Each inner-word pass scans the whole vocabulary, so a 4,000-character
+        # query gets it for its most specific (longest) words only; exact and
+        # word-form matches above are not bounded by this.
+        for term in sorted(terms, key=lambda t: (-len(t), t))[:MAX_INNER_TERMS]:
             self._add_inner_words(term, asked, total)
         covered = self._coverage(terms)
         scaled = (

@@ -628,15 +628,25 @@ def _materialize_at(
     lock_for: Path | None = None,
     lock_timeout: float = 60.0,
     records: Mapping[str, Iterable[Record]] | None = None,
+    records_for: str | None = None,
 ) -> SqliteGraphStore:
     """Build the cache at `target_db`, one builder at a time.
 
     `lock_for` is the path whose build lock is taken (its lock file is a
-    sibling); the directory holding the cache when not given.
+    sibling); the directory holding the cache when not given. `records` are
+    used only while the manifest, re-read under the lock, still names
+    `records_for`: another build may have published between the caller's read
+    and the lock, and its cache must not be replaced by an older generation.
     """
     from .lock import BuildLock
 
     with BuildLock(lock_for or target_db.parent, timeout=lock_timeout):
+        if records is not None:
+            from .export import path as artifact_path
+
+            build_id = _manifest_build_id(artifact_path(index_dir, "manifest.json")) or build_id
+            if build_id != records_for:
+                records = None
         if target_db.exists():
             existing = _open_if_fresh(index_dir, target_db, build_id)
             if existing is not None:
@@ -733,6 +743,7 @@ def refresh_cache(
                 build_id,
                 lock_timeout=1.0,
                 records=records if build_id == built else None,
+                records_for=built,
             )
     except (OSError, ValueError, KeyError):
         return False

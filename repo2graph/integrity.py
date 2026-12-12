@@ -396,8 +396,12 @@ def run_git(
     *,
     timeout: float = 10.0,
     allow_empty: bool = False,
+    scope: dict[str, Any] | None = None,
 ) -> str | None:
     """Run a read-only git command in `root` and return its stdout.
+
+    `scope`, when given, is told what narrowed a `status`/`diff` comparison
+    (`filters_disabled`), so a caller can report that rather than the result.
 
     Bytes out with an explicit `surrogateescape` decode, never `text=True`
     (a cp1252 console raises on a non-ASCII path); stdin closed so a credential
@@ -420,6 +424,8 @@ def run_git(
         if unfiltered is None:
             return None
         env = unfiltered
+        if scope is not None and "GIT_CONFIG_COUNT" in env:
+            scope["filters_disabled"] = True  # the comparison is not the checkout's own
         # A submodule has a config of its own, which none of the above reaches.
         command.insert(1, "--ignore-submodules=dirty")
     try:
@@ -466,7 +472,12 @@ def get_source_provenance(root: str | Path) -> dict[str, Any]:
         provenance["tag"] = tag
 
     # split("\n"), not splitlines(): a raw path containing U+2028 would count twice.
-    status_out = run_git(root_path, ["status", "--porcelain"], timeout=5, allow_empty=True)
+    scope: dict[str, Any] = {}
+    status_out = run_git(
+        root_path, ["status", "--porcelain"], timeout=5, allow_empty=True, scope=scope
+    )
+    # run_git skips submodule worktrees: a clean verdict is for the superproject only.
+    provenance["submodules_checked"] = False
     if status_out is None:
         provenance["dirty"] = None
         provenance["status_error"] = True
@@ -477,6 +488,11 @@ def get_source_provenance(root: str | Path) -> dict[str, Any]:
         provenance["dirty"] = bool(dirty_lines)
         if dirty_lines:
             provenance["dirty_files"] = len(dirty_lines)
+            if scope.get("filters_disabled"):
+                # Compared without the checkout's clean filters, a file they
+                # normalise reads as modified; that is not a verdict to publish.
+                provenance["dirty"] = None
+                provenance["dirty_unverified"] = "checkout filters disabled for the comparison"
 
     # `origin/HEAD` is authoritative but CI checkouts often lack it.
     base = None

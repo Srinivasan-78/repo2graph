@@ -212,9 +212,13 @@ def test_a_checkout_cannot_run_its_own_git_filter(tmp_path, filter_name):
         encoding="utf8",
     )
     (repo / "m.py").write_text("A = 2\n", encoding="utf8")
-    # git < 2.31 cannot turn the filter off, so its status is not read at all.
-    dirty = None if fetch._git_version() < (2, 31) else True
-    assert get_source_provenance(repo)["dirty"] is dirty
+    # git < 2.31 cannot turn the filter off, so its status is not read at all;
+    # newer git compares without the filter, which is not the checkout's own
+    # verdict, so a change it reports is "unverified" rather than dirty.
+    provenance = get_source_provenance(repo)
+    assert provenance["dirty"] is None
+    if fetch._git_version() >= (2, 31):
+        assert "filters" in provenance["dirty_unverified"]
     assert not marker.exists()
 
 
