@@ -225,3 +225,57 @@ def test_an_unknown_default_is_not_a_named_export(tmp_path, default):
     assert all(
         e["resolution_kind"] not in ("import_alias", "imported_symbol") for e in got.values()
     )
+
+
+MRO = (
+    "class X:\n    def render(self): pass\n\n\nclass A(X): pass\n\n\n"
+    "class B:\n    def render(self): pass\n\n\nclass C(A, B): pass\n\n\n"
+    "def f():\n    C().render()\n"
+)
+
+
+def test_an_inherited_call_follows_pythons_method_resolution_order(tmp_path):
+    """`C(A, B)` with `A(X)`: Python runs `X.render`, not `B.render`."""
+    got = edges(make(tmp_path, {"m.py": MRO}), "m.py::f")
+    renders = {d: e["confidence"] for d, e in got.items() if d.endswith(".render")}
+    assert renders == {"sym:m.py::X.render": 1.0}
+
+
+def test_an_inherited_call_through_an_unknown_base_is_not_exact(tmp_path):
+    src = MRO.replace("class C(A, B)", "class C(make_base(), A, B)")
+    got = edges(make(tmp_path, {"m.py": src}), "m.py::f")
+    renders = {d: e["confidence"] for d, e in got.items() if d.endswith(".render")}
+    assert renders and all(c < 1.0 for c in renders.values())
+
+
+@pytest.mark.parametrize("policy", ["truncate", "warn"])
+def test_a_receiver_whose_class_the_node_limit_dropped_is_no_crash(tmp_path, policy):
+    from repo2graph.parse import BuildConfig
+
+    (tmp_path / "m.py").write_text(
+        "def f():\n    Worker().run()\n\n\nclass Worker:\n    def run(self): pass\n",
+        encoding="utf8",
+    )
+    g = build(tmp_path, jobs=1, config=BuildConfig(max_nodes=3), limit_policy=policy)
+    assert "sym:m.py::f" in g.nodes and "sym:m.py::Worker" not in g.nodes
+    assert all(e["src"] in g.nodes and e["dst"] in g.nodes for e in g.edges)
+    full = build(tmp_path, jobs=1)
+    assert edges(full, "m.py::f")["sym:m.py::Worker.run"]["confidence"] == 1.0
+
+
+def test_external_sites_from_both_passes_share_one_counted_edge(tmp_path):
+    src = "import json\nfrom json import loads\n\n\ndef f(payload):\n    loads('1')\n    payload.loads()\n"
+    g = make(tmp_path, {"m.py": src})
+    ext = [e for e in g.edges if e["dst"] == "external:loads" and e["src"] == "sym:m.py::f"]
+    assert len(ext) == 1 and ext[0]["count"] == 2
+    assert g.stats["calls_external"] == 1
+
+
+def test_a_private_declaration_does_not_shadow_a_star_reexport(tmp_path):
+    files = {
+        "api.js": "export function run() {}\n",
+        "barrel.js": "function run() {}\nexport * from './api.js'\n",
+        "a.js": "import { run } from './barrel.js'\nexport function f() { run() }\n",
+    }
+    got = edges(make(tmp_path, files), "a.js::f")
+    assert got.get("sym:barrel.js::run", {}).get("confidence", 0.0) < 1.0

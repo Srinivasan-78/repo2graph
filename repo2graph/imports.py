@@ -668,6 +668,25 @@ class ReceiverResolver:
             self._depth -= 1
         return self._names[key]
 
+    def star_targets(self, rel: str, name: str) -> list[str]:
+        """Definitions `rel`'s own `import { name }` reaches through a barrel's `export *`."""
+        pf = self.parsed.get(rel)
+        if pf is None or pf.lang == "python":
+            return []
+        self._load(rel)
+        out: list[str] = []
+        for d in self._imports[rel].get(name, ()):
+            barrel = self._js_file(rel, d.module)
+            if barrel is None:
+                continue
+            self._load(barrel)
+            for star in self._exports[barrel].get("*", ()):
+                f = self._js_file(barrel, star.module)
+                v = self.name(f, d.name or name, True) if f else None
+                if v is not None and v.kind in ("class", "func") and v.ref not in out:
+                    out.append(v.ref)
+        return out
+
     def _find_export(self, rel: str, name: str) -> Value | None:
         self._load(rel)
         exports = self._exports[rel]
@@ -675,10 +694,13 @@ class ReceiverResolver:
             return found.pop() if len(found) == 1 else None
         if name == "default":  # an anonymous one, perhaps; a star never carries it
             return None
-        if self._defs[rel].get(name) or self._imports[rel].get(name):
-            return self.name(rel, name)
         stars = [f for d in exports.get("*", ()) if (f := self._js_file(rel, d.module))]
         through = {v for f in stars if (v := self.name(f, name, True))}
+        if self._defs[rel].get(name) or self._imports[rel].get(name):
+            # shortcut: the parser does not say whether a local declaration is
+            # exported, so when a star also carries the name no side is certain;
+            # upgrade once Symbol records `exported`.
+            return None if through else self.name(rel, name)
         return through.pop() if len(through) == 1 else None
 
     def _find_name(self, rel: str, name: str) -> Value | None:
@@ -885,20 +907,28 @@ class ReceiverResolver:
         """
         if cid in self._chains:
             return self._chains[cid]
-        order, complete = [cid], True
-        for cur in order:  # grows while iterating
-            found = self._symbol(cur)
-            if found is None:
-                complete = False
-                continue
-            rel, sym = found
-            for base in sym.bases:
-                matched = self.match_bases(rel, base)[0]
-                complete = complete and self._known_base(rel, base, matched)
-                order += [m for m in matched if m not in order]
-            if len(order) > 64:
-                complete = False
-                break
+        self._chains[cid] = ([cid], False)  # what a cycle through `cid` sees
+        found = self._symbol(cid)
+        if found is None:
+            return self._chains[cid]
+        rel, sym = found
+        complete, bases = True, []
+        for base in sym.bases:
+            matched = self.match_bases(rel, base)[0]
+            complete = complete and self._known_base(rel, base, matched)
+            bases += [m for m in matched if m not in bases and m != cid]
+        seqs = []
+        for b in bases:
+            order, ok = self._chain(b)
+            complete = complete and ok
+            seqs.append(list(order))
+        # Python's own order (C3), so `C(A, B)` finds `A`'s ancestors before `B`.
+        order = _c3(cid, seqs, bases)
+        if order is None:  # a hierarchy Python itself would reject
+            order = list(dict.fromkeys([cid, *(c for s in seqs for c in s)]))
+            complete = False
+        if len(order) > 64:
+            order, complete = order[:64], False
         self._chains[cid] = (order, complete)
         return order, complete
 
@@ -1056,8 +1086,13 @@ class ReceiverResolver:
         return None
 
     def _class_method(self, value: Value, name: str) -> Verdict | None:
+        if value.ref not in self.g.nodes:
+            return None  # a class the node limit dropped: the tiers decide, no verdict
         chain, complete = self._chain(value.ref)
         found = self._found(value.ref, name)
+        if found and not complete and found != self._methods(value.ref, name):
+            # Inherited through an order we cannot trust: not an exact answer.
+            return None
         below: list[str] = []
         if not value.exact and (found or self.g.nodes[value.ref].get("kind") != "class"):
             # Declared, not constructed: a subclass's override may be what runs.
@@ -1073,6 +1108,23 @@ class ReceiverResolver:
         if not python or not complete or any(self._may_hold(c, name) for c in chain):
             return None
         return Verdict((), KIND_OUTSIDE)
+
+
+def _c3(head: str, seqs: list[list[str]], bases: list[str]) -> list[str] | None:
+    """C3 linearization: `head` then the merge of its bases' orders and the base list."""
+    todo = [list(s) for s in seqs if s] + ([list(bases)] if bases else [])
+    out = [head]
+    while todo:
+        for seq in todo:
+            cand = seq[0]
+            if not any(cand in other[1:] for other in todo):
+                break
+        else:
+            return None
+        out.append(cand)
+        todo = [s[1:] if s[0] == cand else s for s in todo]
+        todo = [s for s in todo if s]
+    return out
 
 
 def _last(base: str) -> str:

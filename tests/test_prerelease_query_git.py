@@ -39,6 +39,15 @@ def test_an_optional_map_on_the_first_page_is_not_truncation(roomy):
     assert pack["truncated"] is False
 
 
+def test_page_zero_keeps_a_seed_the_optional_map_would_squeeze_out(roomy):
+    """`repo_map=None` adds the map only from budget the seeds did not need,
+    on the first page as well as unpaged."""
+    body = roomy.pack_context(QUERY, budget_chars=0, repo_map=False, fill=False, k=1)["used_chars"]
+    pack = roomy.pack_context(QUERY, seed_offset=0, k=1, budget_chars=body + 20)
+    assert pack["chunks"] and pack["omitted_chunk_count"] == 0
+    assert not pack["markdown"].startswith("# Map")
+
+
 @pytest.mark.parametrize("paging", [{}, {"seed_offset": 0}])
 def test_a_requested_map_that_is_cut_is_truncation(roomy, paging):
     pack = roomy.pack_context(QUERY, repo_map=True, **paging)

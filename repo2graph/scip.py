@@ -668,6 +668,14 @@ class ScipResolver:
             return None
         return _EXTERNAL
 
+    def resolves(self, rel: str, line: Any, name: str) -> bool:
+        """Whether the index has an occurrence of `name` at `line` of `rel`,
+        i.e. whether `calls` would answer that site rather than leave it over."""
+        cov = self.covered.get(rel)
+        if cov is None or not isinstance(line, int):
+            return False
+        return any(n == name for _col, _key, n in cov.refs.get(line, ()))
+
     def calls(
         self,
         rel: str,

@@ -277,11 +277,17 @@ CONTENT_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("putty_private_key", PUTTY_KEY_RE),
     (
         "jwt",
-        re.compile(r"\beyJ[-A-Za-z0-9_]{10,4096}\.eyJ[-A-Za-z0-9_]{10,65536}\.[-A-Za-z0-9_]+\b"),
+        # Linear without a ceiling, so a token with a huge claims segment is
+        # still redacted: possessive segments are scanned once, and the
+        # lookbehind starts a match only at the head of a run of segment chars.
+        re.compile(
+            r"(?<![-A-Za-z0-9_])eyJ[-A-Za-z0-9_]{10,}+\.eyJ[-A-Za-z0-9_]{10,}+\.[-A-Za-z0-9_]++\b"
+        ),
     ),
     (
         "basic_auth_url",
-        re.compile(rf"\b[a-z][a-z0-9+.-]{{0,63}}://[^/\s:@]+:[^/\s@]+{_URL_USERINFO_TAIL}@"),
+        # `?` and `#` end the authority: `host:443?contact=a@b` holds no credential.
+        re.compile(rf"\b[a-z][a-z0-9+.-]{{0,63}}://[^/\s:@?#]+:[^/\s@?#]+{_URL_USERINFO_TAIL}@"),
     ),
 )
 

@@ -638,6 +638,23 @@ def _safe_read_bytes(path: Path) -> bytes:
         return fh.read()
 
 
+def _reread_as_parsed(g: Graph, root: Path) -> Callable[[Path], bytes]:
+    """A reader that refuses a file whose bytes no longer match the hash this
+    build recorded for it, so a second read never publishes facts about
+    content the manifest does not describe."""
+
+    def read(path: Path) -> bytes:
+        raw = _safe_read_bytes(path)
+        rel = path.relative_to(root).as_posix()
+        known = g.file_hashes.get(rel)
+        if known is not None and hashlib.sha256(raw).hexdigest() != known:
+            g.stats["files_changed_during_build"] += 1
+            raise OSError(f"{rel} changed since it was parsed")
+        return raw
+
+    return read
+
+
 def _safe_open(path: Path, mode: str = "rb") -> IO[bytes]:
     """Open a file with O_NOFOLLOW where supported (see `_safe_read_bytes`).
 
@@ -1554,6 +1571,8 @@ class _CallResolver:
                 self.sym_order[nid] = len(self.sym_order)
         # target -> the ambiguous CALLS edge to it from the symbol being resolved.
         self._maybes: dict[str, Record] = {}
+        # external node -> the CALLS_EXTERNAL edge to it from that symbol.
+        self._externals: dict[str, Record] = {}
         self._base_memo: dict[tuple[str, str], tuple[list[str], list[str]]] = {}
         self.receivers = ReceiverResolver(
             g, parsed, file_index, ctx, self.members, self.match_bases
@@ -1656,14 +1675,18 @@ class _CallResolver:
             cands = self.named_in(alias[1] or callee, imported)
             return (cands, "import_alias") if cands else ([], "")
         cands = [c for c in self.named_in(callee, imported) if c in pool]
+        # A JS barrel's `export *` makes another file's `callee` importable
+        # from it too, beside (or instead of) a same-named local declaration.
+        cands += [
+            c for c in self.receivers.star_targets(rel, callee) if c in pool and c not in cands
+        ]
         return (cands, "imported_symbol") if cands else ([], "")
 
     def resolve_file(self, rel: str, pf: ParsedFile, scip: ScipResolver | None) -> None:
         """Emit the CALLS / CALLS_EXTERNAL / INHERITS edges of every symbol in `rel`."""
         by_key = {symbol_key(s): s for s in pf.symbols}
         implicit_this = pf.lang in IMPLICIT_THIS_LANGS
-        # A file a SCIP index covers has better answers than captured bindings.
-        typed = pf.lang in BINDING_LANGS and (scip is None or rel not in scip.covered)
+        typed = pf.lang in BINDING_LANGS
         for sym in pf.symbols:
             sid = f"sym:{rel}::{symbol_key(sym)}"
             parent_sym = by_key.get(symbol_parent_key(sym) or "")
@@ -1675,8 +1698,9 @@ class _CallResolver:
             details: list[Record] = getattr(sym, "call_details", [])
             settled: dict[str, list[tuple[Verdict, Record]]] = {}
             self._maybes.clear()
+            self._externals.clear()
             if typed:
-                details = self._settle(rel, sym, details, settled)
+                details = self._settle(rel, sym, details, settled, scip)
             facts = _call_facts(details, parent_sym, in_type, implicit_this)
             for callee, count in Counter(sym.calls).items():
                 exact: dict[str, Record] = {}
@@ -1693,16 +1717,43 @@ class _CallResolver:
         sym: Symbol,
         details: list[Record],
         settled: dict[str, list[tuple[Verdict, Record]]],
+        scip: ScipResolver | None,
     ) -> list[Record]:
-        """Fill `settled` with the calls the source itself resolves; return the rest."""
+        """Fill `settled` with the calls the source itself resolves; return the rest.
+
+        A site a SCIP index answers is left to it: the index has the better
+        answer there, and the captured bindings still cover the sites it skips.
+        """
         rest = []
         for cd in details:
+            if scip is not None and scip.resolves(rel, cd.get("line"), cd["name"]):
+                rest.append(cd)
+                continue
             verdict = self.receivers.resolve(rel, sym, cd)
             if verdict is None:
                 rest.append(cd)
             else:
                 settled.setdefault(cd["name"], []).append((verdict, cd))
         return rest
+
+    def _add_external(self, sid: str, callee: str, **attrs: Any) -> None:
+        """Add a CALLS_EXTERNAL edge, or fold `count` into the one `sid` already has.
+
+        The settled pass and the tiers can each meet `callee` with no definition
+        in the repository; one edge carries every site, counted once in stats.
+        """
+        g = self.g
+        eid = f"external:{callee}"
+        g.add_node(eid, type="external", name=callee)
+        held = self._externals.get(eid)
+        if held is not None:
+            held["count"] += attrs.get("count", 1)
+            return
+        before = len(g.edges)
+        g.add_edge(sid, eid, "CALLS_EXTERNAL", **attrs)
+        if len(g.edges) > before:
+            self._externals[eid] = g.edges[-1]
+            g.stats["calls_external"] += 1
 
     def _add_call(self, sid: str, target: str, **attrs: Any) -> Record | None:
         """Add a CALLS edge; None when `target` already has one as good.
@@ -1747,10 +1798,7 @@ class _CallResolver:
                 evidence=make_evidence(rel, min(cd.get("line") or 0 for cd in sites)),
             )
             if not n:
-                eid = f"external:{callee}"
-                g.add_node(eid, type="external", name=callee)
-                g.add_edge(sid, eid, "CALLS_EXTERNAL", candidate_count=0, confidence=1.0, **common)
-                g.stats["calls_external"] += 1
+                self._add_external(sid, callee, candidate_count=0, confidence=1.0, **common)
                 continue
             common.update(candidate_count=max(named, n), scope_distance=0)
             if n > 1:
@@ -1902,19 +1950,15 @@ class _CallResolver:
         )
 
         if not chosen:
-            eid = f"external:{callee}"
-            g.add_node(eid, type="external", name=callee)
             # Confidence 1.0: "no definition in this repository" is certain.
-            g.add_edge(
+            self._add_external(
                 sid,
-                eid,
-                "CALLS_EXTERNAL",
+                callee,
                 resolution_kind="unresolved_external",
                 candidate_count=0,
                 confidence=1.0,
                 **common,
             )
-            g.stats["calls_external"] += 1
             return
         common.update(
             resolution_kind=res_kind, candidate_count=len(all_cands), scope_distance=scope_dist
@@ -2116,7 +2160,7 @@ def build(
         add_framework_edges(
             g, parsed, resolver.imported_files, resolver.import_aliases, resolver.named_in
         )
-        add_url_pattern_edges(g, root, parsed, resolver.receivers, _safe_read_bytes)
+        add_url_pattern_edges(g, root, parsed, resolver.receivers, _reread_as_parsed(g, root))
         add_pytest_fixture_edges(g, root, parsed)
 
     if git_history:

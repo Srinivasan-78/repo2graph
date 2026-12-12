@@ -52,7 +52,7 @@ STOPWORDS = frozenset(
     "a an and are as at be by does do for from get gets how in into is it its like "
     "of on or the their then to up what when where which who why with".split()
 )
-RG_TYPES = {"python": "py", "typescript": "ts", "javascript": "js"}
+RG_TYPES = {"python": "py", "typescript": "ts", "javascript": "js", "go": "go"}
 
 
 def source_version(root: Path = ROOT) -> str:

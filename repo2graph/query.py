@@ -1919,7 +1919,7 @@ class Index:
             return self._pack_forms(c, redact=secret is not None)
 
         picked, fitted_seeds, cut = _fit_pack(
-            head if repo_map or paged else "",
+            head if repo_map else "",
             [forms(c) for c in seeds],
             [forms(c) for c in graph_neighbours],
             [forms(c) for c in more],
@@ -1928,7 +1928,7 @@ class Index:
             measure,
             paged,
         )
-        if head and budget > 0 and not (repo_map or paged):
+        if head and budget > 0 and not repo_map:
             body = "".join(_cite_block(c, text) for c, text in _pack_order(picked))
             if measure(head + body) > budget:
                 head = shown_map = ""
