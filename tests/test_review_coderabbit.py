@@ -315,3 +315,154 @@ def test_a_scip_file_the_resolver_did_not_read_records_no_reuse(bm25_index, tmp_
     g.scip_digest = compute_file_checksum(scip)
     status.record(bm25_index, "k", g, {})
     assert status.RECORD in json.loads(local_p.read_text(encoding="utf8"))
+
+
+# --- round three -----------------------------------------------------------------
+
+from repo2graph.mcp.tools import dispatch  # noqa: E402
+
+
+def test_an_unreadable_source_during_chunking_withholds_reuse(tmp_path, monkeypatch):
+    source = tmp_path / "m.py"
+    source.write_text("def value():\n    return 1\n", encoding="utf8")
+    graph = build(tmp_path, jobs=1)
+    source.unlink()
+    list(iter_chunks(graph))
+    assert graph.stats["files_changed_during_build"] >= 1
+
+
+@pytest.mark.parametrize(
+    "layout, stranger",
+    [
+        ({"manifest.json": "{}", "nodes.jsonl": ""}, "notes.txt"),  # the old flat layout
+        ({"agent/manifest.json": "{}"}, ".notes"),  # a dotfile is not the exporter's
+    ],
+)
+def test_the_demo_refuses_strangers_in_every_layout(tmp_path, layout, stranger):
+    out = tmp_path / ".r2g"
+    _write(out, layout)
+    demo._check_demo_index_dir(tmp_path)  # a legacy or current index alone is fine
+    (out / stranger).write_text("mine", encoding="utf8")
+    with pytest.raises(FileExistsError, match=stranger.replace(".", r"\.")):
+        demo._check_demo_index_dir(tmp_path)
+
+
+def test_a_jwt_whose_signature_ends_in_a_dash_is_redacted():
+    token = "eyJ" + "a" * 20 + ".eyJ" + "b" * 20 + ".c-"
+    assert scan_content_secrets(f'"{token}"') == [("jwt", 1, 1 + len(token))]
+    assert redact_content(f'"{token}"') == ('"[REDACTED:jwt]"', 1)
+
+
+def test_a_compact_generator_export_is_an_explicit_export(tmp_path):
+    files = {
+        "api.js": "export function run() {}\n",
+        "barrel.js": "export function*run() { yield 1 }\nexport * from './api.js'\n",
+        "a.js": "import { run } from './barrel.js'\nexport function f() { run() }\n",
+    }
+    g = build(_write(tmp_path, files), jobs=1)
+    calls = {
+        e["dst"]: e["confidence"]
+        for e in g.edges
+        if e["src"] == "sym:a.js::f" and e["type"] == "CALLS"
+    }
+    assert calls == {"sym:barrel.js::run": 1.0}
+
+
+def test_paths_include_every_meeting_node(tmp_path):
+    root = _write(
+        tmp_path / "project",
+        {
+            "diamond.py": (
+                "def target():\n    return 1\n\n"
+                "def left():\n    return target()\n\n"
+                "def right():\n    return target()\n\n"
+                "def start():\n    return left() + right()\n"
+            )
+        },
+    )
+    g = build(root, jobs=1)
+    out = tmp_path / "out"
+    dump_all(g, iter_chunks(g), out, {"jsonl"})
+    index = Index(out)
+    args = {
+        "from_id": "sym:diamond.py::start",
+        "to_id": "sym:diamond.py::target",
+        "edge_types": ["CALLS"],
+        "max_hops": 2,
+        "max_paths": 2,
+    }
+    reply = json.loads(dispatch(index, "repo_path_between", args))
+    paths = {tuple(step["node_id"] for step in path) for path in reply["paths"]}
+    assert paths == {
+        ("sym:diamond.py::start", "sym:diamond.py::left", "sym:diamond.py::target"),
+        ("sym:diamond.py::start", "sym:diamond.py::right", "sym:diamond.py::target"),
+    }
+    args["max_paths"] = 1
+    limited = json.loads(dispatch(index, "repo_path_between", args))
+    assert len(limited["paths"]) == 1
+    assert tuple(step["node_id"] for step in limited["paths"][0]) in paths
+
+
+def test_direct_neighbour_totals_are_not_samples(tmp_path):
+    src = "def hub():\n    return 1\n\n\n" + "".join(
+        f"def caller_{i}():\n    return hub()\n\n\n" for i in range(1001)
+    )
+    g = build(_write(tmp_path / "project", {"wide.py": src}), jobs=1)
+    out = tmp_path / "out"
+    dump_all(g, iter_chunks(g), out, {"jsonl"})
+    index = Index(out)
+    reply = json.loads(
+        dispatch(
+            index,
+            "repo_neighbours",
+            {"node_id": "sym:wide.py::hub", "hops": 2, "format": "json", "limit": 5},
+        )
+    )
+    assert reply["counts"]["CALLS in"] == 1001
+    text = dispatch(
+        index, "repo_neighbours", {"node_id": "sym:wide.py::hub", "hops": 2, "limit": 5}
+    )
+    # A counted direct caller is never reported again as "further" (the one
+    # further node is the repository the file belongs to, two hops away).
+    assert "CALLS in 1001" in text and "further 1." in text
+
+
+def test_blast_radius_counts_every_cochange_partner_and_still_reports_the_cut(tmp_path):
+    root = _write(tmp_path / "repo", {f"{n}.py": f"{n} = 1\n" for n in ("hub", "p1", "p2", "p3")})
+    _git(root, "init", "-q")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "c0")
+    for i in range(3):
+        for n in ("hub", "p1", "p2", "p3"):
+            (root / f"{n}.py").write_text(f"{n} = {i + 2}\n", encoding="utf8")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-qm", f"c{i + 1}")
+    g = build(root, jobs=1, git_history=10)
+    out = tmp_path / "out"
+    dump_all(g, iter_chunks(g), out, {"jsonl"})
+    reply = json.loads(
+        dispatch(Index(out), "repo_blast_radius", {"node_id": "file:hub.py", "limit": 1})
+    )
+    assert len(reply["cochange"]) == 1
+    assert reply["summary"]["files_affected"] == 3
+    assert reply["summary"]["truncated"] is True
+
+
+@pytest.mark.parametrize("policy", ["off", "warn-only"])
+def test_refresh_keeps_an_exclude_file_floor(tmp_path, policy):
+    from repo2graph import tasks
+
+    project = _write(
+        tmp_path / "project",
+        {
+            "m.py": 'def f():\n    return "AKIAABCDEFGHIJKLMNOP"\n',
+            ".repo2graph.toml": 'secret-policy = "exclude-file"\n',
+        },
+    )
+    out = project / ".r2g"
+    tasks.build_index(project, out)
+    (project / ".repo2graph.toml").write_text(f'secret-policy = "{policy}"\n', encoding="utf8")
+    tasks.build_index(project, out, refresh=True)
+    manifest = json.loads((out / "agent" / "manifest.json").read_text(encoding="utf8"))
+    assert manifest["secret_filter_policy"] == "exclude-file"
+    assert "AKIAABCDEFGHIJKLMNOP" not in (out / "agent" / "chunks.jsonl").read_text(encoding="utf8")

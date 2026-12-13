@@ -1678,7 +1678,9 @@ class _CallResolver:
         # A JS barrel's `export *` makes another file's `callee` importable
         # from it too, beside (or instead of) a same-named local declaration.
         cands += [
-            c for c in self.receivers.star_targets(rel, callee) if c in pool and c not in cands
+            c
+            for c in self.receivers.star_targets(rel, callee)
+            if c in self.g.nodes and c in pool and c not in cands  # a node the limit kept
         ]
         return (cands, "imported_symbol") if cands else ([], "")
 
@@ -1725,8 +1727,10 @@ class _CallResolver:
         answer there, and the captured bindings still cover the sites it skips.
         """
         rest = []
+        sites = Counter((cd.get("line"), cd["name"]) for cd in details)
         for cd in details:
-            if scip is not None and scip.resolves(rel, cd.get("line"), cd["name"]):
+            site = (cd.get("line"), cd["name"])
+            if scip is not None and scip.resolves(rel, *site, sites[site]):
                 rest.append(cd)
                 continue
             verdict = self.receivers.resolve(rel, sym, cd)
@@ -1937,7 +1941,7 @@ class _CallResolver:
         if scip is not None:
             # Emits the sites SCIP resolves; the tiers get the rest.
             count, rest = scip.calls(
-                rel, sid, callee, count, call_kind, facts.details.get(callee, [])
+                rel, sid, callee, count, call_kind, facts.details.get(callee, []), exact=exact
             )
             if not count:
                 return

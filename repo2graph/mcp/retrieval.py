@@ -333,7 +333,12 @@ def tool_repo_neighbours(
                 min_confidence=floor,
                 max_results=MCP_MAX_PAGED_NEIGHBOURS + 1,
             ):
-                if row[3] != node_id and row[0] not in shown and not _path_secret(index, row[0]):
+                if (
+                    row[0] != node_id
+                    and row[3] != node_id
+                    and row[0] not in shown
+                    and not _path_secret(index, row[0])
+                ):
                     shown.add(row[0])
                     further.append(row)
         total += len(further)
@@ -882,17 +887,13 @@ def tool_repo_read(
         )
     text = "\n\n".join(f"### [cite: {norm}:{lo}-{hi}]\n\n{body}" for lo, hi, body in parts)
 
-    # Serve-time redaction, as `Index._served` does for search: an index built
-    # with `--secret-policy off`/`warn-only` stores unredacted text. If the
-    # policy cannot be determined, redact rather than guess.
-    try:
-        policy = index.manifest.get("secret_filter_policy")
-    except Exception:  # noqa: BLE001 - unreadable manifest must fail safe, not open
-        policy = None
-    if policy not in ("redact-match", "exclude-file"):
-        from ..security import redact_content
+    # Serve-time redaction, as `Index._served` does for search, and always: the
+    # manifest's policy may describe another generation than the chunks read
+    # (a build can publish between the two reads), so it is not trusted to
+    # say the text is already clean. A redacting build's text is unchanged.
+    from ..security import redact_content
 
-        text, _ = redact_content(text)
+    text, _ = redact_content(text)
 
     if len(text) > MCP_MAX_READ_CHARS:
         text = _fit_lines(text, MCP_MAX_READ_CHARS, len)

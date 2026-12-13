@@ -455,7 +455,7 @@ _JS_EXPORT_RE = re.compile(
 # that is also the file's explicit export of that name.
 _JS_DECL_EXPORT_RE = re.compile(
     r"export\s+(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?"
-    r"(?:class|function\s*\*?|interface|enum|const|let|var)\s+"
+    r"(?:function(?:\s*\*\s*|\s+)|(?:class|interface|enum|const|let|var)\s+)"
     r"(?P<name>[A-Za-z_$][\w$]*)"
 )
 _JS_DEFAULT_RE = re.compile(

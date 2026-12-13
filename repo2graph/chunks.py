@@ -232,6 +232,8 @@ class _Sources:
             batch.append(path)
             raw_list = self._rust.read_files_bytes([str(self._g.root / p) for p in batch])
             for bp, raw in zip(batch, raw_list, strict=True):
+                if raw is None:
+                    self._unreadable(bp)
                 self._cache[bp] = (
                     _decode_raw(bp, self._as_parsed(bp, raw)) if raw is not None else ""
                 )
@@ -242,8 +244,15 @@ class _Sources:
             raw = _safe_read_bytes(self._g.root / path)
             self._cache[path] = _decode_raw(path, self._as_parsed(path, raw))
         except OSError:
+            self._unreadable(path)
             self._cache[path] = ""
         return self._cache[path]
+
+    def _unreadable(self, path: str) -> None:
+        """A file the build hashed but the chunker could not read: its empty
+        chunk text must not be reused by a later incremental build."""
+        if path in (getattr(self._g, "file_hashes", None) or {}):
+            self._g.stats["files_changed_during_build"] += 1
 
     def _as_parsed(self, path: str, raw: bytes) -> bytes:
         """`raw`, after noting when it is no longer what the build hashed.

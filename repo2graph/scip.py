@@ -674,13 +674,19 @@ class ScipResolver:
             return None
         return _EXTERNAL
 
-    def resolves(self, rel: str, line: Any, name: str) -> bool:
-        """Whether the index has an occurrence of `name` at `line` of `rel`,
-        i.e. whether `calls` would answer that site rather than leave it over."""
+    def resolves(self, rel: str, line: Any, name: str, sites: int = 1) -> bool:
+        """Whether `calls` would answer the `sites` calls of `name` at `line` of
+        `rel`, by the same rule it applies: as many occurrences as calls (or
+        one symbol for all of them), every one with a verdict."""
         cov = self.covered.get(rel)
         if cov is None or not isinstance(line, int):
             return False
-        return any(n == name for _col, _key, n in cov.refs.get(line, ()))
+        keys = [key for _col, key, n in cov.refs.get(line, ()) if n == name]
+        return (
+            bool(keys)
+            and (len(keys) == sites or len(set(keys)) == 1)
+            and all(self._verdict(key) is not None for key in keys)
+        )
 
     def calls(
         self,
@@ -690,8 +696,13 @@ class ScipResolver:
         count: int,
         call_kind: str,
         details: list[dict[str, Any]],
+        exact: Mapping[str, dict[str, Any]] | None = None,
     ) -> tuple[int, int | None]:
         """Resolve the call sites of `callee` in `sid` that the index covers.
+
+        `exact` holds the certain CALLS edges the receiver pass already wrote
+        for `sid`, by target: a site the index resolves to one of them adds
+        to that edge's count rather than being lost to edge deduplication.
 
         Emits the exact edges itself and returns what is left for the
         heuristic tiers: `(remaining call sites, first line among them)`, the
@@ -729,14 +740,20 @@ class ScipResolver:
                 else:
                     resolved.append((line, verdict))
         if resolved:
-            self._emit_calls(rel, sid, callee, call_kind, resolved)
+            self._emit_calls(rel, sid, callee, call_kind, resolved, exact)
         remaining = count - len(resolved)
         self.stats["scip_call_sites_resolved"] += len(resolved)
         self.stats["scip_call_sites_heuristic"] += remaining
         return remaining, (min(leftover) if leftover else None)
 
     def _emit_calls(
-        self, rel: str, sid: str, callee: str, call_kind: str, resolved: list[tuple[int, str]]
+        self,
+        rel: str,
+        sid: str,
+        callee: str,
+        call_kind: str,
+        resolved: list[tuple[int, str]],
+        exact: Mapping[str, dict[str, Any]] | None = None,
     ) -> None:
         first: dict[str, int] = {}
         hits: Counter[str] = Counter()
@@ -758,6 +775,8 @@ class ScipResolver:
                 self.g.add_edge(sid, eid, "CALLS_EXTERNAL", candidate_count=0, **common)
                 self.stats["calls_external"] += 1
                 self.stats["scip_call_sites_external"] += hits[target]
+            elif exact is not None and target in exact:
+                exact[target]["count"] += hits[target]  # the receiver pass's certain edge
             else:
                 self.emit_call(sid, target, candidate_count=1, **common)
 

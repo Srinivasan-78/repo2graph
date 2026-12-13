@@ -1019,10 +1019,13 @@ class Index:
     _is_secret_path = staticmethod(_is_secret_path)
 
     def _served(self, c: Record) -> Record:
-        """Return chunk record with content redacted according to policy."""
-        policy = self.manifest.get("secret_filter_policy")
-        if policy in ("redact-match", "exclude-file"):
-            return c
+        """The chunk with its text redacted.
+
+        Always, whatever the manifest's policy says: the manifest and the chunks
+        are read separately, and another process can publish a new generation
+        between the two reads, so the policy held may not be the chunks' own.
+        Text a redacting build wrote is unchanged by a second pass.
+        """
         text = c.get("text")
         if not isinstance(text, str) or not text:
             return c
@@ -2196,7 +2199,9 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
         truncated = True
         text = c.get("text") or ""
         short = _compress(text)
-        take(_excerpt_record(c, text, short), short)
+        rec = {**_excerpt_record(c, text, short), "text": short}
+        if not shown(rec):  # two identical neighbours compress to one block, not two
+            take(rec, short)
     return picked, fitted_seeds, truncated, rejected_fill
 
 

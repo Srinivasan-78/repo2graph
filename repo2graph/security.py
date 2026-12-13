@@ -280,8 +280,11 @@ CONTENT_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         # Linear without a ceiling, so a token with a huge claims segment is
         # still redacted: possessive segments are scanned once, and the
         # lookbehind starts a match only at the head of a run of segment chars.
+        # The tail ends where the segment characters end, not at `\b`: a
+        # signature ending in `-` before a quote has no word boundary there.
         re.compile(
-            r"(?<![-A-Za-z0-9_])eyJ[-A-Za-z0-9_]{10,}+\.eyJ[-A-Za-z0-9_]{10,}+\.[-A-Za-z0-9_]++\b"
+            r"(?<![-A-Za-z0-9_])eyJ[-A-Za-z0-9_]{10,}+\.eyJ[-A-Za-z0-9_]{10,}+\."
+            r"[-A-Za-z0-9_]++(?![-A-Za-z0-9_])"
         ),
     ),
     (
