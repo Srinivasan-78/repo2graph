@@ -1,15 +1,30 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
 # CodeRabbit review config for repo2graph. Goal: every finding is actionable and
 # gets resolved in the PR (autofix, fix-ci, agent prompts), not just reported.
+#
+# How reviews run here, and why:
+# - The *first* pass on a PR runs locally, before the push: `make review` (the
+#   CodeRabbit CLI over the branch's diff against develop, gated on major
+#   findings). GitHub then sees code that already passed one review.
+# - On GitHub the review is incremental: each push is reviewed for what it
+#   changed, never the whole PR again. Do not comment `@coderabbitai full
+#   review` on a large PR: a full pass re-reads every line, and on an
+#   `assertive` profile it always finds another hypothetical input, so ten
+#   rounds of 5-10 findings each is the expected outcome, not a signal.
+# - `chill` profile: real defects and security findings, not every conceivable
+#   edge case; the `--deep` local run is where the exhaustive pass belongs.
+# - Reviews never block a merge (`request_changes_workflow: false`); the
+#   human and the local gate decide.
 language: en-US
 tone_instructions: >-
   Be direct and concrete. Every finding must name the file and line, say what breaks
   and for which input, and give the exact replacement code. Skip style nits that ruff
-  or ruff format already enforce. Do not praise.
+  or ruff format already enforce. Report a defect once; do not ask for a regression
+  test when the PR already adds one for the same function. Do not praise.
 
 reviews:
-  profile: assertive
-  request_changes_workflow: true
+  profile: chill
+  request_changes_workflow: false
   high_level_summary: true
   review_status: true
   commit_status: true
@@ -39,6 +54,7 @@ reviews:
   auto_review:
     enabled: true
     drafts: false
+    # Each push is reviewed for its own changes; the whole PR is read once, at open.
     auto_incremental_review: true
     # develop is where work lands; main only receives promotions from it.
     base_branches: [main, develop]
@@ -97,7 +113,10 @@ reviews:
     custom_checks:
       - name: tests-for-behaviour-change
         mode: warning
-        instructions: Any change under repo2graph/ that alters behaviour has a test added or updated under tests/.
+        instructions: >-
+          Any change under repo2graph/ that alters behaviour has a test added or updated under
+          tests/. One test per changed function is enough; do not ask for a further test for
+          each input the review can imagine.
       - name: changelog-for-user-facing
         mode: warning
         instructions: User-facing changes (CLI flags, MCP tools, output format) add a CHANGELOG.md entry.

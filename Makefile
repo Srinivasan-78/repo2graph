@@ -1,4 +1,4 @@
-.PHONY: install build-rust lint format format-check typecheck test test-serial test-cov clean
+.PHONY: install build-rust lint format format-check typecheck test test-serial test-cov clean review review-deep
 
 install:
 	pip install -e ".[dev,rag,mcp]"
@@ -20,6 +20,21 @@ format-check:
 
 typecheck:
 	python -m mypy repo2graph/
+
+# The CodeRabbit CLI (https://docs.coderabbit.ai/cli), reviewing this branch's
+# commits against develop before they are pushed: the first review pass happens
+# here, so GitHub only sees code that already had one. Exit 2 on a major or
+# critical finding. CODERABBIT=path overrides the binary (Windows installs it to
+# %LOCALAPPDATA%\Programs\coderabbit\coderabbit.exe, which is not on Git Bash's PATH).
+CODERABBIT ?= coderabbit
+REVIEW_BASE ?= develop
+review:
+	$(CODERABBIT) review --committed --base $(REVIEW_BASE) --agent --gate major
+
+# The exhaustive pass, as the GitHub app's full review would run it; for a
+# release branch, or before asking for human review of a large change.
+review-deep:
+	$(CODERABBIT) review --committed --base $(REVIEW_BASE) --deep --fresh --agent
 
 # Parallel: the tests share no database, port or working directory.
 test:

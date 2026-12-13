@@ -98,6 +98,23 @@ When you open a PR, the `prod-igy` bot inspects your branch against its base, ap
 labels, and reports whether the branch is up to date and conflict-free. If it has drifted or
 conflicts, the bot comments with rebase instructions so the CI result stays meaningful.
 
+### Review before you push
+
+The first code review happens on your machine, not on GitHub. With the
+[CodeRabbit CLI](https://docs.coderabbit.ai/cli) installed and logged in:
+
+```sh
+make review        # this branch's commits against develop; exits 2 on a major finding
+make review-deep   # the exhaustive pass, for a release branch or a very large change
+```
+
+Fix what it reports, commit, run it again, then push. On GitHub, CodeRabbit reviews each push
+incrementally and never blocks a merge. Do not comment `@coderabbitai full review` on a large PR:
+a full pass re-reads every line and will always find another hypothetical input to guard, so
+you end up fixing the review's reading of your fixes rather than defects. On Windows the binary
+is at `%LOCALAPPDATA%\Programs\coderabbit\coderabbit.exe`; pass it as
+`make review CODERABBIT=/c/Users/<you>/AppData/Local/Programs/coderabbit/coderabbit.exe`.
+
 ### What CI will check
 
 | Gate | Command |
