@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import importlib
 import os
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sized
 from itertools import islice
 from typing import IO, Any, Protocol, cast
 
@@ -96,9 +96,13 @@ def emit(fh: IO[Any], data: bytes) -> None:
 
 def write_jsonl_rows(fh: IO[Any], rows: Iterable[Any], render: Callable[[Any], str]) -> int | None:
     """Write every row to `fh` as JSONL and return the count, or None with
-    `rows` untouched. `render(row)` is the Python line, newline included."""
+    `rows` untouched. `render(row)` is the Python line, newline included.
+
+    Only a materialized collection is batched: a generator may yield one dict,
+    mutate it and yield it again, so each of its rows must be rendered before
+    the next is asked for, which the caller's one-at-a-time fallback does."""
     jsonl_lines = _native("jsonl_lines")
-    if jsonl_lines is None:
+    if jsonl_lines is None or not isinstance(rows, Sized):
         return None
     n = 0
     it = iter(rows)

@@ -108,6 +108,11 @@ def tool_repo_search(
             "symbol name (e.g. 'pack_context' or 'how does export work')."
         )
     if detail == "outline":
+        if cursor is not None or budget_tokens is not None:
+            return ToolError(
+                "detail='outline' is one unpaged list of up to 20 locations: it takes no "
+                "`cursor` or `budget_tokens`. Drop them, or use the default detail."
+            )
         lines = index.outline(
             query,
             extra_secret_keywords=SECRET_RULES["keywords"] or None,
@@ -309,12 +314,14 @@ def tool_repo_neighbours(
             index, node_id, _clamp(hops, 1, 0, MCP_MAX_HOPS), limit, floor, cursor, note, as_json
         )
     depth = _clamp(hops, 1, 0, MCP_MAX_HOPS)
-    groups = _first_hop(index, node_id, min(depth, 1), floor)
-    total = sum(map(len, groups.values())) if depth else 0
-    rows = _fair_share(groups, limit) if depth else []
+    # `hops=0` expands no edge, and the node's own TESTS links are not a hop.
+    groups, totals, counted = _first_hop(index, node_id, min(depth, 1), floor)
+    total = sum(totals.values())
+    rows = _fair_share(groups, limit)
     further: list[tuple[str, str, str, str]] = []
     if depth > 1:
-        shown = {row[0] for rows_ in groups.values() for row in rows_}
+        # Every counted direct neighbour, sampled or not: none is "further".
+        shown = counted | {row[0] for rows_ in groups.values() for row in rows_}
         # A few edges per node first, for spread; then the rest, so the total is right.
         for per_hop in (6, MCP_MAX_PAGED_NEIGHBOURS):
             for row in index.expand(
@@ -326,20 +333,24 @@ def tool_repo_neighbours(
                 min_confidence=floor,
                 max_results=MCP_MAX_PAGED_NEIGHBOURS + 1,
             ):
-                if row[3] != node_id and row[0] not in shown and not _path_secret(index, row[0]):
+                if (
+                    row[0] != node_id
+                    and row[3] != node_id
+                    and row[0] not in shown
+                    and not _path_secret(index, row[0])
+                ):
                     shown.add(row[0])
                     further.append(row)
         total += len(further)
         rows += further[: max(0, limit - len(rows))]
     if as_json:
-        counts = {name: len(found) for name, found in groups.items()} if depth else {}
         return note + _neighbours_json(
-            index, node_id, rows, limit, len(rows) < total, counts=counts
+            index, node_id, rows, limit, len(rows) < total, counts=totals
         )
     lines = [f"neighbours of {_label(index, node_id)}:"]
     lines += [_neighbour_line(index, row) for row in rows]
     if len(rows) < total:
-        counts_text = ", ".join(f"{name} {len(found)}" for name, found in groups.items())
+        counts_text = ", ".join(f"{name} {n}" for name, n in totals.items())
         if further:
             counts_text += f", further {len(further)}"
         lines.append(f"... (truncated at {limit} neighbours) In all: {counts_text}.")
@@ -364,19 +375,32 @@ _NEIGHBOUR_ORDER = (
 
 def _first_hop(
     index: Index, node_id: str, hops: int, floor: float
-) -> dict[str, list[tuple[str, str, str, str]]]:
-    """Every direct neighbour that may be shown, by "EDGE direction", the surest first."""
+) -> tuple[dict[str, list[tuple[str, str, str, str]]], dict[str, int], set[str]]:
+    """Every direct neighbour that may be shown, by "EDGE direction", the surest
+    first; how many each group holds before `expand` samples them; and the ids
+    counted, so a deeper walk does not report one of them again as "further"."""
     groups: dict[str, list[tuple[str, str, str, str]]] = {name: [] for name in _NEIGHBOUR_ORDER}
     # One row per neighbour, under the link a reader asks about first: a nested
     # helper that is also called is a callee.
     rank = {name: i for i, name in enumerate(_NEIGHBOUR_ORDER)}
     best: dict[str, tuple[str, str]] = {}
+    # The edge records already read, so ranking below never re-reads the adjacency.
+    direct: dict[tuple[str, str], dict[str, Any]] = {}
     for dst, etype, way, edge in index.store.neighbours(node_id):
+        direct.setdefault((dst, etype), edge)
         sure = _min_confidence(edge.get("confidence", 1.0)) >= floor
         if etype in _NEIGHBOUR_EDGES and (sure or etype not in CONFIDENCE_GATED_EDGE_TYPES):
             held = " ".join(best.get(dst, ()))
             if rank.get(f"{etype} {way}", 99) < rank.get(held, 100):
                 best[dst] = (etype, way)
+    totals: dict[str, int] = {}
+    counted: set[str] = set()
+    if hops:
+        for dst, (etype, way) in best.items():
+            # The seed itself is not its own neighbour (`expand` leaves it out too).
+            if dst != node_id and not _path_secret(index, dst):
+                totals[f"{etype} {way}"] = totals.get(f"{etype} {way}", 0) + 1
+                counted.add(dst)
     for dst, etype, way, _ in index.expand(
         [node_id],
         hops=hops,
@@ -391,15 +415,26 @@ def _first_hop(
     for dst, way, _ in _tests_of(index, node_id, floor):
         if not _path_secret(index, dst):
             groups.setdefault(f"TESTS {way}", []).append((dst, "TESTS", way, node_id))
+            totals[f"TESTS {way}"] = totals.get(f"TESTS {way}", 0) + 1
+            counted.add(dst)
 
     def unsure(row: tuple[str, str, str, str]) -> tuple[float, bool]:
-        edge = _edge_record(index, node_id, row[0], row[1]) or {}
+        edge = direct.get((row[0], row[1])) or {}
         path = (index.store.node(row[0]) or {}).get("path") or ""
         confidence = edge.get("confidence", 1.0)
         sure = confidence if isinstance(confidence, (int, float)) else 0.0
         return -float(sure), row[1] != "TESTS" and is_test_path(path)
 
-    return {name: sorted(rows, key=unsure) for name, rows in groups.items() if rows}
+    groups = {name: sorted(rows, key=unsure) for name, rows in groups.items() if rows}
+    rank_all = {name: i for i, name in enumerate(_NEIGHBOUR_ORDER)}
+    return (
+        groups,
+        {
+            name: max(totals.get(name, 0), len(groups.get(name, ())))
+            for name in sorted(set(totals) | set(groups), key=lambda n: rank_all.get(n, 99))
+        },
+        counted,
+    )
 
 
 def _fair_share(
@@ -661,13 +696,20 @@ def resolve_node(index: Index, given: str) -> str:
     lookup = _aux(index)
     path, qual = _split_name(given, lookup["in_file"])
     name = qual.rpartition(".")[2]
-    named = _visible(
-        index,
-        lookup["exact"].get(name)
-        or lookup["ci"].get(name.lower())
-        or lookup["last_seg"].get(name, ()),
-    )
-    found = [i for i in named if _fits(index.store.node(i) or {}, i, path, qual)]
+    # Each tier is filtered by the file and qualifier before the next is tried:
+    # `a.py::save` must reach `a.py`'s `Save` past an exact `save` elsewhere.
+    found: list[str] = []
+    named: list[str] = []  # the first tier that names anything: what "did you mean" offers
+    for tier in (
+        lookup["exact"].get(name, ()),
+        lookup["ci"].get(name.lower(), ()),
+        lookup["last_seg"].get(name, ()),
+    ):
+        visible = _visible(index, tier)
+        named = named or visible
+        found = [i for i in visible if _fits(index.store.node(i) or {}, i, path, qual)]
+        if found:
+            break
     code = [i for i in found if not is_test_path((index.store.node(i) or {}).get("path") or "")]
     found = code or found
     if len(found) == 1:
@@ -812,8 +854,9 @@ def tool_repo_read(
     want_end = end + ctx
 
     chunks = _aux(index)["by_path"].get(norm) or []
-    # (first line, last line, text) of each indexed stretch of the range.
-    parts: list[tuple[int, int, str]] = []
+    # (first line, last line, lines) of each indexed stretch of the range; the
+    # lines are joined once per stretch, not re-copied per adjacent chunk.
+    stretches: list[tuple[int, int, list[str]]] = []
     cursor = want_start
     for c in chunks:
         c_start, c_end = c.get("start_line"), c.get("end_line")
@@ -822,13 +865,15 @@ def tool_repo_read(
         lo, hi = max(cursor, c_start), min(want_end, c_end)
         if lo > want_end:
             break
-        lines = "\n".join(c["lines"][lo - c_start : hi - c_start + 1])
-        if parts and parts[-1][1] == lo - 1:
-            first, _, before = parts.pop()
-            parts.append((first, hi, f"{before}\n{lines}"))
+        lines = c["lines"][lo - c_start : hi - c_start + 1]
+        if stretches and stretches[-1][1] == lo - 1:
+            first, _, held = stretches[-1]
+            held.extend(lines)
+            stretches[-1] = (first, hi, held)
         else:
-            parts.append((lo, hi, lines))
+            stretches.append((lo, hi, list(lines)))
         cursor = hi + 1
+    parts = [(lo, hi, "\n".join(held)) for lo, hi, held in stretches]
 
     if not parts:
         return ToolError(
@@ -842,17 +887,13 @@ def tool_repo_read(
         )
     text = "\n\n".join(f"### [cite: {norm}:{lo}-{hi}]\n\n{body}" for lo, hi, body in parts)
 
-    # Serve-time redaction, as `Index._served` does for search: an index built
-    # with `--secret-policy off`/`warn-only` stores unredacted text. If the
-    # policy cannot be determined, redact rather than guess.
-    try:
-        policy = index.manifest.get("secret_filter_policy")
-    except Exception:  # noqa: BLE001 - unreadable manifest must fail safe, not open
-        policy = None
-    if policy not in ("redact-match", "exclude-file"):
-        from ..security import redact_content
+    # Serve-time redaction, as `Index._served` does for search, and always: the
+    # manifest's policy may describe another generation than the chunks read
+    # (a build can publish between the two reads), so it is not trusted to
+    # say the text is already clean. A redacting build's text is unchanged.
+    from ..security import redact_content
 
-        text, _ = redact_content(text)
+    text, _ = redact_content(text)
 
     if len(text) > MCP_MAX_READ_CHARS:
         text = _fit_lines(text, MCP_MAX_READ_CHARS, len)
@@ -903,10 +944,13 @@ def _bidirectional_bfs(
     max_hops: int,
     visited_cap: int,
 ) -> tuple[
-    dict[str, int], dict[str, list[Any]], dict[str, int], dict[str, list[Any]], str | None, bool
+    dict[str, int], dict[str, list[Any]], dict[str, int], dict[str, list[Any]], list[str], bool
 ]:
+    """Returns the two searches' distances and parents, every node the two met
+    at in the first meeting layer (so no shortest path is lost to the order
+    neighbours were visited in), and whether the visit cap cut the search."""
     if from_id == to_id:
-        return {from_id: 0}, {}, {to_id: 0}, {}, from_id, False
+        return {from_id: 0}, {}, {to_id: 0}, {}, [from_id], False
 
     dist_f: dict[str, int] = {from_id: 0}
     parents_f: dict[str, list[Any]] = defaultdict(list)
@@ -915,11 +959,11 @@ def _bidirectional_bfs(
     parents_b: dict[str, list[Any]] = defaultdict(list)
     frontier_b = [to_id]
     visited = 2
-    meet = None
+    meets: list[str] = []
     hop_f = hop_b = 0
     truncated = False
 
-    while frontier_f and frontier_b and meet is None and hop_f + hop_b < max_hops:
+    while frontier_f and frontier_b and not meets and hop_f + hop_b < max_hops:
         forward_turn = len(frontier_f) <= len(frontier_b)
         if forward_turn:
             hop_f += 1
@@ -941,7 +985,7 @@ def _bidirectional_bfs(
                     nxt.append(dst)
                     visited += 1
                     if dst in other:
-                        meet = dst
+                        meets.append(dst)
                     if visited > visited_cap:
                         truncated = True
                         nxt = []
@@ -955,7 +999,7 @@ def _bidirectional_bfs(
         else:
             frontier_b = nxt
 
-    return dist_f, parents_f, dist_b, parents_b, meet, truncated
+    return dist_f, parents_f, dist_b, parents_b, meets, truncated
 
 
 def tool_repo_path_between(
@@ -986,11 +1030,11 @@ def tool_repo_path_between(
     wanted, type_note = _clean_edge_types(edge_types)
     note += type_note
 
-    _dist_f, parents_f, _dist_b, parents_b, meet, truncated = _bidirectional_bfs(
+    _dist_f, parents_f, _dist_b, parents_b, meets, truncated = _bidirectional_bfs(
         index, from_id, to_id, wanted, hops, MCP_MAX_PATH_VISITED
     )
 
-    if meet is None:
+    if not meets:
         return note + json.dumps(
             {
                 "from": from_id,
@@ -1005,9 +1049,6 @@ def tool_repo_path_between(
             separators=JSON_COMPACT,
         )
 
-    fwd = _reconstruct(parents_f, meet, from_id, paths_limit * 4)
-    back = _reconstruct(parents_b, meet, to_id, paths_limit * 4)
-
     def _min_conf(edges: list[Any]) -> float:
         vals = [
             float(e.get("confidence"))
@@ -1018,18 +1059,28 @@ def tool_repo_path_between(
 
     combined: list[tuple[list[str], list[Any]]] = []
     seen_seqs: set[tuple[str, ...]] = set()
-    for fnodes, fedges in fwd:
-        for bnodes, bedges in back:
-            nodes = fnodes + list(reversed(bnodes))[1:]
-            key = tuple(nodes)
-            if key in seen_seqs:
-                continue
-            seen_seqs.add(key)
-            edges = list(fedges) + [
-                (etype, ("in" if direction == "out" else "out"), edge)
-                for etype, direction, edge in reversed(bedges)
-            ]
-            combined.append((nodes, edges))
+    # Every node of the meeting layer: `A -> B -> D` and `A -> C -> D` are two
+    # shortest paths, and `max_paths` picks among all of them, not the last met.
+    for meet in dict.fromkeys(meets):
+        fwd = _reconstruct(parents_f, meet, from_id, paths_limit * 4)
+        back = _reconstruct(parents_b, meet, to_id, paths_limit * 4)
+        for fnodes, fedges in fwd:
+            for bnodes, bedges in back:
+                nodes = fnodes + list(reversed(bnodes))[1:]
+                key = tuple(nodes)
+                if key in seen_seqs:
+                    continue
+                seen_seqs.add(key)
+                edges = list(fedges) + [
+                    (etype, ("in" if direction == "out" else "out"), edge)
+                    for etype, direction, edge in reversed(bedges)
+                ]
+                combined.append((nodes, edges))
+        # Keep only the best so far: with many meeting nodes the candidates
+        # would otherwise multiply, and `max_paths` is the bound a caller asked for.
+        combined.sort(key=lambda pe: (len(pe[0]), -_min_conf(pe[1])))
+        del combined[paths_limit:]
+        seen_seqs = {tuple(nodes) for nodes, _ in combined}
 
     combined.sort(key=lambda pe: (len(pe[0]), -_min_conf(pe[1])))
     combined = combined[:paths_limit]
@@ -1151,10 +1202,12 @@ def tool_repo_blast_radius(
         )
 
     cochange_rows: list[dict[str, Any]] = []
+    cochange_paths: set[str] = set()  # every co-edited file, not only the displayed rows
     cochange_trunc = False
     if want_cochange and file_id is not None:
         pairs = _cochange_pairs(index, file_id)
-        cochange_trunc = len(pairs) > lim
+        cochange_paths = {(index.store.node(d) or {}).get("path") or d for d, _ in pairs}
+        cochange_trunc = len(pairs) > lim  # the displayed rows are still a cut
         for dst, edge in pairs[:lim]:
             cochange_rows.append(
                 {
@@ -1169,7 +1222,7 @@ def tool_repo_blast_radius(
 
     affected_nodes = set(callers_dist) | set(subclasses_dist) | set(importers_dist)
     affected_files = {(index.store.node(nid) or {}).get("path") for nid in affected_nodes}
-    affected_files |= {row["path"] for row in cochange_rows}
+    affected_files |= cochange_paths
     affected_files.discard(None)
     affected_files.discard("")
 

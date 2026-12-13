@@ -117,6 +117,7 @@ def test_every_further_neighbour_is_reached_or_reported(index):
 
 
 def test_wrong_tokens_never_lock_out_the_right_one(index, monkeypatch, capsys):
+    pytest.importorskip("mcp")  # the lookup and neighbour tests above need no MCP extra
     from starlette.testclient import TestClient
 
     from repo2graph.mcp.server import build_mcp_server, create_sse_app
@@ -143,3 +144,26 @@ def test_wrong_tokens_never_lock_out_the_right_one(index, monkeypatch, capsys):
     assert send("wrong").status_code == 429
     Clock.now += 60
     assert send("wrong").status_code == 401
+
+
+def test_the_file_qualifier_is_applied_before_the_next_name_tier(tmp_path):
+    """`a.py::save` reaches `a.py`'s `Save`, past the exact `save` in `b.py`."""
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "a.py").write_text("def Save():\n    return 1\n", encoding="utf8")
+    (root / "b.py").write_text("def save():\n    return 2\n", encoding="utf8")
+    tasks.build_index(root, root / ".r2g")
+    assert resolve_node(Index(root / ".r2g"), "a.py::save") == "sym:a.py::Save"
+
+
+@pytest.mark.parametrize("kwargs", [{"cursor": ""}, {"budget_tokens": 100}])
+def test_outline_rejects_paging_and_budget(index, kwargs):
+    from repo2graph.mcp.retrieval import tool_repo_search
+
+    result = tool_repo_search(index, "save", detail="outline", **kwargs)
+    assert isinstance(result, ToolError)
+    assert result == (
+        "detail='outline' is one unpaged list of up to 20 locations: it takes no "
+        "`cursor` or `budget_tokens`. Drop them, or use the default detail."
+    )
+    assert not isinstance(tool_repo_search(index, "save", detail="outline"), ToolError)

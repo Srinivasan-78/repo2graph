@@ -185,12 +185,17 @@ def _simulate_agent_loop(
             all_turns += task_turns
             all_tokens += task_tokens
             all_read += task_read_tok
-            # Credited per definition, so a half-answered task is not a zero.
+            # Credited per definition, so a half-answered task is not a zero, and
+            # only for the evidence lines the agent was actually shown: crediting a
+            # whole definition for its first ten lines read put precision over 100%.
             for ev, hit in zip(t["evidence"], found(t["evidence"], accumulated_lines), strict=True):
                 if hit:
-                    all_evidence += count_tokens(
-                        _read_span(ev["path"], ev["lines"][0], ev["lines"][1])[0]
-                    )
+                    _read_span(ev["path"], ev["lines"][0], ev["lines"][1])  # fills file_cache
+                    src = file_cache[ev["path"]]
+                    seen = accumulated_lines.get(ev["path"], set())
+                    s, e = max(1, ev["lines"][0]), min(len(src), ev["lines"][1])
+                    shown = "\n".join(src[i - 1] for i in range(s, e + 1) if i in seen)
+                    all_evidence += count_tokens(shown)
 
             if task_solved:
                 solved += 1

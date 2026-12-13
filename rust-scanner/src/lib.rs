@@ -4,6 +4,7 @@ mod export;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyString};
+use pyo3::PyTypeInfo;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -15,7 +16,11 @@ fn utf8<'a>(s: &'a Bound<'_, PyString>) -> PyResult<Cow<'a, [u8]>> {
     match s.to_str() {
         Ok(t) => Ok(Cow::Borrowed(t.as_bytes())),
         Err(_) => {
-            let encoded = s.call_method1("encode", ("utf-8", "surrogatepass"))?;
+            // The built-in `str.encode`, not `s.encode`: a str subclass's own
+            // `encode` could hand back bytes of some other text.
+            let py = s.py();
+            let encode = PyString::type_object(py).getattr("encode")?;
+            let encoded = encode.call1((s, "utf-8", "surrogatepass"))?;
             Ok(Cow::Owned(encoded.cast::<PyBytes>()?.as_bytes().to_vec()))
         }
     }
@@ -148,25 +153,37 @@ fn graphml<'py>(
 
 /// (document lengths, text of bm25.jsonl) for `query.write_bm25`, or None to
 /// leave it to Python.
+/// Chunk text the native BM25 exporter will hold at once (64 MiB).
+const BM25_NATIVE_BYTES: usize = 64 * 1024 * 1024;
+
 #[pyfunction]
 fn bm25_lines<'py>(
     py: Python<'py>,
     chunks: &Bound<'py, PyList>,
 ) -> PyResult<Option<(Vec<usize>, Bound<'py, PyBytes>)>> {
     let mut fields: [Vec<Vec<u8>>; 3] = Default::default();
+    let mut held = 0usize;
     for c in chunks.iter() {
         let Ok(c) = c.cast_exact::<PyDict>() else {
             return Ok(None);
         };
         for (column, key) in fields.iter_mut().zip(["text", "qualname", "name"]) {
             let value = c.get_item(PyString::intern(py, key))?;
-            column.push(match value {
+            let bytes = match value {
                 Some(v) if !v.is_none() => match v.cast_exact::<PyString>() {
                     Ok(s) => utf8(s)?.into_owned(),
                     Err(_) => return Ok(None),
                 },
                 _ => Vec::new(),
-            });
+            };
+            held += bytes.len();
+            // Every field is copied and kept until the postings are rendered, a
+            // second copy of the chunk text beside Python's; past this much the
+            // one-document-at-a-time Python writer is the cheaper path.
+            if held > BM25_NATIVE_BYTES {
+                return Ok(None);
+            }
+            column.push(bytes);
         }
     }
     let [texts, qualnames, names] = fields;

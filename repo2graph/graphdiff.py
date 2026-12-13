@@ -347,12 +347,27 @@ def _header_path(header: list[str]) -> str | None:
     return new or None if sep else None
 
 
-def parse_git_diff_ranges(diff_text: str) -> dict[str, list[tuple[int, int]]]:
+class DiffSpans(dict[str, list[tuple[int, int]]]):
+    """path -> changed line spans, plus which of those paths the diff deletes.
+
+    A plain dict to every caller that compares or iterates it; `deleted` is for
+    test selection, which must not hand a runner a file that no longer exists.
+    """
+
+    deleted: set[str]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.deleted = set()
+
+
+def parse_git_diff_ranges(diff_text: str) -> DiffSpans:
     """Parse unified git diff output into file -> list of (start_line, end_line) spans.
 
-    A renamed file is listed under its new name, a deleted one under its old name.
+    A renamed file is listed under its new name, a deleted one under its old
+    name (and in `.deleted`).
     """
-    spans: dict[str, list[tuple[int, int]]] = {}
+    spans = DiffSpans()
     current: list[tuple[int, int]] | None = None
     header: list[str] = []
 
@@ -361,6 +376,13 @@ def parse_git_diff_ranges(diff_text: str) -> dict[str, list[tuple[int, int]]]:
         if header:
             path = _header_path(header)
             current = None if path is None else spans.setdefault(path.replace("\\", "/"), [])
+            if path is not None and any(
+                line.startswith("deleted file mode") or line == "+++ /dev/null" for line in header
+            ):
+                spans.deleted.add(path.replace("\\", "/"))
+            elif path is not None:
+                # A later block for the same path (a symlink became a file) means it lives.
+                spans.deleted.discard(path.replace("\\", "/"))
             header.clear()
 
     # split("\n"), not splitlines(): a form feed or U+2028 in a changed line
@@ -383,9 +405,7 @@ def parse_git_diff_ranges(diff_text: str) -> dict[str, list[tuple[int, int]]]:
     return spans
 
 
-def get_git_diff_spans(
-    base_commit: str, repo_path: str | Path = "."
-) -> dict[str, list[tuple[int, int]]]:
+def get_git_diff_spans(base_commit: str, repo_path: str | Path = ".") -> DiffSpans:
     """Get modified file spans by running git diff against base_commit."""
     from .integrity import GIT_HARDENING_ARGS, _no_repo_filters
 
@@ -447,7 +467,10 @@ def _spans_to_check(
 ) -> dict[str, list[tuple[int, int]]]:
     """path -> changed line spans (empty: the whole file), from whichever source was given."""
     if modified_spans is not None:
-        return {k.replace("\\", "/"): v for k, v in modified_spans.items()}
+        given = DiffSpans()  # keeps `.deleted` when a caller passes a parsed diff
+        given.update({k.replace("\\", "/"): v for k, v in modified_spans.items()})
+        given.deleted = {p.replace("\\", "/") for p in getattr(modified_spans, "deleted", ())}
+        return given
     if base_commit is not None:
         return get_git_diff_spans(base_commit, repo_path=repo_path or ".")
     if modified_files is not None:
@@ -729,11 +752,20 @@ def find_affected_tests(
     conftests = sorted(walk.conftests)
     if conftests:
         reasons += walk.fixture_reasons(conftests)
+    deleted: set[str] = getattr(spans, "deleted", set())
+    if deleted:
+        # The index is of the new tree: a deleted file's symbols, and so the
+        # callers and tests that reached them, cannot seed the walk.
+        reasons.append(
+            f"{len(deleted)} deleted file(s) whose former callers and tests this index "
+            "cannot see; run the full suite"
+        )
 
     return {
         "modified_symbols": sorted({_format_sym(nid) for nid in modified_sym_ids}),
         "impacted_callers": sorted({_format_sym(nid) for nid in walk.impacted}),
-        "affected_tests": sorted(walk.tests),
+        # A deleted test file is impact to report, not a test for a runner to start.
+        "affected_tests": sorted(walk.tests - deleted),
         "blast_radius_nodes": blast_radius,
         "risk_score": risk_score,
         "high_risk": high_risk,

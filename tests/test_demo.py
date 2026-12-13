@@ -196,11 +196,23 @@ def test_run_demo_reports_every_question_and_cleans_up(tmp_path):
         assert q.demo in out
 
 
-def test_run_demo_keeps_the_repo_when_asked(tmp_path):
+@pytest.mark.parametrize("launcher", ["repo2graph", "uvx repo2graph"])
+def test_run_demo_keeps_the_repo_when_asked(tmp_path, monkeypatch, launcher):
+    import sys
+
+    # uvx runs from an `archive-v0` environment, where a bare `repo2graph` is not found.
+    environment = "archive-v0" if launcher.startswith("uvx ") else "venv"
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / environment / "tool"))
     target = tmp_path / "kept"
-    report = run_demo(outdir=target, emit=lambda _s: None)
+    lines: list[str] = []
+    report = run_demo(outdir=target, emit=lines.append)
     assert target.is_dir()
     assert (target / "app" / "auth.py").is_file()
+    index = target / ".r2g"
+    assert f"  {launcher} rag 'what calls charge?' -o {index}" in lines
+    assert (
+        f"  {launcher} explain node 'sym:app/service.py::OrderService.place_order' -o {index}"
+    ) in lines
     assert (target / ".r2g" / "agent" / "chunks.jsonl").is_file()
     assert report["index"] == str(target / ".r2g")
 

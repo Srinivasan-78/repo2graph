@@ -360,7 +360,10 @@ def add_url_pattern_edges(
             try:
                 patterns[rel] = extract_url_patterns(read(root / rel))
             except OSError:
-                continue
+                # A parent that cannot be read (or changed since it was parsed)
+                # would leave its children's routes without their mount prefix;
+                # nothing has been emitted yet, so the whole pass stops here.
+                return
     included = {
         target
         for rel, facts in patterns.items()
@@ -371,6 +374,9 @@ def add_url_pattern_edges(
     def emit(rel: str, prefix: str, trail: tuple[str, ...]) -> None:
         for fact in patterns.get(rel, ()):
             full = join_path(prefix, fact["path"])
+            # Django routes `items` and `items/` apart; join_path strips the slash.
+            if fact["path"].endswith("/") and not full.endswith("/"):
+                full += "/"
             if fact["include"]:
                 target = receivers.module_file(rel, fact["include"])
                 if target is not None and target not in trail and len(trail) < 8:

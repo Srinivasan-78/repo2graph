@@ -998,24 +998,86 @@ def _router_prefix(src: bytes, node: Node, receiver: str) -> str:
     """The literal prefix of the router a route is declared on, if this file says.
 
     `router = APIRouter(prefix="/users")`, or Flask's `Blueprint(url_prefix=)`.
-    A router bound more than once in the file has no one prefix.
+    A router bound more than once in the file has no one prefix, and neither
+    does one a nested scope rebinds (a factory's local `router` shadows the
+    module's): the prefix is then left out rather than guessed.
     """
     if not receiver.isidentifier():
         return ""
     root = node
     while root.parent is not None:
         root = root.parent
-    found: list[str] = []
-    for stmt in root.named_children:
-        for assign in (stmt, *stmt.named_children):
-            if assign.type != "assignment":
-                continue
-            left = assign.child_by_field_name("left")
-            right = assign.child_by_field_name("right")
-            if left is None or right is None or _text(src, left) != receiver:
-                continue
-            found.append(_prefix_keyword(src, right))
-    return found[0] if len(found) == 1 else ""
+    found = _router_bindings(src, root).get(receiver, ())
+    return found[0] if len(found) == 1 and found[0] is not None else ""
+
+
+# The module-level router bindings of the file last asked about: one walk of
+# the top-level statements per file, however many decorators it has.
+_ROUTER_BINDINGS: list[tuple[Node, dict[str, list[str | None]]]] = []
+
+
+def _router_bindings(src: bytes, root: Node) -> dict[str, list[str | None]]:
+    """name -> the prefix of each top-level assignment to it; None for a nested one."""
+    if _ROUTER_BINDINGS and _ROUTER_BINDINGS[0][0] == root:
+        return _ROUTER_BINDINGS[0][1]
+    bound: dict[str, list[str | None]] = {}
+    stack: list[tuple[Node, bool]] = [(root, True)]
+    while stack:
+        cur, top = stack.pop()
+        for child in cur.named_children:
+            if child.type == "parameters" and not top:
+                # `def make(router)`: a parameter shadows the module's router too.
+                for param in child.named_children:
+                    name = param.child_by_field_name("name") or param
+                    while name.type in (
+                        "typed_parameter",
+                        "list_splat_pattern",
+                        "dictionary_splat_pattern",
+                    ):
+                        name = name.named_children[0]
+                    if name.type == "identifier":
+                        bound.setdefault(_text(src, name), []).append(None)
+            if child.type == "for_statement":
+                # `for router in routers:` binds the name too, to nothing known.
+                target = child.child_by_field_name("left")
+                targets = [target] if target is not None else []
+                while targets:
+                    item = targets.pop()
+                    if item.type == "identifier":
+                        bound.setdefault(_text(src, item), []).append(None)
+                    elif item.type in (
+                        "pattern_list",
+                        "tuple_pattern",
+                        "list_pattern",
+                        "list_splat_pattern",
+                    ):
+                        targets.extend(item.named_children)
+            if child.type == "assignment":
+                left = child.child_by_field_name("left")
+                right = child.child_by_field_name("right")
+                if left is not None and right is not None and left.type == "identifier":
+                    bound.setdefault(_text(src, left), []).append(
+                        _prefix_keyword(src, right) if top else None
+                    )
+                elif left is not None:
+                    # `router, other = pair`: bound to nothing this file can name.
+                    targets = [left]
+                    while targets:
+                        item = targets.pop()
+                        if item.type == "identifier":
+                            bound.setdefault(_text(src, item), []).append(None)
+                        elif item.type in (
+                            "pattern_list",
+                            "tuple_pattern",
+                            "list_pattern",
+                            "list_splat_pattern",
+                        ):
+                            targets.extend(item.named_children)
+            # Below a definition the statements are another scope's.
+            nested = child.type in ("function_definition", "class_definition")
+            stack.append((child, top and not nested))
+    _ROUTER_BINDINGS[:] = [(root, bound)]
+    return bound
 
 
 def _prefix_keyword(src: bytes, call: Node) -> str:

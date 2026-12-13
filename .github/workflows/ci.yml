@@ -655,5 +655,14 @@ jobs:
         run: |
           cp rust-scanner/target/release/lib_rust.so repo2graph/_rust.so
           pip install -e ".[dev]"
-          python -c "from repo2graph._native import get_rust_core; assert get_rust_core()"
+          # Every native renderer must be present, or the parity tests below skip
+          # themselves and the job is green without comparing any native output.
+          python - <<'EOF'
+          from repo2graph._native import get_rust_core
+          core = get_rust_core()
+          assert core, "native extension did not load"
+          names = ("jsonl_lines", "cypher", "graphml", "bm25_lines")
+          missing = [n for n in names if not callable(getattr(core, n, None))]
+          assert not missing, f"native entry points missing: {missing}"
+          EOF
           pytest -q tests/test_rust_core.py tests/test_native_export.py

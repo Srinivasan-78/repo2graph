@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 # Per reply: long enough for a cold tree-sitter import plus indexing a
 # three-file repo, short enough that a wedged server fails instead of hanging.
@@ -80,9 +81,15 @@ class Session:
         self.proc.stdin.flush()
         if notify:
             return None
+        # One deadline for the reply: a notification every minute must not
+        # restart the wait, or a server that never answers is never reported.
+        deadline = time.monotonic() + TIMEOUT
         while True:
             try:
-                line = self._lines.get(timeout=TIMEOUT)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:  # a queue kept full of notifications never raises Empty
+                    raise queue.Empty
+                line = self._lines.get(timeout=remaining)
             except queue.Empty:
                 raise SystemExit(f"no reply to {method!r} within {TIMEOUT}s") from None
             if not line:

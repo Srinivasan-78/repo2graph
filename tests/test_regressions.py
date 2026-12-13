@@ -11,7 +11,6 @@ import subprocess
 import sys
 import textwrap
 import time
-import tracemalloc
 import urllib.error
 from pathlib import Path
 from typing import Any
@@ -506,8 +505,8 @@ def test_verify_artifacts_survives_a_nul_in_a_checksum_key(tmp_path: Path) -> No
 def test_verify_artifacts_survives_malformed_chunk_records(tmp_path: Path, line: str) -> None:
     out = _index_with_manifest(tmp_path, "{}")
     (out / "agent" / "chunks.jsonl").write_text(line + "\n", encoding="utf8")
-    report = verify_artifacts(out)
-    assert report.status in ("valid", "corrupt")
+    # Rejection, not merely survival: a verifier that skipped these would pass "valid".
+    assert verify_artifacts(out).status == "corrupt"
 
 
 @pytest.mark.parametrize(
@@ -627,13 +626,34 @@ def _len_field(number: int, payload: bytes) -> bytes:
     return _varint(number << 3 | 2) + _varint(len(payload)) + payload
 
 
-def _peak_bytes(fn) -> int:  # type: ignore[no-untyped-def]
-    tracemalloc.start()
-    try:
-        fn()
-        return tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
+def _peak_bytes(expr: str, data: bytes) -> int:
+    """Peak bytes `expr` (over `data`) allocates, measured in a fresh interpreter.
+
+    In-process, an earlier tracemalloc session would count its own allocations
+    into the peak and be stopped by this one; a child process has neither.
+    """
+    code = (
+        "import sys, tracemalloc\n"
+        "from repo2graph import scip\n"
+        "data = sys.stdin.buffer.read()\n"
+        "tracemalloc.start()\n"
+        "try:\n"
+        f"    {expr}\n"
+        "except scip.ScipError as exc:\n"
+        "    print('error', exc, file=sys.stderr)\n"
+        "print(tracemalloc.get_traced_memory()[1])\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        input=data,
+        capture_output=True,
+        check=True,
+        timeout=120,
+        cwd=REPO_ROOT,
+    )
+    peak = int(proc.stdout.decode().strip())
+    _peak_bytes.stderr = proc.stderr.decode()  # type: ignore[attr-defined]
+    return peak
 
 
 def test_scip_oversized_packed_range_is_refused_without_buffering_it() -> None:
@@ -641,19 +661,15 @@ def test_scip_oversized_packed_range_is_refused_without_buffering_it() -> None:
     occurrence = _len_field(1, packed) + _len_field(2, b"sym")
     doc = _len_field(1, b"a.py") + _len_field(2, occurrence)
     data = _len_field(2, doc)
-
-    def run() -> None:
-        with pytest.raises(scip.ScipError, match="more than four"):
-            scip.decode_index(data)
-
-    assert _peak_bytes(run) < 4_000_000
+    assert _peak_bytes("scip.decode_index(data)", data) < 4_000_000
+    assert "more than four" in _peak_bytes.stderr  # type: ignore[attr-defined]
 
 
 def test_scip_unwanted_document_occurrences_are_not_buffered() -> None:
     doc = _len_field(1, b"other.py") + _len_field(2, b"") * 500_000
     data = _len_field(2, doc)
-    peak = _peak_bytes(lambda: scip.decode_index(data, wanted={"a.py"}))
-    assert peak < 4_000_000
+    assert _peak_bytes("scip.decode_index(data, wanted={'a.py'})", data) < 4_000_000
+    assert not _peak_bytes.stderr  # type: ignore[attr-defined]
 
 
 def test_scip_wanted_document_still_decodes() -> None:
@@ -1017,7 +1033,16 @@ def test_diff_ranges_are_not_fooled_by_the_changed_lines() -> None:
 def test_diff_spans_from_a_real_checkout(tmp_path: Path) -> None:
     def git(*args: str) -> None:
         subprocess.run(
-            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+            [
+                "git",
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                *args,
+            ],
             cwd=tmp_path,
             check=True,
             capture_output=True,
@@ -1047,13 +1072,21 @@ def test_diff_spans_from_a_real_checkout(tmp_path: Path) -> None:
 
 
 def test_git_diff_timeout_is_a_clean_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    def slow(argv: list[str], **kw: object) -> None:
+    """The timeout handler of `git diff` itself, not of the config probe before it."""
+    reached: list[list[str]] = []
+
+    def slow(argv: list[str], **kw: object) -> subprocess.CompletedProcess[bytes]:
         assert kw["timeout"]
-        raise subprocess.TimeoutExpired(argv, 1)
+        if "diff" in argv and "--no-ext-diff" in argv:
+            reached.append(argv)
+            raise subprocess.TimeoutExpired(argv, 1)
+        return subprocess.CompletedProcess(argv, 0, b"", b"")  # the config probe: no filters
 
     monkeypatch.setattr(graphdiff.subprocess, "run", slow)
+    monkeypatch.setattr(integrity.subprocess, "run", slow)
     with pytest.raises(ValueError, match="failed to run git diff"):
         graphdiff.get_git_diff_spans("HEAD")
+    assert reached, "the stub never reached git diff"
 
 
 def test_pr_summary_names_cannot_break_out_of_their_code_span() -> None:
@@ -1137,9 +1170,12 @@ if sys.platform == "win32":
 # --- workflows ----------------------------------------------------------------
 
 
-def test_lockfile_workflow_works_on_a_fork_pull_request() -> None:
+def test_lockfile_workflow_runs_only_by_hand_and_never_with_a_fork_s_token() -> None:
     text = (WORKFLOWS / "lockfile.yml").read_text(encoding="utf8")
     wf = yaml.safe_load(text)
+    # YAML 1.1 reads the bare key `on` as the boolean True.
+    triggers = wf.get("on", wf.get(True))
+    assert list(triggers) == ["workflow_dispatch"], "lockfile.yml is dispatch-only"
     steps = wf["jobs"]["check-lockfile"]["steps"]
     checkout = next(s for s in steps if "actions/checkout@" in s.get("uses", ""))
     # A fork's head branch does not exist in this repository.
@@ -1168,11 +1204,12 @@ def test_every_workflow_pins_the_uv_it_installs() -> None:
 def test_launcher_forwards_a_signal_and_waits_for_the_server(
     tmp_path: Path, sig: signal.Signals
 ) -> None:
+    import shlex
+
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    shim = bin_dir / "uvx"
-    shim.write_text(
-        f"#!{sys.executable}\n"
+    server = tmp_path / "server.py"
+    server.write_text(
         "import signal, sys, time\n"
         "def stop(n, f):\n"
         f"    open({str(tmp_path / 'stopped')!r}, 'w').close()\n"
@@ -1181,6 +1218,12 @@ def test_launcher_forwards_a_signal_and_waits_for_the_server(
         "signal.signal(signal.SIGINT, stop)\n"
         f"open({str(tmp_path / 'ready')!r}, 'w').close()\n"
         "time.sleep(60)\n",
+        encoding="utf8",
+    )
+    # A shell shim: a shebang cannot carry an interpreter path with a space in it.
+    shim = bin_dir / "uvx"
+    shim.write_text(
+        f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(server))} "$@"\n',
         encoding="utf8",
     )
     shim.chmod(0o755)
@@ -1198,7 +1241,13 @@ def test_launcher_forwards_a_signal_and_waits_for_the_server(
         proc.send_signal(sig)
         assert proc.wait(timeout=30) == 5
     finally:
-        proc.kill()
+        # The whole process group: on a failure the shim would otherwise sleep
+        # on for a minute after the launcher is gone.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)  # the pid is the group id (start_new_session)
+        except (ProcessLookupError, PermissionError):
+            pass
+        proc.wait(timeout=10)
     assert (tmp_path / "stopped").exists()
 
 

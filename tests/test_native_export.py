@@ -151,6 +151,22 @@ def test_every_renderer_declines_when_native_is_disabled(monkeypatch: pytest.Mon
     assert native.bm25([]) is None
 
 
+def test_a_generator_that_reuses_one_row_is_left_to_the_caller(tmp_path: Path) -> None:
+    """A generator may yield the same dict twice with different values: the
+    writer must render each row before asking for the next."""
+
+    def rows() -> Any:
+        row = {"n": 1}
+        yield row
+        row["n"] = 2
+        yield row
+
+    assert native.write_jsonl_rows(io.StringIO(), rows(), _line) is None
+    p = tmp_path / "r.jsonl"
+    assert export.write_jsonl(p, rows()) == 2
+    assert p.read_text(encoding="utf8") == '{"n": 1}\n{"n": 2}\n'
+
+
 def test_an_extension_older_than_this_module_is_declined(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(native, "get_rust_core", lambda: object())
     assert native.write_jsonl_rows(io.StringIO(), [], _line) is None
@@ -170,7 +186,7 @@ def test_jsonl_matches_json_dumps_on_odd_values() -> None:
     rows += [{"f": f} for f in floats]
     rows += [{}, {"": ""}, {c: c for c in NASTY_CHARS}, {"long": NASTY_CHARS * 5000}]
     # `_no_python`: every one of these is within what the native side renders.
-    assert _jsonl(iter(rows), _no_python) == (len(rows), "".join(map(_line, rows)).encode())
+    assert _jsonl(rows, _no_python) == (len(rows), "".join(map(_line, rows)).encode())
 
 
 @needs_native

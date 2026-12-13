@@ -351,7 +351,16 @@ def main(argv: list[str] | None = None) -> int:
         machine = (
             max(1.0, results["_machine"]["calibration_seconds"] / base_cal) if base_cal else 1.0
         )
-        found = regressions(results, baseline, machine, cold=sys.platform != "win32")
+        # The cold build gate is dropped on Windows only once the baseline has
+        # the warm metrics that replace it; until then it is the only build gate.
+        has_warm = any(
+            isinstance(b, dict) and "warm_build_seconds" in b
+            for name, b in baseline.items()
+            if not name.startswith("_")
+        )
+        found = regressions(
+            results, baseline, machine, cold=sys.platform != "win32" or not has_warm
+        )
         for line in found:
             print(f"REGRESSION {line}", file=sys.stderr)
         return 1 if found else 0

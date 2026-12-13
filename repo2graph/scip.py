@@ -44,10 +44,12 @@ resolution.
 
 from __future__ import annotations
 
+import hashlib
 import stat
 from collections import Counter
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -376,13 +378,13 @@ def _document(
     doc = index.documents.get(path)
     if doc is None:
         doc = index.documents[path] = ScipDocument(path=path, language=language)
+    # One walk: the two field types fill separate lists, each kept in wire order.
     for number, _wire, x, y in _fields(buf, a, b):
         if number == 2:
             occ = _occurrence(buf, x, y, strings)
             if occ is not None:
                 doc.occurrences.append(occ)
-    for number, _wire, x, y in _fields(buf, a, b):
-        if number == 3:
+        elif number == 3:
             _symbol_information(buf, x, y, strings, doc)
 
 
@@ -611,6 +613,10 @@ class ScipResolver:
     def __init__(self, index: ScipIndex, g: GraphLike, parsed: Mapping[str, ParsedFile]) -> None:
         self.g = g
         self.stats = g.stats
+        # How an in-repo CALLS edge is written. `graph.build` swaps in its
+        # resolver's `_add_call`, so an exact SCIP edge replaces an ambiguous
+        # one the receiver pass already emitted to the same target.
+        self.emit_call: Callable[..., Any] = partial(g.add_edge, etype="CALLS")
         self.covered: dict[str, _Covered] = {}
         # symbol key -> the one node it is defined as
         self.mapping: dict[str, str] = {}
@@ -668,6 +674,22 @@ class ScipResolver:
             return None
         return _EXTERNAL
 
+    def resolves(self, rel: str, line: Any, name: str, sites: int = 1) -> bool:
+        """Whether the whole group of `sites` calls of `name` at `line` of `rel`
+        must stay with `calls`: as many occurrences as calls (or one symbol for
+        all of them) and at least one verdict among them. The group is kept
+        whole, not split, so `calls` can still pair occurrences with sites
+        when it answers some of them and leaves the rest to the tiers."""
+        cov = self.covered.get(rel)
+        if cov is None or not isinstance(line, int):
+            return False
+        keys = [key for _col, key, n in cov.refs.get(line, ()) if n == name]
+        return (
+            bool(keys)
+            and (len(keys) == sites or len(set(keys)) == 1)
+            and any(self._verdict(key) is not None for key in keys)
+        )
+
     def calls(
         self,
         rel: str,
@@ -676,8 +698,17 @@ class ScipResolver:
         count: int,
         call_kind: str,
         details: list[dict[str, Any]],
+        exact: Mapping[str, dict[str, Any]] | None = None,
+        original_details: list[dict[str, Any]] | None = None,
     ) -> tuple[int, int | None]:
         """Resolve the call sites of `callee` in `sid` that the index covers.
+
+        `exact` holds the certain CALLS edges the receiver pass already wrote
+        for `sid`, by target: a site the index resolves to one of them adds
+        to that edge's count rather than being lost to edge deduplication.
+        `original_details` are the sites before that pass settled some: a line
+        it changed is left to the tiers, since the occurrences on it can no
+        longer be paired with the calls that remain.
 
         Emits the exact edges itself and returns what is left for the
         heuristic tiers: `(remaining call sites, first line among them)`, the
@@ -698,8 +729,14 @@ class ScipResolver:
             per_line.clear()
         resolved: list[tuple[int, str]] = []  # (line, node id or _EXTERNAL)
         leftover: list[int] = []
+        original = Counter(
+            cd.get("line") for cd in (details if original_details is None else original_details)
+        )
         for line in sorted(per_line):
             sites = per_line[line]
+            if original[line] != sites:  # the receiver pass settled some: pairing is off
+                leftover += [line] * sites
+                continue
             occ = [key for _col, key, n in sorted(cov.refs.get(line, ())) if n == name]
             if len(occ) == sites:
                 targets = occ
@@ -715,14 +752,20 @@ class ScipResolver:
                 else:
                     resolved.append((line, verdict))
         if resolved:
-            self._emit_calls(rel, sid, callee, call_kind, resolved)
+            self._emit_calls(rel, sid, callee, call_kind, resolved, exact)
         remaining = count - len(resolved)
         self.stats["scip_call_sites_resolved"] += len(resolved)
         self.stats["scip_call_sites_heuristic"] += remaining
         return remaining, (min(leftover) if leftover else None)
 
     def _emit_calls(
-        self, rel: str, sid: str, callee: str, call_kind: str, resolved: list[tuple[int, str]]
+        self,
+        rel: str,
+        sid: str,
+        callee: str,
+        call_kind: str,
+        resolved: list[tuple[int, str]],
+        exact: Mapping[str, dict[str, Any]] | None = None,
     ) -> None:
         first: dict[str, int] = {}
         hits: Counter[str] = Counter()
@@ -744,8 +787,10 @@ class ScipResolver:
                 self.g.add_edge(sid, eid, "CALLS_EXTERNAL", candidate_count=0, **common)
                 self.stats["calls_external"] += 1
                 self.stats["scip_call_sites_external"] += hits[target]
+            elif exact is not None and target in exact:
+                exact[target]["count"] += hits[target]  # the receiver pass's certain edge
             else:
-                self.g.add_edge(sid, target, "CALLS", candidate_count=1, **common)
+                self.emit_call(sid, target, candidate_count=1, **common)
 
     def note_ambiguous(self, rel: str) -> None:
         """The heuristic emitted an ambiguous fan-out from `rel`."""
@@ -823,7 +868,11 @@ class ScipResolver:
         for k in STAT_KEYS:
             g.stats[k] += 0
         try:
-            index = decode_index(read_index_bytes(Path(source)), wanted=parsed.keys())
+            raw = read_index_bytes(Path(source))
+            # What the build actually read, for `status.record`: a key hashed
+            # earlier must not vouch for edges from a file swapped in between.
+            g.scip_digest = f"sha256:{hashlib.sha256(raw).hexdigest()}"  # type: ignore[attr-defined]
+            index = decode_index(raw, wanted=parsed.keys())
         except ScipError as exc:
             _reject(g, source, str(exc))
             return None

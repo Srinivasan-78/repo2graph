@@ -277,11 +277,30 @@ CONTENT_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("putty_private_key", PUTTY_KEY_RE),
     (
         "jwt",
-        re.compile(r"\beyJ[-A-Za-z0-9_]{10,4096}\.eyJ[-A-Za-z0-9_]{10,65536}\.[-A-Za-z0-9_]+\b"),
+        # Linear without a ceiling, so a token with a huge claims segment is
+        # still redacted: possessive segments are scanned once, and the
+        # lookbehind starts a match only at the head of a run of segment chars.
+        # The tail ends where the segment characters end, not at `\b`: a
+        # signature ending in `-` before a quote has no word boundary there.
+        # Two branches: the unbounded one starts only at the head of a run of
+        # segment characters (linear); the bounded one keeps the old `\b` start
+        # for a token right after a hyphen (`session-eyJ...`), where the ceilings
+        # keep the rescan linear.
+        re.compile(
+            r"(?<![-A-Za-z0-9_])eyJ[-A-Za-z0-9_]{10,}+\.eyJ[-A-Za-z0-9_]{10,}+\."
+            r"[-A-Za-z0-9_]++(?![-A-Za-z0-9_])"
+            r"|\beyJ[-A-Za-z0-9_]{10,4096}+\.eyJ[-A-Za-z0-9_]{10,65536}+\."
+            r"[-A-Za-z0-9_]++(?![-A-Za-z0-9_])"
+        ),
     ),
     (
         "basic_auth_url",
-        re.compile(rf"\b[a-z][a-z0-9+.-]{{0,63}}://[^/\s:@]+:[^/\s@]+{_URL_USERINFO_TAIL}@"),
+        # `host:443?contact=a@b` holds no credential: a numeric port followed by
+        # a query or fragment is not a password. A password may itself hold `?`
+        # or `#` (`u:pa#ss@host`), so only that port shape is excluded.
+        re.compile(
+            rf"\b[a-z][a-z0-9+.-]{{0,63}}://[^/\s:@?#]+:(?!\d+[?#])[^/\s@]+{_URL_USERINFO_TAIL}@"
+        ),
     ),
 )
 

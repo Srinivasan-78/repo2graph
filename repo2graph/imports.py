@@ -447,10 +447,18 @@ CLASS_KINDS = frozenset(
 _FUNC_KINDS = frozenset({"function", "method"})
 # The `export` statements that name a module or a default: `export * [as x] [from]`,
 # `export {...} [from]`. Any other declares what its own file defines.
+_JS_COMMENT_RE = re.compile(r"/\*[\s\S]*?(?:\*/|\Z)|//[^\n]*")
 _JS_EXPORT_RE = re.compile(
     r"export\s*(?:type\s*)?(?:(?P<star>\*)(?P<ns>\s*as\s+\S+)?|\{[^}]*\})\s*(?P<src>from\b)?"
 )
 # `export default Name` and `export default function|class Name`.
+# `export class Worker`, `export function run`, `export const x`: a declaration
+# that is also the file's explicit export of that name.
+_JS_DECL_EXPORT_RE = re.compile(
+    r"export\s+(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?"
+    r"(?:function(?:\s*\*\s*|\s+)|(?:class|interface|enum|const|let|var)\s+)"
+    r"(?P<name>[A-Za-z_$][\w$]*)"
+)
 _JS_DEFAULT_RE = re.compile(
     r"export\s+default\s+(?:"
     r"(?:(?:async\s+)?function\b\s*\*?\s*|(?:abstract\s+)?class\s+|interface\s+)"
@@ -572,14 +580,19 @@ class ReceiverResolver:
                 elif d.raw.startswith("import"):
                     if d.alias or d.name:
                         imports[d.alias or (d.name or "")].append(d)
-                elif m := _JS_EXPORT_RE.match(d.raw):
+                elif m := _JS_EXPORT_RE.match(_JS_COMMENT_RE.sub(" ", d.raw)):
                     if m["star"] and not m["ns"]:
                         exports["*"].append(d)
-                    elif (bound := d.alias or d.name or "") and (m["src"] or bound == "default"):
-                        exports[bound].append(d)
+                    elif named := d.alias or d.name:
+                        # Every named clause, `export { run }` included: a local
+                        # export must beat a star re-export of the same name.
+                        exports[named].append(d)
             for raw in () if python else pf.imports:
                 if m := _JS_DEFAULT_RE.match(raw):
                     exports["default"].append(ImportDetail(raw, "", m["def"] or m["ref"]))
+                elif m := _JS_DECL_EXPORT_RE.match(_JS_COMMENT_RE.sub(" ", raw)):
+                    # `export /* note */ function run`: comments are kept in the raw text.
+                    exports[m["name"]].append(ImportDetail(raw, "", m["name"]))
         self._defs[rel], self._imports[rel], self._stars[rel] = defs, imports, stars
         self._exports[rel] = exports
         self._by_key[rel] = keys
@@ -668,6 +681,27 @@ class ReceiverResolver:
             self._depth -= 1
         return self._names[key]
 
+    def star_targets(self, rel: str, name: str) -> list[str]:
+        """Definitions `rel`'s own `import { name }` reaches through a barrel's `export *`."""
+        pf = self.parsed.get(rel)
+        if pf is None or pf.lang == "python":
+            return []
+        self._load(rel)
+        out: list[str] = []
+        for d in self._imports[rel].get(name, ()):
+            barrel = self._js_file(rel, d.module)
+            if barrel is None:
+                continue
+            self._load(barrel)
+            if self._exports[barrel].get(d.name or name):
+                continue  # an explicit export (even one we cannot follow) beats a star
+            for star in self._exports[barrel].get("*", ()):
+                f = self._js_file(barrel, star.module)
+                v = self.name(f, d.name or name, True) if f else None
+                if v is not None and v.kind in ("class", "func") and v.ref not in out:
+                    out.append(v.ref)
+        return out
+
     def _find_export(self, rel: str, name: str) -> Value | None:
         self._load(rel)
         exports = self._exports[rel]
@@ -675,11 +709,18 @@ class ReceiverResolver:
             return found.pop() if len(found) == 1 else None
         if name == "default":  # an anonymous one, perhaps; a star never carries it
             return None
-        if self._defs[rel].get(name) or self._imports[rel].get(name):
-            return self.name(rel, name)
+        # Explicit exports (declarations included) were handled above; a star
+        # re-export is consulted before a local binding, which at this point is
+        # a private declaration or an import the file never exported by name.
         stars = [f for d in exports.get("*", ()) if (f := self._js_file(rel, d.module))]
         through = {v for f in stars if (v := self.name(f, name, True))}
-        return through.pop() if len(through) == 1 else None
+        if len(through) == 1:
+            return through.pop()
+        if through:
+            return None
+        if self._defs[rel].get(name) or self._imports[rel].get(name):
+            return self.name(rel, name)  # CommonJS and forms the regexes miss
+        return None
 
     def _find_name(self, rel: str, name: str) -> Value | None:
         self._load(rel)
@@ -885,20 +926,43 @@ class ReceiverResolver:
         """
         if cid in self._chains:
             return self._chains[cid]
-        order, complete = [cid], True
-        for cur in order:  # grows while iterating
-            found = self._symbol(cur)
-            if found is None:
-                complete = False
+        # Iterative preflight: a hierarchy past 64 ancestors keeps its own methods
+        # and leaves inherited calls to the tiers, before the recursion below.
+        pending, ancestors = [cid], set()
+        while pending:
+            cur = pending.pop()
+            if cur in ancestors:
                 continue
-            rel, sym = found
-            for base in sym.bases:
-                matched = self.match_bases(rel, base)[0]
-                complete = complete and self._known_base(rel, base, matched)
-                order += [m for m in matched if m not in order]
-            if len(order) > 64:
-                complete = False
-                break
+            ancestors.add(cur)
+            if len(ancestors) > 64:
+                self._chains[cid] = ([cid], False)
+                return self._chains[cid]
+            owner = self._symbol(cur)
+            if owner is not None:
+                pending += [m for b in owner[1].bases for m in self.match_bases(owner[0], b)[0]]
+        self._chains[cid] = ([cid], False)  # what a cycle through `cid` sees
+        found = self._symbol(cid)
+        if found is None:
+            return self._chains[cid]
+        rel, sym = found
+        complete, bases = True, []
+        for base in sym.bases:
+            matched = self.match_bases(rel, base)[0]
+            complete = complete and self._known_base(rel, base, matched)
+            bases += [m for m in matched if m not in bases and m != cid]
+        seqs = []
+        for b in bases:
+            order, ok = self._chain(b)
+            complete = complete and ok
+            seqs.append(list(order))
+        # Python's own order (C3), so `C(A, B)` finds `A`'s ancestors before `B`.
+        linear = _c3(cid, seqs, bases)
+        if linear is None:  # a hierarchy Python itself would reject
+            linear = list(dict.fromkeys([cid, *(c for s in seqs for c in s)]))
+            complete = False
+        order = linear
+        if len(order) > 64:
+            order, complete = order[:64], False
         self._chains[cid] = (order, complete)
         return order, complete
 
@@ -1056,8 +1120,18 @@ class ReceiverResolver:
         return None
 
     def _class_method(self, value: Value, name: str) -> Verdict | None:
+        if value.ref not in self.g.nodes:
+            return None  # a class the node limit dropped: the tiers decide, no verdict
         chain, complete = self._chain(value.ref)
         found = self._found(value.ref, name)
+        if (
+            self.g.nodes[value.ref].get("lang") == "python"  # _known_base is Python-only
+            and found
+            and not complete
+            and found != self._methods(value.ref, name)
+        ):
+            # Inherited through an order we cannot trust: not an exact answer.
+            return None
         below: list[str] = []
         if not value.exact and (found or self.g.nodes[value.ref].get("kind") != "class"):
             # Declared, not constructed: a subclass's override may be what runs.
@@ -1073,6 +1147,23 @@ class ReceiverResolver:
         if not python or not complete or any(self._may_hold(c, name) for c in chain):
             return None
         return Verdict((), KIND_OUTSIDE)
+
+
+def _c3(head: str, seqs: list[list[str]], bases: list[str]) -> list[str] | None:
+    """C3 linearization: `head` then the merge of its bases' orders and the base list."""
+    todo = [list(s) for s in seqs if s] + ([list(bases)] if bases else [])
+    out = [head]
+    while todo:
+        for seq in todo:
+            cand = seq[0]
+            if not any(cand in other[1:] for other in todo):
+                break
+        else:
+            return None
+        out.append(cand)
+        todo = [s[1:] if s[0] == cand else s for s in todo]
+        todo = [s for s in todo if s]
+    return out
 
 
 def _last(base: str) -> str:

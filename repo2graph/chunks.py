@@ -1,5 +1,6 @@
 """Turn graph nodes into retrieval chunks: code text + graph context header."""
 
+import hashlib
 from collections import Counter, defaultdict
 from collections.abc import Iterator
 from typing import Any
@@ -231,15 +232,40 @@ class _Sources:
             batch.append(path)
             raw_list = self._rust.read_files_bytes([str(self._g.root / p) for p in batch])
             for bp, raw in zip(batch, raw_list, strict=True):
-                self._cache[bp] = _decode_raw(bp, raw) if raw is not None else ""
+                if raw is None:
+                    self._unreadable(bp)
+                self._cache[bp] = (
+                    _decode_raw(bp, self._as_parsed(bp, raw)) if raw is not None else ""
+                )
             return self._cache[path]
         from .graph import _safe_read_bytes
 
         try:
-            self._cache[path] = _decode_raw(path, _safe_read_bytes(self._g.root / path))
+            raw = _safe_read_bytes(self._g.root / path)
+            self._cache[path] = _decode_raw(path, self._as_parsed(path, raw))
         except OSError:
+            self._unreadable(path)
             self._cache[path] = ""
         return self._cache[path]
+
+    def _unreadable(self, path: str) -> None:
+        """A file the build hashed but the chunker could not read: its empty
+        chunk text must not be reused by a later incremental build."""
+        if path in (getattr(self._g, "file_hashes", None) or {}):
+            self._g.stats["files_changed_during_build"] += 1
+
+    def _as_parsed(self, path: str, raw: bytes) -> bytes:
+        """`raw`, after noting when it is no longer what the build hashed.
+
+        The chunks are still written (they are what is on disk now), but the
+        build's reuse record is withheld, so the next build reads the file again
+        instead of trusting a hash that describes other bytes.
+        """
+        hashes = getattr(self._g, "file_hashes", None)
+        known = hashes.get(path) if hashes else None
+        if known is not None and hashlib.sha256(raw).hexdigest() != known:
+            self._g.stats["files_changed_during_build"] += 1
+        return raw
 
     def lines(self, path: str) -> list[str]:
         """`get(path)` as lines. Symbols arrive grouped by file, so one entry is enough."""

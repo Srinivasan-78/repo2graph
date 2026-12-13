@@ -21,7 +21,7 @@ import urllib.request
 import uuid as _uuid_mod
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
@@ -1555,25 +1555,47 @@ def _swap_entries(staging: Path, target: Path) -> None:
     """Replace each entry of `target` that `staging` holds, `AGENT_DIR`
     second to last and the build id that vouches for it last.
 
-    Each old entry is moved aside before its replacement arrives, so one that
-    is in use fails with the old index still in place.
+    Every old entry is moved aside and kept until the last replacement has
+    landed, so a failure anywhere puts all of them back: the old index stays
+    whole, never a new manifest beside an old build id. What the previous
+    build wrote and this one did not is then removed, as a directory swap
+    would have, except the open cache (whose build id retires it) and dotfiles.
     """
     late = {AGENT_DIR: 1, LOCAL_FILE: 2}
-    for entry in sorted(staging.iterdir(), key=lambda p: (late.get(p.name, 0), p.name)):
-        dest, old = target / entry.name, target / f".{entry.name}.old.{os.getpid()}"
-        had = dest.exists()
-        if had:
-            _rename(dest, old)
-        try:
+    # Per attempt: a backup left behind by a failed rollback must not block the
+    # next attempt's rename onto the same name (and is kept as a recovery copy).
+    tag = f".old.{os.getpid()}.{_uuid_mod.uuid4().hex[:8]}"
+    moved: list[tuple[Path, Path, Path | None]] = []  # (staged entry, dest, backup)
+    try:
+        for entry in sorted(staging.iterdir(), key=lambda p: (late.get(p.name, 0), p.name)):
+            dest, old = target / entry.name, target / f".{entry.name}{tag}"
+            backup = None
+            if dest.exists() or dest.is_symlink():
+                _rename(dest, old)
+                backup = old
+            moved.append((entry, dest, backup))
             _rename(entry, dest)
-        except OSError:
-            if had:
-                _rename(old, dest)
-            raise
-        if old.is_dir():
-            shutil.rmtree(old, ignore_errors=True)
+    except OSError as swap_exc:
+        for entry, dest, backup in reversed(moved):
+            try:
+                if dest.exists() or dest.is_symlink():
+                    _rename(dest, entry)  # the new entry, back to staging
+                if backup is not None:
+                    _rename(backup, dest)
+            except OSError as restore_exc:
+                # Keep restoring the rest; the caller learns of each failure.
+                swap_exc.add_note(f"rollback failed; index may be incomplete: {restore_exc}")
+        raise
+    kept = {entry.name for entry, _, _ in moved} | {"graph.sqlite"}
+    for p in [*target.iterdir(), *(b for _, _, b in moved if b is not None)]:
+        if p.name in kept or (p.name.startswith(".") and not p.name.endswith(tag)):
+            continue
+        if p.is_dir() and not p.is_symlink():
+            shutil.rmtree(p, ignore_errors=True)
         else:
-            old.unlink(missing_ok=True)
+            # Publication is complete; a stale file held open must not fail the build.
+            with suppress(OSError):
+                p.unlink(missing_ok=True)
     shutil.rmtree(staging, ignore_errors=True)
 
 

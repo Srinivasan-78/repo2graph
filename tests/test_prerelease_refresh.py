@@ -142,6 +142,10 @@ def test_a_state_file_without_the_chunking_filter_still_works(project):
 
 def test_a_refresh_that_fails_stops_being_promised(project, monkeypatch):
     pytest.importorskip("mcp")
+    from types import SimpleNamespace
+
+    # A frozen clock: the cooldown must not expire because the host paused.
+    monkeypatch.setattr(tasks, "time", SimpleNamespace(monotonic=lambda: 1.0))
     out = project / ".r2g"
     tasks.build_index(project, out)
     (project / "new.py").write_text("x = 1\n", encoding="utf8")
@@ -163,4 +167,6 @@ def test_a_refresh_that_fails_stops_being_promised(project, monkeypatch):
     ask()  # this retry works
     assert not ask().startswith("_note")
     (project / "newer.py").write_text("x = 1\n", encoding="utf8")
+    assert ask().startswith("_note: index may be stale")  # cooling down: nothing is running
+    monkeypatch.setattr(tasks, "_next_refresh", {})
     assert ask().startswith(REFRESHING_NOTE)

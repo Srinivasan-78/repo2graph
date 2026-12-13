@@ -325,6 +325,9 @@ def index_github(
     workdir.mkdir(parents=True, exist_ok=True)
     try:
         src = clone(spec, workdir, ref=ref, depth=depth, token=token)
+        # Again, now the checkout exists: a kept clone may have put tracked
+        # files where the output goes, and the swap below would delete them.
+        target = validate_outdir(outdir, repo_root=src, allow_symlink=allow_symlink, force=force)
         sha = head_sha(src)
         g = build(
             src,
@@ -347,7 +350,7 @@ def index_github(
         # The clone is deleted below, so record the remote for index-status.
         g.source_remote = f"github:{owner}/{repo}@{sha}"
         chunks = None if no_chunks else iter_chunks(g, max_chunks=max_chunks)
-        outdir = Path(outdir)
+        outdir = target
         # Same cleaning as cli.parse_formats: tolerate "jsonl, html".
         fmts = {f.strip() for f in formats.split(",") if f.strip()}
         written, n_chunks = dump_all(g, chunks, outdir, fmts, viz_nodes)

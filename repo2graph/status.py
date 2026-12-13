@@ -466,7 +466,11 @@ def index_status(out: Path | str, repo: Path | str | None = None) -> dict[str, A
             "merge_base": revision.get("merge_base"),
             "commits_ahead_of_base": revision.get("commits_ahead_of_base"),
             "tag": revision.get("tag"),
-            "dirty": bool(revision.get("dirty")),
+            # None: git status could not be trusted (filters disabled), not "clean".
+            "dirty": revision.get("dirty"),
+            "dirty_unverified": revision.get("dirty_unverified"),
+            # False: git status skipped submodule worktrees; None on an older manifest.
+            "submodules_checked": revision.get("submodules_checked"),
             "dirty_files": revision.get("dirty_files"),
             "remote_url": revision.get("remote_url"),
             "remote": remote,
@@ -557,7 +561,7 @@ def format_status(report: dict[str, Any]) -> str:
             if src["commits_ahead_of_base"] is not None:
                 branch += f" (+{src['commits_ahead_of_base']} commits)"
         lines.append(branch)
-        dirty = "yes" if src["dirty"] else "no"
+        dirty = "unknown" if src["dirty"] is None else ("yes" if src["dirty"] else "no")
         if src["dirty"] and src["dirty_files"]:
             dirty = f"yes ({src['dirty_files']} file(s) uncommitted at build time)"
         lines.append(f"  dirty at build {dirty}")
@@ -655,7 +659,12 @@ _NEUTRAL_FLAGS = frozenset(
     "neo4j_database neo4j_uri out repo watch watch_interval watch_quiet".split()
 )
 # Build outcomes that depend on timing, or that the next build should retry.
+# `skipped_*` counters that chunking and export add to the manifest's counts;
+# a rediscovery of the tree never produces them (see `_sources_match`).
+_EXPORT_TIME_COUNTERS = frozenset({"skipped_secret_chunks"})
+
 _UNREPEATABLE_STATS = (
+    "files_changed_during_build",  # a source read twice gave two different bytes
     "grammar_unavailable",
     "parse_cache_invalidated",
     "scip_error",
@@ -730,13 +739,25 @@ def build_key(
         ]
     except OSError:
         return None
-    return hashlib.sha256(repr(parts).encode("utf8", "surrogateescape")).hexdigest()
+    key = hashlib.sha256(repr(parts).encode("utf8", "surrogateescape")).hexdigest()
+    if scip is not None:
+        _SCIP_DIGEST_OF_KEY[key] = scip
+    return key
+
+
+# build key -> the SCIP file digest hashed into it, so `record` can tell whether
+# the resolver read that same file (an index outside the repository is not
+# covered by the source checks). Process-local, like the key itself.
+_SCIP_DIGEST_OF_KEY: dict[str, str] = {}
 
 
 def record(outdir: Path, key: str | None, g: Any, performance: dict[str, Any]) -> None:
     """Note in `local.json` that `key` produced the index now in `outdir`."""
     if key is None or g.limits_hit or any(g.stats.get(s) for s in _UNREPEATABLE_STATS):
         return
+    scip = getattr(getattr(g, "config", None), "scip_index", None)
+    if scip and getattr(g, "scip_digest", None) != _SCIP_DIGEST_OF_KEY.get(key):
+        return  # the key hashed one SCIP file, the resolver read another: no reuse
     try:
         local = json.loads(read_bounded(outdir / LOCAL_FILE, _MAX_LOCAL_BYTES))
         if not isinstance(local, dict):
@@ -803,7 +824,7 @@ def check(
         return None
     try:
         manifest, performance = _recorded(outdir, key)
-        state = json.loads(artifact_path(outdir, "index.state.json").read_bytes())
+        state = json.loads(_read_regular(artifact_path(outdir, "index.state.json")))
         # Sources before artifacts: usually the ones that changed, and the smaller.
         if not _sources_match(repo, state["files"], manifest["counts"], include, exclude, config):
             return None
@@ -842,6 +863,27 @@ def _recorded(outdir: Path, key: str) -> tuple[dict[str, Any], dict[str, Any]]:
     return manifest, dict(noted["performance"])
 
 
+def _read_regular(path: Path) -> bytes:
+    """`path` read whole, refusing anything but a regular file.
+
+    Opened without blocking and checked on the descriptor: an idle FIFO at an
+    artifact's name would otherwise park the build inside its lock, and a
+    check on the path alone can be swapped out from under the open.
+    """
+    import stat
+
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f"{path} is not a regular file")
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            return fh.read()
+    finally:
+        if fd != -1:
+            os.close(fd)
+
+
 def _artifacts_intact(outdir: Path, manifest: dict[str, Any]) -> bool:
     """Every artifact the manifest lists is still the file that was checksummed."""
     known = {f"{section}/{name}" for name, sections in SECTIONS.items() for section in sections}
@@ -851,8 +893,8 @@ def _artifacts_intact(outdir: Path, manifest: dict[str, Any]) -> bool:
         if rel == "agent/manifest.json":
             continue  # checked against the record
         path = outdir / rel
-        if rel not in known or _is_link_like(path):
-            return False
+        if rel not in known or _is_link_like(path) or not path.is_file():
+            return False  # is_file(): a FIFO or device is not an artifact to checksum
         if manifest["checksums"][rel] != compute_file_checksum(path):
             return False
     return True
@@ -873,7 +915,13 @@ def _sources_match(
     files = list(discover(repo, include, exclude, stats=found, config=config, announce=False))
     if [rel for rel, _ in files] != list(hashes):
         return False
-    skips = {k: v for k, v in counts.items() if k.startswith(("skipped_", "discovery"))}
+    # Discovery's own counters only: `skipped_secret_chunks` and the like are
+    # export-time totals rediscovery never produces, and must not fail the match.
+    skips = {
+        k: v
+        for k, v in counts.items()
+        if k.startswith(("skipped_", "discovery")) and k not in _EXPORT_TIME_COUNTERS
+    }
     if skips != dict(found):
         return False
     return all(_sha256(path) == hashes[rel] for rel, path in files)

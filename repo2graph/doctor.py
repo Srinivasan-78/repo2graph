@@ -587,6 +587,10 @@ def _index_summary(out: Path, repo: Path | None, include_paths: bool) -> dict[st
         from .events import reraise_if_debug
 
         reraise_if_debug(exc)
+        if isinstance(exc, FileNotFoundError):
+            # Its message names the output directory, which the scrubber cannot
+            # fully hide (a space in the path leaves its tail in the bundle).
+            return {"available": False, "error": "no repo2graph index at the output directory"}
         return {"available": False, "error": _scrub(f"{type(exc).__name__}: {exc}")}
 
     src = report["source"]
@@ -595,7 +599,7 @@ def _index_summary(out: Path, repo: Path | None, include_paths: bool) -> dict[st
     return {
         "available": True,
         "commit": src.get("commit"),
-        "dirty_at_build": bool(src.get("dirty")),
+        "dirty_at_build": src.get("dirty"),  # None when git status was not trustworthy
         "index": {
             "tool_version": report["index"].get("tool_version"),
             "schema_version": report["index"].get("schema_version"),
@@ -647,8 +651,8 @@ def _edge_quality(out: Path) -> dict[str, Any]:
                     continue
                 try:
                     e = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
+                except (json.JSONDecodeError, RecursionError):
+                    continue  # a damaged (or absurdly nested) record is not the report's end
                 if not isinstance(e, dict):
                     continue
                 total += 1

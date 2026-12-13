@@ -174,6 +174,8 @@ MAX_WORD_FORMS = 6
 # "keep" should also find `set_keepalive`, as grep would.
 INNER_WORD_WEIGHT = 0.5
 MAX_INNER_WORDS = 64
+# Query words given an inner-word pass: each one is a scan of the vocabulary.
+MAX_INNER_TERMS = 12
 # A chunk with more of the question's different words beats one repeating a few.
 COVERAGE_WEIGHT = 0.5
 # Chunks over this many terms are scaled down: one big one costs several small ones.
@@ -630,7 +632,16 @@ def read_bm25(
         if meta.get("count") != len(chunk_ids) or meta.get("chunk_ids") != list(chunk_ids):
             return None
         lengths = meta.get("lengths")
-        if not isinstance(lengths, list) or len(lengths) != len(chunk_ids):
+        n = len(chunk_ids)
+        # Validated here, for both readers: a posting past the last chunk or a
+        # null length would otherwise surface as IndexError/TypeError in scoring
+        # (or abort the SQLite cache); invalid data means "rebuild from the chunks".
+        if not isinstance(lengths, list) or len(lengths) != n:
+            return None
+        if not all(type(x) is int and x >= 0 for x in lengths):
+            return None
+        avgdl = meta.get("avgdl", BM25_AVG_LEN)
+        if type(avgdl) not in (int, float) or not avgdl > 0:
             return None
 
         postings: Postings = defaultdict(list)
@@ -641,9 +652,17 @@ def read_bm25(
             raw_p = rec.get("p")
             if not isinstance(term, str) or not isinstance(raw_p, list):
                 continue
-            postings[term] = [(int(idx), int(cnt)) for idx, cnt in raw_p]
-        return postings, [int(x) for x in lengths], float(meta.get("avgdl", BM25_AVG_LEN))
-    except (OSError, ValueError, KeyError):
+            pairs: list[tuple[int, int]] = []
+            for pair in raw_p:
+                if not (isinstance(pair, list) and len(pair) == 2):
+                    return None
+                idx, cnt = pair
+                if type(idx) is not int or type(cnt) is not int or not 0 <= idx < n or cnt <= 0:
+                    return None
+                pairs.append((idx, cnt))
+            postings[term] = pairs
+        return postings, list(lengths), float(avgdl)
+    except (OSError, ValueError, KeyError, TypeError):
         return None
 
 
@@ -761,8 +780,10 @@ class Index:
     def __init__(self, outdir: Path, store: GraphStore | None = None):
         self.dir = Path(outdir).resolve()
         self._overview: str | None = None
-        self._manifest: dict[str, Any] | None = None
-        self._load_manifest()  # an unsupported format fails at open; caching stays lazy
+        # Read at open: an unsupported format fails here, and the held graph is
+        # tied to this build (a refresh must not change what `manifest` says it
+        # answered from). `or None` keeps an unreadable manifest lazy.
+        self._manifest: dict[str, Any] | None = self._load_manifest() or None
         # Every graph read goes through `self.store` (store.py, #306).
         self.store: GraphStore = store or MemoryGraphStore(
             read_jsonl(artifact_path(self.dir, "nodes.jsonl")),
@@ -862,7 +883,7 @@ class Index:
         else:
             ids = [c.get("id") for c in self.chunks]
         if not artifact_path(self.dir, "bm25.meta.json").is_file():
-            return False  # before `self.manifest`, which stays lazy
+            return False
         loaded = read_bm25(self.dir, ids, self.manifest.get("build_id"))
         if loaded is None:
             return False
@@ -998,10 +1019,13 @@ class Index:
     _is_secret_path = staticmethod(_is_secret_path)
 
     def _served(self, c: Record) -> Record:
-        """Return chunk record with content redacted according to policy."""
-        policy = self.manifest.get("secret_filter_policy")
-        if policy in ("redact-match", "exclude-file"):
-            return c
+        """The chunk with its text redacted.
+
+        Always, whatever the manifest's policy says: the manifest and the chunks
+        are read separately, and another process can publish a new generation
+        between the two reads, so the policy held may not be the chunks' own.
+        Text a redacting build wrote is unchanged by a second pass.
+        """
         text = c.get("text")
         if not isinstance(text, str) or not text:
             return c
@@ -1087,7 +1111,23 @@ class Index:
         if total is None or not str(chunk.get("node_id", "")).startswith("file:"):
             return False
         parts = self.by_node.get(chunk["node_id"], [])
-        held = sum(_without_header(p.get("text") or "").count("\n") + 1 for p in parts)
+        spans = [
+            (a, b)
+            for p in parts
+            if isinstance(a := p.get("start_line"), int) and isinstance(b := p.get("end_line"), int)
+        ]
+        # Whole-file parts only: a residual's endpoints span the definitions
+        # the chunker cut out of it, so its range is not its line count.
+        if spans and len(spans) == len(parts) and all(p.get("type") == "file" for p in parts):
+            # Unique lines, by interval arithmetic: the chunker overlaps adjacent
+            # parts by a few lines, and a hostile record's endpoints could span a
+            # billion lines, so no per-line object is ever allocated.
+            held, last_end = 0, min(a for a, _ in spans) - 1
+            for a, b in sorted(spans):
+                held += max(0, b - max(a, last_end + 1) + 1)
+                last_end = max(last_end, b)
+        else:
+            held = sum(_without_header(p.get("text") or "").count("\n") + 1 for p in parts)
         return held * 2 > int(total.group(1))
 
     @staticmethod
@@ -1197,7 +1237,10 @@ class Index:
         for s, i in self.score(" ".join(others)) if others else ():
             total[i] = total.get(i, 0.0) + WORD_FORM_WEIGHT * s
         terms = sorted(self.query_content_terms(query))
-        for term in terms:
+        # Each inner-word pass scans the whole vocabulary, so a 4,000-character
+        # query gets it for its most specific (longest) words only; exact and
+        # word-form matches above are not bounded by this.
+        for term in sorted(terms, key=lambda t: (-len(t), t))[:MAX_INNER_TERMS]:
             self._add_inner_words(term, asked, total)
         covered = self._coverage(terms)
         scaled = (
@@ -1913,13 +1956,11 @@ class Index:
             )
         head = shown_map.rstrip("\n") + PACK_SEPARATOR if shown_map.strip() else ""
 
-        graph_neighbours, more = _without_copies(seeds, graph_neighbours, more)
-
         def forms(c: Record) -> list[Record]:
             return self._pack_forms(c, redact=secret is not None)
 
-        picked, fitted_seeds, cut = _fit_pack(
-            head if repo_map or paged else "",
+        picked, fitted_seeds, cut, rejected_fill = _fit_pack(
+            head if repo_map else "",
             [forms(c) for c in seeds],
             [forms(c) for c in graph_neighbours],
             [forms(c) for c in more],
@@ -1928,7 +1969,7 @@ class Index:
             measure,
             paged,
         )
-        if head and budget > 0 and not (repo_map or paged):
+        if head and budget > 0 and not repo_map:
             body = "".join(_cite_block(c, text) for c, text in _pack_order(picked))
             if measure(head + body) > budget:
                 head = shown_map = ""
@@ -1938,7 +1979,6 @@ class Index:
         picked = _pack_order(picked)
         markdown = head + "".join(_cite_block(c, text) for c, text in picked)
         chunks = [{**c, "text": text} for c, text in picked]
-        packed_nodes = {c["node_id"] for c in chunks}
         paging: dict[str, Any] = {}
         if paged:
             # A seed too large for the whole page budget can never fit, so it is
@@ -1966,9 +2006,10 @@ class Index:
             "source_text_chars": sum(len(text) for _, text in picked),
             "rendered_context_chars": len(markdown),
             "budget_exhausted": truncated,
-            "omitted_chunk_count": sum(
-                1 for c in (*seeds, *graph_neighbours) if c["node_id"] not in packed_nodes
-            ),
+            # Per selected part, not per node: two parts of one file are two
+            # candidates, and a whole symbol rendered covers each of its parts.
+            "omitted_chunk_count": rejected_fill
+            + sum(1 for c in (*seeds, *graph_neighbours) if not _covered(c, picked)),
             "token_count_method": getattr(measure_tokens, "token_count_method", "caller-supplied"),
             "token_safety_margin": token_margin if use_tokens else 0.0,
         }
@@ -2021,21 +2062,17 @@ def _expansion_policy(
     return types, dirs, min_confidence
 
 
-def _without_copies(seeds: list[Record], *others: list[Record]) -> Iterator[list[Record]]:
-    """Each of `others` without chunks whose code an earlier chunk already shows."""
-
-    def body(c: Record) -> str:
-        return " ".join(_without_header(c.get("text") or "").split())
-
-    seen = {body(c) for c in seeds}
-    for group in others:
-        kept = []
-        for c in group:
-            code = body(c)
-            if code not in seen or len(code) < MIN_COPY_CHARS:
-                kept.append(c)
-            seen.add(code)
-        yield kept
+def _covered(c: Record, picked: list[tuple[Record, str]]) -> bool:
+    """Whether a rendered form shows candidate `c`: itself, or a whole symbol holding it."""
+    return any(
+        p.get("id") == c.get("id")  # itself, a compressed excerpt of it included
+        or (
+            p.get("node_id") == c.get("node_id")
+            and (p.get("start_line") or 0) <= (c.get("start_line") or 0)
+            and (c.get("end_line") or 0) <= (p.get("end_line") or 0)
+        )
+        for p, _text in picked
+    )
 
 
 def _pack_order(picked: list[tuple[Record, str]]) -> list[tuple[Record, str]]:
@@ -2077,7 +2114,7 @@ def _join_parts(parts: Sequence[Record]) -> str | None:
     return "\n".join(lines) if lines else None
 
 
-def _fit_pack(
+def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budget order
     head: str,
     seeds: list[list[Record]],
     graph_neighbours: list[list[Record]],
@@ -2086,36 +2123,42 @@ def _fit_pack(
     budget: int,
     measure: Callable[[str], int],
     paged: bool,
-) -> tuple[list[tuple[Record, str]], int, bool]:
-    """(picked (record, text) pairs, seeds fitted, truncated) under `budget`.
+) -> tuple[list[tuple[Record, str]], int, bool, int]:
+    """(picked (record, text) pairs, seeds fitted, truncated, fillers the budget
+    rejected) under `budget`.
 
     Each candidate is a list of forms, the first that fits being taken. Seeds
     are spent first, then their neighbours, then `more`. A budget <= 0 is
     unbounded. Measured cumulatively (`head + body + block`), since a token
-    counter need not be additive.
+    counter need not be additive. A candidate whose code an *admitted* form
+    already shows is a copy and is skipped; a rejected seed suppresses nothing.
     """
     bounded = budget > 0
     picked: list[tuple[Record, str]] = []
+    bodies: set[str] = set()  # the code admitted so far, for copy suppression
     body = ""
     truncated = False
+    rejected_fill = 0
 
     def take(rec: Record, text: str) -> bool:
         nonlocal body
-        if not bounded:
-            picked.append((rec, text))
-            return True
-        block = _cite_block(rec, text)
-        if measure(head + body + block) > budget:
-            return False
+        if bounded:
+            block = _cite_block(rec, text)
+            if measure(head + body + block) > budget:
+                return False
+            body += block
         picked.append((rec, text))
-        body += block
+        bodies.add(" ".join(text.split()))  # whitespace-insensitive: a reindented copy is a copy
         return True
 
     def take_any(forms: list[Record]) -> bool:
         return any(take(c, c.get("text") or "") for c in forms)
 
     def shown(c: Record) -> bool:
-        """Is this already picked, or inside a symbol that is (a packed class's method)?"""
+        """Already picked, inside a symbol that is (a packed class's method), or a copy of one."""
+        code = " ".join((c.get("text") or "").split())
+        if len(code) >= MIN_COPY_CHARS and code in bodies:
+            return True
         return any(p.get("id") == c.get("id") for p, _text in picked) or any(
             c.get("type") == p.get("type") == "symbol"
             and p.get("path") == c.get("path")
@@ -2135,24 +2178,31 @@ def _fit_pack(
             # opens the next page instead of being lost.
             break
     if graph_neighbours and not picked:
-        # A neighbour without a seed is context without a question.
-        return picked, fitted_seeds, True
+        # A neighbour without a seed is context without a question; the
+        # lexical fill below stands on its own and is still tried.
+        graph_neighbours = []
+        truncated = True
     if cite_neighbours:
         for forms in graph_neighbours:
             c = forms[-1]
-            if not take({**c, "citation_only": True}, _chunk_signature(c.get("text") or "")):
+            if shown(c):
+                continue
+            if take({**c, "citation_only": True}, _chunk_signature(c.get("text") or "")):
+                # The citation shows this body: an identical neighbour is a copy of it.
+                bodies.add(" ".join((c.get("text") or "").split()))
+            else:
                 truncated = True
-        return picked, fitted_seeds, truncated
+        return picked, fitted_seeds, truncated, 0
     ahead = FILL_NEIGHBOURS if more else len(graph_neighbours)
     missed: list[Record] = []
     for forms in graph_neighbours[:ahead]:
-        if not take_any(forms):
+        if not any(shown(c) for c in forms) and not take_any(forms):
             missed.append(forms[-1])
     for forms in more:
-        if not shown(forms[-1]):
-            take_any(forms)
+        if not any(shown(c) for c in forms) and not take_any(forms):
+            rejected_fill += 1  # selected, distinct, and cut by the budget: omitted
     for forms in graph_neighbours[ahead:]:
-        if not shown(forms[-1]) and not take_any(forms):
+        if not any(shown(c) for c in forms) and not take_any(forms):
             missed.append(forms[-1])
     for c in missed:
         # The compressed view shows one line, so its cite must not claim the
@@ -2160,8 +2210,10 @@ def _fit_pack(
         truncated = True
         text = c.get("text") or ""
         short = _compress(text)
-        take(_excerpt_record(c, text, short), short)
-    return picked, fitted_seeds, truncated
+        rec = {**_excerpt_record(c, text, short), "text": short}
+        if not shown(rec):  # two identical neighbours compress to one block, not two
+            take(rec, short)
+    return picked, fitted_seeds, truncated, rejected_fill
 
 
 def _first(seq: Iterable[_T]) -> _T | None:

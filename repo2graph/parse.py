@@ -151,17 +151,19 @@ def component_script(raw: bytes) -> tuple[str, bytes]:
     """
     text = raw.decode("utf-8", "replace")
     parts: list[str] = []
-    lang, pos = "javascript", 0
+    lang, pos, resume = "javascript", 0, 0
     # Found step by step: one regex for the whole block is quadratic on a file
-    # of unclosed tags.
-    while tag := _SCRIPT_OPEN_RE.search(text, pos):
+    # of unclosed tags. `pos` counts newlines from; `resume` is where the next
+    # opening tag is looked for: past the closing tag, whose attributes may
+    # themselves spell `<script>`.
+    while tag := _SCRIPT_OPEN_RE.search(text, resume):
         start = text.find(">", tag.end()) + 1
         close = _SCRIPT_CLOSE_RE.search(text, start) if start else None
-        if close is None or text.find(">", close.end()) == -1:
+        if close is None or (close_end := text.find(">", close.end())) == -1:
             break
         parts.append("\n" * text.count("\n", pos, start))
         parts.append(text[start : close.start()])
-        pos = close.start()
+        pos, resume = close.start(), close_end + 1
         attr = _TS_LANG_ATTR_RE.search(text, tag.end(), start)
         if attr:
             lang = "tsx" if attr.group(1).lower() == "tsx" else "typescript"
@@ -1526,6 +1528,15 @@ def _named_imports(
 
 
 _JS_MODULE_RE = re.compile(r"""(?:from\s+)?['"]([^'"]+)['"]""")
+# A string literal (group 1, kept) or a comment (dropped), for `_js_import_details`.
+_JS_STRING_OR_COMMENT_RE = re.compile(
+    # An unterminated `/*` runs to the end: without `\Z` each opener in a long
+    # template literal would rescan everything after it.
+    # An unterminated string runs to the end for the same reason: each `\"` in a
+    # long template literal would otherwise start a search for a closer.
+    r"""("(?:\\.|[^"\\])*(?:"|\Z)|'(?:\\.|[^'\\])*(?:'|\Z))|//[^\n]*|/\*.*?(?:\*/|\Z)""",
+    re.S,
+)
 _JS_NAMED_RE = re.compile(r"\{([^}]+)\}")
 _JS_NAMESPACE_RE = re.compile(r"\*\s+as\s+(\w+)")
 _JS_DEFAULT_RE = re.compile(r"^import\s+(\w+)(?:\s*,|\s+from)")
@@ -1560,8 +1571,40 @@ def _python_import_details(raw: str) -> list[ImportDetail] | None:
     return None
 
 
+def _declaration_export(lang: str, node: Node, sym: Symbol) -> list[ImportDetail]:
+    """`export const first = 0, run = () => {}`: every declarator of an exported
+    declaration is an explicit export of its own name, which the statement-level
+    regexes see only for the first. The clause is synthesised for `imports.py`."""
+    parent = node.parent
+    # A named declaration under `export`, from the AST rather than the statement
+    # text, which `pf.imports` truncates at 300 characters.
+    if (
+        lang in ("javascript", "typescript", "tsx")
+        and node.type
+        in ("function_declaration", "generator_function_declaration", "class_declaration")
+        and parent is not None
+        and parent.type == "export_statement"
+        and not any(child.type == "default" for child in parent.children)
+    ):
+        return [ImportDetail(f"export {{ {sym.name} }}", "", sym.name, line=sym.start_line)]
+    if (
+        lang not in ("javascript", "typescript", "tsx")
+        or node.type != "variable_declarator"
+        or parent is None
+        or parent.type not in ("lexical_declaration", "variable_declaration")
+        or parent.parent is None
+        or parent.parent.type != "export_statement"
+    ):
+        return []
+    return [ImportDetail(f"export {{ {sym.name} }}", "", sym.name, line=sym.start_line)]
+
+
 def _js_import_details(raw: str) -> list[ImportDetail]:
-    m = _JS_MODULE_RE.search(raw)
+    # Comments out before the module specifier is looked for: a quoted path in
+    # `export { run /* './other.js' */ }` is a remark, not a source. Strings are
+    # kept whole, so a specifier holding `//` still reads correctly.
+    uncommented = _JS_STRING_OR_COMMENT_RE.sub(lambda mm: mm[1] or " ", raw)
+    m = _JS_MODULE_RE.search(uncommented)
     module = m.group(1) if m else ""
     named = _JS_NAMED_RE.search(raw)
     names = _JS_COMMENT_RE.sub("", named.group(1)) if named else ""
@@ -1938,6 +1981,7 @@ def parse_source(
     imports: list[str] = []
     # `imports` is capped for artifact size; import details need the full text.
     imports_full: list[tuple[str, int]] = []
+    declaration_exports: list[ImportDetail] = []
     final_errors = 0
 
     # Explicit stack: tree-sitter trees can nest past the recursion limit.
@@ -2003,6 +2047,7 @@ def parse_source(
                     if go_recv:
                         go_self[id(sym)] = frozenset({go_recv})
                 symbols.append(sym)
+                declaration_exports.extend(_declaration_export(lang, node, sym))
                 if kind not in VALUE_KINDS:
                     child_scope, child_owner = (*sym_scope, sym.name), sym
                     binds.enter(sym, owner)
@@ -2015,7 +2060,7 @@ def parse_source(
         _finish_refs(symbols, rs)
     binds.finish(symbols)
 
-    import_details: list[ImportDetail] = []
+    import_details: list[ImportDetail] = list(declaration_exports)
     for raw, raw_line in imports_full:
         for detail in parse_import_details(raw, lang):
             detail.line = raw_line
@@ -2078,7 +2123,7 @@ class ChunkedParsedFile(ParsedFile):
 # Bump whenever extraction output or a cache entry's shape changes: an older
 # cache is ignored wholesale, never half-read, so an incremental build can never
 # differ from a full one. The per-version history is in git.
-PARSE_CACHE_FORMAT = 11
+PARSE_CACHE_FORMAT = 13  # 13: named declaration exports recorded structurally
 
 
 def cache_entry(

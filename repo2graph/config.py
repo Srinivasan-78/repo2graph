@@ -553,8 +553,17 @@ def load(repo: Path | str) -> RepoConfig:
 
 
 def _read(path: Path) -> str | None:
+    """The file's text; None only when there is no entry at all at `path`.
+
+    A directory or a dangling symlink there raises (OSError), so a config that
+    exists but cannot be read is never mistaken for an absent, optional one.
+    """
+    if not path.exists() and not path.is_symlink():
+        return None
+    if not path.is_file():  # a directory, a dangling symlink, or a FIFO that would block
+        raise OSError(f"{path} is not a regular file")
     # -sig: some Windows editors start the file with a BOM, which TOML rejects.
-    return path.read_text(encoding="utf-8-sig") if path.is_file() else None
+    return path.read_text(encoding="utf-8-sig")
 
 
 _BUILD_CONFIG_DESTS = (

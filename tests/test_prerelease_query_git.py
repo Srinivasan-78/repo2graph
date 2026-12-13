@@ -39,6 +39,22 @@ def test_an_optional_map_on_the_first_page_is_not_truncation(roomy):
     assert pack["truncated"] is False
 
 
+def test_page_zero_keeps_a_seed_the_optional_map_would_squeeze_out(roomy):
+    """`repo_map=None` adds the map only from budget the seeds did not need,
+    on the first page as well as unpaged."""
+    # 422: the rendered `route_request` block costs 402 characters, so the seed
+    # fits only without the map; a literal, so a rendering regression cannot
+    # grow the budget along with itself.
+    pack = roomy.pack_context(
+        "route_request", seed_offset=0, k=1, budget_chars=422, expand_graph=False
+    )
+    assert {(c["node_id"], c["why"]) for c in pack["chunks"]} == {
+        ("sym:pkg/gateway.py::route_request", "seed")
+    }
+    assert pack["omitted_chunk_count"] == 0
+    assert not pack["markdown"].startswith("# Map")
+
+
 @pytest.mark.parametrize("paging", [{}, {"seed_offset": 0}])
 def test_a_requested_map_that_is_cut_is_truncation(roomy, paging):
     pack = roomy.pack_context(QUERY, repo_map=True, **paging)
@@ -63,7 +79,20 @@ def repo(tmp_path):
 
 def _git(root, *args):
     subprocess.run(
-        ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        # gpgsign off: an ambient signing setup with no signer makes the fixture
+        # commit fail before anything is asserted.
+        [
+            "git",
+            "-C",
+            str(root),
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+            *args,
+        ],
         check=True,
         capture_output=True,
     )

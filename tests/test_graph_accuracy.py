@@ -529,9 +529,10 @@ def test_django_url_patterns_reach_their_views(tmp_path):
         config=BuildConfig(framework_edges=True),
     )
     routes = {(e["src"], e["dst"]) for e in g.edges if e["type"] == "ROUTES_TO"}
+    # Django routes `items/` and `items` apart, so the declared slash stays.
     assert routes == {
-        ("route:ANY /api/items", "sym:shop/views.py::items"),
-        ("route:ANY /api/cart", "sym:shop/views.py::Cart"),
+        ("route:ANY /api/items/", "sym:shop/views.py::items"),
+        ("route:ANY /api/cart/", "sym:shop/views.py::Cart"),
     }
 
 

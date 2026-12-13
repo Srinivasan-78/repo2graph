@@ -107,6 +107,41 @@ def test_a_rebuild_that_fails_midway_leaves_the_build_ids_agreeing(tmp_path, mon
     assert (target / "agent" / "manifest.json").read_text() == "old"
 
 
+def test_a_rebuild_that_fails_on_the_last_entry_restores_the_ones_before(tmp_path, monkeypatch):
+    """`agent/` is replaced, then `local.json` refuses: the old `agent/` must come back,
+    or the new manifest sits beside the old build id and MCP calls the index foreign."""
+    staging, target = tmp_path / "staging", tmp_path / "target"
+    for d, text in ((staging, "new"), (target, "old")):
+        (d / "agent").mkdir(parents=True)
+        (d / "agent" / "manifest.json").write_text(text)
+        (d / "local.json").write_text(text)
+    real = export._rename
+
+    def busy(src, dst):
+        if src == staging / "local.json":
+            raise PermissionError("in use")
+        real(src, dst)
+
+    monkeypatch.setattr(export, "_rename", busy)
+    with pytest.raises(PermissionError):
+        export._swap_entries(staging, target)
+    assert (target / "local.json").read_text() == "old"
+    assert (target / "agent" / "manifest.json").read_text() == "old"
+    assert not [p for p in target.iterdir() if ".old." in p.name]
+
+
+def test_an_entry_swap_drops_what_the_new_build_no_longer_writes(tmp_path):
+    staging, target = tmp_path / "staging", tmp_path / "target"
+    (staging / "agent").mkdir(parents=True)
+    (staging / "agent" / "manifest.json").write_text("new")
+    (target / "human").mkdir(parents=True)
+    (target / "human" / "overview.md").write_text("stale map")
+    (target / "graph.sqlite").write_text("open cache")
+    (target / ".gitignore").write_text("mine")
+    export._swap_entries(staging, target)
+    assert sorted(p.name for p in target.iterdir()) == [".gitignore", "agent", "graph.sqlite"]
+
+
 def test_a_comment_inside_an_import_hides_nothing():
     raw = "from .billing import (\n    charge,  # noqa, really\n    refund,\n)"
     assert [d.name for d in parse_import_details(raw, "python")] == ["charge", "refund"]
