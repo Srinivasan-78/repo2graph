@@ -487,6 +487,24 @@ def test_a_missing_grammar_yields_no_pytest_or_url_facts(monkeypatch):
         parse_mod.parser_for.cache_clear()
 
 
+def test_pytest_facts_keep_factory_fixtures_and_skip_nested_test_helpers():
+    src = (
+        b"import pytest\n\n"
+        b"def make_fixture():\n"
+        b"    @pytest.fixture\n"
+        b"    def dynamic_fx():\n"
+        b"        return 1\n"
+        b"    return dynamic_fx\n\n"
+        b"def test_checkout(db):\n"
+        b"    def test_helper(extra):\n"
+        b"        return extra\n"
+        b"    return test_helper(db)\n"
+    )
+    facts = extract_pytest_facts(src)
+    assert [f["name"] for f in facts["fixtures"]] == ["dynamic_fx"]
+    assert [t["name"] for t in facts["tests"]] == ["test_checkout"]
+
+
 def test_a_framework_build_survives_a_grammar_that_goes_missing_midway(tmp_path, monkeypatch):
     real = parse_mod.parser_for
     (tmp_path / "app.js").write_text("function f() {}\n", encoding="utf8")

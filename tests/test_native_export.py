@@ -167,6 +167,57 @@ def test_a_generator_that_reuses_one_row_is_left_to_the_caller(tmp_path: Path) -
     assert p.read_text(encoding="utf8") == '{"n": 1}\n{"n": 2}\n'
 
 
+def test_a_sized_lazy_iterable_that_reuses_one_row_is_left_to_the_caller(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sized iterable can still be lazy and mutate a single yielded dict."""
+    monkeypatch.setattr(
+        native,
+        "get_rust_core",
+        lambda: type("FakeCore", (), {"jsonl_lines": staticmethod(lambda batch: b"bad\n")})(),
+    )
+
+    class SizedLazyRows:
+        def __len__(self) -> int:
+            return 2
+
+        def __iter__(self) -> Any:
+            row = {"n": 1}
+            yield row
+            row["n"] = 2
+            yield row
+
+    rows = SizedLazyRows()
+    assert native.write_jsonl_rows(io.StringIO(), rows, _line) is None
+    p = tmp_path / "r.jsonl"
+    assert export.write_jsonl(p, rows) == 2
+    assert p.read_text(encoding="utf8") == '{"n": 1}\n{"n": 2}\n'
+
+
+def test_a_list_subclass_with_lazy_iteration_is_left_to_the_caller(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A list subclass can override __iter__ lazily, so exact type is required."""
+    monkeypatch.setattr(
+        native,
+        "get_rust_core",
+        lambda: type("FakeCore", (), {"jsonl_lines": staticmethod(lambda batch: b"bad\n")})(),
+    )
+
+    class LazyList(list[dict[str, int]]):
+        def __iter__(self) -> Any:
+            row = {"n": 1}
+            yield row
+            row["n"] = 2
+            yield row
+
+    rows = LazyList([{"n": 0}, {"n": 0}])
+    assert native.write_jsonl_rows(io.StringIO(), rows, _line) is None
+    p = tmp_path / "r.jsonl"
+    assert export.write_jsonl(p, rows) == 2
+    assert p.read_text(encoding="utf8") == '{"n": 1}\n{"n": 2}\n'
+
+
 def test_an_extension_older_than_this_module_is_declined(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(native, "get_rust_core", lambda: object())
     assert native.write_jsonl_rows(io.StringIO(), [], _line) is None

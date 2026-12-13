@@ -1018,8 +1018,9 @@ _ROUTER_BINDINGS: list[tuple[Node, dict[str, list[str | None]]]] = []
 
 def _router_bindings(src: bytes, root: Node) -> dict[str, list[str | None]]:
     """name -> the prefix of each top-level assignment to it; None for a nested one."""
-    if _ROUTER_BINDINGS and _ROUTER_BINDINGS[0][0] == root:
-        return _ROUTER_BINDINGS[0][1]
+    cached = _ROUTER_BINDINGS[0] if _ROUTER_BINDINGS else None
+    if cached is not None and cached[0] == root:
+        return cached[1]
     bound: dict[str, list[str | None]] = {}
     stack: list[tuple[Node, bool]] = [(root, True)]
     while stack:
@@ -1317,6 +1318,8 @@ def _function_facts(
     enclosing_class: str | None,
     fixtures: list[dict[str, Any]],
     tests: list[dict[str, Any]],
+    *,
+    collect_tests: bool = True,
 ) -> None:
     """Record a function definition as a fixture or a `test_*` function."""
     fn_name = _first_identifier(src, node)
@@ -1342,7 +1345,7 @@ def _function_facts(
                 "start_line": node.start_point[0] + 1,
             }
         )
-    elif fn_name.startswith("test_"):
+    elif collect_tests and fn_name.startswith("test_"):
         tests.append(
             {
                 "name": fn_name,
@@ -1450,9 +1453,9 @@ def extract_pytest_facts(src: bytes) -> dict[str, Any]:
     if tree is None:
         return {"fixtures": fixtures, "tests": tests, "classes": classes}
     # Explicit stack, pre-order: deeply nested source must not hit the recursion limit.
-    stack: list[tuple[Node, str | None]] = [(tree.root_node, None)]
+    stack: list[tuple[Node, str | None, bool]] = [(tree.root_node, None, False)]
     while stack:
-        node, enclosing = stack.pop()
+        node, enclosing, in_func = stack.pop()
         if node.type == "class_definition":
             cls_name = _first_identifier(src, node)
             qualname = f"{enclosing}.{cls_name}" if enclosing else cls_name
@@ -1461,6 +1464,7 @@ def extract_pytest_facts(src: bytes) -> dict[str, Any]:
                 classes[qualname] = uf
             enclosing = qualname
         elif node.type == "function_definition":
-            _function_facts(src, node, enclosing, fixtures, tests)
-        stack.extend((child, enclosing) for child in reversed(node.named_children))
+            _function_facts(src, node, enclosing, fixtures, tests, collect_tests=not in_func)
+            in_func = True
+        stack.extend((child, enclosing, in_func) for child in reversed(node.named_children))
     return {"fixtures": fixtures, "tests": tests, "classes": classes}
