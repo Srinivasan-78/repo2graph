@@ -699,12 +699,16 @@ class ScipResolver:
         call_kind: str,
         details: list[dict[str, Any]],
         exact: Mapping[str, dict[str, Any]] | None = None,
+        original_details: list[dict[str, Any]] | None = None,
     ) -> tuple[int, int | None]:
         """Resolve the call sites of `callee` in `sid` that the index covers.
 
         `exact` holds the certain CALLS edges the receiver pass already wrote
         for `sid`, by target: a site the index resolves to one of them adds
         to that edge's count rather than being lost to edge deduplication.
+        `original_details` are the sites before that pass settled some: a line
+        it changed is left to the tiers, since the occurrences on it can no
+        longer be paired with the calls that remain.
 
         Emits the exact edges itself and returns what is left for the
         heuristic tiers: `(remaining call sites, first line among them)`, the
@@ -725,8 +729,14 @@ class ScipResolver:
             per_line.clear()
         resolved: list[tuple[int, str]] = []  # (line, node id or _EXTERNAL)
         leftover: list[int] = []
+        original = Counter(
+            cd.get("line") for cd in (details if original_details is None else original_details)
+        )
         for line in sorted(per_line):
             sites = per_line[line]
+            if original[line] != sites:  # the receiver pass settled some: pairing is off
+                leftover += [line] * sites
+                continue
             occ = [key for _col, key, n in sorted(cov.refs.get(line, ())) if n == name]
             if len(occ) == sites:
                 targets = occ

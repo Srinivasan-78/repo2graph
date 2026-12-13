@@ -600,14 +600,14 @@ def test_every_explicit_export_form_beats_a_star(tmp_path, barrel):
 
 
 def test_an_unterminated_comment_opener_is_stripped_in_linear_time():
-    import time
-
-    from repo2graph.parse import parse_import_details
-
-    raw = "export const sample = `" + "/*x " * 16000 + "`;"
-    started = time.perf_counter()
-    parse_import_details(raw, "javascript")
-    assert time.perf_counter() - started < 1.0
+    """A child with a generous deadline, not a wall-clock assertion: quadratic
+    stripping of 64,000 openers would take minutes, linear a moment."""
+    code = (
+        "from repo2graph.parse import parse_import_details\n"
+        "raw = 'export const sample = `' + '/*x ' * 64000 + '`;'\n"
+        "assert parse_import_details(raw, 'javascript') == []\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, timeout=30)
 
 
 def test_a_router_passed_as_a_parameter_shadows_the_module_router(tmp_path):
@@ -660,3 +660,51 @@ def test_cited_neighbours_suppress_an_identical_copy():
         "", [[seed]], [[twin(1)], [twin(2)]], [], True, 0, len, False
     )
     assert [p["id"] for p, _t in picked] == ["s", "n1"]
+
+
+# --- round seven -----------------------------------------------------------------
+
+
+def test_scip_leaves_a_line_the_receiver_pass_changed_to_the_tiers():
+    """Two SCIP references for a line of three calls: once receiver settlement
+    removes one call, the two references must not be paired with the two left."""
+    from collections import Counter
+
+    from repo2graph.scip import ScipResolver, _Covered
+
+    g = build.__globals__["Graph"](Path("."), "t")
+    g.add_node("sym:m.py::A.run", type="symbol", name="run", path="m.py")
+    g.add_node("sym:m.py::B.run", type="symbol", name="run", path="m.py")
+    g.add_node("sym:m.py::f", type="symbol", name="f", path="m.py")
+    r = ScipResolver.__new__(ScipResolver)
+    r.g, r.stats, r.defined = g, Counter(), set()
+    r.mapping = {"A#run().": "sym:m.py::A.run", "B#run().": "sym:m.py::B.run"}
+    r.emit_call = lambda sid, target, **attrs: g.add_edge(sid, target, "CALLS", **attrs)
+    r.covered = {
+        "m.py": _Covered(
+            refs={5: [(4, "A#run().", "run"), (14, "B#run().", "run")]},
+            relationships={},
+            def_lines=set(),
+        )
+    }
+    remaining = [{"name": "run", "line": 5}, {"name": "run", "line": 5}]
+    original = [*remaining, {"name": "run", "line": 5}]
+    count, _first = r.calls("m.py", "sym:m.py::f", "run", 2, "method", remaining, None, original)
+    assert count == 2 and not [e for e in g.edges if e["type"] == "CALLS"]
+    # The unchanged group pairs as before.
+    count, _first = r.calls("m.py", "sym:m.py::f", "run", 2, "method", remaining)
+    assert count == 0 and {e["dst"] for e in g.edges} == {"sym:m.py::A.run", "sym:m.py::B.run"}
+
+
+def test_each_swap_attempt_uses_its_own_backup_name(tmp_path, monkeypatch):
+    """A backup a failed rollback left behind must not block the next attempt."""
+    staging, target = tmp_path / "staging", tmp_path / "target"
+    for d, text in ((staging, "new"), (target, "old")):
+        (d / "agent").mkdir(parents=True)
+        (d / "agent" / "manifest.json").write_text(text)
+    stale = target / f".agent.old.{os.getpid()}"
+    stale.mkdir()
+    (stale / "manifest.json").write_text("stale")
+    export._swap_entries(staging, target)
+    assert (target / "agent" / "manifest.json").read_text() == "new"
+    assert (stale / "manifest.json").read_text() == "stale"  # the recovery copy stays

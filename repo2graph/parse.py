@@ -2110,7 +2110,7 @@ class ChunkedParsedFile(ParsedFile):
 # Bump whenever extraction output or a cache entry's shape changes: an older
 # cache is ignored wholesale, never half-read, so an incremental build can never
 # differ from a full one. The per-version history is in git.
-PARSE_CACHE_FORMAT = 11
+PARSE_CACHE_FORMAT = 12  # 12: exported declarators recorded as explicit exports
 
 
 def cache_entry(

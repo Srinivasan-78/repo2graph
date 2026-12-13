@@ -282,4 +282,4 @@ def test_a_private_declaration_does_not_shadow_a_star_reexport(tmp_path):
         "a.js": "import { run } from './barrel.js'\nexport function f() { run() }\n",
     }
     got = edges(make(tmp_path, files), "a.js::f")
-    assert got.get("sym:barrel.js::run", {}).get("confidence", 0.0) < 1.0
+    assert {dst: edge["confidence"] for dst, edge in got.items()} == {"sym:api.js::run": 1.0}

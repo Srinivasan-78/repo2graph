@@ -1562,7 +1562,9 @@ def _swap_entries(staging: Path, target: Path) -> None:
     would have, except the open cache (whose build id retires it) and dotfiles.
     """
     late = {AGENT_DIR: 1, LOCAL_FILE: 2}
-    tag = f".old.{os.getpid()}"
+    # Per attempt: a backup left behind by a failed rollback must not block the
+    # next attempt's rename onto the same name (and is kept as a recovery copy).
+    tag = f".old.{os.getpid()}.{_uuid_mod.uuid4().hex[:8]}"
     moved: list[tuple[Path, Path, Path | None]] = []  # (staged entry, dest, backup)
     try:
         for entry in sorted(staging.iterdir(), key=lambda p: (late.get(p.name, 0), p.name)):

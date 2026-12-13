@@ -1945,7 +1945,14 @@ class _CallResolver:
         if scip is not None:
             # Emits the sites SCIP resolves; the tiers get the rest.
             count, rest = scip.calls(
-                rel, sid, callee, count, call_kind, facts.details.get(callee, []), exact=exact
+                rel,
+                sid,
+                callee,
+                count,
+                call_kind,
+                facts.details.get(callee, []),
+                exact=exact,
+                original_details=[cd for cd in sym.call_details if cd["name"] == callee],
             )
             if not count:
                 return
