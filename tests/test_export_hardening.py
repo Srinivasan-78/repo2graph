@@ -7,7 +7,7 @@ Covers:
     imported, not duplicated, by export.py -- so graph.html's legend and
     manifest.json's node_types/edge_types describe the schema identically.
 
-Alerts 792/793 (npm/bin/repo2graph-mcp.js, .github/scripts/prod-igy.js) and
+Alerts 792/793 (npm/bin/repo2graph-mcp.js) and
 issues #370/#371/#376 are JavaScript or already covered by
 tests/test_viz_safety.py, tests/test_repo2graph.py and tests/test_encoding.py
 respectively -- nothing new to pin for those here.

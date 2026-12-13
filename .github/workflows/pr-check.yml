@@ -1,0 +1,151 @@
+name: PR Check
+
+# Lightweight PR gate: verifies each PR has a meaningful description and is
+# mergeable without conflicts; otherwise tags the repository owner explaining
+# what needs to be fixed.
+# Also runs on `push` to main/develop (and workflow_dispatch) to catch open PRs
+# that GitHub could not trigger `pull_request` on due to merge conflicts,
+# without using `pull_request_target` (blocked by default on public repos).
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+  push:
+    branches: [main, develop]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  pr-check:
+    name: PR Description & Mergeability
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check PR description and mergeability
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const marker = '<!-- pr-check -->';
+
+            async function checkPr(prNumber) {
+              let pr;
+              for (let attempt = 0; attempt < 6; attempt++) {
+                ({ data: pr } = await github.rest.pulls.get({
+                  owner,
+                  repo,
+                  pull_number: prNumber,
+                }));
+                if (pr.mergeable !== null) break;
+                await new Promise((r) => setTimeout(r, 2000));
+              }
+
+              const rawBody = (pr.body || '').replace(/<!--[\s\S]*?-->/g, '');
+              const cleanBody = rawBody
+                .replace(/^#+\s.*$/gm, '')
+                .replace(/[-*_`>\[\]()]/g, '')
+                .replace(/\s+/g, ' ')
+                .trim();
+
+              const problems = [];
+              if (cleanBody.length < 20) {
+                problems.push(
+                  'Missing or insufficient PR description (please describe what changed and why, beyond template headings).'
+                );
+              }
+              if (pr.mergeable === false || pr.mergeable_state === 'dirty') {
+                problems.push(
+                  `PR has merge conflicts with \`${pr.base.ref}\` (mergeable_state: \`${pr.mergeable_state}\`). Rebase or merge \`${pr.base.ref}\` to resolve conflicts.`
+                );
+              } else if (pr.mergeable === null) {
+                problems.push(
+                  'Unable to determine PR mergeability yet (GitHub returned `mergeable: null`). Please re-run this check once GitHub finishes computing mergeability.'
+                );
+              }
+
+              const sameRepo =
+                pr.head?.repo?.full_name === `${owner}/${repo}`;
+
+              if (sameRepo) {
+                const comments = await github.paginate(
+                  github.rest.issues.listComments,
+                  { owner, repo, issue_number: prNumber, per_page: 100 }
+                );
+                const existing = comments.find((c) =>
+                  (c.body || '').includes(marker)
+                );
+
+                if (problems.length > 0) {
+                  const mentions = [
+                    `@${owner}`,
+                    pr.user?.login && pr.user.login !== owner
+                      ? `@${pr.user.login}`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' ');
+                  const body = [
+                    marker,
+                    `${mentions} PR check failed:`,
+                    '',
+                    ...problems.map((p) => `- ${p}`),
+                  ].join('\n');
+
+                  if (existing) {
+                    await github.rest.issues.updateComment({
+                      owner,
+                      repo,
+                      comment_id: existing.id,
+                      body,
+                    });
+                  } else {
+                    await github.rest.issues.createComment({
+                      owner,
+                      repo,
+                      issue_number: prNumber,
+                      body,
+                    });
+                  }
+                } else if (existing) {
+                  await github.rest.issues.updateComment({
+                    owner,
+                    repo,
+                    comment_id: existing.id,
+                    body: `${marker}\nPR description and mergeability checks passed.`,
+                  });
+                }
+              }
+
+              return problems;
+            }
+
+            if (context.eventName === 'pull_request') {
+              const problems = await checkPr(
+                context.payload.pull_request.number
+              );
+              if (problems.length > 0) {
+                core.setFailed(problems.join(' | '));
+              }
+              return;
+            }
+
+            const openPrs = await github.paginate(github.rest.pulls.list, {
+              owner,
+              repo,
+              state: 'open',
+              per_page: 100,
+            });
+            for (const pr of openPrs) {
+              const problems = await checkPr(pr.number);
+              if (problems.length > 0) {
+                core.warning(`PR #${pr.number}: ${problems.join(' | ')}`);
+              }
+            }

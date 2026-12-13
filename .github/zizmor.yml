@@ -1,6 +1,5 @@
 # zizmor audit configuration (#402). Each ignore pins one finding at one
-# file:line; tests/test_prod_igy.py checks each pin still sits on its construct,
-# so re-anchor both after moving a pinned line.
+# file:line; re-anchor after moving a pinned line.
 rules:
   artipacked:
     ignore:
@@ -9,22 +8,9 @@ rules:
       - publish.yml:85     # prepare-release: `git push origin refs/tags/$tag`
       - publish.yml:508    # release: `git push -f origin refs/tags/$major`
 
-  dangerous-triggers:
-    ignore:
-      # Mitigated and test-enforced (tests/test_prod_igy.py): sparse checkout of
-      # the script only, an author_association gate, `--ignore-scripts`. The
-      # write-scoped identity is needed to label PRs and comment.
-      - prod-igy.yml:6
-
   self-repository:
     ignore:
       # These jobs smoke-test the action at the checked-out commit by design.
       - ci.yml:571         # action: smoke-tests the composite action itself
       - index-repo.yml:67  # index: dispatch-driven build against a target repo
       - self-index.yml:34  # index: keeps this repo's own graph fresh
-
-  adhoc-packages:
-    ignore:
-      # The script's only npm dependency: exact version, opt-in, and
-      # `--ignore-scripts`; a lockfile for one package adds surface.
-      - prod-igy.yml:99

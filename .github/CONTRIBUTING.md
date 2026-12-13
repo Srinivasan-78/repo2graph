@@ -94,10 +94,6 @@ because it is parser *input* — deliberately pathological code — while still 
 to `main` as a single PR when a release is cut (see [Releasing](#releasing)). A
 PR opened against `main` will be asked to retarget, which is a wasted round trip for you.
 
-When you open a PR, the `prod-igy` bot inspects your branch against its base, applies type/size/area
-labels, and reports whether the branch is up to date and conflict-free. If it has drifted or
-conflicts, the bot comments with rebase instructions so the CI result stays meaningful.
-
 ### Review before you push
 
 The first code review happens on your machine, not on GitHub. With the
@@ -756,7 +752,7 @@ from every issue irreversibly, so this is the last step, not the first.
 
 That is 61 → 51, with every remaining label on exactly one axis: **type**, **area**, **priority**,
 **state**, or **PR metadata** (`size/*`, `needs-rebase`, `has-conflicts`, and the rest, which
-`prod-igy` applies to pull requests and which no issue should carry).
+no issue should carry).
 
 ### 4.3 The axes, after consolidation
 
