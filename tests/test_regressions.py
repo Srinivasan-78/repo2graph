@@ -1244,7 +1244,7 @@ def test_launcher_forwards_a_signal_and_waits_for_the_server(
         # The whole process group: on a failure the shim would otherwise sleep
         # on for a minute after the launcher is gone.
         try:
-            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            os.killpg(proc.pid, signal.SIGKILL)  # the pid is the group id (start_new_session)
         except (ProcessLookupError, PermissionError):
             pass
         proc.wait(timeout=10)

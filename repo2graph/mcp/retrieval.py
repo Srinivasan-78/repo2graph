@@ -315,12 +315,13 @@ def tool_repo_neighbours(
         )
     depth = _clamp(hops, 1, 0, MCP_MAX_HOPS)
     # `hops=0` expands no edge, and the node's own TESTS links are not a hop.
-    groups, totals = _first_hop(index, node_id, min(depth, 1), floor)
+    groups, totals, counted = _first_hop(index, node_id, min(depth, 1), floor)
     total = sum(totals.values())
     rows = _fair_share(groups, limit)
     further: list[tuple[str, str, str, str]] = []
     if depth > 1:
-        shown = {row[0] for rows_ in groups.values() for row in rows_}
+        # Every counted direct neighbour, sampled or not: none is "further".
+        shown = counted | {row[0] for rows_ in groups.values() for row in rows_}
         # A few edges per node first, for spread; then the rest, so the total is right.
         for per_hop in (6, MCP_MAX_PAGED_NEIGHBOURS):
             for row in index.expand(
@@ -369,9 +370,10 @@ _NEIGHBOUR_ORDER = (
 
 def _first_hop(
     index: Index, node_id: str, hops: int, floor: float
-) -> tuple[dict[str, list[tuple[str, str, str, str]]], dict[str, int]]:
+) -> tuple[dict[str, list[tuple[str, str, str, str]]], dict[str, int], set[str]]:
     """Every direct neighbour that may be shown, by "EDGE direction", the surest
-    first, and how many each group holds before `expand` samples them."""
+    first; how many each group holds before `expand` samples them; and the ids
+    counted, so a deeper walk does not report one of them again as "further"."""
     groups: dict[str, list[tuple[str, str, str, str]]] = {name: [] for name in _NEIGHBOUR_ORDER}
     # One row per neighbour, under the link a reader asks about first: a nested
     # helper that is also called is a callee.
@@ -387,10 +389,13 @@ def _first_hop(
             if rank.get(f"{etype} {way}", 99) < rank.get(held, 100):
                 best[dst] = (etype, way)
     totals: dict[str, int] = {}
+    counted: set[str] = set()
     if hops:
         for dst, (etype, way) in best.items():
-            if not _path_secret(index, dst):
+            # The seed itself is not its own neighbour (`expand` leaves it out too).
+            if dst != node_id and not _path_secret(index, dst):
                 totals[f"{etype} {way}"] = totals.get(f"{etype} {way}", 0) + 1
+                counted.add(dst)
     for dst, etype, way, _ in index.expand(
         [node_id],
         hops=hops,
@@ -406,6 +411,7 @@ def _first_hop(
         if not _path_secret(index, dst):
             groups.setdefault(f"TESTS {way}", []).append((dst, "TESTS", way, node_id))
             totals[f"TESTS {way}"] = totals.get(f"TESTS {way}", 0) + 1
+            counted.add(dst)
 
     def unsure(row: tuple[str, str, str, str]) -> tuple[float, bool]:
         edge = direct.get((row[0], row[1])) or {}
@@ -416,10 +422,14 @@ def _first_hop(
 
     groups = {name: sorted(rows, key=unsure) for name, rows in groups.items() if rows}
     rank_all = {name: i for i, name in enumerate(_NEIGHBOUR_ORDER)}
-    return groups, {
-        name: max(totals.get(name, 0), len(groups.get(name, ())))
-        for name in sorted(set(totals) | set(groups), key=lambda n: rank_all.get(n, 99))
-    }
+    return (
+        groups,
+        {
+            name: max(totals.get(name, 0), len(groups.get(name, ())))
+            for name in sorted(set(totals) | set(groups), key=lambda n: rank_all.get(n, 99))
+        },
+        counted,
+    )
 
 
 def _fair_share(
@@ -1065,6 +1075,11 @@ def tool_repo_path_between(
                     for etype, direction, edge in reversed(bedges)
                 ]
                 combined.append((nodes, edges))
+        # Keep only the best so far: with many meeting nodes the candidates
+        # would otherwise multiply, and `max_paths` is the bound a caller asked for.
+        combined.sort(key=lambda pe: (len(pe[0]), -_min_conf(pe[1])))
+        del combined[paths_limit:]
+        seen_seqs = {tuple(nodes) for nodes, _ in combined}
 
     combined.sort(key=lambda pe: (len(pe[0]), -_min_conf(pe[1])))
     combined = combined[:paths_limit]
@@ -1191,6 +1206,7 @@ def tool_repo_blast_radius(
     if want_cochange and file_id is not None:
         pairs = _cochange_pairs(index, file_id)
         cochange_paths = {(index.store.node(d) or {}).get("path") or d for d, _ in pairs}
+        cochange_trunc = len(pairs) > lim  # the displayed rows are still a cut
         for dst, edge in pairs[:lim]:
             cochange_rows.append(
                 {

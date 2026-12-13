@@ -154,3 +154,16 @@ def test_the_file_qualifier_is_applied_before_the_next_name_tier(tmp_path):
     (root / "b.py").write_text("def save():\n    return 2\n", encoding="utf8")
     tasks.build_index(root, root / ".r2g")
     assert resolve_node(Index(root / ".r2g"), "a.py::save") == "sym:a.py::Save"
+
+
+@pytest.mark.parametrize("kwargs", [{"cursor": ""}, {"budget_tokens": 100}])
+def test_outline_rejects_paging_and_budget(index, kwargs):
+    from repo2graph.mcp.retrieval import tool_repo_search
+
+    result = tool_repo_search(index, "save", detail="outline", **kwargs)
+    assert isinstance(result, ToolError)
+    assert result == (
+        "detail='outline' is one unpaged list of up to 20 locations: it takes no "
+        "`cursor` or `budget_tokens`. Drop them, or use the default detail."
+    )
+    assert not isinstance(tool_repo_search(index, "save", detail="outline"), ToolError)

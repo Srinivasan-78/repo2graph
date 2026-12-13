@@ -599,7 +599,7 @@ def _index_summary(out: Path, repo: Path | None, include_paths: bool) -> dict[st
     return {
         "available": True,
         "commit": src.get("commit"),
-        "dirty_at_build": bool(src.get("dirty")),
+        "dirty_at_build": src.get("dirty"),  # None when git status was not trustworthy
         "index": {
             "tool_version": report["index"].get("tool_version"),
             "schema_version": report["index"].get("schema_version"),

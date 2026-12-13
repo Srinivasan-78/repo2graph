@@ -186,7 +186,7 @@ def test_jsonl_matches_json_dumps_on_odd_values() -> None:
     rows += [{"f": f} for f in floats]
     rows += [{}, {"": ""}, {c: c for c in NASTY_CHARS}, {"long": NASTY_CHARS * 5000}]
     # `_no_python`: every one of these is within what the native side renders.
-    assert _jsonl(iter(rows), _no_python) == (len(rows), "".join(map(_line, rows)).encode())
+    assert _jsonl(rows, _no_python) == (len(rows), "".join(map(_line, rows)).encode())
 
 
 @needs_native

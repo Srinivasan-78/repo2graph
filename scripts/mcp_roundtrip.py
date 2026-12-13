@@ -86,7 +86,10 @@ class Session:
         deadline = time.monotonic() + TIMEOUT
         while True:
             try:
-                line = self._lines.get(timeout=max(0.0, deadline - time.monotonic()))
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:  # a queue kept full of notifications never raises Empty
+                    raise queue.Empty
+                line = self._lines.get(timeout=remaining)
             except queue.Empty:
                 raise SystemExit(f"no reply to {method!r} within {TIMEOUT}s") from None
             if not line:

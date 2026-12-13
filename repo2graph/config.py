@@ -560,6 +560,8 @@ def _read(path: Path) -> str | None:
     """
     if not path.exists() and not path.is_symlink():
         return None
+    if not path.is_file():  # a directory, a dangling symlink, or a FIFO that would block
+        raise OSError(f"{path} is not a regular file")
     # -sig: some Windows editors start the file with a BOM, which TOML rejects.
     return path.read_text(encoding="utf-8-sig")
 

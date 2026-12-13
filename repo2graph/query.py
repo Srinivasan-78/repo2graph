@@ -780,8 +780,10 @@ class Index:
     def __init__(self, outdir: Path, store: GraphStore | None = None):
         self.dir = Path(outdir).resolve()
         self._overview: str | None = None
-        self._manifest: dict[str, Any] | None = None
-        self._load_manifest()  # an unsupported format fails at open; caching stays lazy
+        # Read at open: an unsupported format fails here, and the held graph is
+        # tied to this build (a refresh must not change what `manifest` says it
+        # answered from). `or None` keeps an unreadable manifest lazy.
+        self._manifest: dict[str, Any] | None = self._load_manifest() or None
         # Every graph read goes through `self.store` (store.py, #306).
         self.store: GraphStore = store or MemoryGraphStore(
             read_jsonl(artifact_path(self.dir, "nodes.jsonl")),
@@ -881,7 +883,7 @@ class Index:
         else:
             ids = [c.get("id") for c in self.chunks]
         if not artifact_path(self.dir, "bm25.meta.json").is_file():
-            return False  # before `self.manifest`, which stays lazy
+            return False
         loaded = read_bm25(self.dir, ids, self.manifest.get("build_id"))
         if loaded is None:
             return False
@@ -1111,7 +1113,9 @@ class Index:
             for p in parts
             if isinstance(a := p.get("start_line"), int) and isinstance(b := p.get("end_line"), int)
         ]
-        if spans and len(spans) == len(parts):
+        # Whole-file parts only: a residual's endpoints span the definitions
+        # the chunker cut out of it, so its range is not its line count.
+        if spans and len(spans) == len(parts) and all(p.get("type") == "file" for p in parts):
             # Unique lines: the chunker overlaps adjacent parts by a few lines.
             held = len({ln for a, b in spans for ln in range(a, b + 1)})
         else:
@@ -2163,8 +2167,10 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
             # opens the next page instead of being lost.
             break
     if graph_neighbours and not picked:
-        # A neighbour without a seed is context without a question.
-        return picked, fitted_seeds, True, 0
+        # A neighbour without a seed is context without a question; the
+        # lexical fill below stands on its own and is still tried.
+        graph_neighbours = []
+        truncated = True
     if cite_neighbours:
         for forms in graph_neighbours:
             c = forms[-1]
@@ -2176,13 +2182,13 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
     ahead = FILL_NEIGHBOURS if more else len(graph_neighbours)
     missed: list[Record] = []
     for forms in graph_neighbours[:ahead]:
-        if not shown(forms[-1]) and not take_any(forms):
+        if not any(shown(c) for c in forms) and not take_any(forms):
             missed.append(forms[-1])
     for forms in more:
-        if not shown(forms[-1]) and not take_any(forms):
+        if not any(shown(c) for c in forms) and not take_any(forms):
             rejected_fill += 1  # selected, distinct, and cut by the budget: omitted
     for forms in graph_neighbours[ahead:]:
-        if not shown(forms[-1]) and not take_any(forms):
+        if not any(shown(c) for c in forms) and not take_any(forms):
             missed.append(forms[-1])
     for c in missed:
         # The compressed view shows one line, so its cite must not claim the

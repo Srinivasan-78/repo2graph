@@ -259,7 +259,7 @@ def _dispatch_tool(
         return text
     if name == "repo_map":  # already leads with the stale note; swap it, never stack
         head, sep, rest = text.partition("._\n\n")
-        return note + rest if sep and head.startswith("_note: index may be stale") else text
+        return note + (rest if sep and head.startswith("_note: index may be stale") else text)
     # `note + text` is a plain str; keep a page's cursor for _meta.nextCursor.
     cursor = getattr(text, "next_cursor", None)
     text = note + text

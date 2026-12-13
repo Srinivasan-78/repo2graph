@@ -1865,7 +1865,13 @@ class _CallResolver:
                 return inherited, "base_class", 0
         if tier2 := [c for c in self.by_name_path.get((callee, rel), ()) if c in pool]:
             return tier2, "same_file", 1
-        tier3, how = self.tier3_imported(rel, callee, pool)
+        # A call through a local binding (a parameter shadowing the import) is
+        # not a call of the import, so the imported file's symbols are no tier.
+        tier3, how = (
+            ([], "")
+            if sites and all(cd.get("local") for cd in sites)
+            else self.tier3_imported(rel, callee, pool)
+        )
         if tier3:
             return tier3, how, 2
         rel_dir = rel.rpartition("/")[0]
@@ -2148,6 +2154,8 @@ def build(
     resolver = _CallResolver(g, parsed, max_call_candidates, file_index, ctx)
     # `build --scip` (#380): exact targets where a SCIP index covers the site.
     scip = ScipResolver.for_build(getattr(config, "scip_index", None), g, parsed)
+    if scip is not None:
+        scip.emit_call = resolver._add_call  # an exact edge upgrades an ambiguous one
     for rel, pf in parsed.items():
         resolver.resolve_file(rel, pf, scip)
 

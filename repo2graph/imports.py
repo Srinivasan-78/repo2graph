@@ -451,6 +451,13 @@ _JS_EXPORT_RE = re.compile(
     r"export\s*(?:type\s*)?(?:(?P<star>\*)(?P<ns>\s*as\s+\S+)?|\{[^}]*\})\s*(?P<src>from\b)?"
 )
 # `export default Name` and `export default function|class Name`.
+# `export class Worker`, `export function run`, `export const x`: a declaration
+# that is also the file's explicit export of that name.
+_JS_DECL_EXPORT_RE = re.compile(
+    r"export\s+(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?"
+    r"(?:class|function\s*\*?|interface|enum|const|let|var)\s+"
+    r"(?P<name>[A-Za-z_$][\w$]*)"
+)
 _JS_DEFAULT_RE = re.compile(
     r"export\s+default\s+(?:"
     r"(?:(?:async\s+)?function\b\s*\*?\s*|(?:abstract\s+)?class\s+|interface\s+)"
@@ -580,6 +587,8 @@ class ReceiverResolver:
             for raw in () if python else pf.imports:
                 if m := _JS_DEFAULT_RE.match(raw):
                     exports["default"].append(ImportDetail(raw, "", m["def"] or m["ref"]))
+                elif m := _JS_DECL_EXPORT_RE.match(raw):
+                    exports[m["name"]].append(ImportDetail(raw, "", m["name"]))
         self._defs[rel], self._imports[rel], self._stars[rel] = defs, imports, stars
         self._exports[rel] = exports
         self._by_key[rel] = keys
@@ -680,6 +689,8 @@ class ReceiverResolver:
             if barrel is None:
                 continue
             self._load(barrel)
+            if self._exports[barrel].get(d.name or name):
+                continue  # an explicit export (even one we cannot follow) beats a star
             for star in self._exports[barrel].get("*", ()):
                 f = self._js_file(barrel, star.module)
                 v = self.name(f, d.name or name, True) if f else None
@@ -694,14 +705,18 @@ class ReceiverResolver:
             return found.pop() if len(found) == 1 else None
         if name == "default":  # an anonymous one, perhaps; a star never carries it
             return None
+        # Explicit exports (declarations included) were handled above; a star
+        # re-export is consulted before a local binding, which at this point is
+        # a private declaration or an import the file never exported by name.
         stars = [f for d in exports.get("*", ()) if (f := self._js_file(rel, d.module))]
         through = {v for f in stars if (v := self.name(f, name, True))}
+        if len(through) == 1:
+            return through.pop()
+        if through:
+            return None
         if self._defs[rel].get(name) or self._imports[rel].get(name):
-            # shortcut: the parser does not say whether a local declaration is
-            # exported, so when a star also carries the name no side is certain;
-            # upgrade once Symbol records `exported`.
-            return None if through else self.name(rel, name)
-        return through.pop() if len(through) == 1 else None
+            return self.name(rel, name)  # CommonJS and forms the regexes miss
+        return None
 
     def _find_name(self, rel: str, name: str) -> Value | None:
         self._load(rel)
@@ -907,6 +922,20 @@ class ReceiverResolver:
         """
         if cid in self._chains:
             return self._chains[cid]
+        # Iterative preflight: a hierarchy past 64 ancestors keeps its own methods
+        # and leaves inherited calls to the tiers, before the recursion below.
+        pending, ancestors = [cid], set()
+        while pending:
+            cur = pending.pop()
+            if cur in ancestors:
+                continue
+            ancestors.add(cur)
+            if len(ancestors) > 64:
+                self._chains[cid] = ([cid], False)
+                return self._chains[cid]
+            owner = self._symbol(cur)
+            if owner is not None:
+                pending += [m for b in owner[1].bases for m in self.match_bases(owner[0], b)[0]]
         self._chains[cid] = ([cid], False)  # what a cycle through `cid` sees
         found = self._symbol(cid)
         if found is None:
@@ -1091,7 +1120,12 @@ class ReceiverResolver:
             return None  # a class the node limit dropped: the tiers decide, no verdict
         chain, complete = self._chain(value.ref)
         found = self._found(value.ref, name)
-        if found and not complete and found != self._methods(value.ref, name):
+        if (
+            self.g.nodes[value.ref].get("lang") == "python"  # _known_base is Python-only
+            and found
+            and not complete
+            and found != self._methods(value.ref, name)
+        ):
             # Inherited through an order we cannot trust: not an exact answer.
             return None
         below: list[str] = []

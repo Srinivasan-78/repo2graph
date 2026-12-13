@@ -42,9 +42,16 @@ def test_an_optional_map_on_the_first_page_is_not_truncation(roomy):
 def test_page_zero_keeps_a_seed_the_optional_map_would_squeeze_out(roomy):
     """`repo_map=None` adds the map only from budget the seeds did not need,
     on the first page as well as unpaged."""
-    body = roomy.pack_context(QUERY, budget_chars=0, repo_map=False, fill=False, k=1)["used_chars"]
-    pack = roomy.pack_context(QUERY, seed_offset=0, k=1, budget_chars=body + 20)
-    assert pack["chunks"] and pack["omitted_chunk_count"] == 0
+    # 422: the rendered `route_request` block costs 402 characters, so the seed
+    # fits only without the map; a literal, so a rendering regression cannot
+    # grow the budget along with itself.
+    pack = roomy.pack_context(
+        "route_request", seed_offset=0, k=1, budget_chars=422, expand_graph=False
+    )
+    assert {(c["node_id"], c["why"]) for c in pack["chunks"]} == {
+        ("sym:pkg/gateway.py::route_request", "seed")
+    }
+    assert pack["omitted_chunk_count"] == 0
     assert not pack["markdown"].startswith("# Map")
 
 

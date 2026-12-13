@@ -464,7 +464,10 @@ def _spans_to_check(
 ) -> dict[str, list[tuple[int, int]]]:
     """path -> changed line spans (empty: the whole file), from whichever source was given."""
     if modified_spans is not None:
-        return {k.replace("\\", "/"): v for k, v in modified_spans.items()}
+        given = DiffSpans()  # keeps `.deleted` when a caller passes a parsed diff
+        given.update({k.replace("\\", "/"): v for k, v in modified_spans.items()})
+        given.deleted = {p.replace("\\", "/") for p in getattr(modified_spans, "deleted", ())}
+        return given
     if base_commit is not None:
         return get_git_diff_spans(base_commit, repo_path=repo_path or ".")
     if modified_files is not None:

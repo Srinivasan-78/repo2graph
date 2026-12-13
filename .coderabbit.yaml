@@ -63,8 +63,9 @@ reviews:
         documented footguns in CONTRIBUTING.md; check changes there against those invariants.
     - path: "repo2graph/mcp/**"
       instructions: >-
-        MCP server. Tool names, argument schemas and PROTOCOL_VERSION are a public contract
-        shared with editors/vscode; flag any change not mirrored there and in server.json.
+        MCP server. Check tool names and argument schemas against repo2graph/mcp/schemas.py
+        and affected editors/vscode callers. Check protocol compatibility with editors/vscode.
+        Require server.json updates when registry package or transport metadata changes.
         Tool errors must be ToolError, never raw tracebacks to the client.
     - path: "rust-scanner/**/*.rs"
       instructions: >-

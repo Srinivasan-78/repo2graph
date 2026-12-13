@@ -171,6 +171,10 @@ def test_one_refresh_runs_at_a_time(project, index, monkeypatch):
 
 
 def test_a_finished_refresh_is_not_reported_as_running(project, index, monkeypatch):
+    from types import SimpleNamespace
+
+    # A frozen clock: the cooldown must not expire because the host paused.
+    monkeypatch.setattr(tasks, "time", SimpleNamespace(monotonic=lambda: 1.0))
     monkeypatch.setattr(tasks, "_next_refresh", {})
     monkeypatch.setattr(tasks, "build_index", lambda repo, out, **_kw: None)
     out = project / ".r2g"
@@ -324,3 +328,13 @@ def test_the_repo_map_is_about_the_code_not_its_tests(tmp_path):
     tasks.build_index(src, src / ".r2g")
     overview = dispatch(Index(src / ".r2g"), "repo_map", {})
     assert "core.py" in overview and "test_core.py" not in overview
+
+
+@pytest.mark.parametrize("policy", ["off", "warn-only"])
+def test_refresh_retains_redaction_policy(project, policy):
+    out = project / ".r2g"
+    tasks.build_index(project, out)
+    (project / ".repo2graph.toml").write_text(f'secret-policy = "{policy}"\n', encoding="utf8")
+    tasks.build_index(project, out, refresh=True)
+    manifest = json.loads((out / "agent" / "manifest.json").read_text(encoding="utf8"))
+    assert manifest["secret_filter_policy"] == "redact-match"

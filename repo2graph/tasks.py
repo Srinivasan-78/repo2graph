@@ -105,13 +105,14 @@ def watch(
 ) -> int:
     """Poll until interrupted (or `max_rebuilds` rebuilds); return how many ran.
 
-    `baseline` is the tree as the index being watched saw it, taken before that
-    build, so an edit made while it ran is noticed by the first poll. The
-    snapshot is never retaken after a rebuild for the same reason: `last` is
-    what the rebuild read, and anything newer must still count as a change.
+    `baseline` says the tree was snapshotted before the index being watched was
+    built: one reconciling (incremental, and so cheap) rebuild is scheduled at
+    once, since an edit made while that build ran may or may not be in it.
+    After every rebuild the tree is snapshotted again; a difference from what
+    the rebuild started from is a change still to pick up, never absorbed.
     """
-    last = take_snapshot() if baseline is None else baseline
-    changed_at: float | None = None
+    last = take_snapshot()
+    changed_at: float | None = clock() if baseline is not None else None
     rebuilds = 0
     while max_rebuilds is None or rebuilds < max_rebuilds:
         sleep(interval)
@@ -123,6 +124,10 @@ def watch(
             changed_at = None
             rebuild()
             rebuilds += 1
+            after = take_snapshot()
+            if after != last:
+                changed_at = clock()
+            last = after
     return rebuilds
 
 
@@ -186,7 +191,8 @@ def _redaction_floor(out: Path, config_kw: dict[str, Any]) -> None:
     from .status import _read_json
 
     held = _read_json(artifact_path(out, "manifest.json")).get("secret_filter_policy")
-    if held == "redact-match" and config_kw.get("secret_policy", held) != held:
+    # Only the policies that stop redacting; `exclude-file` is stricter, not weaker.
+    if held == "redact-match" and config_kw.get("secret_policy", held) in ("warn-only", "off"):
         config_kw["secret_policy"] = held
 
 

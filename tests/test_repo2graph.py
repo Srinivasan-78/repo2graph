@@ -3448,15 +3448,16 @@ def test_index_lazy_overview_and_manifest(tmp_path):
     )
 
     idx = Index(out)
-    # Unloaded initially
+    # The overview is unloaded until asked for; the manifest is held from open,
+    # so a refresh publishing a new build cannot change what this index says it
+    # answered from.
     assert idx._overview is None
-    assert idx._manifest is None
+    assert idx._manifest is not None
 
     # Accessing properties loads them
     assert "Repo Overview" in idx.overview
     assert idx._overview is not None
     assert idx.manifest.get("format") == "repo2graph/1"
-    assert idx._manifest is not None
 
     # Mutating disk file does not alter cached value
     (human / "overview.md").write_text("# Altered Overview\n", encoding="utf8")

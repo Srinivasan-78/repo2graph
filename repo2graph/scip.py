@@ -47,8 +47,9 @@ from __future__ import annotations
 import hashlib
 import stat
 from collections import Counter
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -612,6 +613,10 @@ class ScipResolver:
     def __init__(self, index: ScipIndex, g: GraphLike, parsed: Mapping[str, ParsedFile]) -> None:
         self.g = g
         self.stats = g.stats
+        # How an in-repo CALLS edge is written. `graph.build` swaps in its
+        # resolver's `_add_call`, so an exact SCIP edge replaces an ambiguous
+        # one the receiver pass already emitted to the same target.
+        self.emit_call: Callable[..., Any] = partial(g.add_edge, etype="CALLS")
         self.covered: dict[str, _Covered] = {}
         # symbol key -> the one node it is defined as
         self.mapping: dict[str, str] = {}
@@ -754,7 +759,7 @@ class ScipResolver:
                 self.stats["calls_external"] += 1
                 self.stats["scip_call_sites_external"] += hits[target]
             else:
-                self.g.add_edge(sid, target, "CALLS", candidate_count=1, **common)
+                self.emit_call(sid, target, candidate_count=1, **common)
 
     def note_ambiguous(self, rel: str) -> None:
         """The heuristic emitted an ambiguous fan-out from `rel`."""

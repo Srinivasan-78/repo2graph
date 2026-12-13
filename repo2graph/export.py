@@ -1573,13 +1573,16 @@ def _swap_entries(staging: Path, target: Path) -> None:
                 backup = old
             moved.append((entry, dest, backup))
             _rename(entry, dest)
-    except OSError:
+    except OSError as swap_exc:
         for entry, dest, backup in reversed(moved):
-            with suppress(OSError):
+            try:
                 if dest.exists() or dest.is_symlink():
                     _rename(dest, entry)  # the new entry, back to staging
                 if backup is not None:
                     _rename(backup, dest)
+            except OSError as restore_exc:
+                # Keep restoring the rest; the caller learns of each failure.
+                swap_exc.add_note(f"rollback failed; index may be incomplete: {restore_exc}")
         raise
     kept = {entry.name for entry, _, _ in moved} | {"graph.sqlite"}
     for p in [*target.iterdir(), *(b for _, _, b in moved if b is not None)]:
@@ -1588,7 +1591,9 @@ def _swap_entries(staging: Path, target: Path) -> None:
         if p.is_dir() and not p.is_symlink():
             shutil.rmtree(p, ignore_errors=True)
         else:
-            p.unlink(missing_ok=True)
+            # Publication is complete; a stale file held open must not fail the build.
+            with suppress(OSError):
+                p.unlink(missing_ok=True)
     shutil.rmtree(staging, ignore_errors=True)
 
 
