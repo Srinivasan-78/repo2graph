@@ -1059,6 +1059,20 @@ def _router_bindings(src: bytes, root: Node) -> dict[str, list[str | None]]:
                     bound.setdefault(_text(src, left), []).append(
                         _prefix_keyword(src, right) if top else None
                     )
+                elif left is not None:
+                    # `router, other = pair`: bound to nothing this file can name.
+                    targets = [left]
+                    while targets:
+                        item = targets.pop()
+                        if item.type == "identifier":
+                            bound.setdefault(_text(src, item), []).append(None)
+                        elif item.type in (
+                            "pattern_list",
+                            "tuple_pattern",
+                            "list_pattern",
+                            "list_splat_pattern",
+                        ):
+                            targets.extend(item.named_children)
             # Below a definition the statements are another scope's.
             nested = child.type in ("function_definition", "class_definition")
             stack.append((child, top and not nested))

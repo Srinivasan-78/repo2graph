@@ -767,3 +767,78 @@ def test_a_router_bound_by_a_loop_shadows_the_module_router(tmp_path):
     )
     g = build(_write(tmp_path, {"app.py": src}), jobs=1, config=BuildConfig(framework_edges=True))
     assert _routes(g, "app.py::make") == {"route:GET /items"}
+
+
+# --- round ten -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "literal",
+    ['"/*x " * 64000', "'\\\\\"' * 22000"],
+    ids=["comment-openers", "escaped-quotes"],
+)
+def test_the_import_matcher_is_linear_on_hostile_literals(literal):
+    """A child with a generous deadline: quadratic scanning would take minutes."""
+    code = (
+        "from repo2graph.parse import parse_import_details\n"
+        f"raw = 'export const sample = `' + {literal} + '`;'\n"
+        "parse_import_details(raw, 'javascript')\n"  # no import to find; it must simply return
+    )
+    subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, timeout=30)
+
+
+def test_a_router_destructured_in_a_factory_shadows_the_module_router(tmp_path):
+    src = (
+        "from fastapi import APIRouter\n\nif True:\n    router = APIRouter(prefix='/public')\n\n\n"
+        "def make(pair):\n    router, other = pair\n\n    @router.get('/items')\n"
+        "    def items(): pass\n\n    return router\n"
+    )
+    g = build(_write(tmp_path, {"app.py": src}), jobs=1, config=BuildConfig(framework_edges=True))
+    assert _routes(g, "app.py::make") == {"route:GET /items"}
+
+
+def test_a_declaration_export_behind_a_long_comment_still_beats_a_star(tmp_path):
+    barrel = "export /*" + "x" * 320 + "*/ function run() {}\nexport * from './api.js'\n"
+    files = {**OTHER, **IMPORTER, "barrel.js": barrel}
+    assert _calls_of_f(tmp_path, files) == {"sym:barrel.js::run": 1.0}
+
+
+def test_a_reindented_copy_is_still_a_copy():
+    from repo2graph.query import _fit_pack
+
+    body = "def helper(x):\n    return x + 1  # " + "same body " * 10
+    seed = {
+        "id": "s",
+        "node_id": "sym:m.py::alpha",
+        "type": "symbol",
+        "path": "m.py",
+        "start_line": 1,
+        "end_line": 2,
+        "text": "def alpha():\n    return 1",
+        "why": "seed",
+    }
+
+    def twin(i: int, indent: str) -> dict:
+        return {
+            "id": f"n{i}",
+            "node_id": f"sym:{i}.py::helper",
+            "type": "symbol",
+            "path": f"{i}.py",
+            "start_line": 1,
+            "end_line": 2,
+            "text": body.replace("\n    ", f"\n{indent}"),
+            "why": "CALLS",
+        }
+
+    picked, _f, _c, _r = _fit_pack(
+        "", [[seed]], [[twin(1, "    ")], [twin(2, "        ")]], [], False, 0, len, False
+    )
+    assert [p["id"] for p, _t in picked] == ["s", "n1"]
+
+
+def test_index_status_reports_the_submodule_scope(tmp_path):
+    src = _write(tmp_path / "src", {"m.py": "x = 1\n"})
+    g = build(src, jobs=1)
+    out = tmp_path / "out"
+    dump_all(g, iter_chunks(g), out, {"jsonl"})
+    assert "submodules_checked" in status.index_status(out, repo=src)["source"]

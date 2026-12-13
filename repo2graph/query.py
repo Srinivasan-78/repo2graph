@@ -2148,7 +2148,7 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
                 return False
             body += block
         picked.append((rec, text))
-        bodies.add(text.strip())
+        bodies.add(" ".join(text.split()))  # whitespace-insensitive: a reindented copy is a copy
         return True
 
     def take_any(forms: list[Record]) -> bool:
@@ -2156,7 +2156,7 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
 
     def shown(c: Record) -> bool:
         """Already picked, inside a symbol that is (a packed class's method), or a copy of one."""
-        code = (c.get("text") or "").strip()
+        code = " ".join((c.get("text") or "").split())
         if len(code) >= MIN_COPY_CHARS and code in bodies:
             return True
         return any(p.get("id") == c.get("id") for p, _text in picked) or any(
@@ -2189,7 +2189,7 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
                 continue
             if take({**c, "citation_only": True}, _chunk_signature(c.get("text") or "")):
                 # The citation shows this body: an identical neighbour is a copy of it.
-                bodies.add((c.get("text") or "").strip())
+                bodies.add(" ".join((c.get("text") or "").split()))
             else:
                 truncated = True
         return picked, fitted_seeds, truncated, 0

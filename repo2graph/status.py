@@ -469,6 +469,8 @@ def index_status(out: Path | str, repo: Path | str | None = None) -> dict[str, A
             # None: git status could not be trusted (filters disabled), not "clean".
             "dirty": revision.get("dirty"),
             "dirty_unverified": revision.get("dirty_unverified"),
+            # False: git status skipped submodule worktrees; None on an older manifest.
+            "submodules_checked": revision.get("submodules_checked"),
             "dirty_files": revision.get("dirty_files"),
             "remote_url": revision.get("remote_url"),
             "remote": remote,

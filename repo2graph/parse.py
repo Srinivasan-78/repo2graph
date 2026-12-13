@@ -1532,7 +1532,9 @@ _JS_MODULE_RE = re.compile(r"""(?:from\s+)?['"]([^'"]+)['"]""")
 _JS_STRING_OR_COMMENT_RE = re.compile(
     # An unterminated `/*` runs to the end: without `\Z` each opener in a long
     # template literal would rescan everything after it.
-    r"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|//[^\n]*|/\*.*?(?:\*/|\Z)""",
+    # An unterminated string runs to the end for the same reason: each `\"` in a
+    # long template literal would otherwise start a search for a closer.
+    r"""("(?:\\.|[^"\\])*(?:"|\Z)|'(?:\\.|[^'\\])*(?:'|\Z))|//[^\n]*|/\*.*?(?:\*/|\Z)""",
     re.S,
 )
 _JS_NAMED_RE = re.compile(r"\{([^}]+)\}")
@@ -1574,6 +1576,17 @@ def _declaration_export(lang: str, node: Node, sym: Symbol) -> list[ImportDetail
     declaration is an explicit export of its own name, which the statement-level
     regexes see only for the first. The clause is synthesised for `imports.py`."""
     parent = node.parent
+    # A named declaration under `export`, from the AST rather than the statement
+    # text, which `pf.imports` truncates at 300 characters.
+    if (
+        lang in ("javascript", "typescript", "tsx")
+        and node.type
+        in ("function_declaration", "generator_function_declaration", "class_declaration")
+        and parent is not None
+        and parent.type == "export_statement"
+        and not any(child.type == "default" for child in parent.children)
+    ):
+        return [ImportDetail(f"export {{ {sym.name} }}", "", sym.name, line=sym.start_line)]
     if (
         lang not in ("javascript", "typescript", "tsx")
         or node.type != "variable_declarator"
@@ -2110,7 +2123,7 @@ class ChunkedParsedFile(ParsedFile):
 # Bump whenever extraction output or a cache entry's shape changes: an older
 # cache is ignored wholesale, never half-read, so an incremental build can never
 # differ from a full one. The per-version history is in git.
-PARSE_CACHE_FORMAT = 12  # 12: exported declarators recorded as explicit exports
+PARSE_CACHE_FORMAT = 13  # 13: named declaration exports recorded structurally
 
 
 def cache_entry(
