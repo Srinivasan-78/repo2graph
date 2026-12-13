@@ -1025,6 +1025,18 @@ def _router_bindings(src: bytes, root: Node) -> dict[str, list[str | None]]:
     while stack:
         cur, top = stack.pop()
         for child in cur.named_children:
+            if child.type == "parameters" and not top:
+                # `def make(router)`: a parameter shadows the module's router too.
+                for param in child.named_children:
+                    name = param.child_by_field_name("name") or param
+                    while name.type in (
+                        "typed_parameter",
+                        "list_splat_pattern",
+                        "dictionary_splat_pattern",
+                    ):
+                        name = name.named_children[0]
+                    if name.type == "identifier":
+                        bound.setdefault(_text(src, name), []).append(None)
             if child.type == "assignment":
                 left = child.child_by_field_name("left")
                 right = child.child_by_field_name("right")

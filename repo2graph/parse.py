@@ -1530,7 +1530,10 @@ def _named_imports(
 _JS_MODULE_RE = re.compile(r"""(?:from\s+)?['"]([^'"]+)['"]""")
 # A string literal (group 1, kept) or a comment (dropped), for `_js_import_details`.
 _JS_STRING_OR_COMMENT_RE = re.compile(
-    r"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|//[^\n]*|/\*.*?\*/""", re.S
+    # An unterminated `/*` runs to the end: without `\Z` each opener in a long
+    # template literal would rescan everything after it.
+    r"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|//[^\n]*|/\*.*?(?:\*/|\Z)""",
+    re.S,
 )
 _JS_NAMED_RE = re.compile(r"\{([^}]+)\}")
 _JS_NAMESPACE_RE = re.compile(r"\*\s+as\s+(\w+)")
@@ -1564,6 +1567,23 @@ def _python_import_details(raw: str) -> list[ImportDetail] | None:
     if m:
         return _named_imports(statement, m.group(1), "", module_is_name=True)
     return None
+
+
+def _declaration_export(lang: str, node: Node, sym: Symbol) -> list[ImportDetail]:
+    """`export const first = 0, run = () => {}`: every declarator of an exported
+    declaration is an explicit export of its own name, which the statement-level
+    regexes see only for the first. The clause is synthesised for `imports.py`."""
+    parent = node.parent
+    if (
+        lang not in ("javascript", "typescript", "tsx")
+        or node.type != "variable_declarator"
+        or parent is None
+        or parent.type not in ("lexical_declaration", "variable_declaration")
+        or parent.parent is None
+        or parent.parent.type != "export_statement"
+    ):
+        return []
+    return [ImportDetail(f"export {{ {sym.name} }}", "", sym.name, line=sym.start_line)]
 
 
 def _js_import_details(raw: str) -> list[ImportDetail]:
@@ -1948,6 +1968,7 @@ def parse_source(
     imports: list[str] = []
     # `imports` is capped for artifact size; import details need the full text.
     imports_full: list[tuple[str, int]] = []
+    declaration_exports: list[ImportDetail] = []
     final_errors = 0
 
     # Explicit stack: tree-sitter trees can nest past the recursion limit.
@@ -2013,6 +2034,7 @@ def parse_source(
                     if go_recv:
                         go_self[id(sym)] = frozenset({go_recv})
                 symbols.append(sym)
+                declaration_exports.extend(_declaration_export(lang, node, sym))
                 if kind not in VALUE_KINDS:
                     child_scope, child_owner = (*sym_scope, sym.name), sym
                     binds.enter(sym, owner)
@@ -2025,7 +2047,7 @@ def parse_source(
         _finish_refs(symbols, rs)
     binds.finish(symbols)
 
-    import_details: list[ImportDetail] = []
+    import_details: list[ImportDetail] = list(declaration_exports)
     for raw, raw_line in imports_full:
         for detail in parse_import_details(raw, lang):
             detail.line = raw_line

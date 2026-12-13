@@ -569,3 +569,94 @@ def test_a_quoted_comment_is_not_an_export_source(tmp_path):
         if e["src"] == "sym:a.js::f" and e["type"] == "CALLS"
     }
     assert calls == {"sym:barrel.js::run": 1.0}
+
+
+# --- round six -------------------------------------------------------------------
+
+
+def _calls_of_f(tmp_path: Path, files: dict[str, str]) -> dict[str, float]:
+    g = build(_write(tmp_path, files), jobs=1)
+    return {
+        e["dst"]: e["confidence"]
+        for e in g.edges
+        if e["src"] == "sym:a.js::f" and e["type"] == "CALLS"
+    }
+
+
+IMPORTER = {"a.js": "import { run } from './barrel.js'\nexport function f() { run() }\n"}
+OTHER = {"api.js": "export function run() {}\n"}
+
+
+@pytest.mark.parametrize(
+    "barrel",
+    [
+        "export /* note */ function run() {}\nexport * from './api.js'\n",
+        "export const first = 0, run = () => {};\nexport * from './api.js'\n",
+    ],
+)
+def test_every_explicit_export_form_beats_a_star(tmp_path, barrel):
+    files = {**OTHER, **IMPORTER, "barrel.js": barrel}
+    assert _calls_of_f(tmp_path, files) == {"sym:barrel.js::run": 1.0}
+
+
+def test_an_unterminated_comment_opener_is_stripped_in_linear_time():
+    import time
+
+    from repo2graph.parse import parse_import_details
+
+    raw = "export const sample = `" + "/*x " * 16000 + "`;"
+    started = time.perf_counter()
+    parse_import_details(raw, "javascript")
+    assert time.perf_counter() - started < 1.0
+
+
+def test_a_router_passed_as_a_parameter_shadows_the_module_router(tmp_path):
+    src = (
+        "from fastapi import APIRouter\n\nif True:\n    router = APIRouter(prefix='/public')\n\n\n"
+        "def make(router):\n    @router.get('/items')\n    def items(): pass\n\n    return router\n"
+    )
+    g = build(_write(tmp_path, {"app.py": src}), jobs=1, config=BuildConfig(framework_edges=True))
+    assert _routes(g, "app.py::make") == {"route:GET /items"}
+
+
+def test_a_path_deleted_then_added_again_is_not_deleted():
+    diff = (
+        "diff --git a/t.py b/t.py\ndeleted file mode 120000\n--- a/t.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
+        "diff --git a/t.py b/t.py\nnew file mode 100644\n--- /dev/null\n+++ b/t.py\n@@ -0,0 +1 @@\n+y\n"
+    )
+    spans = graphdiff.parse_git_diff_ranges(diff)
+    assert spans.deleted == set()
+    assert "t.py" in spans
+
+
+def test_cited_neighbours_suppress_an_identical_copy():
+    body = "def helper(x):\n    return x + 1  # " + "same body " * 10
+    seed = {
+        "id": "s",
+        "node_id": "sym:m.py::alpha",
+        "type": "symbol",
+        "path": "m.py",
+        "start_line": 1,
+        "end_line": 2,
+        "text": "def alpha():\n    return 1",
+        "why": "seed",
+    }
+
+    def twin(i: int) -> dict:
+        return {
+            "id": f"n{i}",
+            "node_id": f"sym:{i}.py::helper",
+            "type": "symbol",
+            "path": f"{i}.py",
+            "start_line": 1,
+            "end_line": 2,
+            "text": body,
+            "why": "CALLS",
+        }
+
+    from repo2graph.query import _fit_pack
+
+    picked, _fitted, _cut, _rej = _fit_pack(
+        "", [[seed]], [[twin(1)], [twin(2)]], [], True, 0, len, False
+    )
+    assert [p["id"] for p, _t in picked] == ["s", "n1"]

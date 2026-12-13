@@ -2187,7 +2187,10 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
             c = forms[-1]
             if shown(c):
                 continue
-            if not take({**c, "citation_only": True}, _chunk_signature(c.get("text") or "")):
+            if take({**c, "citation_only": True}, _chunk_signature(c.get("text") or "")):
+                # The citation shows this body: an identical neighbour is a copy of it.
+                bodies.add((c.get("text") or "").strip())
+            else:
                 truncated = True
         return picked, fitted_seeds, truncated, 0
     ahead = FILL_NEIGHBOURS if more else len(graph_neighbours)

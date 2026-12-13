@@ -380,6 +380,9 @@ def parse_git_diff_ranges(diff_text: str) -> DiffSpans:
                 line.startswith("deleted file mode") or line == "+++ /dev/null" for line in header
             ):
                 spans.deleted.add(path.replace("\\", "/"))
+            elif path is not None:
+                # A later block for the same path (a symlink became a file) means it lives.
+                spans.deleted.discard(path.replace("\\", "/"))
             header.clear()
 
     # split("\n"), not splitlines(): a form feed or U+2028 in a changed line

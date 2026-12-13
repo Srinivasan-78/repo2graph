@@ -180,3 +180,15 @@ def test_a_big_class_is_not_packed_for_one_method(tmp_path):
     pack = _index(tmp_path, {"m.py": body}).pack_context("refund order", budget_tokens=4000)
     assert "Machine.refund" in [c["qualname"] for c in pack["chunks"]]
     assert "Machine" not in [c["qualname"] for c in pack["chunks"] if c["why"] != "seed"]
+
+
+def test_long_queries_limit_infix_matching_but_keep_exact_matches(tmp_path):
+    idx = _index(tmp_path, {"net.py": "def set_keepalive(seconds):\n    return seconds\n"})
+    longer_terms = " ".join(letter * 12 for letter in "abcdefghijkl")
+
+    def matches(query):
+        return {idx.chunks[i]["path"] for _score, i in idx.score_rrf(query, word_forms=True)}
+
+    assert matches("keep") == {"net.py"}
+    assert matches(longer_terms + " keep") == set()
+    assert matches(longer_terms + " keepalive") == {"net.py"}

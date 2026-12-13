@@ -447,6 +447,7 @@ CLASS_KINDS = frozenset(
 _FUNC_KINDS = frozenset({"function", "method"})
 # The `export` statements that name a module or a default: `export * [as x] [from]`,
 # `export {...} [from]`. Any other declares what its own file defines.
+_JS_COMMENT_RE = re.compile(r"/\*[\s\S]*?(?:\*/|\Z)|//[^\n]*")
 _JS_EXPORT_RE = re.compile(
     r"export\s*(?:type\s*)?(?:(?P<star>\*)(?P<ns>\s*as\s+\S+)?|\{[^}]*\})\s*(?P<src>from\b)?"
 )
@@ -589,7 +590,8 @@ class ReceiverResolver:
             for raw in () if python else pf.imports:
                 if m := _JS_DEFAULT_RE.match(raw):
                     exports["default"].append(ImportDetail(raw, "", m["def"] or m["ref"]))
-                elif m := _JS_DECL_EXPORT_RE.match(raw):
+                elif m := _JS_DECL_EXPORT_RE.match(_JS_COMMENT_RE.sub(" ", raw)):
+                    # `export /* note */ function run`: comments are kept in the raw text.
                     exports[m["name"]].append(ImportDetail(raw, "", m["name"]))
         self._defs[rel], self._imports[rel], self._stars[rel] = defs, imports, stars
         self._exports[rel] = exports
