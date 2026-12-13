@@ -529,3 +529,43 @@ def test_a_jwt_after_a_hyphen_is_still_found():
     text = f'url = "https://example.test/session-{token}"'
     assert [kind for kind, _s, _e in scan_content_secrets(text)] == ["jwt"]
     assert token not in redact_content(text)[0]
+
+
+# --- round five ------------------------------------------------------------------
+
+
+def test_a_hostile_line_range_does_not_allocate_per_line(bm25_index):
+    """A billion-line residual record is counted by interval arithmetic, not a set."""
+    index = Index(bm25_index)
+    chunk = {
+        "id": "x",
+        "node_id": "file:demo.py",
+        "type": "file",
+        "path": "demo.py",
+        "start_line": 1,
+        "end_line": 1_000_000_000,
+        "text": "# file: demo.py (python, 1000000000 lines)\nneedle",
+    }
+    index.by_node["file:demo.py"] = [chunk]
+    assert index._holds_code(chunk) is True  # returned, rather than exhausting memory
+
+
+def test_a_password_holding_a_hash_or_query_mark_is_still_a_credential():
+    for text in ("https://u:pa#ss@host/x", "https://u:pa?ss@host/x"):
+        assert [k for k, _s, _e in scan_content_secrets(text)] == ["basic_auth_url"]
+    assert scan_content_secrets("https://host:443?contact=a@b") == []
+
+
+def test_a_quoted_comment_is_not_an_export_source(tmp_path):
+    files = {
+        "other.js": "export function run() {}\n",
+        "barrel.js": "function run() {}\nexport { run /* './other.js' */ };\n",
+        "a.js": "import { run } from './barrel.js'\nexport function f() { run() }\n",
+    }
+    g = build(_write(tmp_path, files), jobs=1)
+    calls = {
+        e["dst"]: e["confidence"]
+        for e in g.edges
+        if e["src"] == "sym:a.js::f" and e["type"] == "CALLS"
+    }
+    assert calls == {"sym:barrel.js::run": 1.0}

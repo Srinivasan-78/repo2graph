@@ -675,9 +675,11 @@ class ScipResolver:
         return _EXTERNAL
 
     def resolves(self, rel: str, line: Any, name: str, sites: int = 1) -> bool:
-        """Whether `calls` would answer the `sites` calls of `name` at `line` of
-        `rel`, by the same rule it applies: as many occurrences as calls (or
-        one symbol for all of them), every one with a verdict."""
+        """Whether the whole group of `sites` calls of `name` at `line` of `rel`
+        must stay with `calls`: as many occurrences as calls (or one symbol for
+        all of them) and at least one verdict among them. The group is kept
+        whole, not split, so `calls` can still pair occurrences with sites
+        when it answers some of them and leaves the rest to the tiers."""
         cov = self.covered.get(rel)
         if cov is None or not isinstance(line, int):
             return False
@@ -685,7 +687,7 @@ class ScipResolver:
         return (
             bool(keys)
             and (len(keys) == sites or len(set(keys)) == 1)
-            and all(self._verdict(key) is not None for key in keys)
+            and any(self._verdict(key) is not None for key in keys)
         )
 
     def calls(

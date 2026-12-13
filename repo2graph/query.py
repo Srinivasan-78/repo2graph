@@ -1119,8 +1119,13 @@ class Index:
         # Whole-file parts only: a residual's endpoints span the definitions
         # the chunker cut out of it, so its range is not its line count.
         if spans and len(spans) == len(parts) and all(p.get("type") == "file" for p in parts):
-            # Unique lines: the chunker overlaps adjacent parts by a few lines.
-            held = len({ln for a, b in spans for ln in range(a, b + 1)})
+            # Unique lines, by interval arithmetic: the chunker overlaps adjacent
+            # parts by a few lines, and a hostile record's endpoints could span a
+            # billion lines, so no per-line object is ever allocated.
+            held, last_end = 0, min(a for a, _ in spans) - 1
+            for a, b in sorted(spans):
+                held += max(0, b - max(a, last_end + 1) + 1)
+                last_end = max(last_end, b)
         else:
             held = sum(_without_header(p.get("text") or "").count("\n") + 1 for p in parts)
         return held * 2 > int(total.group(1))

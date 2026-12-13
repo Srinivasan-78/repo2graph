@@ -295,8 +295,12 @@ CONTENT_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     (
         "basic_auth_url",
-        # `?` and `#` end the authority: `host:443?contact=a@b` holds no credential.
-        re.compile(rf"\b[a-z][a-z0-9+.-]{{0,63}}://[^/\s:@?#]+:[^/\s@?#]+{_URL_USERINFO_TAIL}@"),
+        # `host:443?contact=a@b` holds no credential: a numeric port followed by
+        # a query or fragment is not a password. A password may itself hold `?`
+        # or `#` (`u:pa#ss@host`), so only that port shape is excluded.
+        re.compile(
+            rf"\b[a-z][a-z0-9+.-]{{0,63}}://[^/\s:@?#]+:(?!\d+[?#])[^/\s@]+{_URL_USERINFO_TAIL}@"
+        ),
     ),
 )
 

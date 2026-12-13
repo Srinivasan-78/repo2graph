@@ -1528,6 +1528,10 @@ def _named_imports(
 
 
 _JS_MODULE_RE = re.compile(r"""(?:from\s+)?['"]([^'"]+)['"]""")
+# A string literal (group 1, kept) or a comment (dropped), for `_js_import_details`.
+_JS_STRING_OR_COMMENT_RE = re.compile(
+    r"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|//[^\n]*|/\*.*?\*/""", re.S
+)
 _JS_NAMED_RE = re.compile(r"\{([^}]+)\}")
 _JS_NAMESPACE_RE = re.compile(r"\*\s+as\s+(\w+)")
 _JS_DEFAULT_RE = re.compile(r"^import\s+(\w+)(?:\s*,|\s+from)")
@@ -1563,7 +1567,11 @@ def _python_import_details(raw: str) -> list[ImportDetail] | None:
 
 
 def _js_import_details(raw: str) -> list[ImportDetail]:
-    m = _JS_MODULE_RE.search(raw)
+    # Comments out before the module specifier is looked for: a quoted path in
+    # `export { run /* './other.js' */ }` is a remark, not a source. Strings are
+    # kept whole, so a specifier holding `//` still reads correctly.
+    uncommented = _JS_STRING_OR_COMMENT_RE.sub(lambda mm: mm[1] or " ", raw)
+    m = _JS_MODULE_RE.search(uncommented)
     module = m.group(1) if m else ""
     named = _JS_NAMED_RE.search(raw)
     names = _JS_COMMENT_RE.sub("", named.group(1)) if named else ""
