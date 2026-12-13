@@ -191,11 +191,13 @@ def _redaction_floor(out: Path, config_kw: dict[str, Any]) -> None:
     from .status import _read_json
 
     held = _read_json(artifact_path(out, "manifest.json")).get("secret_filter_policy")
-    # Only the policies that stop redacting are overridden; the two that redact
-    # or exclude are each a floor the served index must keep.
-    if held in ("redact-match", "exclude-file") and config_kw.get("secret_policy", held) in (
-        "warn-only",
-        "off",
+    # `exclude-file` is kept whatever the config now says (an absent setting
+    # means the default, `redact-match`, which would be a downgrade); a
+    # `redact-match` index is only kept from the policies that stop redacting,
+    # so moving it up to `exclude-file` stays possible.
+    if held == "exclude-file" or (
+        held == "redact-match"
+        and config_kw.get("secret_policy", "redact-match") in ("warn-only", "off")
     ):
         config_kw["secret_policy"] = held
 

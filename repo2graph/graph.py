@@ -1698,6 +1698,12 @@ class _CallResolver:
                 parent_sym is not None and parent_sym.kind in ("function", "method")
             )
             details: list[Record] = getattr(sym, "call_details", [])
+            # Grouped once: SCIP pairs a line's occurrences against the calls
+            # the symbol had before settlement, per callee.
+            original_by_name: dict[str, list[Record]] = defaultdict(list)
+            if scip is not None:
+                for cd in details:
+                    original_by_name[cd["name"]].append(cd)
             settled: dict[str, list[tuple[Verdict, Record]]] = {}
             self._maybes.clear()
             self._externals.clear()
@@ -1710,7 +1716,18 @@ class _CallResolver:
                     exact = self._emit_settled(rel, sid, callee, settled[callee])
                     count -= len(settled[callee])
                 if count > 0:
-                    self._resolve_call(rel, sym, sid, callee, count, facts, scip, exact, in_type)
+                    self._resolve_call(
+                        rel,
+                        sym,
+                        sid,
+                        callee,
+                        count,
+                        facts,
+                        scip,
+                        exact,
+                        in_type,
+                        original_by_name.get(callee, []),
+                    )
             self._resolve_bases(rel, sym, sid, scip)
 
     def _settle(
@@ -1938,6 +1955,7 @@ class _CallResolver:
         scip: ScipResolver | None,
         exact: dict[str, Record],
         in_type: bool,
+        original_details: Sequence[Record] = (),
     ) -> None:
         g = self.g
         call_kind = facts.kinds.get(callee, "static")
@@ -1952,7 +1970,7 @@ class _CallResolver:
                 call_kind,
                 facts.details.get(callee, []),
                 exact=exact,
-                original_details=[cd for cd in sym.call_details if cd["name"] == callee],
+                original_details=list(original_details),
             )
             if not count:
                 return

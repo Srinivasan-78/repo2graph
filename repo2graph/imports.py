@@ -580,7 +580,7 @@ class ReceiverResolver:
                 elif d.raw.startswith("import"):
                     if d.alias or d.name:
                         imports[d.alias or (d.name or "")].append(d)
-                elif m := _JS_EXPORT_RE.match(d.raw):
+                elif m := _JS_EXPORT_RE.match(_JS_COMMENT_RE.sub(" ", d.raw)):
                     if m["star"] and not m["ns"]:
                         exports["*"].append(d)
                     elif named := d.alias or d.name:

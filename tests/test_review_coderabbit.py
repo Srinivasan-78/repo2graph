@@ -708,3 +708,62 @@ def test_each_swap_attempt_uses_its_own_backup_name(tmp_path, monkeypatch):
     export._swap_entries(staging, target)
     assert (target / "agent" / "manifest.json").read_text() == "new"
     assert (stale / "manifest.json").read_text() == "stale"  # the recovery copy stays
+
+
+# --- round eight -----------------------------------------------------------------
+
+
+def test_source_matching_ignores_only_export_time_skip_counts(tmp_path, monkeypatch):
+    from repo2graph import discovery
+
+    source = tmp_path / "m.py"
+    source.write_bytes(b"")
+
+    def rediscover(*_args, stats, **_kwargs):
+        stats["discovery"] = "walk"
+        return iter([("m.py", source)])
+
+    monkeypatch.setattr(discovery, "discover", rediscover)
+    hashes = {"m.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
+    counts = {"discovery": "walk", "skipped_secret_chunks": 1}
+    assert status._sources_match(tmp_path, hashes, counts, None, None, BuildConfig())
+    rejected = {**counts, "skipped_secret": 1}  # a discovery counter rediscovery did not see
+    assert not status._sources_match(tmp_path, hashes, rejected, None, None, BuildConfig())
+
+
+def test_an_export_clause_holding_a_comment_beats_a_star(tmp_path):
+    files = {
+        **OTHER,
+        **IMPORTER,
+        "barrel.js": "function run() {}\nexport /* note */ { run };\nexport * from './api.js'\n",
+    }
+    assert _calls_of_f(tmp_path, files) == {"sym:barrel.js::run": 1.0}
+
+
+@pytest.mark.parametrize("setting", ["", 'secret-policy = "redact-match"\n'])
+def test_refresh_keeps_exclude_file_when_the_config_falls_back(tmp_path, setting):
+    from repo2graph import tasks
+
+    project = _write(
+        tmp_path / "project",
+        {
+            "m.py": 'def f():\n    return "AKIAABCDEFGHIJKLMNOP"\n',
+            ".repo2graph.toml": 'secret-policy = "exclude-file"\n',
+        },
+    )
+    out = project / ".r2g"
+    tasks.build_index(project, out)
+    (project / ".repo2graph.toml").write_text(setting, encoding="utf8")
+    tasks.build_index(project, out, refresh=True)
+    manifest = json.loads((out / "agent" / "manifest.json").read_text(encoding="utf8"))
+    assert manifest["secret_filter_policy"] == "exclude-file"
+
+
+def test_a_router_bound_by_a_loop_shadows_the_module_router(tmp_path):
+    src = (
+        "from fastapi import APIRouter\n\nif True:\n    router = APIRouter(prefix='/public')\n\n\n"
+        "def make(routers):\n    for router in routers:\n        @router.get('/items')\n"
+        "        def items(): pass\n    return routers\n"
+    )
+    g = build(_write(tmp_path, {"app.py": src}), jobs=1, config=BuildConfig(framework_edges=True))
+    assert _routes(g, "app.py::make") == {"route:GET /items"}

@@ -1037,6 +1037,21 @@ def _router_bindings(src: bytes, root: Node) -> dict[str, list[str | None]]:
                         name = name.named_children[0]
                     if name.type == "identifier":
                         bound.setdefault(_text(src, name), []).append(None)
+            if child.type == "for_statement":
+                # `for router in routers:` binds the name too, to nothing known.
+                target = child.child_by_field_name("left")
+                targets = [target] if target is not None else []
+                while targets:
+                    item = targets.pop()
+                    if item.type == "identifier":
+                        bound.setdefault(_text(src, item), []).append(None)
+                    elif item.type in (
+                        "pattern_list",
+                        "tuple_pattern",
+                        "list_pattern",
+                        "list_splat_pattern",
+                    ):
+                        targets.extend(item.named_children)
             if child.type == "assignment":
                 left = child.child_by_field_name("left")
                 right = child.child_by_field_name("right")
