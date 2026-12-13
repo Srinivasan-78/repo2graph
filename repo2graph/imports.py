@@ -582,8 +582,10 @@ class ReceiverResolver:
                 elif m := _JS_EXPORT_RE.match(d.raw):
                     if m["star"] and not m["ns"]:
                         exports["*"].append(d)
-                    elif (bound := d.alias or d.name or "") and (m["src"] or bound == "default"):
-                        exports[bound].append(d)
+                    elif named := d.alias or d.name:
+                        # Every named clause, `export { run }` included: a local
+                        # export must beat a star re-export of the same name.
+                        exports[named].append(d)
             for raw in () if python else pf.imports:
                 if m := _JS_DEFAULT_RE.match(raw):
                     exports["default"].append(ImportDetail(raw, "", m["def"] or m["ref"]))

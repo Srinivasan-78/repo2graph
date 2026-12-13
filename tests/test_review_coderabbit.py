@@ -232,6 +232,8 @@ def _git(root: Path, *args: str) -> None:
     subprocess.run(
         [
             "git",
+            "-c",
+            "core.quotepath=false",
             "-C",
             str(root),
             "-c",
@@ -244,6 +246,7 @@ def _git(root: Path, *args: str) -> None:
         ],
         check=True,
         capture_output=True,
+        timeout=60,
     )
 
 
@@ -466,3 +469,63 @@ def test_refresh_keeps_an_exclude_file_floor(tmp_path, policy):
     manifest = json.loads((out / "agent" / "manifest.json").read_text(encoding="utf8"))
     assert manifest["secret_filter_policy"] == "exclude-file"
     assert "AKIAABCDEFGHIJKLMNOP" not in (out / "agent" / "chunks.jsonl").read_text(encoding="utf8")
+
+
+# --- round four ------------------------------------------------------------------
+
+import os  # noqa: E402
+import sys  # noqa: E402
+
+
+def test_status_artifact_readers_reject_an_idle_fifo(tmp_path):
+    if sys.platform == "win32" or not hasattr(os, "mkfifo"):
+        pytest.skip("requires POSIX FIFOs")
+    agent = tmp_path / "agent"
+    agent.mkdir()
+    artifact = agent / "nodes.jsonl"
+    artifact.write_bytes(b"{}")
+    assert status._read_regular(artifact) == b"{}"
+    artifact.unlink()
+    os.mkfifo(artifact)
+    code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from repo2graph.status import _artifacts_intact, _read_regular\n"
+        "path = Path(sys.argv[1])\n"
+        "try:\n"
+        "    _read_regular(path)\n"
+        "except ValueError:\n"
+        "    pass\n"
+        "else:\n"
+        "    raise AssertionError('accepted a FIFO')\n"
+        "manifest = {'written': ['agent/nodes.jsonl'], 'checksums': {'agent/nodes.jsonl': 'x'}}\n"
+        "assert _artifacts_intact(path.parent.parent, manifest) is False\n"
+        "print('rejected')\n"
+    )
+    # In a child with a deadline: a blocking open would otherwise hang the suite.
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(artifact)], capture_output=True, check=True, timeout=10
+    )
+    assert result.stdout == b"rejected\n"
+
+
+def test_an_export_clause_without_a_source_beats_a_star(tmp_path):
+    files = {
+        "api.js": "export function run() {}\n",
+        "barrel.js": "function run() {}\nexport { run };\nexport * from './api.js'\n",
+        "a.js": "import { run } from './barrel.js'\nexport function f() { run() }\n",
+    }
+    g = build(_write(tmp_path, files), jobs=1)
+    calls = {
+        e["dst"]: e["confidence"]
+        for e in g.edges
+        if e["src"] == "sym:a.js::f" and e["type"] == "CALLS"
+    }
+    assert calls == {"sym:barrel.js::run": 1.0}
+
+
+def test_a_jwt_after_a_hyphen_is_still_found():
+    token = "eyJ" + "a" * 20 + ".eyJ" + "b" * 20 + ".sig"
+    text = f'url = "https://example.test/session-{token}"'
+    assert [kind for kind, _s, _e in scan_content_secrets(text)] == ["jwt"]
+    assert token not in redact_content(text)[0]

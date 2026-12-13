@@ -2060,9 +2060,12 @@ def _expansion_policy(
 def _covered(c: Record, picked: list[tuple[Record, str]]) -> bool:
     """Whether a rendered form shows candidate `c`: itself, or a whole symbol holding it."""
     return any(
-        p.get("node_id") == c.get("node_id")
-        and (p.get("start_line") or 0) <= (c.get("start_line") or 0)
-        and (c.get("end_line") or 0) <= (p.get("end_line") or 0)
+        p.get("id") == c.get("id")  # itself, a compressed excerpt of it included
+        or (
+            p.get("node_id") == c.get("node_id")
+            and (p.get("start_line") or 0) <= (c.get("start_line") or 0)
+            and (c.get("end_line") or 0) <= (p.get("end_line") or 0)
+        )
         for p, _text in picked
     )
 

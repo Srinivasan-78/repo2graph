@@ -155,7 +155,7 @@ def test_one_refresh_runs_at_a_time(project, index, monkeypatch):
     def slow(repo, out, **_kw):
         started.append(out)
         entered.set()
-        release.wait(5)
+        release.wait()  # event-controlled: a slow host must not expire it mid-assertion
 
     monkeypatch.setattr(tasks, "build_index", slow)
     try:

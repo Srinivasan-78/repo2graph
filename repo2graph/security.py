@@ -282,8 +282,14 @@ CONTENT_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         # lookbehind starts a match only at the head of a run of segment chars.
         # The tail ends where the segment characters end, not at `\b`: a
         # signature ending in `-` before a quote has no word boundary there.
+        # Two branches: the unbounded one starts only at the head of a run of
+        # segment characters (linear); the bounded one keeps the old `\b` start
+        # for a token right after a hyphen (`session-eyJ...`), where the ceilings
+        # keep the rescan linear.
         re.compile(
             r"(?<![-A-Za-z0-9_])eyJ[-A-Za-z0-9_]{10,}+\.eyJ[-A-Za-z0-9_]{10,}+\."
+            r"[-A-Za-z0-9_]++(?![-A-Za-z0-9_])"
+            r"|\beyJ[-A-Za-z0-9_]{10,4096}+\.eyJ[-A-Za-z0-9_]{10,65536}+\."
             r"[-A-Za-z0-9_]++(?![-A-Za-z0-9_])"
         ),
     ),

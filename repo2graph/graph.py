@@ -1728,9 +1728,13 @@ class _CallResolver:
         """
         rest = []
         sites = Counter((cd.get("line"), cd["name"]) for cd in details)
+        # Decided once per (line, name): a function with thousands of same-line
+        # calls must not rescan the line's references for each of them.
+        scip_sites = {
+            site for site, n in sites.items() if scip is not None and scip.resolves(rel, *site, n)
+        }
         for cd in details:
-            site = (cd.get("line"), cd["name"])
-            if scip is not None and scip.resolves(rel, *site, sites[site]):
+            if (cd.get("line"), cd["name"]) in scip_sites:
                 rest.append(cd)
                 continue
             verdict = self.receivers.resolve(rel, sym, cd)
