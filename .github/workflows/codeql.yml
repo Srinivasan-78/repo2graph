@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # javascript-typescript: prod-igy.js and the VS Code extension. `actions`:
+        # javascript-typescript: npm launcher and the VS Code extension. `actions`:
         # this replaces GitHub's default setup (they cannot coexist), which
         # covered workflow injection.
         language: [python, javascript-typescript, actions]
