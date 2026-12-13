@@ -36,6 +36,21 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Changed
 
+- `repo_search` with `detail: "outline"` returns a `ToolError` when `cursor` or `budget_tokens`
+  is set: the outline is one unpaged list, so callers drop those arguments.
+- `repo_neighbours` JSON `counts` are direct-neighbour totals (TESTS links included), not the
+  sampled rows; `hops: 0` still lists the node's own TESTS links.
+- `repo_map` carries the stale-index notes too, and a reply answered from a build a background
+  refresh has since replaced says so.
+- `index-status` shows `dirty at build unknown` when Git clean filters had to be disabled for
+  the comparison; the JSON report adds `dirty_unverified` and `submodules_checked`.
+- `build --watch` takes its baseline before the first build and honours `--include` globs in
+  its snapshots, so an edit made during a build, or in an included `vendor/` file, is picked up.
+- `demo` prints `uvx repo2graph` follow-up commands when run from an `archive-v0` environment,
+  and refuses an existing `.r2g` that holds files which are not an index (`FileExistsError`).
+- The MCP server refreshes only an index it auto-built from the same repository, rechecked
+  under the build lock, and keeps the served index's redaction floor.
+- Django route ids keep a declared trailing slash: `items` and `items/` are two routes.
 - **Rebuilds are about twice as fast**: after a one-file edit, 8.0 s to 4.2 s on a 260-file repo (3.5 s
   with `--formats jsonl,overview`). Text already scanned for secrets on this machine is not scanned
   again; changed text always is.
@@ -61,6 +76,15 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- `doctor` reports a fixed message for a missing index instead of the output path, and a deeply
+  nested edge record no longer aborts the bundle.
+- A JWT with an oversized claims segment, or one ending in `-` or following a hyphen, is redacted;
+  `host:443?contact=a@b` is no longer read as credentials.
+- Inherited Python calls follow C3 method resolution order; a class the node limit dropped no
+  longer crashes receiver resolution; a JS star re-export beside a private declaration is not
+  resolved to the private symbol.
+- The Windows entry-by-entry index swap restores every entry on failure and removes artifacts
+  the new build no longer writes.
 - A call such as `path.write_text()` was linked with full confidence to any lone method of that
   name in the repository.
 - `rag owner/repo -o DIR` and `demo --out DIR` could replace a directory that was not an index.
