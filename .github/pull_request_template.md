@@ -9,8 +9,7 @@ Closes #<!-- issue number, if any -->
 - [ ] Tests added or updated for the behavior this touches
 - [ ] `ruff check .` passes
 - [ ] `pytest` passes locally
-- [ ] `mypy` passes on any module this PR adds or touches under `repo2graph/` that's covered
-      by `[[tool.mypy.overrides]]` in `pyproject.toml` (new modules are strict by default)
+- [ ] `mypy repo2graph/` passes (the whole package is checked with `strict = true`)
 - [ ] Docs updated (`architecture.md`, `docs/`, or [the invariants](CONTRIBUTING.md#architecture--os-compatibility-invariants)) if this changes user-facing behavior
       or a non-obvious repo convention
 - [ ] If this touches `query.py`, `chunks.py`, `graph.py`, or `parse.py`: read the relevant

@@ -166,6 +166,9 @@ test("documents map to repo-relative paths, and outsiders to null", () => {
   assert.equal(repoRelative("/r", "/r", path.posix), null);
   assert.equal(repoRelative("C:\\r", "C:\\r\\pkg\\a.py", path.win32), "pkg/a.py");
   assert.equal(repoRelative("C:\\r", "D:\\a.py", path.win32), null);
+  assert.equal(repoRelative("/r", "/r/..foo.py", path.posix), "..foo.py");
+  assert.equal(repoRelative("/r", "/r/../a.py", path.posix), null);
+  assert.equal(repoRelative("C:\\r", "C:\\r\\..foo.py", path.win32), "..foo.py");
   assert.equal(resolveAgainst("/w", "", ".r2g", path.posix), "/w/.r2g");
   assert.equal(resolveAgainst("/w", "/abs/idx", ".r2g", path.posix), "/abs/idx");
 });

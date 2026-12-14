@@ -1167,7 +1167,7 @@ def test_auto_build_is_opt_in_so_a_bare_open_index_still_refuses(tmp_path):
 def test_an_existing_index_is_never_rebuilt(mini_index, mini_repo, monkeypatch):
     """Passing a repo must not cost a rebuild when the index is already there."""
     mcp = mcp_module()
-    importlib.import_module("repo2graph.mcp.indexes")._INDEXES.clear()
+    importlib.import_module("repo2graph.mcp.common")._INDEXES.clear()
 
     def _boom(*a, **k):
         raise AssertionError("rebuilt an index that already existed")
@@ -1186,7 +1186,7 @@ def test_serve_does_not_build_during_the_handshake(mini_repo, tmp_path, monkeypa
     import asyncio
 
     mcp = mcp_module()
-    importlib.import_module("repo2graph.mcp.indexes")._INDEXES.clear()
+    importlib.import_module("repo2graph.mcp.common")._INDEXES.clear()
     _fake_sdk(monkeypatch, decorators=True, version="2.2.0")
     monkeypatch.setattr(
         mcp, "_build_index", lambda *a, **k: pytest.fail("built during the handshake")
@@ -1723,6 +1723,29 @@ def test_mcp_open_index_detects_external_rebuild(tmp_path):
     assert cache.get("test_key") is None
 
 
+def test_open_index_reloads_when_build_id_changes_with_same_mtime(tmp_path):
+    """open_index must invalidate even if a replacement manifest has the same mtime."""
+    import os
+
+    from repo2graph.export import path as artifact_path
+
+    mcp = mcp_module()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "a.py").write_text("def f():\n    return 1\n", encoding="utf8")
+    out = tmp_path / "idx"
+    build_mini_index(repo, out)
+
+    idx1 = mcp.open_index(out)
+    manifest = artifact_path(out, "manifest.json")
+    st = manifest.stat()
+    build_mini_index(repo, out)
+    os.utime(manifest, (st.st_atime, st.st_mtime))
+
+    idx2 = mcp.open_index(out)
+    assert idx2 is not idx1
+
+
 def test_repo_neighbours_explores_dir_file_and_calls(mini_index):
     """Issue 124: repo_neighbours explores CONTAINS edges for dirs and files, and includes low-confidence calls."""
     mcp = mcp_module()
@@ -1772,8 +1795,8 @@ def test_concurrent_open_index_builds_the_index_exactly_once(
     import time
 
     mcp = mcp_module()
-    importlib.import_module("repo2graph.mcp.indexes")._INDEXES.clear()
-    importlib.import_module("repo2graph.mcp.indexes")._INDEX_MTIMES.clear()
+    importlib.import_module("repo2graph.mcp.common")._INDEXES.clear()
+    importlib.import_module("repo2graph.mcp.common")._INDEX_MTIMES.clear()
 
     out = tmp_path / "raced_idx"
     builds = []
@@ -1819,8 +1842,8 @@ def test_concurrent_open_index_builds_the_index_exactly_once(
 @pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan")])
 def test_int_coerces_non_finite_floats_to_the_fallback(bad):
     mcp_module()
-    assert importlib.import_module("repo2graph.mcp.guardrails")._int(bad, 7) == 7
-    assert importlib.import_module("repo2graph.mcp.guardrails")._clamp(bad, 7, 1, 10) == 7
+    assert importlib.import_module("repo2graph.mcp.common")._int(bad, 7) == 7
+    assert importlib.import_module("repo2graph.mcp.common")._clamp(bad, 7, 1, 10) == 7
 
 
 @pytest.mark.parametrize(
@@ -1852,7 +1875,7 @@ def test_a_non_finite_limit_or_depth_is_also_bad_input(mini_index):
     mcp = mcp_module()
     idx = Index(mini_index)
     mcp.dispatch(idx, "repo_neighbours", {"node_id": SYM_ROUTE, "limit": 1e999, "hops": 1e999})
-    assert importlib.import_module("repo2graph.mcp.guardrails")._int(json.loads("1e999"), 2) == 2
+    assert importlib.import_module("repo2graph.mcp.common")._int(json.loads("1e999"), 2) == 2
 
 
 # ==========================================================================
@@ -1985,7 +2008,7 @@ def test_audit_logging_is_off_by_default(mini_index):
 def test_auto_build_takes_the_build_lock(mini_repo, tmp_path, monkeypatch):
     """#451 D3: two writers on one index must serialise, as `build` does."""
     from repo2graph import lock as lockmod
-    from repo2graph.mcp import indexes
+    from repo2graph.mcp import common as indexes
 
     seen = []
     real = lockmod.BuildLock
@@ -2003,7 +2026,7 @@ def test_auto_build_takes_the_build_lock(mini_repo, tmp_path, monkeypatch):
 
 def test_auto_built_index_ignores_everything(mini_repo, tmp_path):
     """#453 S16: an index nobody asked for must not ride along on `git add -A`."""
-    from repo2graph.mcp import indexes
+    from repo2graph.mcp import common as indexes
 
     out = tmp_path / "auto_idx"
     indexes._build_index(mini_repo, out)
@@ -2012,7 +2035,7 @@ def test_auto_built_index_ignores_everything(mini_repo, tmp_path):
 
 
 def test_auto_build_keeps_a_user_edited_gitignore(mini_repo, tmp_path):
-    from repo2graph.mcp import indexes
+    from repo2graph.mcp import common as indexes
 
     out = tmp_path / "auto_idx"
     indexes._build_index(mini_repo, out)
@@ -2046,7 +2069,7 @@ def test_content_tools_carry_the_staleness_note_too(mini_repo, mini_index, tool,
 def test_auto_build_applies_the_servers_secret_rules(mini_repo, tmp_path, monkeypatch):
     """#453 S10: an org's --secret-keyword/--secret-dir rules never reached the
     MCP auto-build, so files they name were indexed anyway."""
-    from repo2graph.mcp import indexes
+    from repo2graph.mcp import common as indexes
 
     (mini_repo / "vaultcfg").mkdir()
     (mini_repo / "vaultcfg" / "settings.py").write_text("X = 1\n", encoding="utf8")

@@ -14,23 +14,10 @@ repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
     hooks:
-      # The exclusions below are all the same rule: these files are *data*, not
-      # hand-maintained source, so their trailing bytes are meaningful and a
-      # whitespace hook rewriting them is a bug, not tidying.
-      #
-      # - `tests/golden/` is compared byte-for-byte against real program output
-      #   (`test_rag_markdown_is_byte_identical_to_baseline`,
-      #   `test_no_vectors_matches_the_baseline_golden`). A
-      #   `pre-commit run --all-files` used to strip two trailing newlines from
-      #   `rag_markdown.md` and fail both tests on a tree nobody had edited.
-      #   Regenerate with `R2G_REGEN_GOLDEN=1 pytest`, never by hand.
-      # - `examples/*/overview.md` is generated: `export.write_overview` writes
-      #   `"\n".join(out)` with no trailing newline, so adding one dirties five
-      #   files on every run and the next `generate_examples.py` reverts it.
-      # - `benchmarks/corpus/` is parser *input* for the regression gate. Its
-      #   bytes decide node and edge counts, and `chunks.py`'s 40-character
-      #   `file_residual` floor makes trailing content load-bearing at the
-      #   margin, so the corpus does not get silently reflowed.
+      # These paths are data whose bytes matter: tests/golden/ is compared
+      # byte-for-byte (regenerate with `R2G_REGEN_GOLDEN=1 pytest`),
+      # examples/*/overview.md is generated without a trailing newline, and
+      # benchmarks/corpus/ is parser input whose bytes decide node counts.
       - id: end-of-file-fixer
         exclude: ^(tests/golden/|benchmarks/corpus/|examples/[^/]+/overview\.md$)
       - id: trailing-whitespace
@@ -38,9 +25,7 @@ repos:
       - id: check-yaml
       - id: check-json
       - id: check-toml
-      # The repo declares `* text=auto eol=lf`; this enforces it, because
-      # Windows editors still write CRLF and the churn is invisible until
-      # someone diffs a file they never edited.
+      # Enforces `* text=auto eol=lf` from .gitattributes.
       - id: mixed-line-ending
         args: [--fix=lf]
         exclude: ^tests/golden/
@@ -53,26 +38,13 @@ repos:
         entry: python scripts/check_version.py
         language: system
         pass_filenames: false
-        # The file list is scripts/version_surfaces.py's `paths`, plus the table
-        # and the two scripts that read it. Narrower than "run always" so an
-        # unrelated commit does not pay for it, but it must cover the *documented*
-        # surfaces too: a commit that edits only README.md can stale the `@vN`
-        # tag, and the old regex named three files and would not have fired.
+        # scripts/version_surfaces.py's paths plus the scripts that read them,
+        # including documented surfaces such as README's `@vN` tag.
         files: >-
           ^(pyproject\.toml|server\.json|uv\.lock|CITATION\.cff|npm/package\.json|repo2graph/__init__\.py|README\.md|\.github/SECURITY\.md|docs/cli\.md|scripts/(version_surfaces|check_version|bump_version)\.py)$
 
       - id: mypy-strict
-        # Strict, and green, on the modules that are annotated. The legacy
-        # modules carry the remaining annotation debt; a hook that is red on
-        # every commit gets disabled within a week, so they are relaxed in
-        # pyproject and the debt is tracked in .github/CONTRIBUTING.md instead of pretended away.
-        #
-        # The scope lives in pyproject's [[tool.mypy.overrides]] and nowhere
-        # else. This used to restate it as a regex of six module names, which
-        # inverted the stated intent: a brand-new module matched neither the
-        # override nor the regex, so it was strict "by default" and checked by
-        # nothing. Matching the whole package defers to pyproject, so removing a
-        # module from the override list is the single edit that tightens it.
+        # Scope lives in pyproject's [tool.mypy]; this matches the whole package.
         name: mypy --strict (annotated modules)
         entry: python -m mypy
         language: system

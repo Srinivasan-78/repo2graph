@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from repo2graph.mcp.resources import get_prompt, list_prompts, list_resources, read_resource
 from repo2graph.mcp.server import run_resource_read
-from repo2graph.mcp.tools import dispatch
+from repo2graph.mcp.tools import dispatch, get_prompt, list_prompts, list_resources, read_resource
 from repo2graph.query import Index
 
 

@@ -364,7 +364,7 @@ def test_pack_reports_both_budgets_and_how_tokens_were_counted(mini_index):
 
     idx = Index(mini_index)
     full = idx.pack_context(MINI_QUERY, budget_chars=0)
-    tight = idx.pack_context(MINI_QUERY, budget_chars=1200)
+    tight = idx.pack_context(MINI_QUERY, budget_chars=500)
     for pack in (full, tight):
         assert pack["rendered_context_chars"] == len(pack["markdown"])
         assert pack["rendered_context_chars"] > pack["source_text_chars"] > 0

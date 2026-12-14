@@ -1,5 +1,13 @@
 # repo2graph for VS Code
 
+**AI coding agents hallucinate about your codebase: they answer confidently about code they never read.**
+Every answer cites file and line, and the benchmark against grep shows where grep wins.
+
+On 168 benchmark questions at 8,000 tokens, repo2graph found 64% of the code that answers a
+cross-file question against grep's 39%, and 67% against 56% when the answer is in one file. Grep
+still won some questions, and in an agent simulation its reads were more precise:
+[the full comparison](https://github.com/Srinivasan-78/repo2graph#is-it-better-than-grep).
+
 The neighbourhood of the symbol at the cursor, from a repo2graph index: its
 callers and callees, base classes and subclasses, the file and class that
 define it, the tests that reach it, and the files historically edited with it.

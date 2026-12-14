@@ -13,7 +13,7 @@ keeps it runnable and testable standalone.
 Degrades everywhere rather than failing: a missing file, an unparsable line,
 a stats.json without an expected key, a non-git checkout, or a missing
 --changelog all fall back to "N/A" or an omitted row/section. This script
-must always exit 0.
+exits 0 on any input; only an unknown command-line option is an error.
 """
 
 from __future__ import annotations
@@ -46,8 +46,8 @@ def load_stats(path: str) -> tuple[dict, bool]:
     /not valid JSON/not a JSON object -- the caller uses that to tell "loaded
     but genuinely has no data" apart from "could not be read at all"."""
     try:
-        data = json.loads(Path(path).read_text(encoding="utf8"))
-    except (OSError, ValueError):
+        data = json.loads(Path(path).read_text(encoding="utf8", errors="replace"))
+    except (OSError, ValueError, RecursionError):
         return {}, False
     if not isinstance(data, dict):
         return {}, False
@@ -58,7 +58,7 @@ def read_jsonl(path: str):
     """Yield decoded JSON objects from a JSONL file. A missing file yields
     nothing; an unparsable line is skipped rather than aborting the read."""
     try:
-        text = Path(path).read_text(encoding="utf8")
+        text = Path(path).read_text(encoding="utf8", errors="replace")
     except OSError:
         return
     for line in text.split("\n"):
@@ -67,7 +67,7 @@ def read_jsonl(path: str):
             continue
         try:
             obj = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if isinstance(obj, dict):
             yield obj
@@ -116,7 +116,9 @@ def counts_from_stats(stats: dict, stats_ok: bool):
     functions_n = sum(
         v
         for k, v in stats.items()
-        if k.startswith("symbol:") and k.split(":", 1)[1] in FUNCTION_LIKE_KINDS
+        if k.startswith("symbol:")
+        and k.split(":", 1)[1] in FUNCTION_LIKE_KINDS
+        and isinstance(v, (int, float))
     )
     classes_n = stats.get("symbol:class", 0)
     return files_n, functions_n, classes_n, edges_n
@@ -130,13 +132,15 @@ def languages_from_nodes(nodes_path: str) -> list[str]:
             continue
         lang = node.get("lang")
         if lang:
-            tally[lang] += 1
+            tally[str(lang)] += 1
     return [lang for lang, _ in tally.most_common()]
 
 
 def chunk_count(nodes_path: str) -> int | None:
     """Count agent/chunks.jsonl, a sibling of nodes.jsonl in the same agent
     directory. None if the file is missing (no chunks were built)."""
+    if not nodes_path:
+        return None
     chunks_path = Path(nodes_path).with_name("chunks.jsonl")
     if not chunks_path.is_file():
         return None
@@ -153,7 +157,7 @@ def top_hub_files(nodes_path: str, edges_path: str, n: int = TOP_N):
     for edge in read_jsonl(edges_path):
         dst = edge.get("dst")
         if dst:
-            in_degree[dst] += 1
+            in_degree[str(dst)] += 1
     if not in_degree:
         return []
 
@@ -161,7 +165,7 @@ def top_hub_files(nodes_path: str, edges_path: str, n: int = TOP_N):
     for node in read_jsonl(nodes_path):
         nid = node.get("id")
         if nid:
-            node_types[nid] = node.get("type")
+            node_types[str(nid)] = node.get("type")
 
     def is_file(nid: str) -> bool:
         return nid.startswith("file:") or node_types.get(nid) == "file"
@@ -249,7 +253,7 @@ def render_graph_delta(changelog_path: str | None) -> str | None:
     if not p.is_file():
         return None
     try:
-        text = p.read_text(encoding="utf8")
+        text = p.read_text(encoding="utf8", errors="replace")
     except OSError:
         return None
 
@@ -351,9 +355,9 @@ def render(args) -> str:
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--stats", required=True, help="path to agent/stats.json")
-    p.add_argument("--nodes", required=True, help="path to agent/nodes.jsonl")
-    p.add_argument("--edges", required=True, help="path to agent/edges.jsonl")
+    p.add_argument("--stats", default="", help="path to agent/stats.json")
+    p.add_argument("--nodes", default="", help="path to agent/nodes.jsonl")
+    p.add_argument("--edges", default="", help="path to agent/edges.jsonl")
     p.add_argument(
         "--changelog",
         default=None,

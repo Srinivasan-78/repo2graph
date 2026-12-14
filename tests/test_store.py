@@ -12,8 +12,12 @@ from conftest import write_simple_repo
 
 from repo2graph.cli import main
 from repo2graph.export import path as artifact_path
-from repo2graph.mcp.retrieval import tool_repo_find_symbol, tool_repo_neighbours
-from repo2graph.mcp.traversal import tool_repo_blast_radius, tool_repo_path_between
+from repo2graph.mcp.retrieval import (
+    tool_repo_blast_radius,
+    tool_repo_find_symbol,
+    tool_repo_neighbours,
+    tool_repo_path_between,
+)
 from repo2graph.query import Index
 from repo2graph.store import (
     SQLITE_CACHE_NAME,

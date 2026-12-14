@@ -1,29 +1,13 @@
 #!/usr/bin/env python3
 """Every place this project's own version is written, in one table.
 
-Imported by both `bump_version.py` (which rewrites these) and
-`check_version.py` (which verifies them). One table rather than a list in each
-script, because two lists drift: the bump knew about five files and the check
-knew about three, so the documented surfaces -- the `@vN` tag every Action
-consumer is told to use, and the `repo2graph==X.Y.Z` pin examples -- were
-bumped by neither. After the 2.0.0 release the README still told users to write
-`@v1` and described it as following "every 1.x release", which is a live
-instruction to pin to a dead line.
+Shared by `bump_version.py` (rewrites) and `check_version.py` (verifies), so the
+two cannot drift. `version` surfaces carry `X.Y.Z`; `major` surfaces carry only
+the floating `vN` tag that publish.yml advances on each release.
 
-Two kinds of surface:
-
-* `version` -- carries the full `X.Y.Z`.
-* `major` -- carries only the major, because it is the *floating* tag
-  (`publish.yml`'s "Advance floating major tag" step moves `vN` to each new
-  release, so `vN` is a promise about the major and nothing more).
-
-`paths` is an allowlist on purpose, never a glob. `benchmarks/results.json`
-records the version that *produced* an artifact -- history, not a claim about
-the current release -- and a pattern loose enough to reach it would rewrite
-the past. For the same
-reason the pin pattern matches `==` only: `docs/cli.md`'s
-`repo2graph>=1.4,<2` illustrates the *form* of a range spec and must survive
-every bump unchanged.
+`paths` is an allowlist, never a glob: `benchmarks/results.json` records the
+version that produced an artifact and must not be rewritten, and the pin
+pattern matches `==` only so docs/cli.md's range-spec example survives.
 """
 
 from __future__ import annotations
@@ -49,7 +33,6 @@ class Surface:
     kind: str  # "version" or "major"
     pattern: str
     paths: tuple[str, ...]
-    why: str
 
     @property
     def regex(self) -> re.Pattern[str]:
@@ -61,98 +44,52 @@ class Surface:
 
 SURFACES: tuple[Surface, ...] = (
     # ---- machine-readable -------------------------------------------------
-    Surface(
-        kind="version",
-        pattern=r'^version\s*=\s*"(?P<v>[^"]+)"',
-        paths=("pyproject.toml",),
-        why="the version PyPI publishes; the source of truth every other surface follows",
-    ),
+    # The source of truth: the version PyPI publishes.
+    Surface(kind="version", pattern=r'^version\s*=\s*"(?P<v>[^"]+)"', paths=("pyproject.toml",)),
+    # repo2graph.__version__ in a source checkout with no dist-info.
     Surface(
         kind="version",
         pattern=r'__version__\s*=\s*"(?P<v>[^"]+)"',
         paths=("repo2graph/__init__.py",),
-        why=(
-            "answers repo2graph.__version__ in a source checkout, where there is no "
-            "dist-info to read it out of"
-        ),
     ),
+    # The MCP Registry version, at the top level and once per package.
+    Surface(kind="version", pattern=r'"version"\s*:\s*"(?P<v>[^"]+)"', paths=("server.json",)),
+    # The npx launcher ships from the same tag as PyPI. The only `"version":`
+    # key in the file (`engines.node` has a different key).
+    Surface(kind="version", pattern=r'"version"\s*:\s*"(?P<v>[^"]+)"', paths=("npm/package.json",)),
+    # GitHub's "Cite this repository". Anchored so `cff-version:` is untouched.
+    Surface(kind="version", pattern=rf"^version:\s*(?P<v>{SEMVER})\s*$", paths=("CITATION.cff",)),
+    # `uv export --locked` in publish.yml fails on a stale lock after the tag
+    # is cut. uv writes LF; a Windows autocrlf checkout may give CRLF.
     Surface(
         kind="version",
-        pattern=r'"version"\s*:\s*"(?P<v>[^"]+)"',
-        paths=("server.json",),
-        why="the version the MCP Registry publishes -- at the top level and once per package",
-    ),
-    Surface(
-        kind="version",
-        # The only `"version":` key in the file; `engines.node` is `">=18"`, which
-        # this pattern cannot reach because the key name differs.
-        pattern=r'"version"\s*:\s*"(?P<v>[^"]+)"',
-        paths=("npm/package.json",),
-        why=(
-            "npm/README.md's 'Release story' promises the npx launcher and the PyPI "
-            "release ship from one tag; it was outside this table for 2.1.0 and drifted"
-        ),
-    ),
-    Surface(
-        kind="version",
-        # `^version:` only -- `cff-version: 1.2.0` names the file *format* and must
-        # survive every bump, so the anchor is what keeps this off it.
-        pattern=rf"^version:\s*(?P<v>{SEMVER})\s*$",
-        paths=("CITATION.cff",),
-        why=(
-            "what GitHub's 'Cite this repository' box and every downstream .bib render; "
-            "it was outside this table for the 2.1.0 release and stayed on 2.0.0 while "
-            "every other surface moved"
-        ),
-    ),
-    Surface(
-        kind="version",
-        # uv writes LF; a Windows checkout with autocrlf may hand us CRLF.
         pattern=r'name = "repo2graph"\r?\nversion = "(?P<v>[^"]+)"',
         paths=("uv.lock",),
-        why=(
-            "publish.yml's pypi job installs with `uv export --locked`, which fails rather "
-            "than re-resolving if the lock disagrees with pyproject -- and it runs after the "
-            "tag is cut, so a stale lock aborts a release that is already half-published"
-        ),
     ),
     # ---- documented ------------------------------------------------------
+    # The `uses:` line every copied workflow starts from.
     Surface(
         kind="major",
         pattern=r"repo2graph@v(?P<v>\d+)(?![.\d])",
-        paths=(
-            "README.md",
-            "docs/cli.md",
-        ),
-        why="the `uses:` line every copy-pasted workflow starts from",
+        paths=("README.md", "docs/cli.md"),
     ),
+    # Prose about the floating tag.
     Surface(
         kind="major",
         pattern=r"`@v(?P<v>\d+)`",
-        paths=(
-            "README.md",
-            "docs/cli.md",
-            ".github/SECURITY.md",
-        ),
-        why="prose about the floating tag, which is wrong about a tag that no longer moves",
+        paths=("README.md", "docs/cli.md", ".github/SECURITY.md"),
     ),
-    Surface(
-        kind="version",
-        pattern=rf"`@v(?P<v>{SEMVER})`",
-        paths=("README.md", "docs/cli.md"),
-        why="the worked example of pinning an exact tag instead of the floating one",
-    ),
+    # The worked example of pinning an exact tag.
+    Surface(kind="version", pattern=rf"`@v(?P<v>{SEMVER})`", paths=("README.md", "docs/cli.md")),
+    # Install pins an operator is meant to copy.
     Surface(
         kind="version",
         pattern=rf"repo2graph(?:\[[a-z,]+\])?==(?P<v>{SEMVER})",
         paths=("docs/cli.md",),
-        why="install pins an operator is meant to copy",
     ),
+    # Which release line the floating tag tracks.
     Surface(
-        kind="major",
-        pattern=r"every (?P<v>\d+)\.x release",
-        paths=("README.md", "docs/cli.md"),
-        why="states which release line the floating tag tracks",
+        kind="major", pattern=r"every (?P<v>\d+)\.x release", paths=("README.md", "docs/cli.md")
     ),
 )
 
@@ -214,14 +151,9 @@ def release_commit_paths() -> tuple[str, ...]:
     """What `publish.yml` must include in the release commit.
 
     `bumped_paths()` plus `CHANGELOG.md`, which `bump_version.bump_changelog`
-    rewrites but which is deliberately *not* a checked surface: before a bump its
-    only version header is `[Unreleased]`, so a check demanding the current
-    version would be red on every ordinary commit.
-
-    publish.yml reads this rather than restating the list, because a hand-typed
-    `--files` that misses a path produces the worst outcome available here -- a
-    release commit that bumps some surfaces and not others, on a tag that cannot
-    be reused.
+    rewrites but which is not a checked surface (before a bump its only header
+    is `[Unreleased]`). publish.yml reads this so a partial release commit,
+    on a tag that cannot be reused, is impossible.
     """
     return tuple(sorted({*bumped_paths(), "CHANGELOG.md"}))
 

@@ -255,7 +255,7 @@ def test_rag_source_auto_build_applies_the_config(tmp_path, capsys):
 
 
 def test_mcp_auto_build_applies_the_config(tmp_path, monkeypatch):
-    from repo2graph.mcp import indexes
+    from repo2graph.mcp import common as indexes
 
     repo = _repo(tmp_path)
     (repo / "vaultcfg").mkdir()
@@ -279,9 +279,24 @@ def test_mcp_auto_build_applies_the_config(tmp_path, monkeypatch):
 
 
 def test_mcp_auto_build_rejects_a_bad_config_as_a_value_error(tmp_path):
-    from repo2graph.mcp import indexes
+    from repo2graph.mcp import common as indexes
 
     repo = _repo(tmp_path)
     _pyproject(repo, "nope = 1\n")
     with pytest.raises(ValueError, match="unknown key 'nope'"):
         indexes._build_index(repo, repo / ".r2g")
+
+
+def test_a_config_directory_is_an_error_not_an_absent_file(tmp_path):
+    (tmp_path / ".repo2graph.toml").mkdir()
+    with pytest.raises(ConfigError, match="cannot be read"):
+        load(tmp_path)
+
+
+def test_a_dangling_config_symlink_is_an_error(tmp_path):
+    try:
+        (tmp_path / ".repo2graph.toml").symlink_to(tmp_path / "missing.toml")
+    except OSError:
+        pytest.skip("cannot create a symlink here")
+    with pytest.raises(ConfigError, match="cannot be read"):
+        load(tmp_path)

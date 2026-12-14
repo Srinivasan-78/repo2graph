@@ -1,15 +1,8 @@
 name: Lockfile Sync
 
-# Automatically verifies that uv.lock is up to date with pyproject.toml.
-# When a pull request touches pyproject.toml without updating uv.lock, this
-# workflow detects the discrepancy, generates the updated lockfile, and uploads
-# it as a CI artifact so contributors and maintainers can easily retrieve it.
-# On manual workflow_dispatch, it can automatically commit the fix back to the branch.
+# Run by hand: regenerates a stale uv.lock, uploads it, and can commit it back to
+# the branch. Pull requests are checked by ci.yml's packaging job.
 on:
-  pull_request:
-    paths:
-      - "pyproject.toml"
-      - "uv.lock"
   workflow_dispatch:
     inputs:
       auto_commit:
@@ -18,11 +11,7 @@ on:
         default: false
 
 concurrency:
-  # Cancel only the pull_request runs, which are pure checks and where a newer
-  # push makes the older one redundant. A workflow_dispatch run can reach the
-  # auto_commit step and `git push`, so those queue instead: the two event
-  # types already land in different groups (head_ref vs ref), so this only
-  # affects a second dispatch racing the first.
+  # Only PR runs are cancelled; a dispatch run may push, so it queues.
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -39,24 +28,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      # `contents: write` is for the dispatch-only auto-commit step's `git push`
-      # at the end of this job. No step in this file uses the pull-requests
-      # scope -- it neither comments, labels, nor opens anything -- so it is not
-      # requested.
+      # For the dispatch-only auto-commit push.
       contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          ref: ${{ github.head_ref || github.ref }}
-          # Persist the token *only* on the dispatch path that actually pushes.
-          # On the `pull_request` path this job runs `uv lock`, which builds an
-          # sdist for any dependency without a wheel -- i.e. it executes build
-          # backend code influenced by the PR's own pyproject.toml. Holding a
-          # write-scoped credential in the same job while that runs is blast
-          # radius with no purpose, since that path never pushes. The
-          # `github.event.inputs` string comparison mirrors the auto-commit
-          # step's own `if:` below, so both gates open on exactly the same input.
+          # No `ref`: a fork's head branch does not exist in this repository. The
+          # default is the PR's merge commit, or the branch a dispatch run is on.
+          # Persist the token only on the dispatch path that pushes: on PRs,
+          # `uv lock` may run build-backend code influenced by the PR. Same
+          # gate as the auto-commit step's `if:`.
           persist-credentials: ${{ github.event.inputs.auto_commit == 'true' }}
 
       - name: Set up Python 3.12
@@ -65,7 +47,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install uv
-        run: pip install uv
+        run: pip install "uv==0.12.15"
 
       - name: Check uv.lock freshness
         id: check

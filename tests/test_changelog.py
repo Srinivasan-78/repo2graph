@@ -2,7 +2,7 @@
 
 Per CONTRIBUTING.md's "tests must pin values, not compare the implementation to
 itself": every assertion below is a literal string hand-derived from the
-fixture source, never a value recomputed by `repo2graph.changelog` itself.
+fixture source, never a value recomputed by `repo2graph.graphdiff` itself.
 """
 
 import json
@@ -79,8 +79,8 @@ def test_jsonl_rebuild_does_not_load_previous_state(tmp_path, monkeypatch):
     def boom_read_jsonl(_path):
         raise AssertionError("read_jsonl must not load the previous graph on a jsonl rebuild")
 
-    monkeypatch.setattr("repo2graph.changelog.previous_state", boom_previous_state)
-    monkeypatch.setattr("repo2graph.changelog.read_jsonl", boom_read_jsonl)
+    monkeypatch.setattr("repo2graph.graphdiff.previous_state", boom_previous_state)
+    monkeypatch.setattr("repo2graph.graphdiff.read_jsonl", boom_read_jsonl)
     main(["build", str(repo), "-o", str(out), "--formats", "jsonl"])
     assert not artifact_path(out, "CHANGELOG.md").exists()
 
@@ -90,7 +90,7 @@ def test_overview_rebuild_still_snapshots_and_diffs(tmp_path, monkeypatch):
 
     The snapshot must happen before dump_all overwrites the on-disk jsonl.
     """
-    from repo2graph.changelog import previous_state as real_previous_state
+    from repo2graph.graphdiff import previous_state as real_previous_state
 
     repo = write_repo(tmp_path)
     out = tmp_path / "idx"
@@ -102,7 +102,7 @@ def test_overview_rebuild_still_snapshots_and_diffs(tmp_path, monkeypatch):
         seen.append(Path(outdir))
         return real_previous_state(outdir)
 
-    monkeypatch.setattr("repo2graph.changelog.previous_state", spy)
+    monkeypatch.setattr("repo2graph.graphdiff.previous_state", spy)
     (repo / "pkg" / "beta.py").write_text(
         "BETA_TABLE = {'q': 9}\n\n\ndef greet(name):\n    return BETA_TABLE.get(name)\n",
         encoding="utf8",
@@ -201,7 +201,7 @@ def test_a_section_longer_than_max_items_is_truncated_with_a_count():
     Nothing exercised the ceiling, so a changelog that silently dropped
     everything past the 50th item would have read as a complete one.
     """
-    from repo2graph.changelog import MAX_ITEMS, _section
+    from repo2graph.graphdiff import MAX_ITEMS, _section
 
     assert MAX_ITEMS == 50
 

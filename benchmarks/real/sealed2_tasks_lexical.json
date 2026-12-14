@@ -1,0 +1,1160 @@
+{
+ "tasks": [
+  {
+   "id": "s2-lex-paramiko-01",
+   "repo": "paramiko",
+   "kind": "concept",
+   "wording": "different",
+   "query": "how does it keep an idle session from being dropped when nothing has gone back and forth for a while",
+   "evidence": [
+    {
+     "path": "packet.py",
+     "symbol": "Packetizer._check_keepalive",
+     "lines": [
+      646,
+      657
+     ]
+    },
+    {
+     "path": "packet.py",
+     "symbol": "Packetizer.set_keepalive",
+     "lines": [
+      250,
+      258
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-paramiko-02",
+   "repo": "paramiko",
+   "kind": "concept",
+   "wording": "different",
+   "query": "how does a consumer sleep until bytes arrive and give up if none come in time",
+   "evidence": [
+    {
+     "path": "buffered_pipe.py",
+     "symbol": "BufferedPipe.read",
+     "lines": [
+      116,
+      168
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-paramiko-03",
+   "repo": "paramiko",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "how is a hostname matched against hashed entries in known hosts",
+   "evidence": [
+    {
+     "path": "hostkeys.py",
+     "symbol": "HostKeys._hostname_matches",
+     "lines": [
+      192,
+      206
+     ]
+    },
+    {
+     "path": "hostkeys.py",
+     "symbol": "HostKeys.hash_host",
+     "lines": [
+      285,
+      304
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-paramiko-04",
+   "repo": "paramiko",
+   "kind": "concept",
+   "wording": "close",
+   "query": "how much padding is added when building a packet, and when are the padding bytes random",
+   "evidence": [
+    {
+     "path": "packet.py",
+     "symbol": "Packetizer._build_packet",
+     "lines": [
+      676,
+      692
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-paramiko-05",
+   "repo": "paramiko",
+   "kind": "concept",
+   "wording": "close",
+   "query": "work out this machine's fqdn lazily, honouring AddressFamily from the ssh config",
+   "evidence": [
+    {
+     "path": "config.py",
+     "symbol": "LazyFqdn.__str__",
+     "lines": [
+      606,
+      631
+     ]
+    },
+    {
+     "path": "config.py",
+     "symbol": "_addressfamily_host_lookup",
+     "lines": [
+      559,
+      593
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-paramiko-06",
+   "repo": "paramiko",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "fetch a remote file ahead in a background thread while limiting concurrent requests",
+   "evidence": [
+    {
+     "path": "sftp_file.py",
+     "symbol": "SFTPFile._prefetch_thread",
+     "lines": [
+      548,
+      565
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-locust-01",
+   "repo": "locust",
+   "kind": "concept",
+   "wording": "different",
+   "query": "as the test ramps up, how is it decided which machine each extra simulated person goes to",
+   "evidence": [
+    {
+     "path": "dispatch.py",
+     "symbol": "UsersDispatcher._add_users_on_workers",
+     "lines": [
+      291,
+      311
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-locust-02",
+   "repo": "locust",
+   "kind": "concept",
+   "wording": "different",
+   "query": "given a tally of how long replies took, find the value that all but the slowest few stay under",
+   "evidence": [
+    {
+     "path": "stats.py",
+     "symbol": "calculate_response_time_percentile",
+     "lines": [
+      135,
+      153
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-locust-03",
+   "repo": "locust",
+   "kind": "concept",
+   "wording": "close",
+   "query": "parse a time span like 1h20m into a number of seconds",
+   "evidence": [
+    {
+     "path": "util/timespan.py",
+     "symbol": "parse_timespan",
+     "lines": [
+      5,
+      24
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-locust-04",
+   "repo": "locust",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "keep a constant pace between task runs no matter how long each one took",
+   "evidence": [
+    {
+     "path": "user/wait_time.py",
+     "symbol": "constant_pacing",
+     "lines": [
+      30,
+      57
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-locust-05",
+   "repo": "locust",
+   "kind": "concept",
+   "wording": "close",
+   "query": "decorator that caches a function's result and doubles the timeout when the function is slow",
+   "evidence": [
+    {
+     "path": "util/cache.py",
+     "symbol": "memoize",
+     "lines": [
+      5,
+      35
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-locust-06",
+   "repo": "locust",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "how does the master notice that a worker stopped sending its heartbeat and is missing",
+   "evidence": [
+    {
+     "path": "runners.py",
+     "symbol": "MasterRunner.heartbeat_worker",
+     "lines": [
+      912,
+      949
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-mkdocs-01",
+   "repo": "mkdocs",
+   "kind": "concept",
+   "wording": "different",
+   "query": "saving ten files in quick succession only refreshes the preview once, how is that arranged",
+   "evidence": [
+    {
+     "path": "livereload/__init__.py",
+     "symbol": "LiveReloadServer._build_loop",
+     "lines": [
+      192,
+      225
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-mkdocs-02",
+   "repo": "mkdocs",
+   "kind": "concept",
+   "wording": "different",
+   "query": "what stops someone from publishing with an older release of the tool than was used last time",
+   "evidence": [
+    {
+     "path": "commands/gh_deploy.py",
+     "symbol": "_check_version",
+     "lines": [
+      72,
+      97
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-mkdocs-03",
+   "repo": "mkdocs",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "a docs folder has both a readme and an index file, which one gets excluded from the site",
+   "evidence": [
+    {
+     "path": "structure/files.py",
+     "symbol": "get_files",
+     "lines": [
+      546,
+      588
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-mkdocs-04",
+   "repo": "mkdocs",
+   "kind": "concept",
+   "wording": "close",
+   "query": "strip html tags and comments out of a heading to get plain text",
+   "evidence": [
+    {
+     "path": "utils/rendering.py",
+     "symbol": "_strip_tags",
+     "lines": [
+      30,
+      41
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-mkdocs-05",
+   "repo": "mkdocs",
+   "kind": "concept",
+   "wording": "close",
+   "query": "merging a yaml config file with the parent it inherits from",
+   "evidence": [
+    {
+     "path": "utils/yaml.py",
+     "symbol": "yaml_load",
+     "lines": [
+      128,
+      150
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-mkdocs-06",
+   "repo": "mkdocs",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "how does each page get its previous and next neighbours",
+   "evidence": [
+    {
+     "path": "structure/nav.py",
+     "symbol": "_add_previous_and_next_links",
+     "lines": [
+      247,
+      251
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-kombu-01",
+   "repo": "kombu",
+   "kind": "concept",
+   "wording": "different",
+   "query": "limit how often something may happen by giving out permits that build up again as time passes",
+   "evidence": [
+    {
+     "path": "utils/limits.py",
+     "symbol": "TokenBucket.can_consume",
+     "lines": [
+      53,
+      68
+     ]
+    },
+    {
+     "path": "utils/limits.py",
+     "symbol": "TokenBucket._get_tokens",
+     "lines": [
+      81,
+      87
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-kombu-02",
+   "repo": "kombu",
+   "kind": "concept",
+   "wording": "different",
+   "query": "take turns reading from several sources so that an empty one does not hold up the others",
+   "evidence": [
+    {
+     "path": "utils/scheduling.py",
+     "symbol": "FairCycle.get",
+     "lines": [
+      50,
+      59
+     ]
+    },
+    {
+     "path": "utils/scheduling.py",
+     "symbol": "FairCycle._next",
+     "lines": [
+      39,
+      48
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-kombu-03",
+   "repo": "kombu",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "call a function repeatedly every few seconds until someone cancels it",
+   "evidence": [
+    {
+     "path": "asynchronous/timer.py",
+     "symbol": "Timer.call_repeatedly",
+     "lines": [
+      126,
+      146
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-kombu-04",
+   "repo": "kombu",
+   "kind": "concept",
+   "wording": "close",
+   "query": "turn a topic routing key with wildcards into a regex and match it",
+   "evidence": [
+    {
+     "path": "transport/virtual/exchange.py",
+     "symbol": "TopicExchange.key_to_pattern",
+     "lines": [
+      112,
+      117
+     ]
+    },
+    {
+     "path": "transport/virtual/exchange.py",
+     "symbol": "TopicExchange._match",
+     "lines": [
+      119,
+      129
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-kombu-05",
+   "repo": "kombu",
+   "kind": "concept",
+   "wording": "close",
+   "query": "mask the password when generating a url",
+   "evidence": [
+    {
+     "path": "utils/url.py",
+     "symbol": "as_url",
+     "lines": [
+      81,
+      99
+     ]
+    },
+    {
+     "path": "utils/url.py",
+     "symbol": "sanitize_url",
+     "lines": [
+      102,
+      105
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-kombu-06",
+   "repo": "kombu",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "adjust the logical clock when the value from another machine is ahead of ours",
+   "evidence": [
+    {
+     "path": "clocks.py",
+     "symbol": "LamportClock.adjust",
+     "lines": [
+      115,
+      118
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-knex-01",
+   "repo": "knex",
+   "kind": "concept",
+   "wording": "different",
+   "query": "two servers boot at the same moment, what stops both of them changing the database structure at once",
+   "evidence": [
+    {
+     "path": "migrations/migrate/Migrator.js",
+     "symbol": "Migrator._lockMigrations",
+     "lines": [
+      325,
+      336
+     ]
+    },
+    {
+     "path": "migrations/migrate/Migrator.js",
+     "symbol": "Migrator._getLock",
+     "lines": [
+      338,
+      345
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-knex-02",
+   "repo": "knex",
+   "kind": "concept",
+   "wording": "different",
+   "query": "keep login secrets from showing up when a settings object is printed",
+   "evidence": [
+    {
+     "path": "util/security.js",
+     "symbol": "setHiddenProperty",
+     "lines": [
+      13,
+      22
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-knex-03",
+   "repo": "knex",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "insert a big batch of rows in chunks so that all of them land or none do",
+   "evidence": [
+    {
+     "path": "execution/batch-insert.js",
+     "symbol": "batchInsert",
+     "lines": [
+      6,
+      49
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-knex-04",
+   "repo": "knex",
+   "kind": "concept",
+   "wording": "close",
+   "query": "escape special characters in a string value",
+   "evidence": [
+    {
+     "path": "util/string.js",
+     "symbol": "escapeString",
+     "lines": [
+      82,
+      102
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-knex-05",
+   "repo": "knex",
+   "kind": "concept",
+   "wording": "close",
+   "query": "acquire a connection from the pool, and the error when the pool is probably full",
+   "evidence": [
+    {
+     "path": "client.js",
+     "symbol": "Client.acquireConnection",
+     "lines": [
+      309,
+      339
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-knex-06",
+   "repo": "knex",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "how are named placeholders in raw sql replaced with bindings",
+   "evidence": [
+    {
+     "path": "formatter/rawFormatter.js",
+     "symbol": "replaceKeyBindings",
+     "lines": [
+      37,
+      79
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-mocha-01",
+   "repo": "mocha",
+   "kind": "concept",
+   "wording": "different",
+   "query": "how does it notice that a test left stray top-level variables lying around",
+   "evidence": [
+    {
+     "path": "runner.js",
+     "symbol": "Runner.prototype.checkGlobals",
+     "lines": [
+      375,
+      400
+     ]
+    },
+    {
+     "path": "runner.js",
+     "symbol": "filterLeaks",
+     "lines": [
+      1196,
+      1229
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-mocha-02",
+   "repo": "mocha",
+   "kind": "concept",
+   "wording": "different",
+   "query": "if I save another edit before the tests have finished, does it start over straight away or wait",
+   "evidence": [
+    {
+     "path": "cli/watch-run.js",
+     "symbol": "createRerunner",
+     "lines": [
+      252,
+      301
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-mocha-03",
+   "repo": "mocha",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "which internal lines are filtered out of the stack trace printed for a failure",
+   "evidence": [
+    {
+     "path": "utils.js",
+     "symbol": "stackTraceFilter",
+     "lines": [
+      442,
+      498
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-mocha-04",
+   "repo": "mocha",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "sort an object's keys into a canonical order, without looping forever on circular references",
+   "evidence": [
+    {
+     "path": "utils.js",
+     "symbol": "canonicalize",
+     "lines": [
+      362,
+      431
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-mocha-05",
+   "repo": "mocha",
+   "kind": "concept",
+   "wording": "close",
+   "query": "read config from the mocha prop of package.json",
+   "evidence": [
+    {
+     "path": "cli/options.js",
+     "symbol": "loadPkgRc",
+     "lines": [
+      176,
+      217
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-mocha-06",
+   "repo": "mocha",
+   "kind": "concept",
+   "wording": "close",
+   "query": "add a test file to the worker pool queue and deserialize the result",
+   "evidence": [
+    {
+     "path": "nodejs/buffered-worker-pool.js",
+     "symbol": "BufferedWorkerPool.run",
+     "lines": [
+      120,
+      131
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-query-01",
+   "repo": "query",
+   "kind": "concept",
+   "wording": "different",
+   "query": "two keys with the same fields written in another order should count as one, how",
+   "evidence": [
+    {
+     "path": "utils.ts",
+     "symbol": "hashKey",
+     "lines": [
+      217,
+      228
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-query-02",
+   "repo": "query",
+   "kind": "concept",
+   "wording": "different",
+   "query": "several writes must go one after another, what makes the second one wait its turn",
+   "evidence": [
+    {
+     "path": "mutationCache.ts",
+     "symbol": "MutationCache.canRun",
+     "lines": [
+      137,
+      145
+     ]
+    },
+    {
+     "path": "mutationCache.ts",
+     "symbol": "MutationCache.runNext",
+     "lines": [
+      147,
+      153
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-query-03",
+   "repo": "query",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "how are unused things garbage collected after a timeout, five minutes by default",
+   "evidence": [
+    {
+     "path": "removable.ts",
+     "symbol": "Removable.scheduleGc",
+     "lines": [
+      11,
+      19
+     ]
+    },
+    {
+     "path": "removable.ts",
+     "symbol": "Removable.updateGcTime",
+     "lines": [
+      21,
+      27
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-query-04",
+   "repo": "query",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "queue listener notifications during a batch and flush them together at the end",
+   "evidence": [
+    {
+     "path": "notifyManager.ts",
+     "symbol": "createNotifyManager",
+     "lines": [
+      13,
+      92
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-query-05",
+   "repo": "query",
+   "kind": "concept",
+   "wording": "close",
+   "query": "compute the next page param of an infinite query and check whether there is a next page",
+   "evidence": [
+    {
+     "path": "infiniteQueryBehavior.ts",
+     "symbol": "getNextPageParam",
+     "lines": [
+      131,
+      144
+     ]
+    },
+    {
+     "path": "infiniteQueryBehavior.ts",
+     "symbol": "hasNextPage",
+     "lines": [
+      158,
+      164
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-query-06",
+   "repo": "query",
+   "kind": "concept",
+   "wording": "close",
+   "query": "refetch on an interval, but not in the background when the window is not focused",
+   "evidence": [
+    {
+     "path": "queryObserver.ts",
+     "symbol": "QueryObserver.#updateRefetchInterval",
+     "lines": [
+      390,
+      412
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-task-01",
+   "repo": "task",
+   "kind": "concept",
+   "wording": "different",
+   "query": "only so many jobs may go at once, and one that is waiting for others gives up its place, how",
+   "evidence": [
+    {
+     "path": "concurrency.go",
+     "symbol": "Executor.acquireConcurrencyLimit",
+     "lines": [
+      3,
+      12
+     ]
+    },
+    {
+     "path": "concurrency.go",
+     "symbol": "Executor.releaseConcurrencyLimit",
+     "lines": [
+      14,
+      23
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-task-02",
+   "repo": "task",
+   "kind": "concept",
+   "wording": "different",
+   "query": "how are several lists of values turned into every possible combination to loop over",
+   "evidence": [
+    {
+     "path": "variables.go",
+     "symbol": "product",
+     "lines": [
+      336,
+      369
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-task-03",
+   "repo": "task",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "a task name with a wildcard matches many calls, how are the matching parts pulled out",
+   "evidence": [
+    {
+     "path": "taskfile/ast/task.go",
+     "symbol": "Task.WildcardMatch",
+     "lines": [
+      66,
+      87
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-task-04",
+   "repo": "task",
+   "kind": "concept",
+   "wording": "close",
+   "query": "check that the task preconditions are met",
+   "evidence": [
+    {
+     "path": "precondition.go",
+     "symbol": "Executor.areTaskPreconditionsMet",
+     "lines": [
+      16,
+      32
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-task-05",
+   "repo": "task",
+   "kind": "concept",
+   "wording": "close",
+   "query": "write output lines with a colored prefix",
+   "evidence": [
+    {
+     "path": "internal/output/prefixed.go",
+     "symbol": "prefixWriter.writeOutputLines",
+     "lines": [
+      54,
+      73
+     ]
+    },
+    {
+     "path": "internal/output/prefixed.go",
+     "symbol": "prefixWriter.writeLine",
+     "lines": [
+      80,
+      110
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-task-06",
+   "repo": "task",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "walk up from this directory through each parent until a Taskfile exists",
+   "evidence": [
+    {
+     "path": "taskfile/taskfile.go",
+     "symbol": "ExistsWalk",
+     "lines": [
+      133,
+      161
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-gson-01",
+   "repo": "gson",
+   "kind": "concept",
+   "wording": "different",
+   "query": "some sites put junk characters in front of a response so it can't be run as a script, how are they skipped",
+   "evidence": [
+    {
+     "path": "com/google/gson/stream/JsonReader.java",
+     "symbol": "JsonReader.consumeNonExecutePrefix",
+     "lines": [
+      1772,
+      1793
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-gson-02",
+   "repo": "gson",
+   "kind": "concept",
+   "wording": "different",
+   "query": "how can an object be brought into being without running any of its own setup code",
+   "evidence": [
+    {
+     "path": "com/google/gson/internal/UnsafeAllocator.java",
+     "symbol": "UnsafeAllocator.create",
+     "lines": [
+      48,
+      128
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-gson-03",
+   "repo": "gson",
+   "kind": "concept",
+   "wording": "close",
+   "query": "separate a camel case field name into words with a separator",
+   "evidence": [
+    {
+     "path": "com/google/gson/FieldNamingPolicy.java",
+     "symbol": "FieldNamingPolicy.separateCamelCase",
+     "lines": [
+      179,
+      189
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-gson-04",
+   "repo": "gson",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "a type that refers to itself could recurse forever while getting its adapter, what prevents that",
+   "evidence": [
+    {
+     "path": "com/google/gson/Gson.java",
+     "symbol": "Gson.getAdapter",
+     "lines": [
+      598,
+      657
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-gson-05",
+   "repo": "gson",
+   "kind": "concept",
+   "wording": "close",
+   "query": "decide whether to exclude a field because of its modifiers, version or Expose annotation",
+   "evidence": [
+    {
+     "path": "com/google/gson/internal/Excluder.java",
+     "symbol": "Excluder.excludeField",
+     "lines": [
+      155,
+      191
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-gson-06",
+   "repo": "gson",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "parse the major java release from strings like 1.8.0_292 or 9.0.4",
+   "evidence": [
+    {
+     "path": "com/google/gson/internal/JavaVersion.java",
+     "symbol": "JavaVersion.parseMajorJavaVersion",
+     "lines": [
+      34,
+      43
+     ]
+    },
+    {
+     "path": "com/google/gson/internal/JavaVersion.java",
+     "symbol": "JavaVersion.parseDotted",
+     "lines": [
+      46,
+      58
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-monolog-01",
+   "repo": "monolog",
+   "kind": "concept",
+   "wording": "different",
+   "query": "stay quiet until something goes wrong and then print everything that led up to it",
+   "evidence": [
+    {
+     "path": "Handler/FingersCrossedHandler.php",
+     "symbol": "FingersCrossedHandler.handle",
+     "lines": [
+      125,
+      144
+     ]
+    },
+    {
+     "path": "Handler/FingersCrossedHandler.php",
+     "symbol": "FingersCrossedHandler.activate",
+     "lines": [
+      112,
+      120
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-monolog-02",
+   "repo": "monolog",
+   "kind": "concept",
+   "wording": "different",
+   "query": "don't send the same alert twice within a minute",
+   "evidence": [
+    {
+     "path": "Handler/DeduplicationHandler.php",
+     "symbol": "DeduplicationHandler.isDuplicate",
+     "lines": [
+      110,
+      129
+     ]
+    },
+    {
+     "path": "Handler/DeduplicationHandler.php",
+     "symbol": "DeduplicationHandler.flush",
+     "lines": [
+      66,
+      104
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-monolog-03",
+   "repo": "monolog",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "rotate the daily log files and remove the oldest ones over the limit",
+   "evidence": [
+    {
+     "path": "Handler/RotatingFileHandler.php",
+     "symbol": "RotatingFileHandler.rotate",
+     "lines": [
+      120,
+      160
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-monolog-04",
+   "repo": "monolog",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "how is an infinite loop detected when a handler itself writes to the log",
+   "evidence": [
+    {
+     "path": "Logger.php",
+     "symbol": "Logger.addRecord",
+     "lines": [
+      332,
+      411
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-monolog-05",
+   "repo": "monolog",
+   "kind": "concept",
+   "wording": "close",
+   "query": "detect invalid utf8 in a string and clean it",
+   "evidence": [
+    {
+     "path": "Utils.php",
+     "symbol": "Utils.detectAndCleanUtf8",
+     "lines": [
+      178,
+      201
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2-lex-monolog-06",
+   "repo": "monolog",
+   "kind": "concept",
+   "wording": "close",
+   "query": "replace placeholders in a message with values from the context",
+   "evidence": [
+    {
+     "path": "Processor/PsrLogMessageProcessor.php",
+     "symbol": "PsrLogMessageProcessor.__invoke",
+     "lines": [
+      45,
+      86
+     ]
+    }
+   ]
+  }
+ ]
+}

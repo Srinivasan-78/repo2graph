@@ -7,6 +7,14 @@
 > Use `uvx --from "repo2graph[mcp]" repo2graph-mcp` (see [`docs/mcp.md`](../docs/mcp.md)) instead
 > until this is published and this notice is removed.
 
+**AI coding agents hallucinate about your codebase: they answer confidently about code they never read.**
+Every answer cites file and line, and the benchmark against grep shows where grep wins.
+
+On 168 benchmark questions at 8,000 tokens, repo2graph found 64% of the code that answers a
+cross-file question against grep's 39%, and 67% against 56% when the answer is in one file. Grep
+still won some questions, and in an agent simulation its reads were more precise:
+[the full comparison](https://github.com/Srinivasan-78/repo2graph#is-it-better-than-grep).
+
 An `npx`-installable launcher for the [repo2graph](https://github.com/Srinivasan-78/repo2graph)
 MCP server. This package ships **no server code** — `repo2graph-mcp` is a Python console script
 published on PyPI as part of the `repo2graph[mcp]` extra; this package's `bin` entry finds a way to
@@ -54,7 +62,9 @@ npx -y repo2graph-mcp /path/to/project
 
 Every argument after `repo2graph-mcp` on the command line is forwarded verbatim to whichever
 launcher it resolves to — `/path/to/project`, `--out`, `--async-build`, `--cache-size`, all of it. See
-[`docs/mcp.md`](../docs/mcp.md) for the full flag reference.
+[`docs/mcp.md`](../docs/mcp.md) for the full flag reference. The one exception is a Windows
+`uvx`/`pipx` installed as a `.cmd`/`.bat` shim: an argument containing `%`, `!` or `"` cannot be
+passed safely through `cmd.exe`, so the launcher refuses it and says so.
 
 ## What this does not do
 

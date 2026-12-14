@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
+from .cli_common import MAX_NODES as MAX_NODES
 from .security import HIDDEN_UNICODE_RE
 
 # The Neo4j browser palette, so the map reads the way their graph view does.
@@ -42,7 +43,6 @@ EDGE_WEIGHT = {
     "INJECTS": 2.0,
     "MODELS": 2.0,
 }
-MAX_NODES = 300
 LABEL_CHARS = 15
 # A hard ceiling on the JSON embedded in graph.html (#305). Past it a browser
 # struggles to open the page at all, so the detail view is halved until the
@@ -73,15 +73,8 @@ HIDDEN_NODE_TYPES = ["external"]
 # CALLS, so the map opens without the duplicate arrows.
 HIDDEN_EDGE_TYPES = ["CALLS_EXTERNAL", "TESTS"]
 
-# Node/edge type descriptions for the map's legend panel and (via export.py's
-# import of these names) manifest.json's node_types/edge_types.
-#
-# Issue #349: these used to be defined twice -- once here, worded for the
-# legend, once in export.py, worded for manifest.json -- and the two copies
-# had already drifted (punctuation, phrasing, markdown). export.py imports
-# from this module already (`from .viz import ... write_html`), so this is
-# the one direction that does not create a cycle: define them here, once, and
-# let export.py import them rather than keep its own copy.
+# Type descriptions for the map's legend and, via export.py, manifest.json's
+# node_types/edge_types: one copy, here, because export.py already imports viz (#349).
 NODE_TYPES = {
     "repo": "the repository itself; one per index",
     "dir": "a directory",
@@ -105,7 +98,7 @@ EDGE_TYPES = {
     ),
 }
 
-# Only with `build --reference-edges` (#397), and only listed in manifest.json
+# Only with `build --reference-edges`, and only listed in manifest.json
 # when the graph has them, so a default build's manifest is unchanged.
 REFERENCE_EDGE_TYPES = {
     "READS": "symbol -> module-level variable/constant or class field it reads",
@@ -169,11 +162,7 @@ def select(
     nodes, so the map shows the hubs: rank by edge weight, drop the tail.
     """
     score = _scores(edges)
-    # `None` means no cap; an integer is taken literally, 0 included. 0 used to
-    # mean "no cap" as well, which made the two most opposite intentions a
-    # caller could have -- "draw everything" and "draw nothing" -- share one
-    # spelling, and made a mistyped or defaulted-to-zero argument silently
-    # render the largest possible page. `all` is now the way to say no cap.
+    # None means no cap; an integer is literal, so 0 draws nothing (never "all").
     if max_nodes is None:
         keep = set(nodes)
     elif max_nodes <= 0:
@@ -384,22 +373,17 @@ def payload(
 
 
 def _blob(data: dict[str, Any]) -> str:
-    # Escape every "<": json.dumps only emits it inside a string literal, and
-    # "\u003c" parses back to "<" through JSON.parse. This stops not just a
-    # literal "</script>" but "<!--" followed by "<script" — which drive the
-    # HTML tokeniser into "script data double escaped" state, where the
-    # template's own "</script>" no longer closes the block and every source
-    # file that mentions both tokens (web frameworks, this repo) silently kills
-    # the map with a SyntaxError.
+    # Escape every "<" (JSON.parse reads "\u003c" back as "<"). Not only
+    # "</script>": "<!--" then "<script" puts the HTML tokeniser in a state
+    # where the template's own "</script>" no longer closes the block.
     blob = (
         json.dumps(data, ensure_ascii=False)
         .replace("<", "\\u003c")
         .replace("\u2028", "\\u2028")
         .replace("\u2029", "\\u2029")
     )
-    # Bidi overrides and zero-width characters are invisible on the page, which
-    # is the whole problem with them. Spell them out as the visible text
-    # `\u202e` (an escaped backslash, so JSON.parse yields the six characters).
+    # Bidi overrides and zero-width characters become the visible text `\u202e`
+    # (escaped backslash, so JSON.parse yields six characters, not the character).
     return HIDDEN_UNICODE_RE.sub(lambda m: f"\\\\u{ord(m.group(0)):04x}", blob)
 
 
@@ -414,16 +398,14 @@ def write_html(g: Any, path: Path, max_nodes: int | None = MAX_NODES) -> dict[st
         cap //= 2
         data = payload(g, cap, shrunk_from=asked)
         blob = _blob(data)
-    # Single-pass replace prevents __R2G_DATA__ in repo title from expanding
+    # One pass, so a placeholder inside the repo name is never expanded.
     replacements = {
         "__R2G_DATA__": blob,
         "__R2G_TITLE__": html.escape(str(g.name)),
     }
     pattern = re.compile("|".join(re.escape(k) for k in replacements))
     page = pattern.sub(lambda m: replacements[m.group(0)], TEMPLATE)
-    # newline="\n": keep graph.html byte-identical across a Linux CI run and a
-    # local Windows rebuild, so the commit-branch push carries no CRLF churn.
-    # atomic_write: a crash mid-write never leaves a half-rendered page.
+    # newline="\n": byte-identical across Windows and Linux builds.
     from .export import atomic_write
 
     with atomic_write(Path(path), "w", encoding="utf8", newline="\n") as fh:
@@ -442,18 +424,20 @@ class LoadedGraph:
         self.name = outdir.name
         self.nodes = {n["id"]: n for n in read_jsonl(artifact_path(outdir, "nodes.jsonl"))}
         self.edges = read_jsonl(artifact_path(outdir, "edges.jsonl"))
+        # Best-effort: a damaged or foreign file must not stop `map` from drawing.
         overview = artifact_path(outdir, "overview.md")
-        if overview.exists():
-            # artifact_path resolves to human/overview.md, whose first line is
-            # write_overview_human's "# Repo overview: <name>" heading.
+        try:
+            # human/overview.md opens with "# Repo overview: <name>".
             first = overview.read_text(encoding="utf8").split("\n", 1)[0]
             self.name = first.removeprefix("# Repo overview:").strip() or self.name
-        index = artifact_path(outdir, "index.json")
-        if index.exists():
-            try:
-                self.name = json.loads(index.read_text(encoding="utf8")).get("repo", self.name)
-            except (json.JSONDecodeError, OSError):
-                pass
+        except (OSError, ValueError):
+            pass
+        try:
+            meta = json.loads(artifact_path(outdir, "index.json").read_text(encoding="utf8"))
+        except (OSError, ValueError):
+            meta = None
+        if isinstance(meta, dict) and isinstance(meta.get("repo"), str):
+            self.name = meta["repo"]
 
 
 TEMPLATE = r"""<!doctype html>

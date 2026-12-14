@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from repo2graph.mcp.guardrails import MCP_MAX_SEARCH_NEIGHBOURS
+from repo2graph.mcp.common import MCP_MAX_SEARCH_NEIGHBOURS
 from repo2graph.mcp.retrieval import tool_repo_search
 from repo2graph.query import Index, is_lexical_weak
 

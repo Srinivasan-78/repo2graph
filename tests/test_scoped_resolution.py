@@ -1104,11 +1104,14 @@ def test_builtin_method_on_untyped_receiver_is_not_bound_confidently(tmp_path: P
         encoding="utf8",
     )
     (tmp_path / "helpers.py").write_text(
-        "import os\n\ndef flag():\n    return os.environ.get('DEBUG')\n",
+        "import os\n\ndef flag():\n    return os.environ.get('DEBUG')\n"
+        "\ndef guess(settings):\n    return settings.get('DEBUG')\n",
         encoding="utf8",
     )
     g = build(tmp_path)
-    edges = _calls_to(g, "Globals.get")
+    # `os` is the standard library's, so that call provably leaves the repository.
+    assert not [e for e in _calls_to(g, "Globals.get") if e["src"].endswith("::flag")]
+    edges = [e for e in _calls_to(g, "Globals.get") if e["src"].endswith("::guess")]
     assert edges, "the in-repo candidate is kept, not dropped"
     for e in edges:
         assert e["confidence"] <= graph_mod.UNTYPED_RECEIVER_CONFIDENCE
@@ -1136,9 +1139,10 @@ def test_self_and_bare_calls_keep_full_confidence(tmp_path: Path):
     by_src = {e["src"]: e for e in g.edges if e["type"] == "CALLS"}
     assert by_src["sym:store.py::Store.load"]["confidence"] == 1.0
     assert by_src["sym:store.py::Store.load"]["dst"] == "sym:store.py::Store.get"
-    # Two `get`s in one file split 1/2 under the same-file tier, as before;
-    # a bare call is never priced as an untyped-receiver guess.
-    assert by_src["sym:store.py::run"]["confidence"] == 0.5
+    # A bare call in Python cannot be `Store.get`, so it is the function, surely;
+    # and it is never priced as an untyped-receiver guess.
+    assert by_src["sym:store.py::run"]["confidence"] == 1.0
+    assert by_src["sym:store.py::run"]["dst"] == "sym:store.py::get"
     assert "untyped_receiver" not in by_src["sym:store.py::run"]
 
 
@@ -1367,7 +1371,7 @@ def test_csharp_and_swift_builtins_on_untyped_receiver_are_demoted(
 
 
 def test_low_confidence_calls_do_not_count_for_hotspots_or_entrypoints(tmp_path: Path):
-    from repo2graph.changelog import _indegree
+    from repo2graph.graphdiff import _indegree
 
     g = build(
         _write(
@@ -1548,7 +1552,7 @@ def test_overload_fan_out_still_counts_as_called(tmp_path: Path):
     """Reviewer repro p6/L.java: three overloads split 1/3 each, but they are
     the caller's own class -- none is an entrypoint or absent from hotspots.
     A repo-wide guess (`d.get()` on an untyped receiver) still does not count."""
-    from repo2graph.changelog import _indegree
+    from repo2graph.graphdiff import _indegree
 
     g = build(
         _write(
@@ -1625,8 +1629,12 @@ def test_bare_builtin_call_is_not_bound_confidently_across_files(tmp_path: Path)
         "class CharField:\n    def __init__(self):\n        super().__init__()\n",
         encoding="utf8",
     )
+    # A method is never what a bare Python call names; a function might be.
+    assert not _calls_to(build(tmp_path), "BlockNode.super")
+    (tmp_path / "helpers.py").write_text("def super():\n    return 1\n", encoding="utf8")
     g = build(tmp_path)
-    edges = _calls_to(g, "BlockNode.super")
+    assert not _calls_to(g, "BlockNode.super")
+    edges = _calls_to(g, "helpers.py::super")
     assert edges, "the in-repo candidate is kept, not dropped"
     for e in edges:
         assert e["confidence"] <= graph_mod.UNTYPED_RECEIVER_CONFIDENCE, e
@@ -1641,14 +1649,12 @@ def test_a_shadowed_builtin_is_kept_out_of_the_repo_map(tmp_path: Path):
     """The ranking is the surface the Django defect was visible on."""
     from repo2graph.edgemeta import counts_as_call
 
-    (tmp_path / "loader_tags.py").write_text(
-        "class BlockNode:\n    def super(self):\n        return 1\n", encoding="utf8"
-    )
+    (tmp_path / "loader_tags.py").write_text("def super():\n    return 1\n", encoding="utf8")
     (tmp_path / "fields.py").write_text(
         "class F:\n    def __init__(self):\n        super().__init__()\n", encoding="utf8"
     )
     g = build(tmp_path)
-    edges = _calls_to(g, "BlockNode.super")
+    edges = _calls_to(g, "loader_tags.py::super")
     assert edges
     assert not any(counts_as_call(e) for e in edges)
 

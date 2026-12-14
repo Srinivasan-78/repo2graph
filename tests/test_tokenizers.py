@@ -9,8 +9,7 @@ import types
 import pytest
 
 from repo2graph.cli import main
-from repo2graph.query import Index
-from repo2graph.tokenizers import conservative, get_token_counter, heuristic
+from repo2graph.query import Index, conservative, get_token_counter, heuristic
 
 
 def test_each_counter_names_how_exact_it_is():

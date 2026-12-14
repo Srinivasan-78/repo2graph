@@ -1,4 +1,4 @@
-.PHONY: install build-rust lint format format-check typecheck test test-serial test-cov clean
+.PHONY: install build-rust lint format format-check typecheck test test-serial test-cov clean review review-deep
 
 install:
 	pip install -e ".[dev,rag,mcp]"
@@ -18,23 +18,29 @@ format:
 format-check:
 	ruff format --check .
 
-# Checks the whole package, not a hand-listed subset. pyproject's
-# [[tool.mypy.overrides]] already relaxes exactly the legacy modules, so passing
-# the package is equivalent to the old list *and* picks up a new module
-# automatically -- the list form silently skipped anything not named in it.
 typecheck:
 	python -m mypy repo2graph/
 
-# Parallel by default: the suite is ~1,700 independent tests and `-n auto` takes
-# it from ~134s to ~36s on 16 cores. Nothing here shares a database, a port or a
-# working directory, so the workers do not contend.
+# The CodeRabbit CLI (https://docs.coderabbit.ai/cli), reviewing this branch's
+# commits against develop before they are pushed: the first review pass happens
+# here, so GitHub only sees code that already had one. Exit 2 on a major or
+# critical finding. CODERABBIT=path overrides the binary (Windows installs it to
+# %LOCALAPPDATA%\Programs\coderabbit\coderabbit.exe, which is not on Git Bash's PATH).
+CODERABBIT ?= coderabbit
+REVIEW_BASE ?= develop
+review:
+	$(CODERABBIT) review --committed --base $(REVIEW_BASE) --agent --gate major
+
+# The exhaustive pass, as the GitHub app's full review would run it; for a
+# release branch, or before asking for human review of a large change.
+review-deep:
+	$(CODERABBIT) review --committed --base $(REVIEW_BASE) --deep --fresh --agent
+
+# Parallel: the tests share no database, port or working directory.
 test:
 	pytest -q -n auto
 
-# The escape hatch, and the reason `test` is not the only target: under xdist the
-# output of a failing test is interleaved with every other worker's and `--pdb`
-# cannot attach. Reach for this when you are diagnosing one failure, not when you
-# are checking the suite.
+# Serial, for diagnosing one failure: readable output and `--pdb`.
 test-serial:
 	pytest -q
 

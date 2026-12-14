@@ -43,8 +43,9 @@ These are kept in the suite on purpose, so a change that claims to fix one has t
 - **String-keyed registries** (`dynamic_patterns/dynamic_repo/dispatcher.py`):
   `plugin.execute(payload)` fans out to all five `execute()` definitions at
   `confidence = 0.2`, flagged `ambiguous`.
-- **Barrel re-exports** (`dynamic_patterns/dynamic_repo/barrel/index.py`): an import of the
-  barrel resolves to the barrel file, not through it to `plugins/alpha.py`.
+- **Barrel re-exports** (`dynamic_patterns/dynamic_repo/barrel/index.py`): an *import* of the
+  barrel resolves to the barrel file, not through it to `plugins/alpha.py`. Python *calls* do
+  follow it.
 
 ## Run it
 

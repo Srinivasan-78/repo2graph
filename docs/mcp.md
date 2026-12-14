@@ -21,7 +21,7 @@ the same artifacts.
 
 ## Install
 
-Nothing, if you use [uv](https://docs.astral.sh/uv/) — `uvx` fetches and runs the server on demand,
+Nothing, if you have [uv](https://docs.astral.sh/uv/getting-started/installation/) — its `uvx` fetches and runs the server on demand,
 which is what the config blocks below do:
 
 ```bash
@@ -36,23 +36,8 @@ pip install "repo2graph[mcp]"
 
 Or from a checkout, if you want to change it: `pip install -e ".[mcp]"`.
 
-Prefer `npx`? A thin `repo2graph-mcp` launcher package exists at
-[`npm/`](../npm/README.md) in this repository — it resolves `uvx` (falling back to an installed
-`repo2graph-mcp`, then `pipx`) and hands off to it, so the server itself stays this same Python
-package, not a port. **It is not yet published to the npm registry**, so the `npx` form below does
-not work yet; use the `uvx` command above until it is. See [`npm/README.md`](../npm/README.md) for
-the resolution order and what it does when none of `uvx`/`repo2graph-mcp`/`pipx` is on `PATH`.
-
-```json
-{
-  "mcpServers": {
-    "repo2graph": {
-      "command": "npx",
-      "args": ["-y", "repo2graph-mcp", "/path/to/project"]
-    }
-  }
-}
-```
+There is no `npx` package yet: do not run `npx repo2graph-mcp`, because that name is not registered
+on npm and anyone could claim it. [`npm/`](../npm/README.md) holds the launcher it will be.
 
 The extra pins `mcp>=2.0,<3.0`. `serve()` speaks only the 2.x `Server`
 registration API (`on_list_tools=`/`on_call_tool=`) -- the earlier 1.x
@@ -121,6 +106,9 @@ point it at:
 | `repo2graph-mcp /path/to/project --out /var/cache/idx/proj` | as given | `/path/to/project` |
 
 ## Client configuration
+
+**The quick way:** `uvx repo2graph setup`, run in your project, indexes it and writes the Claude
+Code, Cursor and VS Code configuration ([details](cli.md#setup--connect-your-coding-agents)).
 
 Every block below uses `uvx`, so there is nothing to install first and the server
 stays current. If you would rather install it once, drop the `uvx --from
@@ -199,6 +187,7 @@ For cloud agents, remote devboxes, or centralized index servers, connect over HT
 | --- | --- | --- |
 | `-o`, `--out` | `<repo>/.r2g` | Index directory to serve. |
 | `--no-auto-build` | off | Never build. Exit at startup unless the index already exists. |
+| `--allow-foreign-index` | off | Serve an index that was not built on this machine, such as a downloaded artifact. Refused otherwise: see [the index trust model](../.github/SECURITY.md#index-trust-model). |
 | `--async-build` | off | Build a missing index on a background thread and return a `task_id` immediately instead of blocking the first tool call. Poll it with `repo_build_status`. |
 | `--cache-size` | `256` | Cached tool results before the least recently used is evicted. `0` disables the cache. |
 | `--cache-ttl` | `60` | Seconds a cached result is served before it is recomputed. |
@@ -227,15 +216,21 @@ For cloud agents, remote devboxes, or centralized index servers, connect over HT
 
 | Tool | Arguments | What comes back |
 |---|---|---|
-| `repo_map` | none | Languages, hub files and top entry points, prefixed with a staleness note (#383) if the working tree has changed since the index was built. Stable across calls, so it caches. Read this first. |
-| `repo_search` | `query`, optional `k`, `hops`, `budget_tokens`, `cursor` | Seed chunks plus their graph neighbours, each block headed `[cite: path:start-end]`. Pass `cursor` to page through further seeds ([Pagination](#pagination-389)). |
-| `repo_neighbours` | `node_id`, optional `hops`, `limit`, `min_confidence`, `cursor`, `format` | One graph hop from a node: callers, callees, base classes and the defining file, with edge direction, then the node's own `TESTS` edges (the tests that reach it through calls). `min_confidence` drops `CALLS`/`TESTS` edges below it; `1.0` keeps only unambiguous ones. Pass `cursor` to page past `limit` ([Pagination](#pagination-389)). `format: "json"` returns the same rows as JSON ([below](#repo_neighbours-json-output-400)). |
+| `repo_map` | none | Languages, hub files and top entry points, prefixed with a staleness note (#383) if the working tree has changed since the index was built. Stable across calls, so it caches. |
+| `repo_search` | `query`, optional `k`, `hops`, `budget_tokens`, `cursor`, `repo_map`, `detail` | Seed chunks plus their graph neighbours, each block headed `[cite: path:start-end]`. `detail: "outline"` instead lists up to 20 matches, best first, one `path:start-end name: first line` each: a few hundred tokens, for an agent that will read selectively. Pass `cursor` to page through further seeds ([Pagination](#pagination-389)). |
+| `repo_neighbours` | `node_id`, optional `hops`, `limit`, `min_confidence`, `cursor`, `format` | A node's callers, callees, base classes, imports, tests (`TESTS`) and definitions, with edge direction, the surest links first. `min_confidence` drops `CALLS`/`TESTS` edges below it; `1.0` keeps only unambiguous ones. Pass `cursor` to page past `limit` ([Pagination](#pagination-389)). `format: "json"` returns the same rows as JSON ([below](#repo_neighbours-json-output-400)). |
 | `repo_find_symbol` | `name`, or `path` and `line`; optional `kind`, `path_prefix`, `limit` | Name -> `node_id`(s), or the symbols enclosing a file position: JSON array of `{node_id, name, qualname, kind, path, start_line, end_line, lang}`. |
 | `repo_read` | `path`, optional `start_line`, `end_line`, `context` | A widened `[cite: path:start-end]` citation window, read from the index rather than the filesystem. |
 | `repo_path_between` | `from_id`, `to_id`, optional `max_hops`, `edge_types`, `max_paths` | Bounded, bidirectional path(s) between two node_ids, with per-edge and minimum confidence. |
 | `repo_blast_radius` | `node_id`, optional `max_hops`, `include_cochange`, `limit` | Reverse reachability from a node_id: callers, subclasses, importers and co-changed files, by hop distance. |
 | `repo_cache_stats` | none | JSON object with cache metrics (hits, misses, size, etc.). |
 | `repo_build_status` | `task_id` | JSON object with build task status, progress, and error details. |
+
+Wherever a `node_id` is asked for, a plain symbol name (`pack_context`,
+`Index.pack_context`) or file path works too. A name that fits several symbols, or none, is an
+`isError` reply naming the candidates or the closest spellings.
+
+JSON replies carry no indentation, since the reader pays for it by the token.
 
 The first seven answer questions about the code and exclude secrets
 unconditionally. The last two report on the server itself, never read a chunk,
@@ -337,9 +332,7 @@ number does not mean the same cost.
 ### Errors are flagged, not just worded
 
 A call the server cannot answer — a missing `query` or `node_id`, a `node_id`
-that is not in the graph, an unknown tool name, a traversal whose `git diff`
-failed, whose `diff` text is not a unified diff or whose `format` is not one of
-`markdown`/`json`/`sarif`/`pr-comment`, a `repo_build_status` with no or an
+that is not in the graph, an unknown tool name, a `repo_build_status` with no or an
 unknown `task_id` (or on a server without `--async-build`, whose error body is
 still the JSON object below) — still comes back with a sentence saying what went wrong and how to fix
 it, but the result carries **`isError: true`** so a client can tell it from a
@@ -366,16 +359,16 @@ What a page is:
 | Tool | One page | Free to change between pages |
 | --- | --- | --- |
 | `repo_neighbours` | The next `limit` rows (max 50) of one deterministic walk. Pages are disjoint and together list every neighbour, up to 1 000. The header says which rows it holds: `neighbours of X (rows 51-60):`. | `limit` |
-| `repo_search` | The next `k` seeds (max 50) of a fixed 600-candidate ranking, with their graph neighbours, cut at the first seed that does not fit the budget — that seed opens the next page rather than being dropped. The repo map is only on the first page. A later page never repeats an earlier page's seeds. | `k`, `budget_tokens` |
+| `repo_search` | The next `k` seeds (max 50) of a fixed 600-candidate ranking, with their graph neighbours, cut at the first seed that does not fit the budget — that seed opens the next page rather than being dropped. When paging, the repo map is only on the first page; unpaged, it is added only when the code leaves room. A later page never repeats an earlier page's seeds. | `k`, `budget_tokens` |
 
 Every page is held to the same ceilings as an unpaged reply: `limit` ≤ 50
 rows, `k` ≤ 50, and at most `budget_tokens` (itself ≤ 12 000) tokens with the
 `next_cursor:` line included. Paging adds pages; it never makes one bigger.
 
 Two deliberate differences from the unpaged answer: an unpaged
-`repo_neighbours` samples at most six edges per node per hop (so a symbol with
-60 callers shows six of them), while paging walks every edge so later pages
-can reach the rest; and an unpaged `repo_search` may pack a later, smaller
+`repo_neighbours` shows up to `limit` direct neighbours, sharing the rows between callers,
+callees, base classes, imports and tests, and ends by counting what it left out, while paging
+walks every edge in one fixed order; and an unpaged `repo_search` may pack a later, smaller
 seed after skipping one that did not fit, while a page stops at that seed.
 
 The token is self-contained and signed (HMAC under a key drawn when the server
@@ -426,7 +419,8 @@ match; if still none, a match on the last `::`/`.`-separated segment of a
 symbol's qualname. Whichever tier produces a hit is the tier returned -- an
 ambiguous name returns *every* candidate in that tier, with its path, so the
 caller disambiguates rather than the server guessing. A name matching nothing
-returns `[]`, not an error. Secret-excluded paths never appear.
+returns `[]`, not an error, led by a `_note:` with the closest names when there are any.
+Secret-excluded paths never appear.
 
 **Output:** JSON array of `{node_id, name, qualname, kind, path, start_line, end_line, lang}`.
 
@@ -441,7 +435,8 @@ jump to each neighbour rather than read about it:
 | `node` | The node asked about: `{node_id, type, name, qualname, kind, path, start_line, end_line, lang}`. |
 | `neighbours` | One object per row: `edge` (`CALLS`, `DEFINES`, ...), `direction` (`in`/`out`), the neighbour's own fields as in `node`, `via` (the node the edge was followed from), `at` (where the edge is written, `path:line`, or `null`), `confidence`, `candidate_count` and `count` (each `null` when the edge has none). |
 | `cochange` | Files historically edited with the node's file, `{node_id, path, count}`, most frequent first, at most `limit`. A symbol has no `CO_CHANGE` edge of its own -- history is per file -- so this is how a symbol's caller gets it in the same call. |
-| `truncated` | `true` when `limit` cut the listing. |
+| `truncated` | `true` when there are more neighbours than rows. |
+| `counts` | Unpaged calls only: how many direct neighbours there are of each kind, e.g. `{"CALLS in": 146}`. |
 | `next_cursor` | Paged calls only: the token for the next page, or `null` on the last. It is a field rather than the trailing `next_cursor:` line, which would stop the reply parsing as JSON; `_meta.nextCursor` carries it too. |
 
 Notes the server adds (an argument it defaulted, the stale-index warning)
@@ -478,7 +473,8 @@ cannot be read, the tool redacts rather than guessing.
 surface) plus the text, bounded to 20 000 characters and cut at a line
 boundary if it would exceed that.
 
-A span not covered by any chunk answers **"not indexed"** rather than falling
+A span only partly covered returns each covered stretch under its own citation, with a
+`_note:` saying the rest is missing. One not covered at all answers **"not indexed"** rather than falling
 back to disk -- this includes the `file_residual` under-40-character case
 ([the invariants](../.github/CONTRIBUTING.md#architecture--os-compatibility-invariants)) and, more generally, any `file_residual` chunk at all: such a
 chunk concatenates the *non-contiguous* spans left over after every symbol was
@@ -677,9 +673,16 @@ prompts to the user: `explain-symbol` (`symbol`), `trace-flow` (`source`,
 No LLM call is made by the server itself, and the `mcp` package is an optional
 extra: without it the CLI, the Action and the Python API are all unaffected.
 
-### What it does not promise: freshness
+### Freshness
 
-A long-running server does not watch the filesystem. It compares the index
+An index the server built itself (or `repo2graph setup` did) keeps itself current: a tool call
+that finds changed files answers from the index it has, says so in a `_note:`, and rebuilds on a
+background thread, at most once every 10 seconds. If that rebuild fails, the reply carries the
+stale-index warning instead until one succeeds. An index you built with `repo2graph build` is
+never rebuilt for you, because that would drop the formats you chose; that includes one `setup`
+made that you have since built again yourself.
+
+Beyond that, the server does not watch the filesystem. It compares the index
 against the working tree (per-file sha256 from `index.state.json`, same signal
 `repo2graph index-status`/`doctor` use) and prepends a `_note:` line when they
 have diverged -- `repo_map` and the six tools listed under
@@ -794,7 +797,7 @@ echoes an entry's `env` values.
 |---|---|---|
 | `repo_map` | orientation: languages, hub files, entry points | — |
 | `repo_search` | "where is X handled?" — BM25 seeds expanded one hop through the graph | `k` ≤ 50, `hops` ≤ 4, budget ≤ 12,000 tokens (default 6,000) |
-| `repo_neighbours` | "what calls this?" — from a known `node_id` | `hops` ≤ 4, `limit` ≤ 50 |
+| `repo_neighbours` | "what calls this?" — from a symbol name or `node_id` | `hops` ≤ 4, `limit` ≤ 50 |
 | `repo_find_symbol` | name → `node_id`, when you already know what you're looking for | `limit` ≤ 50 |
 | `repo_read` | widen a `[cite: path:start-end]` citation into more source lines | `context` ≤ 500 lines each side |
 | `repo_path_between` | "how does X reach Y" — a bounded, bidirectional path search | `max_hops` ≤ 8, `max_paths` ≤ 10 |
@@ -868,11 +871,11 @@ an agent that uses the graph and one that keeps grepping:
 ```markdown
 #### Code navigation
 
-Use grep to locate code; use the repo2graph MCP tools for relationships:
+Use the repo2graph MCP tools before grep:
 
-- `repo_search` for a cited, budget-bounded pack when a question spans several files.
-- `repo_neighbours` for "what calls this" / "what would this break" — pass the
-  `[sym:...]` node id from a previous result.
+- `repo_search` for any question about the code; add `detail: "outline"` just to locate it.
+- `repo_neighbours` for "what calls this", `repo_blast_radius` for "what would this break" — pass
+  the symbol's name, or the `[sym:...]` id from a previous result.
 - Cite the `path:line` from the tool output in your answer. If a tool marks an
   edge `AMBIGUOUS`, say so rather than asserting the target.
 - An absent edge is not proof of an absent call: dynamic dispatch, reflection
@@ -905,7 +908,8 @@ you pass `--include-paths`.
   gallery repositories in [`examples/`](../examples/README.md), 10%–25% of `CALLS`
   edges are ambiguous ([limitations](architecture.md)). No edge does not prove no call.
 - **Freshness.** The index is a snapshot and nothing watches the filesystem.
-  The server rebuilds when the index is missing, not when it is stale.
+  The server rebuilds when the index is missing, or stale if it
+  [built it itself](#freshness).
 - **Generated code being marked.** It is indexed exactly like hand-written
   code.
 - **The graph as a substitute for running the code.** An edge says a name
@@ -1026,7 +1030,7 @@ Cursor's own codebase search is good at "find text like X". It does not model
 call relationships. For those, use the repo2graph MCP tools:
 
 - "what calls this" / "what would break if I change this" -> `repo_neighbours`,
-  passing the `[sym:...]` node id from a previous result.
+  passing the symbol's name.
 - "where is X handled" -> `repo_search`. It returns cited source, not file paths.
 - Blast radius of a symbol -> `repo_blast_radius`, which walks the reverse
   closure of a node. There is no diff-level tool: that surface was removed.

@@ -6,11 +6,11 @@ import itertools
 
 import pytest
 
-from repo2graph import watch as watch_mod
+from repo2graph import tasks as watch_mod
 from repo2graph.cli import main
 from repo2graph.export import path as artifact_path
 from repo2graph.parse import DEFAULT_SKIP_DIRS, BuildConfig, discover
-from repo2graph.watch import poll_interval, snapshot, watch
+from repo2graph.tasks import poll_interval, snapshot, watch
 
 
 def test_a_burst_of_changes_costs_one_rebuild():
@@ -211,3 +211,50 @@ def test_an_interrupted_rebuild_leaves_the_index_and_no_lock(tmp_path, capsys, m
     assert "stopped watching" in capsys.readouterr().err
     assert artifact_path(out, "nodes.jsonl").read_bytes() == before
     assert not list(tmp_path.glob(".*.r2glock"))
+
+
+def test_watch_keeps_edits_across_build_completion(tmp_path, monkeypatch):
+    """An edit made while a build ran is picked up by the next poll, not absorbed."""
+    import json
+
+    from repo2graph import cli_build
+
+    source = tmp_path / "a.py"
+    source.write_text("def a():\n    return 1\n", encoding="utf8")
+    out = tmp_path / ".r2g"
+    finish = cli_build._finish_build
+    real_watch = watch_mod.watch
+    edits = iter([22, 333])
+    polls = iter(range(8))
+
+    def finish_with_edit(*args, **kwargs):
+        value = next(edits, None)
+        if value is not None:
+            source.write_text(f"def a():\n    return {value}\n", encoding="utf8")
+        return finish(*args, **kwargs)
+
+    def bounded_sleep(_seconds):
+        assert next(polls, None) is not None, "watch missed an edit"
+
+    def bounded_watch(take, rebuild, **kwargs):
+        return real_watch(
+            take,
+            rebuild,
+            **{
+                **kwargs,
+                "sleep": bounded_sleep,
+                "clock": lambda: 0.0,
+                "quiet": 0.0,
+                "max_rebuilds": 2,
+            },
+        )
+
+    monkeypatch.setattr(cli_build, "_finish_build", finish_with_edit)
+    monkeypatch.setattr(watch_mod, "watch", bounded_watch)
+    args = ["build", str(tmp_path), "-o", str(out), "--formats", "jsonl", "--jobs", "1", "--watch"]
+    assert main(args) == 0
+    chunks = [
+        json.loads(line)
+        for line in artifact_path(out, "chunks.jsonl").read_text(encoding="utf8").splitlines()
+    ]
+    assert any(c.get("name") == "a" and "return 333" in c["text"] for c in chunks)

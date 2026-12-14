@@ -47,10 +47,10 @@ def test_cmd_rag_hands_score_rrf_a_real_vectors_argument(embedded_index, monkeyp
     seen = {}
     real = Index.score_rrf
 
-    def spy(self, query, vectors=None, embedder=None):
+    def spy(self, query, vectors=None, embedder=None, **kwargs):
         seen["vectors"] = vectors
         seen["embedder"] = embedder
-        return real(self, query, vectors=vectors, embedder=embedder)
+        return real(self, query, vectors=vectors, embedder=embedder, **kwargs)
 
     monkeypatch.setattr(Index, "score_rrf", spy)
     main(["rag", MINI_QUERY, "-o", str(embedded_index), "--vectors"])

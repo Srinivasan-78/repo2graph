@@ -10,16 +10,17 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 
 from repo2graph.cli import main
+from repo2graph.export import PushError, endpoint, push, read_statements
 from repo2graph.export import path as artifact_path
-from repo2graph.neo4j import PushError, endpoint, push, read_statements
 
 
 class FakeNeo4j:
     """Records each transactional request; can be told to fail the Nth."""
 
-    def __init__(self, fail_on: int | None = None):
+    def __init__(self, fail_on: int | None = None, short_on: int | None = None):
         self.requests: list[dict] = []
         self.fail_on = fail_on
+        self.short_on = short_on
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -31,7 +32,10 @@ class FakeNeo4j:
                 errors = []
                 if outer.fail_on is not None and len(outer.requests) == outer.fail_on:
                     errors = [{"code": "Neo.ClientError.Statement.SyntaxError", "message": "bad"}]
-                payload = json.dumps({"results": [], "errors": errors}).encode()
+                results = [{"columns": [], "data": []} for _ in body["statements"]]
+                if outer.short_on is not None and len(outer.requests) == outer.short_on:
+                    results = results[:-1]
+                payload = json.dumps({"results": results, "errors": errors}).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(payload)))
@@ -82,6 +86,12 @@ def test_a_refused_batch_says_how_far_it_got(built):
     with pytest.raises(
         PushError, match=r"stopped after \d+ of \d+ statements.*pushing again is safe"
     ):
+        push(artifact_path(built, "graph.cypher"), neo.uri, env={}, batch=5)
+
+
+def test_short_result_list_does_not_count_unacknowledged_batch(built):
+    neo = FakeNeo4j(short_on=2)
+    with pytest.raises(PushError, match=r"stopped after 1 of \d+ statements"):
         push(artifact_path(built, "graph.cypher"), neo.uri, env={}, batch=5)
 
 

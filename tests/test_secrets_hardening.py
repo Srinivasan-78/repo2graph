@@ -1565,3 +1565,29 @@ def test_restrict_decision_matches_the_policy(tmp_path, policy, include_secrets,
         # The whole staging tree: 0600 for the artifact, 0700 for the
         # directory holding it, which keeps the owner's traverse bit.
         assert sorted(chmodded) == [0o600, 0o700]
+
+
+def test_repo_read_redacts_when_manifest_policy_does_not_match_chunks(tmp_path):
+    """The manifest may describe another generation than the chunks read: never a bypass."""
+    from repo2graph import mcp
+    from repo2graph.query import Index
+
+    src = tmp_path / "src"
+    src.mkdir()
+    # Inside a function, so the key is in a chunk `repo_read` can serve.
+    (src / "settings.py").write_text(
+        f'def load_settings():\n    OPENAI_API_KEY = "{LIVE_KEY}"\n    return OPENAI_API_KEY\n',
+        encoding="utf8",
+    )
+    out = tmp_path / "out"
+    args = ["build", str(src), "-o", str(out), "--formats", "jsonl", "--secret-policy", "off"]
+    assert main(args) == 0
+    assert LIVE_KEY in (out / "agent" / "chunks.jsonl").read_text(encoding="utf8")
+    idx = Index(out)
+    idx.manifest = {**idx.manifest, "secret_filter_policy": "redact-match"}
+    read = mcp.tool_repo_read(idx, "settings.py", start_line=1, end_line=3)
+    assert not isinstance(read, mcp.ToolError)
+    assert LIVE_KEY not in read
+    assert "[REDACTED:" in read
+    pack = idx.pack_context("load settings OPENAI_API_KEY", repo_map=False, exclude_secrets=True)
+    assert LIVE_KEY not in pack["markdown"]

@@ -168,7 +168,7 @@ def test_verify_rag_reports_the_backend_honestly(static_index, capsys, monkeypat
     was not. `backend_available` is the field that answers "can dense
     retrieval run here".
     """
-    import repo2graph.cli_embed as mod
+    import repo2graph.cli_query as mod
     import repo2graph.embed as embed_mod
 
     # `verify_rag` does `from .embed import make_embedder` inside the function,

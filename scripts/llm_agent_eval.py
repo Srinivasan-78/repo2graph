@@ -1,37 +1,21 @@
 #!/usr/bin/env python3
 """A real LLM driving the MCP tools, scored on whether it found the evidence.
 
-**What this measures that nothing else here does.** `scripts/agent_eval.py`
-simulates an agent with a deterministic policy -- search, then read the
-citations, then answer -- and it says so. That is the right way to measure
-*retrieval*, because the policy is fixed and every change in the number comes
-from the index. It is the wrong way to measure what this project actually
-sells, which is a tool surface an LLM has to choose between: nine tools with
-overlapping jobs, a token ceiling it cannot see, paged replies, and arguments
-it has to pick. A deterministic policy cannot be confused by a tool
-description, cannot page, and cannot waste a turn on the wrong tool. A model
-can, and does.
+`agent_eval.py` measures retrieval with a fixed policy. This measures the tool
+surface a model must choose from: the real `TOOL_SCHEMAS`, calls routed through
+the real `mcp.tools.dispatch` against a real index, and the transcript scored
+on the evidence the task file pins.
 
-So this runs the real loop: the model gets the real
-`repo2graph.mcp.schemas.TOOL_SCHEMAS`, its tool calls go through the real
-`repo2graph.mcp.tools.dispatch` against a real index, and the transcript is
-scored on evidence the task file pins in advance.
-
-**What it costs and why it is a script.** Every run spends provider tokens and
-is non-deterministic, so it is not a CI gate and must never become one -- a
-test that fails because a model had an off day teaches people to re-run tests.
-It lives in `scripts/` beside the other benchmarks, is invoked by hand, and
-writes a JSON artifact you commit next to the numbers it produced.
+It spends provider tokens and is non-deterministic, so it is run by hand and
+must never become a CI gate.
 
 Usage:
     export ANTHROPIC_API_KEY=...          # or OPENAI_API_KEY
     python scripts/llm_agent_eval.py --tasks benchmarks/real/tasks_holdout_structural.json
     python scripts/llm_agent_eval.py --dry-run   # no API key, no requests
 
-`--dry-run` exercises everything except the provider: the tool schemas, the
-dispatch, the scoring and the report, with a scripted model that calls
-`repo_search` once and answers. It is what the test suite uses, and it is how
-to check a change here without spending anything.
+`--dry-run` uses a scripted model (one `repo_search`, then an answer) and
+exercises everything except the provider; the test suite uses it.
 """
 
 from __future__ import annotations
@@ -39,6 +23,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -426,6 +411,13 @@ def pick(provider: str | None, dry_run: bool) -> Provider:
     return Provider(name, key, default)
 
 
+def _build_or_exit(cli_main: Any, root: Path, out: Path) -> None:
+    """Build an index, stopping on failure rather than querying a missing one."""
+    rc = cli_main(["build", str(root), "-o", str(out), "--formats", "jsonl"])
+    if rc:
+        raise SystemExit(f"repo2graph build {root} failed with exit code {rc}")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--tasks", default=str(BENCH / "tasks_holdout_structural.json"))
@@ -469,7 +461,7 @@ def main(argv: list[str] | None = None) -> int:
         out = Path(args.index_out) if args.index_out else Path(tempfile.mkdtemp()) / "idx"
         from repo2graph.cli import main as cli_main
 
-        cli_main(["build", str(local), "-o", str(out), "--formats", "jsonl"])
+        _build_or_exit(cli_main, local, out)
         for t in tasks:
             roots[t["repo"]] = local
             indexes[t["repo"]] = Index(out)
@@ -483,11 +475,12 @@ def main(argv: list[str] | None = None) -> int:
 
         for name in sorted({t["repo"] for t in tasks}):
             repo = repos[name]
-            checkout_dir = checkout(repo, cache)
-            root = checkout_dir / repo.get("root", "")
+            # `checkout` already returns the clone joined with the repo's `root`.
+            root = checkout(repo, cache)
             out = cache / f"{name}.r2g"
-            if not (out / "agent" / "nodes.jsonl").exists():
-                cli_main(["build", str(root), "-o", str(out), "--formats", "jsonl"])
+            # Never reused: another repo2graph version may have built it.
+            shutil.rmtree(out, ignore_errors=True)
+            _build_or_exit(cli_main, root, out)
             roots[name] = root
             indexes[name] = Index(out)
 

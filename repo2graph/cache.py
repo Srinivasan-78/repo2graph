@@ -1,36 +1,9 @@
 """A bounded, expiring result cache for repeated tool calls.
 
-Agents re-ask. A loop that reads a search result, follows a neighbour, then
-re-runs the original query to re-read it is ordinary agent behaviour, and every
-one of those repeats currently re-scores the whole BM25 index. The cache turns
-the repeat into a dict lookup.
-
-Three properties it must have, because a stale or unbounded cache in front of a
-code index is worse than no cache:
-
-* **Bounded.** LRU with a hard entry count. Tool results are markdown blocks of
-  up to the token ceiling, so an unbounded cache is a slow memory leak in a
-  long-lived server process.
-* **Expiring.** A TTL, because the index it answers from is a file on disk that
-  something else may rebuild. Sixty seconds is short enough that a rebuild
-  during active use is noticed almost immediately.
-* **Droppable.** `clear()` on any index rebuild, so a rebuilt index never
-  serves an answer computed from the old one.
-
-The cache key is a SHA-256 digest of canonical JSON of the arguments -- not
-`frozenset(params.items())`, and not the JSON itself. The frozenset form looks
-equivalent and is not: it raises TypeError the moment any argument is a list or a
-dict, both of which JSON-Schema tool arguments permit, and it collapses
-`{"a": 1, "b": 2}` and `{"a": 2, "b": 1}` to different keys only by luck of
-hashing rather than by construction. Canonical JSON is total over every value a
-JSON-RPC caller can send, and equal inputs produce equal keys by definition.
-
-The digest is what bounds the key. `dispatch` keys on the *raw* arguments, before
-a handler's own length caps apply, so retaining the serialised JSON meant a
-handful of megabyte-sized queries held hundreds of megabytes in keys alone -- for
-a cache whose values are bounded. Hashing keeps the only property callers rely on
-(equal arguments, equal keys) at a fixed 64 hex characters. Nothing parses a key;
-it is an opaque dict key.
+Agents re-ask the same question within a loop; the cache turns the repeat into a
+dict lookup instead of re-scoring the index. It is bounded (LRU), expiring (the
+index on disk may be rebuilt by something else), and cleared on any rebuild
+this process makes.
 """
 
 import hashlib
@@ -47,8 +20,7 @@ DEFAULT_MAX_SIZE = 256
 DEFAULT_TTL = 60.0
 
 # Cache metadata advertised on MCP list/read responses, in milliseconds.
-# tools/list is the most stable thing this server exposes -- the tool set does
-# not change while a process lives -- so it gets an hour and global scope.
+# The tool set does not change while a process lives.
 TOOLS_LIST_TTL_MS = 3_600_000
 # resources/list and resources/read answer from the index on disk, which can be
 # rebuilt under a running server, so they are cached briefly and per session.
@@ -62,8 +34,7 @@ CACHE_METADATA: dict[str, dict[str, Any]] = {
     "resources/read": {"ttlMs": RESOURCES_READ_TTL_MS, "cacheScope": "session"},
 }
 
-# Tool results worth caching. repo_map takes no arguments and is already cheap,
-# but it is also the most repeated call an agent makes, so it caches too.
+# Tool results worth caching. repo_map is cheap, but the most repeated call.
 CACHEABLE_TOOLS = ("repo_map", "repo_search", "repo_neighbours")
 
 
@@ -96,19 +67,10 @@ def make_key(tool: str, params: Any) -> str:
             params or {}, sort_keys=True, default=str, ensure_ascii=False, separators=(",", ":")
         )
     except (TypeError, ValueError):
-        # Unserialisable arguments cannot be compared for equality either, so
-        # they get a key nothing else will match: a guaranteed miss beats a
-        # wrong hit.
+        # Unserialisable arguments (mixed-type keys, a cycle).
         body = repr(params)
-    # Digest, not the body itself. `dispatch` keys on the *raw* arguments, before
-    # the handler's own `_str(query, MCP_MAX_QUERY_CHARS)` cap applies, so the
-    # serialised params were retained verbatim for the whole TTL: 256 calls each
-    # carrying a ~1 MB query over the stdio transport --
-    # held ~257 MB in keys alone, for a cache whose *values* are bounded. The
-    # digest keeps equal-arguments-equal-keys (the only property callers rely on)
-    # at 64 bytes regardless of argument size. `tool` stays in the clear so a key
-    # is still recognisable when debugging, and is separated by a byte that
-    # cannot occur in a hex digest.
+    # A digest, because `dispatch` keys on the raw arguments, before any handler
+    # caps their length: kept whole, 256 one-megabyte queries hold 256 MB of keys.
     return f"{tool}\x00{hashlib.sha256(body.encode('utf8', 'surrogatepass')).hexdigest()}"
 
 

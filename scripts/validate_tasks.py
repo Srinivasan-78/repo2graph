@@ -237,7 +237,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = ap.parse_args(argv)
 
-    repos = {r["name"]: r for r in json.loads((BENCH / "repos.json").read_text())["repos"]}
+    repos = {
+        r["name"]: r for r in json.loads((BENCH / "repos.json").read_text(encoding="utf8"))["repos"]
+    }
 
     failed = False
     for path in args.tasks:

@@ -470,24 +470,28 @@ def heuristic_and_scip(tmp_path_factory):
     return plain, edges_of(exact_out), stats_of(base / "plain"), stats_of(exact_out)
 
 
-def test_the_heuristic_alone_is_ambiguous_on_the_fixture(heuristic_and_scip):
-    """The premise: without SCIP the fixture's typed-receiver calls fan out."""
-    plain, _exact, plain_stats, _ = heuristic_and_scip
-    assert len(ambiguous_from(plain, COVERED)) >= 2
-    assert plain_stats["calls_ambiguous"] == 5
-    # ...and both shapes are attached to the wrong `Shape` at confidence 1.0.
-    for cls in ("Circle", "Square"):
+def test_receiver_typing_alone_agrees_with_scip_on_the_fixture(heuristic_and_scip):
+    """scip-python's answers are the ground truth for the edges built without it."""
+    plain, exact, plain_stats, _ = heuristic_and_scip
+    assert ambiguous_from(plain, COVERED) == []
+    # The one ambiguous call is `shape: Circle | Square`, in the uncovered file.
+    assert plain_stats["calls_ambiguous"] == 1
+    kinds = ("CALLS", "CALLS_EXTERNAL", "INHERITS")
+    facts = [
+        {(e["src"], e["type"], e["dst"]) for e in es if e["type"] in kinds} for es in (plain, exact)
+    ]
+    assert facts[0] == facts[1]
+    for cls in ("Circle", "Square"):  # `modern.Shape`, not the `legacy.Shape` beside it
         e = one(plain, src=f"sym:geometry/shapes.py::{cls}", type="INHERITS")
-        assert e["dst"] == "sym:geometry/legacy.py::Shape" and e["confidence"] == 1.0
+        assert e["dst"] == "sym:geometry/modern.py::Shape" and e["confidence"] == 1.0
 
 
 def test_scip_leaves_no_ambiguous_call_in_a_covered_file(heuristic_and_scip):
-    _plain, exact, plain_stats, stats = heuristic_and_scip
+    _plain, exact, _, stats = heuristic_and_scip
     assert ambiguous_from(exact, COVERED) == []
     assert stats["scip_calls_ambiguous"] == 0
     # The one ambiguous call left is the uncovered file's.
     assert stats["calls_ambiguous"] == 1
-    assert plain_stats["calls_ambiguous"] - stats["calls_ambiguous"] == 4
 
 
 def test_typed_receivers_resolve_to_the_exact_method(heuristic_and_scip):
@@ -504,16 +508,15 @@ def test_typed_receivers_resolve_to_the_exact_method(heuristic_and_scip):
     one(exact, src="sym:geometry/report.py::labels", dst="sym:geometry/modern.py::Shape.describe")
 
 
-def test_scip_corrects_the_inheritance_and_super_calls(heuristic_and_scip):
+def test_scip_resolves_the_inheritance_and_super_calls(heuristic_and_scip):
     plain, exact, _, stats = heuristic_and_scip
     for cls in ("Circle", "Square"):
         e = one(exact, src=f"sym:geometry/shapes.py::{cls}", type="INHERITS")
         assert e["dst"] == "sym:geometry/modern.py::Shape"
         assert e["method"] == METHOD_SCIP and e["confidence"] == 1.0
         assert e["raw_base"] == "modern.Shape" and e["subtype"] == "INHERITS"
-        # The heuristic missed the base's __init__ because it had the wrong base.
         init = f"sym:geometry/shapes.py::{cls}.__init__"
-        assert one(plain, src=init, type="CALLS_EXTERNAL", dst="external:__init__")
+        one(plain, src=init, type="CALLS", dst="sym:geometry/modern.py::Shape.__init__")
         one(exact, src=init, type="CALLS", dst="sym:geometry/modern.py::Shape.__init__")
     assert stats["scip_bases_resolved"] == 2 and stats["scip_bases_heuristic"] == 0
 
@@ -655,7 +658,7 @@ def test_a_malformed_index_warns_and_keeps_heuristic_edges(tmp_path, capsys, pay
     assert edges_of(out) == plain
     stats = stats_of(out)
     assert stats["scip_error"] == event["reason"]
-    assert stats["scip_files_covered"] == 0 and stats["calls_ambiguous"] == 5
+    assert stats["scip_files_covered"] == 0 and stats["calls_ambiguous"] == 1
 
 
 def test_an_oversized_index_is_refused_before_it_is_read(tmp_path, capsys, monkeypatch):
@@ -834,10 +837,9 @@ def test_an_external_base_gets_no_edge(tmp_path):
     )
     assert not [e for e in edges if e["type"] == "INHERITS"]
     assert stats["unresolved_bases"] == 1 and stats["scip_bases_resolved"] == 1
-    # By name alone, `gui.Widget` is the unrelated in-repo class, at 1.0.
+    # Without SCIP too: nothing in the repository can be the module `gui`.
     plain = build(tmp_path / "repo", jobs=1)
-    e = one(plain.edges, type="INHERITS")
-    assert e["dst"] == "sym:other.py::Widget" and e["confidence"] == 1.0
+    assert not [e for e in plain.edges if e["type"] == "INHERITS"]
 
 
 # ------------------------------------------------------- the config-file key --

@@ -3,23 +3,11 @@
 Written to stderr, never stdout. On the stdio transport stdout *is* the JSON-RPC
 stream, and a single stray line ends the session.
 
-The awkward requirement here is redaction, and it cuts against the point of an
-audit log. An audit trail that records nothing useful is theatre, but one that
-faithfully records `{"query": "AWS_SECRET_ACCESS_KEY=AKIA..."}` has copied a
-secret out of a short-lived process and into a file that by design is kept,
-shipped to a SIEM, and read by people who did not have it before. Two rules
-resolve it:
-
-* Values are redacted on *shape*, not on key name alone. A model can put a
-  credential in any field, so a value that looks like a token is redacted
-  wherever it appears.
-* Redaction preserves enough to investigate with. A redacted value keeps its
-  length and a short hash, so two occurrences of the same secret are visibly
-  the same secret without the log containing either of them.
-
-`exclude_secrets` path patterns are reused from `security._is_secret_path`, so a
-path the retrieval layer refuses to return is also a path this layer refuses to
-log -- one definition, not two that drift.
+The log is kept and shipped to people who never had the arguments, so values are
+redacted on shape as well as key name (a model can put a credential in any
+field). A redacted value keeps its length and a short hash, so repeats of one
+secret stay recognisable. All of it comes from `security`, so a path retrieval
+refuses to return is also one this layer refuses to log.
 """
 
 import json
@@ -33,6 +21,7 @@ from typing import Any, Literal, TextIO
 from .events import emit, timestamp, write_safe
 from .security import (
     CONTENT_SECRET_PATTERNS,
+    ENTROPY_MIN_LEN,
     MAX_SANITIZE_DEPTH,
     MAX_VALUE_CHARS,
     REDACTION_HASH_CHARS,
@@ -44,7 +33,6 @@ from .security import (
     sanitize_value,
 )
 
-ENTROPY_MIN_LEN = 24
 SECRET_VALUE_PATTERNS = CONTENT_SECRET_PATTERNS
 LEVELS = ("none", "errors", "all")
 
@@ -78,9 +66,7 @@ class _LockedAppender:
         self._fh: TextIO | None = None
         self._write_failed = False
         try:
-            parent = os.path.dirname(os.path.abspath(self.path))
-            if parent:
-                os.makedirs(parent, exist_ok=True)
+            os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
             self._fh = open(self.path, "a", encoding="utf8", errors="replace", newline="\n")
         except OSError as exc:
             emit(
@@ -103,12 +89,8 @@ class _LockedAppender:
                 if self.fsync:
                     os.fsync(fh.fileno())
             except (OSError, ValueError) as exc:
-                # A sink that stops accepting writes mid-run -- disk full, a
-                # revoked permission, a dropped network share -- was previously
-                # as silent as a working one, which is the wrong failure mode for
-                # the component whose whole job is leaving a record. Reported
-                # once: the next call would fail identically, and a per-call
-                # warning would bury the stderr copy of the records themselves.
+                # A sink that fails mid-run must not look like a working one.
+                # Reported once, so the warning does not bury the records.
                 self._fh = None
                 if not self._write_failed:
                     self._write_failed = True
@@ -210,20 +192,14 @@ class AuditLogger:
         if not self._should_emit(outcome):
             return None
         ts = timestamp()
-        # Coerced up front so the fallback record below cannot be the thing
-        # that raises: an int() over a caller-supplied value belongs outside
-        # the except clause that exists to survive caller-supplied values.
+        # Coerced up front so the fallback record below cannot raise.
         try:
             duration, tokens = int(duration_ms), int(result_tokens)
         except (TypeError, ValueError):
             duration, tokens = 0, 0
         record: dict[str, Any]
-        # Sanitisation is inside the try, not just the dump. Every input to it
-        # is caller-controlled and this runs on the per-request path, so anything
-        # raising here would cost the tool call its answer rather than just its
-        # audit record. Broad on purpose: the contract is that an awkward
-        # argument costs the record's contents, never the record and never the
-        # request.
+        # Broad, and around the sanitising too: an awkward argument may cost the
+        # record its contents, never the record or the request.
         try:
             record = {
                 "ts": ts,

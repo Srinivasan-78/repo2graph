@@ -1,7 +1,7 @@
 {
   "name": "repo2graph-mcp",
   "version": "5.1.0",
-  "description": "npx launcher for the repo2graph MCP server (bootstraps the Python implementation via uvx/pipx)",
+  "description": "AI coding agents answer confidently about code they never read. Every answer cites file and line, and the benchmark against grep shows where grep wins. An npx launcher for the repo2graph MCP server.",
   "license": "MIT",
   "author": "Srinivasan Vijayaraghavan",
   "homepage": "https://github.com/Srinivasan-78/repo2graph/blob/main/docs/mcp.md",

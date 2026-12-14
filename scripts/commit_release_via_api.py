@@ -1,31 +1,15 @@
 #!/usr/bin/env python3
 """Create a GitHub-signed commit and point a branch at it.
 
-`git commit` on an Actions runner is never marked Verified by GitHub, even when
-pushed with an authenticated bot/App token. `main` requires signed commits, so
-publish.yml's release-bump commit must be created through the API, or every
-release PR is permanently blocked from merging (the auto-merge poll in
-publish.yml times out at 60 minutes and fails the run).
+A runner's `git commit` is never Verified, and `main` requires signed commits.
+GitHub signs commits made through the GraphQL `createCommitOnBranch` mutation
+(not Git Data API blobs/trees/commits), the only multi-file route that signs.
 
-**Which API matters.** GitHub signs commits it creates through the Contents API
-and through the GraphQL `createCommitOnBranch` mutation. It does *not* sign
-commits built up out of the Git Data API -- `POST /git/blobs` + `/git/trees` +
-`/git/commits` returns `verified: false, reason: unsigned`, because that route
-hands GitHub a commit object the caller assembled rather than asking GitHub to
-author one. This script used the Git Data route until 2026-09-21 and every
-commit it produced was unsigned; the release flow only ever merged because an
-admin bypass was available. It now uses `createCommitOnBranch`, which is the
-only multi-file route that signs.
+`createCommitOnBranch` commits onto an existing branch, and resetting an open
+PR's head branch to base would close the PR, so an existing branch is rebuilt
+on a temporary ref and moved with one force-update.
 
-**Why the temporary ref.** `createCommitOnBranch` commits *onto* a branch that
-already exists, so reproducing "fork from base, then force the branch there"
-would mean resetting the branch back to base first. When that branch is the
-head of an open PR, the reset leaves the PR with zero commits and GitHub closes
-it automatically. So an existing branch is rebuilt on a temporary ref and moved
-in a single force-update, and the PR never observes an empty state.
-
-stdlib-only: this runs in CI before any project dependency is guaranteed
-installed, same reasoning as embed.py's numpy-optional .npy reader.
+stdlib-only: it runs in CI before project dependencies are installed.
 """
 
 from __future__ import annotations

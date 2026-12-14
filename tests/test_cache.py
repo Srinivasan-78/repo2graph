@@ -326,7 +326,7 @@ def test_a_rebuild_clears_the_cache(tmp_path, monkeypatch):
     cache = ResultCache()
     cache.put("stale", "answer from the previous index")
 
-    monkeypatch.setattr(importlib.import_module("repo2graph.mcp.indexes"), "_INDEXES", {})
+    monkeypatch.setattr(importlib.import_module("repo2graph.mcp.common"), "_INDEXES", {})
     mcp.open_index(out, repo, cache)  # no index yet -> builds one
 
     assert cache.get("stale") is None, "the cache survived a rebuild"

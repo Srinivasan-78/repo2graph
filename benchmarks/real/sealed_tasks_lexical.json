@@ -1,0 +1,780 @@
+{
+ "tasks": [
+  {
+   "id": "sl-lex-scrapy-01",
+   "repo": "scrapy",
+   "kind": "concept",
+   "wording": "different",
+   "query": "how does the crawler slow itself down when a site takes a long time to respond",
+   "evidence": [
+    {
+     "path": "extensions/throttle.py",
+     "symbol": "AutoThrottle._adjust_delay",
+     "lines": [
+      104,
+      129
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-scrapy-02",
+   "repo": "scrapy",
+   "kind": "concept",
+   "wording": "different",
+   "query": "how does it avoid downloading the same picture twice when several items ask for it at once",
+   "evidence": [
+    {
+     "path": "pipelines/media.py",
+     "symbol": "MediaPipeline._process_request",
+     "lines": [
+      188,
+      223
+     ]
+    },
+    {
+     "path": "pipelines/media.py",
+     "symbol": "MediaPipeline._cache_result_and_execute_waiters",
+     "lines": [
+      254,
+      288
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-scrapy-03",
+   "repo": "scrapy",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "which domain gets its next request picked first so one busy site does not take all the download slots",
+   "evidence": [
+    {
+     "path": "pqueues.py",
+     "symbol": "DownloaderAwarePriorityQueue.pop",
+     "lines": [
+      242,
+      253
+     ]
+    },
+    {
+     "path": "pqueues.py",
+     "symbol": "DownloaderInterface._active_downloads",
+     "lines": [
+      177,
+      181
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-scrapy-04",
+   "repo": "scrapy",
+   "kind": "concept",
+   "wording": "close",
+   "query": "get the list of sitemap urls out of a robots.txt file",
+   "evidence": [
+    {
+     "path": "utils/sitemap.py",
+     "symbol": "sitemap_urls_from_robots",
+     "lines": [
+      48,
+      57
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-scrapy-05",
+   "repo": "scrapy",
+   "kind": "concept",
+   "wording": "close",
+   "query": "when does the meta refresh middleware follow a redirect found in the html",
+   "evidence": [
+    {
+     "path": "downloadermiddlewares/redirect.py",
+     "symbol": "MetaRefreshMiddleware.process_response",
+     "lines": [
+      186,
+      205
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-jinja-01",
+   "repo": "jinja",
+   "kind": "concept",
+   "wording": "different",
+   "query": "how can a for loop look ahead at the item that comes after the current one",
+   "evidence": [
+    {
+     "path": "runtime.py",
+     "symbol": "LoopContext._peek_next",
+     "lines": [
+      487,
+      497
+     ]
+    },
+    {
+     "path": "runtime.py",
+     "symbol": "LoopContext.nextitem",
+     "lines": [
+      520,
+      533
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-jinja-02",
+   "repo": "jinja",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "how are untrusted templates stopped from reaching python internals like __class__ or func_globals",
+   "evidence": [
+    {
+     "path": "sandbox.py",
+     "symbol": "is_internal_attribute",
+     "lines": [
+      115,
+      149
+     ]
+    },
+    {
+     "path": "sandbox.py",
+     "symbol": "SandboxedEnvironment.is_safe_attribute",
+     "lines": [
+      248,
+      255
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-jinja-03",
+   "repo": "jinja",
+   "kind": "concept",
+   "wording": "close",
+   "query": "how does the truncate filter cut a string to a length without splitting words",
+   "evidence": [
+    {
+     "path": "filters.py",
+     "symbol": "do_truncate",
+     "lines": [
+      874,
+      918
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-jinja-04",
+   "repo": "jinja",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "in what order are template variables looked up, local vars or the global ones first",
+   "evidence": [
+    {
+     "path": "runtime.py",
+     "symbol": "Context.resolve_or_missing",
+     "lines": [
+      229,
+      245
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-jinja-05",
+   "repo": "jinja",
+   "kind": "concept",
+   "wording": "different",
+   "query": "what prevents someone loading a file outside the templates folder with ../ in the name",
+   "evidence": [
+    {
+     "path": "loaders.py",
+     "symbol": "split_template_path",
+     "lines": [
+      25,
+      39
+     ]
+    },
+    {
+     "path": "loaders.py",
+     "symbol": "FileSystemLoader.get_source",
+     "lines": [
+      194,
+      226
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-rq-01",
+   "repo": "rq",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "convert a duration string like 1h or 30m into seconds",
+   "evidence": [
+    {
+     "path": "utils.py",
+     "symbol": "parse_timeout",
+     "lines": [
+      255,
+      273
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-rq-02",
+   "repo": "rq",
+   "kind": "concept",
+   "wording": "different",
+   "query": "how do several scheduler processes agree on which one is in charge of a queue",
+   "evidence": [
+    {
+     "path": "scheduler.py",
+     "symbol": "RQScheduler.acquire_locks",
+     "lines": [
+      95,
+      115
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-rq-03",
+   "repo": "rq",
+   "kind": "concept",
+   "wording": "close",
+   "query": "how are jobs stuck in the intermediate queue detected and cleaned up",
+   "evidence": [
+    {
+     "path": "intermediate_queue.py",
+     "symbol": "IntermediateQueue.cleanup",
+     "lines": [
+      98,
+      117
+     ]
+    },
+    {
+     "path": "intermediate_queue.py",
+     "symbol": "IntermediateQueue.should_be_cleaned_up",
+     "lines": [
+      66,
+      80
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-rq-04",
+   "repo": "rq",
+   "kind": "concept",
+   "wording": "different",
+   "query": "how does the parent process notice that the child it forked has died or been running for too long",
+   "evidence": [
+    {
+     "path": "worker.py",
+     "symbol": "Worker.monitor_work_horse",
+     "lines": [
+      1332,
+      1399
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-rq-05",
+   "repo": "rq",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "how does a job unpack its stored data into the function name and arguments",
+   "evidence": [
+    {
+     "path": "job.py",
+     "symbol": "Job._deserialize_data",
+     "lines": [
+      552,
+      562
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-alembic-01",
+   "repo": "alembic",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "how does it pick which text editor to launch",
+   "evidence": [
+    {
+     "path": "util/editor.py",
+     "symbol": "_find_editor",
+     "lines": [
+      41,
+      58
+     ]
+    },
+    {
+     "path": "util/editor.py",
+     "symbol": "open_in_editor",
+     "lines": [
+      17,
+      38
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-alembic-02",
+   "repo": "alembic",
+   "kind": "concept",
+   "wording": "different",
+   "query": "what complains if migration files point at each other in a circle",
+   "evidence": [
+    {
+     "path": "script/revision.py",
+     "symbol": "RevisionMap._detect_cycles",
+     "lines": [
+      267,
+      317
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-alembic-03",
+   "repo": "alembic",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "how is a downgrade target like -2 turned into a revision",
+   "evidence": [
+    {
+     "path": "script/revision.py",
+     "symbol": "RevisionMap._parse_downgrade_target",
+     "lines": [
+      1093,
+      1211
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-alembic-04",
+   "repo": "alembic",
+   "kind": "concept",
+   "wording": "different",
+   "query": "how does altering a sqlite table work by copying rows into a new one and swapping the names",
+   "evidence": [
+    {
+     "path": "operations/batch.py",
+     "symbol": "ApplyBatchImpl._create",
+     "lines": [
+      443,
+      480
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-alembic-05",
+   "repo": "alembic",
+   "kind": "concept",
+   "wording": "close",
+   "query": "how is the filename of a new migration built from the message slug and date",
+   "evidence": [
+    {
+     "path": "script/base.py",
+     "symbol": "ScriptDirectory._rev_path",
+     "lines": [
+      787,
+      812
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-fastify-01",
+   "repo": "fastify",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "reject an incoming request body that is too large",
+   "evidence": [
+    {
+     "path": "contentTypeParser.js",
+     "symbol": "rawBody",
+     "lines": [
+      220,
+      301
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-fastify-02",
+   "repo": "fastify",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "given the content type header, how does it choose which parser to use",
+   "evidence": [
+    {
+     "path": "contentTypeParser.js",
+     "symbol": "ContentTypeParser.getParser",
+     "lines": [
+      109,
+      142
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-fastify-03",
+   "repo": "fastify",
+   "kind": "concept",
+   "wording": "different",
+   "query": "why does listening on localhost open both an ipv4 and an ipv6 socket",
+   "evidence": [
+    {
+     "path": "server.js",
+     "symbol": "multipleBindings",
+     "lines": [
+      119,
+      196
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-fastify-04",
+   "repo": "fastify",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "which status code is sent back when a handler throws an error",
+   "evidence": [
+    {
+     "path": "error-handler.js",
+     "symbol": "defaultErrorHandler",
+     "lines": [
+      82,
+      104
+     ]
+    },
+    {
+     "path": "error-handler.js",
+     "symbol": "setErrorHeaders",
+     "lines": [
+      153,
+      169
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-fastify-05",
+   "repo": "fastify",
+   "kind": "concept",
+   "wording": "close",
+   "query": "how are request ids generated by default",
+   "evidence": [
+    {
+     "path": "reqIdGenFactory.js",
+     "symbol": "buildDefaultGenReqId",
+     "lines": [
+      28,
+      41
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-socketio-01",
+   "repo": "socketio",
+   "kind": "concept",
+   "wording": "close",
+   "query": "put the binary attachments back into a packet in place of the placeholders",
+   "evidence": [
+    {
+     "path": "socket.io-parser/lib/binary.ts",
+     "symbol": "_reconstructPacket",
+     "lines": [
+      60,
+      86
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-socketio-02",
+   "repo": "socketio",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "how does the server find the messages a client missed while it was disconnected",
+   "evidence": [
+    {
+     "path": "socket.io-adapter/lib/in-memory-adapter.ts",
+     "symbol": "SessionAwareAdapter.restoreSession",
+     "lines": [
+      445,
+      477
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-socketio-03",
+   "repo": "socketio",
+   "kind": "concept",
+   "wording": "different",
+   "query": "how does the browser switch from long polling over to a websocket once connected",
+   "evidence": [
+    {
+     "path": "engine.io-client/lib/socket.ts",
+     "symbol": "SocketWithUpgrade._probe",
+     "lines": [
+      1006,
+      1124
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-socketio-04",
+   "repo": "socketio",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "how does the server drop a client that stops answering pings",
+   "evidence": [
+    {
+     "path": "engine.io/lib/socket.ts",
+     "symbol": "Socket.schedulePing",
+     "lines": [
+      211,
+      220
+     ]
+    },
+    {
+     "path": "engine.io/lib/socket.ts",
+     "symbol": "Socket.resetPingTimeout",
+     "lines": [
+      227,
+      238
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-socketio-05",
+   "repo": "socketio",
+   "kind": "concept",
+   "wording": "different",
+   "query": "how does the client keep resending an event until the server confirms it",
+   "evidence": [
+    {
+     "path": "socket.io-client/lib/socket.ts",
+     "symbol": "Socket._addToQueue",
+     "lines": [
+      529,
+      574
+     ]
+    },
+    {
+     "path": "socket.io-client/lib/socket.ts",
+     "symbol": "Socket._drainQueue",
+     "lines": [
+      582,
+      600
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-mobx-01",
+   "repo": "mobx",
+   "kind": "concept",
+   "wording": "different",
+   "query": "what stops reactions from triggering each other forever",
+   "evidence": [
+    {
+     "path": "core/reaction.ts",
+     "symbol": "runReactionsHelper",
+     "lines": [
+      282,
+      306
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-mobx-02",
+   "repo": "mobx",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "convert observable data back to plain javascript without choking on circular references",
+   "evidence": [
+    {
+     "path": "api/tojs.ts",
+     "symbol": "toJSHelper",
+     "lines": [
+      18,
+      64
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-mobx-03",
+   "repo": "mobx",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "how does when return a promise that can be cancelled",
+   "evidence": [
+    {
+     "path": "api/when.ts",
+     "symbol": "whenPromise",
+     "lines": [
+      72,
+      98
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-mobx-04",
+   "repo": "mobx",
+   "kind": "concept",
+   "wording": "close",
+   "query": "where is the warning about changing observable values without using an action",
+   "evidence": [
+    {
+     "path": "core/derivation.ts",
+     "symbol": "checkIfStateModificationsAreAllowed",
+     "lines": [
+      134,
+      152
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-mobx-05",
+   "repo": "mobx",
+   "kind": "concept",
+   "wording": "different",
+   "query": "how do nested arrays and maps become reactive by themselves when i assign them to a property",
+   "evidence": [
+    {
+     "path": "types/modifiers.ts",
+     "symbol": "deepEnhancer",
+     "lines": [
+      24,
+      51
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-bbolt-01",
+   "repo": "bbolt",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "how are many concurrent small updates combined into a single transaction",
+   "evidence": [
+    {
+     "path": "db.go",
+     "symbol": "DB.Batch",
+     "lines": [
+      966,
+      989
+     ]
+    },
+    {
+     "path": "db.go",
+     "symbol": "batch.run",
+     "lines": [
+      1010,
+      1050
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-bbolt-02",
+   "repo": "bbolt",
+   "kind": "concept",
+   "wording": "close",
+   "query": "how is the size of the mmap chosen as the database grows",
+   "evidence": [
+    {
+     "path": "db.go",
+     "symbol": "DB.mmapSize",
+     "lines": [
+      557,
+      589
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-bbolt-03",
+   "repo": "bbolt",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "join a freed page with the free pages right next to it",
+   "evidence": [
+    {
+     "path": "internal/freelist/hashmap.go",
+     "symbol": "hashMap.mergeWithExistingSpan",
+     "lines": [
+      206,
+      231
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-bbolt-04",
+   "repo": "bbolt",
+   "kind": "concept",
+   "wording": "different",
+   "query": "when a b+tree page gets too full, how does it decide where to cut it in two",
+   "evidence": [
+    {
+     "path": "node.go",
+     "symbol": "node.splitTwo",
+     "lines": [
+      229,
+      266
+     ]
+    },
+    {
+     "path": "node.go",
+     "symbol": "node.splitIndex",
+     "lines": [
+      271,
+      291
+     ]
+    }
+   ]
+  },
+  {
+   "id": "sl-lex-bbolt-05",
+   "repo": "bbolt",
+   "kind": "concept",
+   "wording": "mixed",
+   "query": "when is a small nested bucket stored inside its parent instead of on its own page",
+   "evidence": [
+    {
+     "path": "bucket.go",
+     "symbol": "Bucket.inlineable",
+     "lines": [
+      802,
+      824
+     ]
+    }
+   ]
+  }
+ ]
+}

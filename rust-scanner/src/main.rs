@@ -1,3 +1,5 @@
+// Declared here rather than taken from the `_rust` library: linking that pulls
+// in pyo3's extension-module symbols, which only a Python process provides.
 #[allow(dead_code)]
 mod core;
 
