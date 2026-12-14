@@ -7,9 +7,9 @@
 | Files indexed | 418 |
 | Functions | 4704 |
 | Classes | 273 |
-| Total edges | 54183 |
+| Total edges | 54190 |
 | Languages | python=236, md=48, json=46, typescript=25, yml=24, tsx=8, toml=4, rust=4, yaml=3, txt=2, lock=2 |
-| Built at | c5233e9 |
+| Built at | 3fd1c6b |
 
 ## Top 10 most-connected files (by in-degree)
 
@@ -23,8 +23,8 @@
 | 6 | repo2graph/chunks.py | 43 | IMPORTS |
 | 7 | repo2graph/integrity.py | 39 | IMPORTS |
 | 8 | repo2graph/security.py | 37 | IMPORTS |
-| 9 | repo2graph/status.py | 30 | IMPORTS |
-| 10 | repo2graph/tasks.py | 30 | CO_CHANGE |
+| 9 | repo2graph/mcp/server.py | 30 | CO_CHANGE |
+| 10 | repo2graph/status.py | 30 | IMPORTS |
 
 ## CO_CHANGE hotspots
 
@@ -43,11 +43,11 @@ These files are frequently edited together — treat as implicit dependencies ev
 | Edge type | Count | % of total |
 | --- | --- | --- |
 | TESTS | 21366 | 39.4% |
-| CALLS_EXTERNAL | 12134 | 22.4% |
-| CALLS | 11904 | 22.0% |
+| CALLS_EXTERNAL | 12135 | 22.4% |
+| CALLS | 11907 | 22.0% |
 | DEFINES | 5098 | 9.4% |
 | IMPORTS | 2331 | 4.3% |
-| CO_CHANGE | 825 | 1.5% |
+| CO_CHANGE | 828 | 1.5% |
 | CONTAINS | 503 | 0.9% |
 | INHERITS | 22 | 0.0% |
 

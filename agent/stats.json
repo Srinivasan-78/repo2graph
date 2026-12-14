@@ -21,28 +21,28 @@
   "symbol:module": 4,
   "symbol:impl": 2,
   "symbol:enum": 2,
-  "edge:CALLS_EXTERNAL": 12134,
-  "calls_external": 12134,
-  "edge:CALLS": 11904,
-  "calls_ambiguous": 1947,
-  "ambiguous_calls": 1947,
-  "calls_untyped_receiver": 1733,
+  "edge:CALLS_EXTERNAL": 12135,
+  "calls_external": 12135,
+  "edge:CALLS": 11907,
+  "calls_ambiguous": 1949,
+  "ambiguous_calls": 1949,
+  "calls_untyped_receiver": 1735,
   "calls_scoped": 7100,
   "edge:INHERITS": 22,
   "unresolved_bases": 81,
   "calls_unique_global": 184,
   "calls_shadowed_builtin": 1,
   "cochange_requested_commits": 500,
-  "cochange_sampled_commits": 499,
+  "cochange_sampled_commits": 500,
   "cochange_min_pairs": 3,
   "cochange_commits_skipped": 18,
-  "edge:CO_CHANGE": 825,
+  "edge:CO_CHANGE": 828,
   "edge:TESTS": 21366,
   "testable_symbols": 1623,
   "tested_symbols": 823,
   "entrypoints": 2818,
   "nodes": 6802,
-  "edges": 54183,
+  "edges": 54190,
   "parse_errors_summary": "Files with parse errors: 0  (0 C/C++ files used cpp fallback)",
   "redacted_secret_chunks": 240,
   "hidden_unicode_chars": 16,
@@ -56,7 +56,7 @@
     {
       "node_id": "sym:repo2graph/query.py::SqliteByNode.get",
       "label": "SqliteByNode.get",
-      "in_degree": 450
+      "in_degree": 451
     },
     {
       "node_id": "sym:repo2graph/scip.py::_Strings.get",
@@ -76,7 +76,7 @@
     {
       "node_id": "sym:repo2graph/tasks.py::TaskManager.get",
       "label": "TaskManager.get",
-      "in_degree": 349
+      "in_degree": 350
     },
     {
       "node_id": "sym:repo2graph/cli.py::main",
@@ -121,7 +121,7 @@
   "index_schema_version": "2",
   "limits_hit": {},
   "tested_symbol_fraction": 0.507,
-  "built_at_commit": "c5233e9",
+  "built_at_commit": "3fd1c6b",
   "co_change_hotspots": [
     {
       "file_a": "repo2graph/export.py",

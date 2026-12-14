@@ -3,10 +3,10 @@
   "files": {
     ".coderabbit.yaml": {
       "lang": "",
-      "lines": 199,
+      "lines": 198,
       "parsed": null,
-      "sha256": "1046bfb3af8a7a64be3000deb6ef5ab28246a9412063ff741487d8a213bf3af4",
-      "size": 7353
+      "sha256": "fdd9c3dd87dcc75cdd3653fcd6440f7339e4c9342b2ce952eb74dd86d91de63a",
+      "size": 7230
     },
     ".dockerignore": {
       "lang": "",
@@ -19418,8 +19418,8 @@
       "lang": "",
       "lines": 177,
       "parsed": null,
-      "sha256": "a446118c2070eae4064f02c3e4b9098daa5fdc3e0596d041dae22ea444c83b00",
-      "size": 6697
+      "sha256": "f3f06b748e47966c27729024cccdb9230dc09831ab49f4c97524a21b31b42999",
+      "size": 6709
     },
     "repo2graph/__init__.py": {
       "lang": "python",
@@ -101479,8 +101479,8 @@
         "undecodable_slices": 0,
         "used_cpp": false
       },
-      "sha256": "60da93486f38b66abe7ceaf052fb8c01e84f840b364fce359fd187c7acbccb8f",
-      "size": 34393
+      "sha256": "9d6ce373953720fa272b2d11a25e734d8ecc09a0afe29a7039a86bb7a42f3502",
+      "size": 34395
     },
     "repo2graph/mcp/tools.py": {
       "lang": "python",
@@ -163913,7 +163913,7 @@
     },
     "tests/test_agent_friendly.py": {
       "lang": "python",
-      "lines": 341,
+      "lines": 344,
       "parsed": {
         "import_details": [
           {
@@ -164016,7 +164016,7 @@
           },
           {
             "alias": null,
-            "line": 174,
+            "line": 177,
             "module": "types",
             "name": "SimpleNamespace",
             "raw": "from types import SimpleNamespace"
@@ -164037,7 +164037,7 @@
           18,
           19,
           20,
-          174
+          177
         ],
         "imports": [
           "import json",
@@ -164677,13 +164677,34 @@
               },
               {
                 "kind": "static",
-                "line": 143,
+                "line": 145,
                 "name": "_wait",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 143,
+                "line": 145,
+                "name": "get",
+                "receiver": "other",
+                "receiver_head": "tasks._next_refresh"
+              },
+              {
+                "kind": "static",
+                "line": 145,
+                "local": true,
+                "name": "resolve",
+                "receiver": "other",
+                "receiver_head": "out"
+              },
+              {
+                "kind": "static",
+                "line": 145,
+                "name": "float",
+                "receiver": "none"
+              },
+              {
+                "kind": "static",
+                "line": 146,
                 "local": true,
                 "name": "has",
                 "receiver": "other",
@@ -164691,7 +164712,7 @@
               },
               {
                 "kind": "static",
-                "line": 143,
+                "line": 146,
                 "name": "Index",
                 "receiver": "none"
               }
@@ -164701,11 +164722,14 @@
               "write_text",
               "refresh_in_background",
               "_wait",
+              "get",
+              "resolve",
+              "float",
               "has",
               "Index"
             ],
             "docstring": "",
-            "end_line": 143,
+            "end_line": 146,
             "key": "",
             "kind": "function",
             "name": "test_an_index_the_server_built_refreshes_itself",
@@ -164721,26 +164745,26 @@
             "call_details": [
               {
                 "kind": "static",
-                "line": 147,
+                "line": 150,
                 "name": "main",
                 "receiver": "other",
                 "receiver_head": "cli"
               },
               {
                 "kind": "static",
-                "line": 147,
+                "line": 150,
                 "name": "str",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 147,
+                "line": 150,
                 "name": "str",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 148,
+                "line": 151,
                 "name": "refresh_in_background",
                 "receiver": "other",
                 "receiver_head": "tasks"
@@ -164753,7 +164777,7 @@
               "refresh_in_background"
             ],
             "docstring": "",
-            "end_line": 148,
+            "end_line": 151,
             "key": "",
             "kind": "function",
             "name": "test_an_index_the_user_built_is_left_alone",
@@ -164761,7 +164785,7 @@
             "parent_key": "",
             "qualname": "test_an_index_the_user_built_is_left_alone",
             "signature": "def test_an_index_the_user_built_is_left_alone(project):",
-            "start_line": 146
+            "start_line": 149
           },
           {
             "base_details": [],
@@ -164769,7 +164793,7 @@
             "call_details": [
               {
                 "kind": "dynamic",
-                "line": 152,
+                "line": 155,
                 "local": true,
                 "name": "setattr",
                 "receiver": "other",
@@ -164777,21 +164801,21 @@
               },
               {
                 "kind": "static",
-                "line": 153,
+                "line": 156,
                 "name": "Event",
                 "receiver": "other",
                 "receiver_head": "threading"
               },
               {
                 "kind": "static",
-                "line": 153,
+                "line": 156,
                 "name": "Event",
                 "receiver": "other",
                 "receiver_head": "threading"
               },
               {
                 "kind": "dynamic",
-                "line": 160,
+                "line": 163,
                 "local": true,
                 "name": "setattr",
                 "receiver": "other",
@@ -164799,26 +164823,26 @@
               },
               {
                 "kind": "static",
-                "line": 162,
+                "line": 165,
                 "name": "all",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 162,
+                "line": 165,
                 "name": "refresh_in_background",
                 "receiver": "other",
                 "receiver_head": "tasks"
               },
               {
                 "kind": "static",
-                "line": 162,
+                "line": 165,
                 "name": "range",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 163,
+                "line": 166,
                 "local": true,
                 "name": "wait",
                 "receiver": "other",
@@ -164826,13 +164850,13 @@
               },
               {
                 "kind": "static",
-                "line": 164,
+                "line": 167,
                 "name": "len",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 167,
+                "line": 170,
                 "local": true,
                 "name": "set",
                 "receiver": "other",
@@ -164840,14 +164864,14 @@
               },
               {
                 "kind": "static",
-                "line": 168,
+                "line": 171,
                 "name": "enumerate",
                 "receiver": "other",
                 "receiver_head": "threading"
               },
               {
                 "kind": "static",
-                "line": 170,
+                "line": 173,
                 "local": true,
                 "name": "join",
                 "receiver": "other",
@@ -164869,7 +164893,7 @@
               "join"
             ],
             "docstring": "",
-            "end_line": 170,
+            "end_line": 173,
             "key": "",
             "kind": "function",
             "name": "test_one_refresh_runs_at_a_time",
@@ -164877,7 +164901,7 @@
             "parent_key": "",
             "qualname": "test_one_refresh_runs_at_a_time",
             "signature": "def test_one_refresh_runs_at_a_time(project, index, monkeypatch):",
-            "start_line": 151
+            "start_line": 154
           },
           {
             "base_details": [],
@@ -164885,7 +164909,7 @@
             "call_details": [
               {
                 "kind": "static",
-                "line": 156,
+                "line": 159,
                 "local": true,
                 "name": "append",
                 "receiver": "other",
@@ -164893,7 +164917,7 @@
               },
               {
                 "kind": "static",
-                "line": 157,
+                "line": 160,
                 "local": true,
                 "name": "set",
                 "receiver": "other",
@@ -164901,7 +164925,7 @@
               },
               {
                 "kind": "static",
-                "line": 158,
+                "line": 161,
                 "local": true,
                 "name": "wait",
                 "receiver": "other",
@@ -164914,7 +164938,7 @@
               "wait"
             ],
             "docstring": "",
-            "end_line": 158,
+            "end_line": 161,
             "key": "",
             "kind": "function",
             "name": "slow",
@@ -164922,7 +164946,7 @@
             "parent_key": "",
             "qualname": "test_one_refresh_runs_at_a_time.slow",
             "signature": "def slow(repo, out, **_kw):",
-            "start_line": 155
+            "start_line": 158
           },
           {
             "base_details": [],
@@ -164930,7 +164954,7 @@
             "call_details": [
               {
                 "kind": "dynamic",
-                "line": 177,
+                "line": 180,
                 "local": true,
                 "name": "setattr",
                 "receiver": "other",
@@ -164938,13 +164962,13 @@
               },
               {
                 "kind": "static",
-                "line": 177,
+                "line": 180,
                 "name": "SimpleNamespace",
                 "receiver": "none"
               },
               {
                 "kind": "dynamic",
-                "line": 178,
+                "line": 181,
                 "local": true,
                 "name": "setattr",
                 "receiver": "other",
@@ -164952,7 +164976,7 @@
               },
               {
                 "kind": "dynamic",
-                "line": 179,
+                "line": 182,
                 "local": true,
                 "name": "setattr",
                 "receiver": "other",
@@ -164960,27 +164984,27 @@
               },
               {
                 "kind": "static",
-                "line": 181,
+                "line": 184,
                 "name": "refresh_in_background",
                 "receiver": "other",
                 "receiver_head": "tasks"
               },
               {
                 "kind": "static",
-                "line": 182,
+                "line": 185,
                 "name": "_wait",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 182,
+                "line": 185,
                 "name": "get",
                 "receiver": "other",
                 "receiver_head": "tasks._next_refresh"
               },
               {
                 "kind": "static",
-                "line": 182,
+                "line": 185,
                 "local": true,
                 "name": "resolve",
                 "receiver": "other",
@@ -164988,13 +165012,13 @@
               },
               {
                 "kind": "static",
-                "line": 182,
+                "line": 185,
                 "name": "float",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 183,
+                "line": 186,
                 "name": "refresh_in_background",
                 "receiver": "other",
                 "receiver_head": "tasks"
@@ -165013,7 +165037,7 @@
               "refresh_in_background"
             ],
             "docstring": "",
-            "end_line": 183,
+            "end_line": 186,
             "key": "",
             "kind": "function",
             "name": "test_a_finished_refresh_is_not_reported_as_running",
@@ -165021,7 +165045,7 @@
             "parent_key": "",
             "qualname": "test_a_finished_refresh_is_not_reported_as_running",
             "signature": "def test_a_finished_refresh_is_not_reported_as_running(project, index, monkeypatch):",
-            "start_line": 173
+            "start_line": 176
           },
           {
             "base_details": [],
@@ -165029,7 +165053,7 @@
             "call_details": [
               {
                 "kind": "static",
-                "line": 188,
+                "line": 191,
                 "local": true,
                 "name": "mkdir",
                 "receiver": "other",
@@ -165037,7 +165061,7 @@
               },
               {
                 "kind": "static",
-                "line": 189,
+                "line": 192,
                 "local": true,
                 "name": "write_text",
                 "receiver": "other",
@@ -165045,7 +165069,7 @@
               },
               {
                 "kind": "static",
-                "line": 190,
+                "line": 193,
                 "name": "refresh_in_background",
                 "receiver": "other",
                 "receiver_head": "tasks"
@@ -165057,7 +165081,7 @@
               "refresh_in_background"
             ],
             "docstring": "",
-            "end_line": 190,
+            "end_line": 193,
             "key": "",
             "kind": "function",
             "name": "test_a_refresh_is_only_for_the_repository_the_index_was_built_from",
@@ -165065,7 +165089,7 @@
             "parent_key": "",
             "qualname": "test_a_refresh_is_only_for_the_repository_the_index_was_built_from",
             "signature": "def test_a_refresh_is_only_for_the_repository_the_index_was_built_from(project, index, tmp_path):",
-            "start_line": 186
+            "start_line": 189
           },
           {
             "base_details": [],
@@ -165073,7 +165097,7 @@
             "call_details": [
               {
                 "kind": "dynamic",
-                "line": 196,
+                "line": 199,
                 "local": true,
                 "name": "setattr",
                 "receiver": "other",
@@ -165081,7 +165105,7 @@
               },
               {
                 "kind": "dynamic",
-                "line": 203,
+                "line": 206,
                 "local": true,
                 "name": "setattr",
                 "receiver": "other",
@@ -165089,20 +165113,20 @@
               },
               {
                 "kind": "static",
-                "line": 204,
+                "line": 207,
                 "name": "refresh_in_background",
                 "receiver": "other",
                 "receiver_head": "tasks"
               },
               {
                 "kind": "static",
-                "line": 205,
+                "line": 208,
                 "name": "_wait",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 205,
+                "line": 208,
                 "local": true,
                 "name": "readouterr",
                 "receiver": "other",
@@ -165110,14 +165134,14 @@
               },
               {
                 "kind": "static",
-                "line": 206,
+                "line": 209,
                 "name": "refresh_in_background",
                 "receiver": "other",
                 "receiver_head": "tasks"
               },
               {
                 "kind": "static",
-                "line": 207,
+                "line": 210,
                 "name": "len",
                 "receiver": "none"
               }
@@ -165132,7 +165156,7 @@
               "len"
             ],
             "docstring": "",
-            "end_line": 207,
+            "end_line": 210,
             "key": "",
             "kind": "function",
             "name": "test_a_failed_refresh_is_reported_and_does_not_retry_at_once",
@@ -165140,7 +165164,7 @@
             "parent_key": "",
             "qualname": "test_a_failed_refresh_is_reported_and_does_not_retry_at_once",
             "signature": "def test_a_failed_refresh_is_reported_and_does_not_retry_at_once(\n    project, index, monkeypatch, capsys\n):",
-            "start_line": 193
+            "start_line": 196
           },
           {
             "base_details": [],
@@ -165148,7 +165172,7 @@
             "call_details": [
               {
                 "kind": "static",
-                "line": 200,
+                "line": 203,
                 "name": "append",
                 "receiver": "other",
                 "receiver_head": "calls",
@@ -165156,7 +165180,7 @@
               },
               {
                 "kind": "static",
-                "line": 201,
+                "line": 204,
                 "name": "RuntimeError",
                 "receiver": "none"
               }
@@ -165166,7 +165190,7 @@
               "RuntimeError"
             ],
             "docstring": "",
-            "end_line": 201,
+            "end_line": 204,
             "key": "",
             "kind": "function",
             "name": "broken",
@@ -165174,7 +165198,7 @@
             "parent_key": "",
             "qualname": "test_a_failed_refresh_is_reported_and_does_not_retry_at_once.broken",
             "signature": "def broken(repo, out, **_kw):",
-            "start_line": 199
+            "start_line": 202
           },
           {
             "base_details": [],
@@ -165182,14 +165206,14 @@
             "call_details": [
               {
                 "kind": "decorator",
-                "line": 213,
+                "line": 216,
                 "name": "fixture",
                 "receiver": "other",
                 "receiver_head": "pytest"
               },
               {
                 "kind": "dynamic",
-                "line": 216,
+                "line": 219,
                 "local": true,
                 "name": "setattr",
                 "receiver": "other",
@@ -165201,7 +165225,7 @@
               "setattr"
             ],
             "docstring": "Whatever this machine has installed, `setup` finds uvx.",
-            "end_line": 216,
+            "end_line": 219,
             "key": "",
             "kind": "function",
             "name": "_uvx",
@@ -165209,7 +165233,7 @@
             "parent_key": "",
             "qualname": "_uvx",
             "signature": "def _uvx(monkeypatch):",
-            "start_line": 214
+            "start_line": 217
           },
           {
             "base_details": [],
@@ -165217,14 +165241,14 @@
             "call_details": [
               {
                 "kind": "decorator",
-                "line": 219,
+                "line": 222,
                 "name": "executable)]\n)",
                 "receiver": "other",
                 "receiver_head": "pytest.mark"
               },
               {
                 "kind": "dynamic",
-                "line": 223,
+                "line": 226,
                 "local": true,
                 "name": "setattr",
                 "receiver": "other",
@@ -165232,7 +165256,7 @@
               },
               {
                 "kind": "dynamic",
-                "line": 226,
+                "line": 229,
                 "local": true,
                 "name": "setattr",
                 "receiver": "other",
@@ -165240,33 +165264,33 @@
               },
               {
                 "kind": "static",
-                "line": 226,
+                "line": 229,
                 "name": "object",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 227,
+                "line": 230,
                 "name": "main",
                 "receiver": "other",
                 "receiver_head": "cli"
               },
               {
                 "kind": "static",
-                "line": 227,
+                "line": 230,
                 "name": "str",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 228,
+                "line": 231,
                 "name": "loads",
                 "receiver": "other",
                 "receiver_head": "json"
               },
               {
                 "kind": "static",
-                "line": 228,
+                "line": 231,
                 "local": true,
                 "name": "read_text",
                 "receiver": "other",
@@ -165284,7 +165308,7 @@
               "read_text"
             ],
             "docstring": "",
-            "end_line": 229,
+            "end_line": 232,
             "key": "",
             "kind": "function",
             "name": "test_setup_uses_a_command_that_exists",
@@ -165292,7 +165316,7 @@
             "parent_key": "",
             "qualname": "test_setup_uses_a_command_that_exists",
             "signature": "def test_setup_uses_a_command_that_exists(project, monkeypatch, found, command):",
-            "start_line": 222
+            "start_line": 225
           },
           {
             "base_details": [],
@@ -165300,7 +165324,7 @@
             "call_details": [
               {
                 "kind": "dynamic",
-                "line": 233,
+                "line": 236,
                 "local": true,
                 "name": "setattr",
                 "receiver": "other",
@@ -165308,7 +165332,7 @@
               },
               {
                 "kind": "dynamic",
-                "line": 234,
+                "line": 237,
                 "local": true,
                 "name": "setattr",
                 "receiver": "other",
@@ -165316,27 +165340,27 @@
               },
               {
                 "kind": "static",
-                "line": 235,
+                "line": 238,
                 "name": "raises",
                 "receiver": "other",
                 "receiver_head": "pytest"
               },
               {
                 "kind": "static",
-                "line": 236,
+                "line": 239,
                 "name": "main",
                 "receiver": "other",
                 "receiver_head": "cli"
               },
               {
                 "kind": "static",
-                "line": 236,
+                "line": 239,
                 "name": "str",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 237,
+                "line": 240,
                 "local": true,
                 "name": "exists",
                 "receiver": "other",
@@ -165352,7 +165376,7 @@
               "exists"
             ],
             "docstring": "",
-            "end_line": 237,
+            "end_line": 240,
             "key": "",
             "kind": "function",
             "name": "test_setup_with_nothing_to_run_says_what_to_install",
@@ -165360,7 +165384,7 @@
             "parent_key": "",
             "qualname": "test_setup_with_nothing_to_run_says_what_to_install",
             "signature": "def test_setup_with_nothing_to_run_says_what_to_install(project, monkeypatch):",
-            "start_line": 232
+            "start_line": 235
           },
           {
             "base_details": [],
@@ -165368,14 +165392,14 @@
             "call_details": [
               {
                 "kind": "static",
-                "line": 241,
+                "line": 244,
                 "name": "run",
                 "receiver": "other",
                 "receiver_head": "subprocess"
               },
               {
                 "kind": "static",
-                "line": 244,
+                "line": 247,
                 "name": "startswith",
                 "receiver": "other",
                 "receiver_head": "done.stdout",
@@ -165387,7 +165411,7 @@
               "startswith"
             ],
             "docstring": "",
-            "end_line": 244,
+            "end_line": 247,
             "key": "",
             "kind": "function",
             "name": "test_the_package_runs_as_a_module",
@@ -165395,7 +165419,7 @@
             "parent_key": "",
             "qualname": "test_the_package_runs_as_a_module",
             "signature": "def test_the_package_runs_as_a_module():",
-            "start_line": 240
+            "start_line": 243
           },
           {
             "base_details": [],
@@ -165403,7 +165427,7 @@
             "call_details": [
               {
                 "kind": "static",
-                "line": 248,
+                "line": 251,
                 "local": true,
                 "name": "mkdir",
                 "receiver": "other",
@@ -165411,20 +165435,20 @@
               },
               {
                 "kind": "static",
-                "line": 249,
+                "line": 252,
                 "name": "main",
                 "receiver": "other",
                 "receiver_head": "cli"
               },
               {
                 "kind": "static",
-                "line": 249,
+                "line": 252,
                 "name": "str",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 250,
+                "line": 253,
                 "local": true,
                 "name": "is_file",
                 "receiver": "other",
@@ -165432,14 +165456,14 @@
               },
               {
                 "kind": "static",
-                "line": 252,
+                "line": 255,
                 "name": "loads",
                 "receiver": "other",
                 "receiver_head": "json"
               },
               {
                 "kind": "static",
-                "line": 252,
+                "line": 255,
                 "local": true,
                 "name": "read_text",
                 "receiver": "other",
@@ -165447,7 +165471,7 @@
               },
               {
                 "kind": "static",
-                "line": 254,
+                "line": 257,
                 "local": true,
                 "name": "exists",
                 "receiver": "other",
@@ -165455,7 +165479,7 @@
               },
               {
                 "kind": "static",
-                "line": 255,
+                "line": 258,
                 "local": true,
                 "name": "readouterr",
                 "receiver": "other",
@@ -165473,7 +165497,7 @@
               "readouterr"
             ],
             "docstring": "",
-            "end_line": 255,
+            "end_line": 258,
             "key": "",
             "kind": "function",
             "name": "test_setup_indexes_and_connects",
@@ -165481,7 +165505,7 @@
             "parent_key": "",
             "qualname": "test_setup_indexes_and_connects",
             "signature": "def test_setup_indexes_and_connects(project, capsys):",
-            "start_line": 247
+            "start_line": 250
           },
           {
             "base_details": [],
@@ -165489,27 +165513,27 @@
             "call_details": [
               {
                 "kind": "static",
-                "line": 259,
+                "line": 262,
                 "name": "main",
                 "receiver": "other",
                 "receiver_head": "cli"
               },
               {
                 "kind": "static",
-                "line": 259,
+                "line": 262,
                 "name": "str",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 260,
+                "line": 263,
                 "name": "main",
                 "receiver": "other",
                 "receiver_head": "cli"
               },
               {
                 "kind": "static",
-                "line": 260,
+                "line": 263,
                 "name": "str",
                 "receiver": "none"
               }
@@ -165521,7 +165545,7 @@
               "str"
             ],
             "docstring": "",
-            "end_line": 260,
+            "end_line": 263,
             "key": "",
             "kind": "function",
             "name": "test_a_project_just_set_up_is_not_stale",
@@ -165529,7 +165553,7 @@
             "parent_key": "",
             "qualname": "test_a_project_just_set_up_is_not_stale",
             "signature": "def test_a_project_just_set_up_is_not_stale(project):",
-            "start_line": 258
+            "start_line": 261
           },
           {
             "base_details": [],
@@ -165537,7 +165561,7 @@
             "call_details": [
               {
                 "kind": "static",
-                "line": 265,
+                "line": 268,
                 "local": true,
                 "name": "write_text",
                 "receiver": "other",
@@ -165545,20 +165569,20 @@
               },
               {
                 "kind": "static",
-                "line": 266,
+                "line": 269,
                 "name": "main",
                 "receiver": "other",
                 "receiver_head": "cli"
               },
               {
                 "kind": "static",
-                "line": 266,
+                "line": 269,
                 "name": "str",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 267,
+                "line": 270,
                 "local": true,
                 "name": "read_text",
                 "receiver": "other",
@@ -165566,33 +165590,33 @@
               },
               {
                 "kind": "static",
-                "line": 268,
+                "line": 271,
                 "name": "loads",
                 "receiver": "other",
                 "receiver_head": "json"
               },
               {
                 "kind": "static",
-                "line": 269,
+                "line": 272,
                 "name": "set",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 270,
+                "line": 273,
                 "name": "main",
                 "receiver": "other",
                 "receiver_head": "cli"
               },
               {
                 "kind": "static",
-                "line": 270,
+                "line": 273,
                 "name": "str",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 271,
+                "line": 274,
                 "local": true,
                 "name": "read_text",
                 "receiver": "other",
@@ -165611,7 +165635,7 @@
               "read_text"
             ],
             "docstring": "",
-            "end_line": 271,
+            "end_line": 274,
             "key": "",
             "kind": "function",
             "name": "test_setup_keeps_what_a_config_file_already_holds",
@@ -165619,7 +165643,7 @@
             "parent_key": "",
             "qualname": "test_setup_keeps_what_a_config_file_already_holds",
             "signature": "def test_setup_keeps_what_a_config_file_already_holds(project):",
-            "start_line": 263
+            "start_line": 266
           },
           {
             "base_details": [],
@@ -165627,14 +165651,14 @@
             "call_details": [
               {
                 "kind": "decorator",
-                "line": 274,
+                "line": 277,
                 "name": "n}\", \"[]\", '{\"mcpServers\": []}', \"[\" * 5000])",
                 "receiver": "other",
                 "receiver_head": "pytest.mark"
               },
               {
                 "kind": "static",
-                "line": 276,
+                "line": 279,
                 "local": true,
                 "name": "write_text",
                 "receiver": "other",
@@ -165642,20 +165666,20 @@
               },
               {
                 "kind": "static",
-                "line": 277,
+                "line": 280,
                 "name": "main",
                 "receiver": "other",
                 "receiver_head": "cli"
               },
               {
                 "kind": "static",
-                "line": 277,
+                "line": 280,
                 "name": "str",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 278,
+                "line": 281,
                 "local": true,
                 "name": "read_text",
                 "receiver": "other",
@@ -165663,7 +165687,7 @@
               },
               {
                 "kind": "static",
-                "line": 279,
+                "line": 282,
                 "local": true,
                 "name": "readouterr",
                 "receiver": "other",
@@ -165679,7 +165703,7 @@
               "readouterr"
             ],
             "docstring": "",
-            "end_line": 279,
+            "end_line": 282,
             "key": "",
             "kind": "function",
             "name": "test_setup_leaves_a_config_it_cannot_read_alone",
@@ -165687,7 +165711,7 @@
             "parent_key": "",
             "qualname": "test_setup_leaves_a_config_it_cannot_read_alone",
             "signature": "def test_setup_leaves_a_config_it_cannot_read_alone(project, text, capsys):",
-            "start_line": 275
+            "start_line": 278
           },
           {
             "base_details": [],
@@ -165695,7 +165719,7 @@
             "call_details": [
               {
                 "kind": "static",
-                "line": 284,
+                "line": 287,
                 "local": true,
                 "name": "write_text",
                 "receiver": "other",
@@ -165703,7 +165727,7 @@
               },
               {
                 "kind": "static",
-                "line": 286,
+                "line": 289,
                 "local": true,
                 "name": "symlink_to",
                 "receiver": "other",
@@ -165711,27 +165735,27 @@
               },
               {
                 "kind": "static",
-                "line": 288,
+                "line": 291,
                 "name": "skip",
                 "receiver": "other",
                 "receiver_head": "pytest"
               },
               {
                 "kind": "static",
-                "line": 289,
+                "line": 292,
                 "name": "main",
                 "receiver": "other",
                 "receiver_head": "cli"
               },
               {
                 "kind": "static",
-                "line": 289,
+                "line": 292,
                 "name": "str",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 290,
+                "line": 293,
                 "local": true,
                 "name": "read_text",
                 "receiver": "other",
@@ -165747,7 +165771,7 @@
               "read_text"
             ],
             "docstring": "",
-            "end_line": 290,
+            "end_line": 293,
             "key": "",
             "kind": "function",
             "name": "test_setup_does_not_write_through_a_link",
@@ -165755,7 +165779,7 @@
             "parent_key": "",
             "qualname": "test_setup_does_not_write_through_a_link",
             "signature": "def test_setup_does_not_write_through_a_link(project, tmp_path):",
-            "start_line": 282
+            "start_line": 285
           },
           {
             "base_details": [],
@@ -165763,27 +165787,27 @@
             "call_details": [
               {
                 "kind": "static",
-                "line": 294,
+                "line": 297,
                 "name": "main",
                 "receiver": "other",
                 "receiver_head": "cli"
               },
               {
                 "kind": "static",
-                "line": 294,
+                "line": 297,
                 "name": "str",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 295,
+                "line": 298,
                 "name": "loads",
                 "receiver": "other",
                 "receiver_head": "json"
               },
               {
                 "kind": "static",
-                "line": 295,
+                "line": 298,
                 "local": true,
                 "name": "read_text",
                 "receiver": "other",
@@ -165791,7 +165815,7 @@
               },
               {
                 "kind": "static",
-                "line": 296,
+                "line": 299,
                 "local": true,
                 "name": "exists",
                 "receiver": "other",
@@ -165806,7 +165830,7 @@
               "exists"
             ],
             "docstring": "",
-            "end_line": 296,
+            "end_line": 299,
             "key": "",
             "kind": "function",
             "name": "test_setup_takes_named_clients",
@@ -165814,7 +165838,7 @@
             "parent_key": "",
             "qualname": "test_setup_takes_named_clients",
             "signature": "def test_setup_takes_named_clients(project):",
-            "start_line": 293
+            "start_line": 296
           },
           {
             "base_details": [],
@@ -165822,27 +165846,27 @@
             "call_details": [
               {
                 "kind": "static",
-                "line": 300,
+                "line": 303,
                 "name": "raises",
                 "receiver": "other",
                 "receiver_head": "pytest"
               },
               {
                 "kind": "static",
-                "line": 301,
+                "line": 304,
                 "name": "main",
                 "receiver": "other",
                 "receiver_head": "cli"
               },
               {
                 "kind": "static",
-                "line": 301,
+                "line": 304,
                 "name": "str",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 301,
+                "line": 304,
                 "name": "Path",
                 "receiver": "none"
               }
@@ -165854,7 +165878,7 @@
               "Path"
             ],
             "docstring": "",
-            "end_line": 301,
+            "end_line": 304,
             "key": "",
             "kind": "function",
             "name": "test_setup_refuses_a_missing_folder",
@@ -165862,7 +165886,7 @@
             "parent_key": "",
             "qualname": "test_setup_refuses_a_missing_folder",
             "signature": "def test_setup_refuses_a_missing_folder(tmp_path):",
-            "start_line": 299
+            "start_line": 302
           },
           {
             "base_details": [],
@@ -165870,7 +165894,7 @@
             "call_details": [
               {
                 "kind": "static",
-                "line": 307,
+                "line": 310,
                 "local": true,
                 "name": "mkdir",
                 "receiver": "other",
@@ -165878,7 +165902,7 @@
               },
               {
                 "kind": "static",
-                "line": 308,
+                "line": 311,
                 "name": "join",
                 "receiver": "other",
                 "receiver_head": "\"\"",
@@ -165886,13 +165910,13 @@
               },
               {
                 "kind": "static",
-                "line": 308,
+                "line": 311,
                 "name": "range",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 309,
+                "line": 312,
                 "local": true,
                 "name": "write_text",
                 "receiver": "other",
@@ -165900,7 +165924,7 @@
               },
               {
                 "kind": "static",
-                "line": 310,
+                "line": 313,
                 "local": true,
                 "name": "write_text",
                 "receiver": "other",
@@ -165908,26 +165932,26 @@
               },
               {
                 "kind": "static",
-                "line": 311,
+                "line": 314,
                 "name": "build_index",
                 "receiver": "other",
                 "receiver_head": "tasks"
               },
               {
                 "kind": "static",
-                "line": 312,
+                "line": 315,
                 "name": "dispatch",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 312,
+                "line": 315,
                 "name": "Index",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 313,
+                "line": 316,
                 "name": "splitlines",
                 "receiver": "other",
                 "receiver_head": "reply",
@@ -165935,7 +165959,7 @@
               },
               {
                 "kind": "static",
-                "line": 314,
+                "line": 317,
                 "local": true,
                 "name": "startswith",
                 "receiver": "other",
@@ -165943,7 +165967,7 @@
               },
               {
                 "kind": "static",
-                "line": 315,
+                "line": 318,
                 "local": true,
                 "name": "startswith",
                 "receiver": "other",
@@ -165964,7 +165988,7 @@
               "startswith"
             ],
             "docstring": "Six links in file order once listed a function's own helpers and none of its callers.",
-            "end_line": 316,
+            "end_line": 319,
             "key": "",
             "kind": "function",
             "name": "test_what_calls_this_is_answered_before_anything_else",
@@ -165972,7 +165996,7 @@
             "parent_key": "",
             "qualname": "test_what_calls_this_is_answered_before_anything_else",
             "signature": "def test_what_calls_this_is_answered_before_anything_else(tmp_path):",
-            "start_line": 304
+            "start_line": 307
           },
           {
             "base_details": [],
@@ -165980,7 +166004,7 @@
             "call_details": [
               {
                 "kind": "static",
-                "line": 321,
+                "line": 324,
                 "local": true,
                 "name": "mkdir",
                 "receiver": "other",
@@ -165988,7 +166012,7 @@
               },
               {
                 "kind": "static",
-                "line": 322,
+                "line": 325,
                 "local": true,
                 "name": "write_text",
                 "receiver": "other",
@@ -165996,7 +166020,7 @@
               },
               {
                 "kind": "static",
-                "line": 323,
+                "line": 326,
                 "local": true,
                 "name": "write_text",
                 "receiver": "other",
@@ -166004,7 +166028,7 @@
               },
               {
                 "kind": "static",
-                "line": 325,
+                "line": 328,
                 "name": "join",
                 "receiver": "other",
                 "receiver_head": "\"\"",
@@ -166012,26 +166036,26 @@
               },
               {
                 "kind": "static",
-                "line": 325,
+                "line": 328,
                 "name": "range",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 328,
+                "line": 331,
                 "name": "build_index",
                 "receiver": "other",
                 "receiver_head": "tasks"
               },
               {
                 "kind": "static",
-                "line": 329,
+                "line": 332,
                 "name": "dispatch",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 329,
+                "line": 332,
                 "name": "Index",
                 "receiver": "none"
               }
@@ -166047,7 +166071,7 @@
               "Index"
             ],
             "docstring": "",
-            "end_line": 330,
+            "end_line": 333,
             "key": "",
             "kind": "function",
             "name": "test_the_repo_map_is_about_the_code_not_its_tests",
@@ -166055,7 +166079,7 @@
             "parent_key": "",
             "qualname": "test_the_repo_map_is_about_the_code_not_its_tests",
             "signature": "def test_the_repo_map_is_about_the_code_not_its_tests(tmp_path):",
-            "start_line": 319
+            "start_line": 322
           },
           {
             "base_details": [],
@@ -166063,21 +166087,21 @@
             "call_details": [
               {
                 "kind": "decorator",
-                "line": 333,
+                "line": 336,
                 "name": "parametrize",
                 "receiver": "other",
                 "receiver_head": "pytest.mark"
               },
               {
                 "kind": "static",
-                "line": 336,
+                "line": 339,
                 "name": "build_index",
                 "receiver": "other",
                 "receiver_head": "tasks"
               },
               {
                 "kind": "static",
-                "line": 337,
+                "line": 340,
                 "local": true,
                 "name": "write_text",
                 "receiver": "other",
@@ -166085,21 +166109,21 @@
               },
               {
                 "kind": "static",
-                "line": 338,
+                "line": 341,
                 "name": "build_index",
                 "receiver": "other",
                 "receiver_head": "tasks"
               },
               {
                 "kind": "static",
-                "line": 339,
+                "line": 342,
                 "name": "loads",
                 "receiver": "other",
                 "receiver_head": "json"
               },
               {
                 "kind": "static",
-                "line": 339,
+                "line": 342,
                 "local": true,
                 "name": "read_text",
                 "receiver": "other",
@@ -166115,7 +166139,7 @@
               "read_text"
             ],
             "docstring": "",
-            "end_line": 340,
+            "end_line": 343,
             "key": "",
             "kind": "function",
             "name": "test_refresh_retains_redaction_policy",
@@ -166123,14 +166147,14 @@
             "parent_key": "",
             "qualname": "test_refresh_retains_redaction_policy",
             "signature": "def test_refresh_retains_redaction_policy(project, policy):",
-            "start_line": 334
+            "start_line": 337
           }
         ],
         "undecodable_slices": 0,
         "used_cpp": false
       },
-      "sha256": "ffe05ada80508494de8596c13c5c9d3f965469cb98268d707b847aee370165e3",
-      "size": 13117
+      "sha256": "f15cd5e207830d4962993de0790fe451adf189fe32f7370e4a888179383f8e14",
+      "size": 13330
     },
     "tests/test_alias_seeds.py": {
       "lang": "python",
@@ -293719,8 +293743,8 @@
         "undecodable_slices": 0,
         "used_cpp": false
       },
-      "sha256": "72024a66193a6883d5c237b11a737153205de4c2814b70f517c0eded7c57cbb6",
-      "size": 90827
+      "sha256": "71e92fee3a54c820168d51178b6e11db9ce80aa22614358fe4bd169dee81c860",
+      "size": 90829
     },
     "tests/test_rag_path.py": {
       "lang": "python",
@@ -369614,10 +369638,10 @@
     },
     "uv.lock": {
       "lang": "",
-      "lines": 2916,
+      "lines": 2924,
       "parsed": null,
-      "sha256": "27994cfaf77e5fc591d1b43e47c70332c299c18677967e3a3199b0583223950d",
-      "size": 565709
+      "sha256": "791f1649a781cbe1c6169a55b7cc1a50a1419135edd26ef32b112f207700683a",
+      "size": 567463
     }
   },
   "format": "repo2graph/state-1",

@@ -1,7 +1,7 @@
 {
   "format": "repo2graph/state-1",
   "files": {
-    ".coderabbit.yaml": "1046bfb3af8a7a64be3000deb6ef5ab28246a9412063ff741487d8a213bf3af4",
+    ".coderabbit.yaml": "fdd9c3dd87dcc75cdd3653fcd6440f7339e4c9342b2ce952eb74dd86d91de63a",
     ".dockerignore": "3ee08f61e5ab128a9febb942f2f5833fa5ec7a7a16f53133d1a9d50c7200cd9f",
     ".gitattributes": "53725b412e08ca11d57e4c6915cb7c0465f55c028cc006c2a0fbb76677bf620d",
     ".github/CODEOWNERS": "646806daae5d3d4c9d126dc6ec6333a10b371b7af36839abbc8fcdd025f60511",
@@ -198,7 +198,7 @@
     "npm/README.md": "04550521e265c47aaf4d02f4a6586b577776a2b6915458838f177a4a7421cfe3",
     "npm/bin/repo2graph-mcp.js": "a800849c01e5f9de5caedd2f576e0df9275b7449497a644b9251d44e79af4be6",
     "npm/package.json": "d5f543cf2806315327c99853645ada6b5740c78737a7c7f6c75edd5f6470c834",
-    "pyproject.toml": "a446118c2070eae4064f02c3e4b9098daa5fdc3e0596d041dae22ea444c83b00",
+    "pyproject.toml": "f3f06b748e47966c27729024cccdb9230dc09831ab49f4c97524a21b31b42999",
     "repo2graph/__init__.py": "bf4f1fe301dda3173a2f7dd5599645745a68f1a906df61932df444e0aabc5527",
     "repo2graph/__main__.py": "905b2a559c65b61edede39f51e9b54fc846ca0711588222b0a8d1701667d5b40",
     "repo2graph/_native.py": "a9c30586bc96ff517bf6928b8e421dc8b310bb34142d29745ffe3e78be6f3672",
@@ -233,7 +233,7 @@
     "repo2graph/mcp/common.py": "563e346da4eea05a91f427a82cd1c0c8495f099ea7856264b4177e78c0f502ee",
     "repo2graph/mcp/retrieval.py": "7103ac6a4c8d2b08618568a230819973a43b747e21801b955b9d85309d24f4c7",
     "repo2graph/mcp/schemas.py": "86eeb1668801c648b0fd53128e495ce293fd91d0caa7271f1e654d091f09d9db",
-    "repo2graph/mcp/server.py": "60da93486f38b66abe7ceaf052fb8c01e84f840b364fce359fd187c7acbccb8f",
+    "repo2graph/mcp/server.py": "9d6ce373953720fa272b2d11a25e734d8ecc09a0afe29a7039a86bb7a42f3502",
     "repo2graph/mcp/tools.py": "10bde683c587145103219e4054afccf70bfd930073d6fac199051b02eb089cee",
     "repo2graph/parse.py": "f36a2763c102b927575782893584730718d42e1c3a62dd1500da50c73dc2115e",
     "repo2graph/parsepool.py": "14901c1a112a1156ca48824907f6fb41886b88e49405c5c07afcd49e2f6c2d88",
@@ -294,7 +294,7 @@
     "tests/golden/query_json.json": "ce674dbd794545c8f58ac5ee3074c8b55dea07ee9ca56bef6c7c1f8a3791d0b7",
     "tests/golden/rag_json.json": "a59beb1b43ecfee53c79efeba21f866c34611a3e6c1f83c3eccce9d4682f28cf",
     "tests/golden/rag_markdown.md": "61aa22b5cf1e57da14d71f4ead64aee09724d9627d9594f82e4961dc4e15d718",
-    "tests/test_agent_friendly.py": "ffe05ada80508494de8596c13c5c9d3f965469cb98268d707b847aee370165e3",
+    "tests/test_agent_friendly.py": "f15cd5e207830d4962993de0790fe451adf189fe32f7370e4a888179383f8e14",
     "tests/test_alias_seeds.py": "6b8c97b66a266e6f38c91e0f40b27a16fa39734f111743232212a75093c1121b",
     "tests/test_answer_limits.py": "b94638ec6741e7ce56850c399525e8a5fb7898ee878b3dd41f09b8775d5c6a5e",
     "tests/test_answerability.py": "18aa169f1d2405ece887de7b61ab646daac7467fe1e182eac93db12707596278",
@@ -380,7 +380,7 @@
     "tests/test_query_cache_default.py": "d8eb90a2f3b19f631340a12c696a361d0050c6644dfd15dc1f21c57f00e2afe8",
     "tests/test_query_direction.py": "f077aa4c83f9df08d2ce7b1f01d2a0fc78c9de54ff694175c50be5cc3e8a9c99",
     "tests/test_question_frame.py": "9c6b80f8d5a9cd241559c2a4d71e70f8e8641003b14332e8a26bd2f8233f357a",
-    "tests/test_rag.py": "72024a66193a6883d5c237b11a737153205de4c2814b70f517c0eded7c57cbb6",
+    "tests/test_rag.py": "71e92fee3a54c820168d51178b6e11db9ce80aa22614358fe4bd169dee81c860",
     "tests/test_rag_path.py": "6424f0837e156cbe7ab161344a1cd437f7b8546eee8e27b4d767f9b73e1c7719",
     "tests/test_reference_edges.py": "61a57555ca728ec036b03e8d35c2a6977f71d86e5aaa430e1785359924dd597e",
     "tests/test_regressions.py": "5d21be1b511aad18364cb5f49dd1574171303fc9622aa14c602dd2cdb3a6d374",
@@ -418,9 +418,9 @@
     "tests/test_vscode_extension.py": "df91e54735000631412cf301a82ffc4ad9dbf2dfc413471ef4cb4e6bb1e17b78",
     "tests/test_watch.py": "9f2112ffd882be97740f98aec2fce8717480be921e158d5133a3f93bb9935c9d",
     "tests/test_workflow_summaries.py": "e7ac7a3fc05ada78ca40d1d10b7420d8a9c787b96d998be630a52de72ab6e51b",
-    "uv.lock": "27994cfaf77e5fc591d1b43e47c70332c299c18677967e3a3199b0583223950d"
+    "uv.lock": "791f1649a781cbe1c6169a55b7cc1a50a1419135edd26ef32b112f207700683a"
   },
-  "chunks": 6950,
+  "chunks": 6951,
   "filters": {
     "include": null,
     "exclude": null,
