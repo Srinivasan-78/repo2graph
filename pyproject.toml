@@ -72,7 +72,7 @@ dev = [
 # Optional: without these, retrieval falls back to BM25. numpy is never imported
 # (embed.py writes vectors.npy with `struct`); it is declared so the NPY output is
 # loadable with `numpy.load`. Do not remove it as unused.
-rag = ["sentence-transformers>=3.0", "numpy>=1.24"]
+rag = ["sentence-transformers>=6.3.0", "numpy>=1.24"]
 # Torch-free dense retrieval with a different (256-dim) model, so benchmark results
 # for `rag` do not transfer. <1.0 because the major version owns the vector width
 # recorded in vectors.meta.json.
