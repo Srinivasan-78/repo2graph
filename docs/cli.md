@@ -670,7 +670,7 @@ For automated pull request validation in CI pipelines, running every test across
 
 ```bash
 # Minimal covering set of test files to pass directly to pytest (portable, space-safe):
-python3 -c "import subprocess, sys; r = subprocess.run(['repo2graph', 'diff', '--base-commit', 'origin/main', '--affected-tests'], stdout=subprocess.PIPE, text=True); sys.exit(r.returncode) if r.returncode else None; files = [l for l in r.stdout.splitlines() if l.strip()]; sys.exit(subprocess.call(['pytest', *files]) if files else 0)"
+python3 -c "import json, subprocess, sys; r = subprocess.run(['repo2graph', 'diff', '--base-commit', 'origin/main', '--affected-tests', '--format', 'json'], stdout=subprocess.PIPE, text=True); sys.exit(r.returncode) if r.returncode else None; files = json.loads(r.stdout)['affected_tests']; sys.exit(subprocess.call(['pytest', *files]) if files else 0)"
 
 # Structured JSON blast radius analysis:
 repo2graph diff --base-commit origin/main --pr-mode --format json
