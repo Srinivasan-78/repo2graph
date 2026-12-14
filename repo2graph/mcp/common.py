@@ -405,6 +405,24 @@ _INDEX_MTIMES: dict[str, float] = {}
 _INDEX_BUILD_IDS: dict[str, str | None] = {}
 _INDEX_LOCKS_GUARD = threading.Lock()
 _INDEX_LOCKS: dict[str, threading.Lock] = {}
+_CACHE_BIND_LOCK = threading.Lock()
+_CACHE_INDEXES: weakref.WeakKeyDictionary[ResultCache, tuple[str, Index]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _bind_cache(cache: ResultCache | None, key: str, index: Index) -> None:
+    """Clear `cache` when it moves to a different index instance or directory."""
+    if cache is None:
+        return
+    try:
+        with _CACHE_BIND_LOCK:
+            prev = _CACHE_INDEXES.get(cache)
+            if prev is not None and (prev[0] != key or prev[1] is not index):
+                cache.clear()
+            _CACHE_INDEXES[cache] = (key, index)
+    except TypeError:
+        pass
 
 
 def _index_lock(key: str) -> threading.Lock:
@@ -486,6 +504,7 @@ def open_index(
             and current_mtime <= _INDEX_MTIMES[key]
             and current_build_id == _INDEX_BUILD_IDS.get(key)
         ):
+            _bind_cache(cache, key, index)
             return index
 
         if index is not None and _has_index(out_path):
@@ -496,9 +515,11 @@ def open_index(
             _INDEX_BUILD_IDS[key] = current_build_id
             if repo is not None:
                 index.repo_root = Path(repo).resolve()
+            _bind_cache(cache, key, index)
             return index
 
         if index is not None:
+            _bind_cache(cache, key, index)
             return index
 
         if not _has_index(out_path):
@@ -518,6 +539,7 @@ def open_index(
         _INDEX_BUILD_IDS[key] = current_build_id
         if repo is not None:
             index.repo_root = Path(repo).resolve()
+        _bind_cache(cache, key, index)
         return index
 
 

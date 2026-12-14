@@ -253,7 +253,11 @@ def _dispatch_tool(
         if note and repo is not None:
             from ..tasks import refresh_in_background
 
-            if refresh_in_background(Path(repo), Path(index_dir)):
+            try:
+                refreshing = refresh_in_background(Path(repo), Path(index_dir))
+            except Exception:  # noqa: BLE001 - startup failure must not drop a completed reply
+                refreshing = False
+            if refreshing:
                 note = REFRESHING_NOTE
     if not note or isinstance(text, ToolError):
         return text
@@ -311,6 +315,7 @@ def run_resource_read(
     uri: str,
     audit: Any = None,
     *,
+    cache: ResultCache | None = None,
     allow_foreign_index: bool = False,
 ) -> tuple[str, str]:
     """Read one MCP resource from an existing index, audited like a tool call (#388).
@@ -324,7 +329,7 @@ def run_resource_read(
     with audit_timer() as elapsed:
         try:
             try:
-                index = open_index(index_dir, allow_foreign_index=allow_foreign_index)
+                index = open_index(index_dir, cache=cache, allow_foreign_index=allow_foreign_index)
             except SystemExit as exc:
                 raise ValueError(
                     f"no index to read yet ({exc}); a tool call builds one when the server "
@@ -426,7 +431,7 @@ def build_mcp_server(
     async def _read_resource(ctx: Any, params: Any) -> Any:
         uri = str(params.uri)
         text, mime = run_resource_read(
-            index_dir, uri, audit=audit, allow_foreign_index=allow_foreign_index
+            index_dir, uri, audit=audit, cache=cache, allow_foreign_index=allow_foreign_index
         )
         return mcp.types.ReadResourceResult(
             contents=[mcp.types.TextResourceContents(uri=uri, mime_type=mime, text=text)]

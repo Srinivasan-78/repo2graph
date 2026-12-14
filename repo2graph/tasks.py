@@ -316,7 +316,15 @@ def refresh_in_background(repo: Path, out: Path) -> bool:
                 (_refresh_failed.add if failed else _refresh_failed.discard)(out)
                 _next_refresh[out] = time.monotonic() + REFRESH_GAP_S
 
-    threading.Thread(target=run, name="r2g-refresh", daemon=True).start()
+    try:
+        threading.Thread(target=run, name="r2g-refresh", daemon=True).start()
+    except Exception as exc:  # noqa: BLE001 - thread startup failure must not break callers
+        from .events import diagnostic
+
+        with _refresh_lock:
+            _next_refresh.pop(out, None)
+        diagnostic(f"repo2graph: could not start refresh for {out}: {exc}")
+        return False
     return working
 
 

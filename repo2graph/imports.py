@@ -195,7 +195,7 @@ def _python_cands(target: str, src_dir: Path, files: set[str], ctx: dict[str, An
             base_dir = base_dir.parent
         rest = target[dots:].replace(".", "/")
         base = (base_dir / rest).as_posix() if rest else base_dir.as_posix()
-        return [f"{base}.py", f"{base}/__init__.py"]
+        return [f"{base}/__init__.py", f"{base}.py"]
     base = target.replace(".", "/")
     # `from pkg import name` (#161): `name` is a submodule if such a file exists,
     # else a symbol of `pkg` itself, so the parent comes after every exact match.
@@ -209,7 +209,7 @@ def _python_cands(target: str, src_dir: Path, files: set[str], ctx: dict[str, An
         f"{prefix}{stem}{end}"
         for stem in stems
         for prefix in prefixes
-        for end in (".py", "/__init__.py")
+        for end in ("/__init__.py", ".py")
     ]
     for stem in stems:
         parts = stem.split("/")
@@ -225,7 +225,7 @@ def _python_cands(target: str, src_dir: Path, files: set[str], ctx: dict[str, An
 _JS_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".d.ts", ".vue", ".svelte")
 
 
-def _js_cands(target: str, src_dir: Path) -> list[str]:
+def _js_cands(target: str, src_dir: Path, lang: str = "") -> list[str]:
     if not target.startswith("."):
         return [f"src/{target}.ts", f"src/{target}.js"]
     base = _relative_base(src_dir, target)
@@ -233,9 +233,10 @@ def _js_cands(target: str, src_dir: Path) -> list[str]:
     for js in (".js", ".jsx", ".mjs", ".cjs"):
         if base.endswith(js):  # TS sources are imported with .js specifiers
             stems.append(base[: -len(js)])
-    return [c for s in stems for ext in _JS_EXTENSIONS for c in (s + ext, f"{s}/index{ext}")] + [
-        base
-    ]
+    cands = [c for s in stems for ext in _JS_EXTENSIONS for c in (s + ext, f"{s}/index{ext}")]
+    if lang == "javascript" and base != stems[-1]:
+        return [base, *cands]
+    return [*cands, base]
 
 
 def _go_cands(target: str, ctx: dict[str, Any]) -> list[str]:
@@ -379,7 +380,7 @@ def resolve_import(
     if lang == "python":
         cands = _python_cands(target, src_dir, file_index, ctx)
     elif lang in ("javascript", "typescript", "tsx"):
-        cands = _js_cands(target, src_dir)
+        cands = _js_cands(target, src_dir, lang)
     elif lang == "go":
         cands = _go_cands(target, ctx)
     elif lang in ("c", "cpp", "objc"):
@@ -554,6 +555,8 @@ class ReceiverResolver:
         # with no module names something of the file itself.
         self._exports: dict[str, dict[str, list[ImportDetail]]] = {}
         self._names: dict[tuple[str, str, bool], Value | None] = {}
+        self._active_names: dict[tuple[str, str, bool], int] = {}
+        self._cycle_min: list[int] = []
         self._modules: dict[tuple[str, str], str | None] = {}
         self._outside: dict[str, bool] = {}
         self._members: dict[tuple[str, str], Value | None] = {}
@@ -656,7 +659,7 @@ class ReceiverResolver:
         hits: list[str] = []
         for root in roots:
             stem = "/".join(p for p in (root, base) if p)
-            cands = (f"{stem}.py", f"{stem}/__init__.py") if base else (f"{stem}/__init__.py",)
+            cands = (f"{stem}/__init__.py", f"{stem}.py") if base else (f"{stem}/__init__.py",)
             for cand in cands:
                 norm = cand.lstrip("/")
                 if norm in self.files:
@@ -672,7 +675,9 @@ class ReceiverResolver:
         return self._outside[top]
 
     # ---- names ----
-    def name(self, rel: str, name: str, exported: bool = False) -> Value | None:
+    def name(
+        self, rel: str, name: str, exported: bool = False, *, builtins: bool = True
+    ) -> Value | None:
         """What `name` denotes in `rel`'s own namespace: a definition or an import.
 
         With `exported`, what importing `name` from `rel` gives: JS/TS
@@ -681,21 +686,37 @@ class ReceiverResolver:
         pf = self.parsed.get(rel)
         exported = exported and pf is not None and pf.lang != "python"
         key = (rel, name, exported)
-        if key not in self._names:
+        if key in self._names:
+            val = self._names[key]
+        elif key in self._active_names:
+            self._cycle_min[-1] = min(self._cycle_min[-1], self._active_names[key])
+            return None
+        else:
             if self._depth >= MAX_CHAIN:
                 raise _ResolutionBudgetExceeded
-            self._names[key] = None  # a re-export cycle resolves to nothing
+            idx = len(self._active_names)
+            self._active_names[key] = idx
+            self._cycle_min.append(idx)
             self._depth += 1
             try:
-                self._names[key] = (self._find_export if exported else self._find_name)(rel, name)
+                val = (self._find_export if exported else self._find_name)(rel, name)
             except _ResolutionBudgetExceeded:
-                del self._names[key]
                 if self._depth != 1:
                     raise
                 return None
             finally:
                 self._depth -= 1
-        return self._names[key]
+                dep_idx = self._cycle_min.pop()
+                del self._active_names[key]
+            if self._cycle_min and (val is None or dep_idx < idx):
+                self._cycle_min[-1] = min(self._cycle_min[-1], dep_idx)
+            if val is not None or dep_idx >= idx:
+                self._names[key] = val
+        if val is None and builtins and not exported and pf is not None and pf.lang == "python":
+            self._load(rel)
+            if name in _BUILTIN_TYPES and not self._stars[rel]:
+                return Value("ext", name, False)
+        return val
 
     def star_targets(self, rel: str, name: str) -> list[str]:
         """Definitions `rel`'s own `import { name }` reaches through a barrel's `export *`."""
@@ -758,12 +779,13 @@ class ReceiverResolver:
             return found.pop() if len(found) == 1 else None
         stars = [resolve(rel, d) for d in self._stars[rel]]
         through = {
-            v for s in stars if s is not None and s.kind == "mod" if (v := self.name(s.ref, name))
+            v
+            for s in stars
+            if s is not None and s.kind == "mod"
+            if (v := self.name(s.ref, name, builtins=False))
         }
         if len(through) == 1:
             return through.pop()
-        if pf.lang == "python" and name in _BUILTIN_TYPES and not stars:
-            return Value("ext", name, False)
         return None
 
     def _py_import(self, rel: str, d: ImportDetail) -> Value | None:
@@ -777,7 +799,10 @@ class ReceiverResolver:
         if d.name == "*":
             return Value("mod", path) if path is not None else None
         sub = f"{d.module}{d.name}" if d.module.endswith(".") else f"{d.module}.{d.name}"
-        if path is not None and (value := self.name(path, d.name or "")) is not None:
+        if (
+            path is not None
+            and (value := self.name(path, d.name or "", builtins=False)) is not None
+        ):
             return value
         if (sub_path := self.module_file(rel, sub)) is not None:
             return Value("mod", sub_path)
@@ -806,7 +831,7 @@ class ReceiverResolver:
     def step(self, value: Value, attr: str) -> Value | None:
         """`value.attr`."""
         if value.kind == "mod":
-            got = self.name(value.ref, attr, True)
+            got = self.name(value.ref, attr, True, builtins=False)
             if got is None and value.ref.endswith("__init__.py"):
                 path = self.module_file(value.ref, f".{attr}")
                 got = Value("mod", path) if path is not None else None
@@ -936,9 +961,21 @@ class ReceiverResolver:
         """Whether an instance could answer to `name` some way other than a method."""
         return bool(self._methods(cid, "__getattr__")) or self._has_attr_shadow(cid, name)
 
-    def _found(self, cid: str, name: str) -> list[str]:
+    def _attr_shadow_target(self, cid: str, name: str) -> list[str]:
+        found = self._symbol(cid)
+        if found is None or name not in found[1].attr_types:
+            return []
+        hint = found[1].attr_types[name]
+        val = self._hint(found[0], cid, hint) if hint else None
+        if val is not None and val.kind in ("class", "func"):
+            return [val.ref]
+        return []
+
+    def _found(self, cid: str, name: str, *, instance: bool = False) -> list[str]:
         """The methods a lookup of `name` on `cid` finds, its own or inherited."""
         for c in self._chain(cid)[0]:
+            if instance and self._has_attr_shadow(c, name):
+                return self._attr_shadow_target(c, name)
             if m := self._methods(c, name):
                 return m
             if self._has_attr_shadow(c, name):
@@ -1053,12 +1090,24 @@ class ReceiverResolver:
         """
         if cid not in self._subs_memo:
             out = self._subclasses(cid)
-            if self._is_protocol(cid):
-                wanted = {n for n, _ids in self._scope(cid).items() if self._methods(cid, n)}
+            if self._is_protocol(cid) and (
+                wanted := {n for n, _ids in self._scope(cid).items() if self._methods(cid, n)}
+            ):
+                cands: list[str] = []
+                seen_cands: set[str] = set()
                 for scope, named in self.members.items():
-                    if scope == cid or scope in out or wanted.isdisjoint(named):
+                    if wanted.isdisjoint(named):
                         continue
-                    if self._kind(scope) == "class" and all(self._found(scope, n) for n in wanted):
+                    for cand in (scope, *self._subclasses(scope)):
+                        if cand not in seen_cands:
+                            seen_cands.add(cand)
+                            cands.append(cand)
+                for scope in cands:
+                    if scope == cid or scope in out:
+                        continue
+                    if self._kind(scope) == "class" and all(
+                        self._found(scope, n, instance=True) for n in wanted
+                    ):
                         out.append(scope)
             self._subs_memo[cid] = out
         return self._subs_memo[cid]
@@ -1160,12 +1209,14 @@ class ReceiverResolver:
     def _class_method(self, value: Value, name: str) -> Verdict | None:
         if value.ref not in self.g.nodes:
             return None  # a class the node limit dropped: the tiers decide, no verdict
+        is_inst = value.kind == "inst"
         chain, complete = self._chain(value.ref)
-        found = self._found(value.ref, name)
+        found = self._found(value.ref, name, instance=is_inst)
         if (
             self.g.nodes[value.ref].get("lang") == "python"  # _known_base is Python-only
             and found
             and not complete
+            and not (is_inst and self._has_attr_shadow(value.ref, name))
             and found != self._methods(value.ref, name)
         ):
             # Inherited through an order we cannot trust: not an exact answer.
@@ -1173,12 +1224,16 @@ class ReceiverResolver:
         below: list[str] = []
         if not value.exact and (found or self.g.nodes[value.ref].get("kind") != "class"):
             # Declared, not constructed: a subclass's override may be what runs.
-            below = [m for c in self._substitutes(value.ref) for m in self._found(c, name)]
+            below = [
+                m
+                for c in self._substitutes(value.ref)
+                for m in self._found(c, name, instance=is_inst)
+            ]
         targets = tuple(dict.fromkeys([*found, *below]))
         if targets:
             return Verdict(targets, KIND_PROTOCOL if self._is_protocol(value.ref) else KIND_TYPED)
         if not value.exact and any(
-            self._found(c, name) for c in self._substitutes(value.ref)
+            self._found(c, name, instance=is_inst) for c in self._substitutes(value.ref)
         ):  # an isinstance-narrowed call, most likely
             return None
         python = self.g.nodes[value.ref].get("lang") == "python"

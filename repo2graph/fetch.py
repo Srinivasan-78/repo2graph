@@ -365,7 +365,7 @@ def index_github(
         if target != initial_target:
             lock = BuildLock(outdir)
             lock.__enter__()
-        written, n_chunks = dump_all(g, chunks, outdir, fmts, viz_nodes)
+        written, n_chunks = dump_all(g, chunks, outdir, fmts, viz_nodes, force=force)
         meta = {
             "repo": f"{owner}/{repo}",
             "ref": ref or "default",

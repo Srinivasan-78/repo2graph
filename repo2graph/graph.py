@@ -1594,6 +1594,7 @@ class _CallResolver:
         self._base_memo: dict[
             tuple[str, str | None, str, str | None], tuple[list[str], list[str]]
         ] = {}
+        self._cand_homes: dict[str, set[str]] = {}
         self.receivers = ReceiverResolver(
             g, parsed, file_index, ctx, self.members, self.match_bases
         )
@@ -1683,23 +1684,42 @@ class _CallResolver:
         scope_id = self.scope_of(node.get("path", ""), node.get("qualname"))
         return self.members.get(scope_id or "", {}).get(callee, [])
 
-    def base_methods(self, cls_id: str, callee: str) -> list[str]:
-        """Same-named methods on `cls_id`'s resolved bases, in Python MRO or BFS."""
+    def _has_earlier_external_base(self, chain: list[str], target_base: str) -> bool:
+        """Whether an uninspectable base precedes `target_base` in `chain`'s MRO."""
+        for cls_id in chain:
+            if cls_id == target_base:
+                break
+            crel, bases = self.class_bases.get(cls_id, ("", []))
+            pscope = self.g.nodes.get(cls_id, {}).get("qualname", "").rpartition(".")[0] or None
+            for base in bases:
+                if "=" in base.split("(", 1)[0]:  # e.g. metaclass=Meta
+                    continue
+                matched = self.match_bases(crel, base, pscope, exclude_sid=cls_id)[0]
+                if not matched:
+                    return True
+                if target_base in matched or any(
+                    target_base in self.receivers._chain(m)[0] for m in matched
+                ):
+                    break
+        return False
+
+    def _base_methods_with_uncertainty(self, cls_id: str, callee: str) -> tuple[list[str], bool]:
+        """(same-named methods on `cls_id`'s bases, whether an earlier external base may shadow)."""
         if self.g.nodes.get(cls_id, {}).get("lang") == "python":
             chain, complete = self.receivers._chain(cls_id)
             if complete:
                 for b in chain[1:]:
                     if found := self._scope_methods(b, callee):
-                        return found
-                return []
+                        return found, self._has_earlier_external_base(chain, b)
+                return [], False
             # First resolved direct base comes first in MRO even when later bases are incomplete.
             crel, bases = self.class_bases.get(cls_id, ("", []))
             if bases:
                 pscope = self.g.nodes.get(cls_id, {}).get("qualname", "").rpartition(".")[0] or None
-                direct = self.match_bases(crel, bases[0], pscope)[0]
+                direct = self.match_bases(crel, bases[0], pscope, exclude_sid=cls_id)[0]
                 if len(direct) == 1:
                     if found := self._scope_methods(direct[0], callee):
-                        return found
+                        return found, False
             all_found: list[str] = []
             seen_m: set[str] = set()
             for b in chain[1:]:
@@ -1707,7 +1727,7 @@ class _CallResolver:
                     if m not in seen_m:
                         seen_m.add(m)
                         all_found.append(m)
-            return all_found if len(all_found) > 1 else []
+            return (all_found, True) if all_found else ([], False)
         seen, level = {cls_id}, [cls_id]
         for _depth in range(10):
             nxt: list[str] = []
@@ -1721,9 +1741,20 @@ class _CallResolver:
                             nxt.append(bid)
             found = [m for b in nxt for m in self._scope_methods(b, callee)]
             if found or not nxt:
-                return found
+                return found, False
             level = nxt
-        return []
+        return [], False
+
+    def base_methods(self, cls_id: str, callee: str) -> list[str]:
+        """Same-named methods on `cls_id`'s resolved bases, in Python MRO or BFS."""
+        return self._base_methods_with_uncertainty(cls_id, callee)[0]
+
+    def _cand_home(self, cand: str) -> set[str]:
+        home = self._cand_homes.get(cand)
+        if home is None:
+            home = _home_names(self.g.nodes[cand])
+            self._cand_homes[cand] = home
+        return home
 
     def names_home(self, rel: str, cd: Record, cand: str) -> bool:
         """Whether a call's receiver visibly names where `cand` lives.
@@ -1736,7 +1767,7 @@ class _CallResolver:
         head = cd.get("receiver_head", "")
         if not head:
             return False
-        home = _home_names(self.g.nodes[cand])
+        home = self._cand_home(cand)
         if head.rsplit(".", 1)[-1] in home and head.rsplit(".", 1)[-1][:1].isupper():
             return True  # a type name: Util.remove(), models.User.get()
         return bool(self.import_bound.get(rel, {}).get(head, set()) & home)
@@ -1941,6 +1972,46 @@ class _CallResolver:
                     exact[target] = edge
         return exact
 
+    def _resolve_super_sites(
+        self, rel: str, sym: Symbol, cls_id: str, callee: str, sites: Sequence[Record]
+    ) -> tuple[list[str], bool]:
+        """Resolve `super().m()` via C3 MRO and `Base.m(self)` against `Base`."""
+        pscope = sym.parent.rpartition(".")[0] or None if sym.parent else None
+        _, cls_bases = self.class_bases.get(cls_id, ("", []))
+        found: list[str] = []
+        seen: set[str] = set()
+        uncertain = False
+        for cd in sites:
+            recv = cd.get("receiver")
+            head = cd.get("receiver_head", "")
+            if recv == "self" and (head in SUPER_RECEIVERS or head.startswith("super(")):
+                cands, unc = self._base_methods_with_uncertainty(cls_id, callee)
+                uncertain = uncertain or unc
+            elif recv == "other":
+                base_expr = (
+                    head
+                    if "." in head
+                    else next(
+                        (b for b in cls_bases if _last_segment(b) == _last_segment(head)), head
+                    )
+                )
+                target_bases = self.match_bases(rel, base_expr, pscope, exclude_sid=cls_id)[0]
+                cands = []
+                for bid in target_bases:
+                    if direct := self._scope_methods(bid, callee):
+                        cands.extend(direct)
+                    else:
+                        inh, unc = self._base_methods_with_uncertainty(bid, callee)
+                        cands.extend(inh)
+                        uncertain = uncertain or unc
+            else:
+                continue
+            for m in cands:
+                if m not in seen:
+                    seen.add(m)
+                    found.append(m)
+        return found, uncertain
+
     def _choose(
         self,
         rel: str,
@@ -1950,8 +2021,8 @@ class _CallResolver:
         facts: _CallFacts,
         all_cands: list[str],
         in_type: bool,
-    ) -> tuple[list[str], str, int]:
-        """(candidates, resolution kind, scope distance) for one called name."""
+    ) -> tuple[list[str], str, int, bool]:
+        """(candidates, resolution kind, scope distance, uncertain_base) for one called name."""
         # Without receiver details only a top-level function may recurse.
         recurse_ok = callee in facts.may_recurse if callee in facts.details else not sym.parent
         # The caller is a candidate only when one of its calls can be a self-call.
@@ -1970,17 +2041,22 @@ class _CallResolver:
             # `super().m()` names an ancestor's implementation: only a method on a
             # resolved base qualifies, never the name tiers; else CALLS_EXTERNAL.
             pkey = symbol_parent_key(sym)
-            inherited = self.base_methods(f"sym:{rel}::{pkey}", callee) if pkey else []
-            return (inherited, "base_class", 0) if inherited else ([], "", 0)
+            if pkey:
+                inherited, uncertain = self._resolve_super_sites(
+                    rel, sym, f"sym:{rel}::{pkey}", callee, sites
+                )
+                if inherited:
+                    return inherited, "base_class", 0, uncertain
+            return [], "", 0, False
         if recurse_ok and sid in all_cands:
             # Tier 0: direct recursion; inside a type an overload set comes back whole.
             if sym.parent and len(scope_members) > 1 and sid in scope_members:
-                return scope_members, "same_class", 0
-            return [sid], "self_recursive", 0
+                return scope_members, "same_class", 0, False
+            return [sid], "self_recursive", 0, False
         if scope_id and (tier1 := [c for c in scope_members if c != sid]):
             # Tier 1: same class / enclosing scope (Go: the receiver type's package).
             if not (free_only and in_type):
-                return tier1, "same_class", 0
+                return tier1, "same_class", 0, False
         elif (
             in_type
             and sites
@@ -1988,10 +2064,13 @@ class _CallResolver:
             and callee not in self.declared_members.get(scope_id or "", ())
         ):
             # `self.m()` where the class inherits `m`.
-            if inherited := self.base_methods(f"sym:{rel}::{symbol_parent_key(sym)}", callee):
-                return inherited, "base_class", 0
+            inherited, uncertain = self._base_methods_with_uncertainty(
+                f"sym:{rel}::{symbol_parent_key(sym)}", callee
+            )
+            if inherited:
+                return inherited, "base_class", 0, uncertain
         if tier2 := [c for c in self.by_name_path.get((callee, rel), ()) if c in pool]:
-            return tier2, "same_file", 1
+            return tier2, "same_file", 1, False
         # A call through a local binding (a parameter shadowing the import) is
         # not a call of the import, so the imported file's symbols are no tier.
         tier3, how = (
@@ -2000,16 +2079,16 @@ class _CallResolver:
             else self.tier3_imported(rel, callee, pool)
         )
         if tier3:
-            return tier3, how, 2
+            return tier3, how, 2, False
         rel_dir = rel.rpartition("/")[0]
         if tier4 := [c for c in self.by_name_dir.get((callee, rel_dir), ()) if c in pool]:
-            return tier4, "same_module", 3
+            return tier4, "same_module", 3, False
         globals_ = [c for c in all_cands if c in pool]
         if len(globals_) == 1:
-            return globals_, "unique_global_name", 4
+            return globals_, "unique_global_name", 4, False
         if len(globals_) > 1:
-            return globals_, "ambiguous_global_name", 5
-        return [], "", 0
+            return globals_, "ambiguous_global_name", 5, False
+        return [], "", 0, False
 
     def _guesses(
         self, rel: str, callee: str, chosen: list[str], res_kind: str, facts: _CallFacts
@@ -2021,23 +2100,28 @@ class _CallResolver:
         # `os.environ.get(k)`: every call of a builtin-collection method name is on
         # a receiver of unknown type that names neither the candidate's module nor
         # its type. An imported top-level function is never called on a `dict`.
-        untyped = (
-            res_kind != "self_recursive"
-            and callee in UNTYPED_RECEIVER_BUILTIN_METHODS
-            and all(
-                cd.get("receiver") == "other"
-                and not any(self.names_home(rel, cd, c) for c in chosen)
-                for cd in details
+        untyped = False
+        if res_kind != "self_recursive" and callee in UNTYPED_RECEIVER_BUILTIN_METHODS:
+            is_imported_free = res_kind in IMPORT_RESOLUTION_KINDS and all(
+                self.g.nodes[c].get("kind") == "function"
+                and "." not in self.g.nodes[c].get("qualname", "")
+                for c in chosen
             )
-            and not (
-                res_kind in IMPORT_RESOLUTION_KINDS
-                and all(
-                    self.g.nodes[c].get("kind") == "function"
-                    and "." not in self.g.nodes[c].get("qualname", "")
-                    for c in chosen
-                )
-            )
-        )
+            if not is_imported_free:
+                seen_recv: dict[tuple[bool, str], bool] = {}
+                untyped = True
+                for cd in details:
+                    if cd.get("receiver") != "other":
+                        untyped = False
+                        break
+                    rkey = (bool(cd.get("receiver_static")), cd.get("receiver_head", ""))
+                    matched_home = seen_recv.get(rkey)
+                    if matched_home is None:
+                        matched_home = any(self.names_home(rel, cd, c) for c in chosen)
+                        seen_recv[rkey] = matched_home
+                    if matched_home:
+                        untyped = False
+                        break
         # A bare call to a language builtin that matched only globally.
         shadowed = (
             callee in BUILTIN_FREE_FUNCTIONS
@@ -2079,11 +2163,11 @@ class _CallResolver:
                 return
             call_evidence = make_evidence(rel, rest) if rest else call_evidence
         all_cands = self.by_name.get(callee, [])
-        chosen, res_kind, scope_dist = self._choose(
+        chosen, res_kind, scope_dist, uncertain_base = self._choose(
             rel, sym, sid, callee, facts, all_cands, in_type
         )
         untyped_builtin, shadowed_builtin = self._guesses(rel, callee, chosen, res_kind, facts)
-        guessed_call = untyped_builtin or shadowed_builtin
+        guessed_call = untyped_builtin or shadowed_builtin or uncertain_base
         common: dict[str, Any] = dict(
             count=count,
             call_kind=call_kind,
