@@ -60,12 +60,12 @@ repo2graph = ["py.typed"]
 # can turn the property suite red unaided; >=6.100 for `derandomize` with
 # `suppress_health_check` in test_properties.py.
 dev = [
-    "pytest>=7",
+    "pytest>=9.2.0",
     "pytest-cov>=4",
     "pytest-xdist>=3.5",
-    "hypothesis>=6.100,<7",
+    "hypothesis>=6.170.32,<7",
     "ruff>=0.5",
-    "mypy>=1.11",
+    "mypy>=2.4.1",
     "pre-commit>=3.5",
     "pyyaml>=6.0",
 ]
