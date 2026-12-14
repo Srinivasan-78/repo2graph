@@ -314,20 +314,29 @@ def index_github(
     from .export import atomic_write, dump_all, make_path
     from .graph import build
     from .integrity import validate_outdir
+    from .lock import BuildLock
 
     owner, repo = parse_spec(spec)
     # dump_all replaces the whole directory, so it is checked before any clone.
     clone_dir = Path(keep_clone, repo).resolve() if keep_clone else None
-    target = validate_outdir(outdir, repo_root=clone_dir, allow_symlink=allow_symlink, force=force)
+    initial_target = validate_outdir(
+        outdir, repo_root=clone_dir, allow_symlink=allow_symlink, force=force
+    )
+    target = initial_target
     if clone_dir is not None and clone_dir.is_relative_to(target):
         raise ValueError(f"Output directory {target} would replace the kept clone at {clone_dir}")
     workdir = Path(keep_clone) if keep_clone else Path(tempfile.mkdtemp(prefix="r2g-"))
     workdir.mkdir(parents=True, exist_ok=True)
+    lock: BuildLock | None = None
     try:
         src = clone(spec, workdir, ref=ref, depth=depth, token=token)
         # Again, now the checkout exists: a kept clone may have put tracked
         # files where the output goes, and the swap below would delete them.
         target = validate_outdir(outdir, repo_root=src, allow_symlink=allow_symlink, force=force)
+        if (
+            clone_dir is not None and clone_dir.is_relative_to(target)
+        ) or src.resolve().is_relative_to(target):
+            raise ValueError(f"Output directory {target} would replace the kept clone at {src}")
         sha = head_sha(src)
         g = build(
             src,
@@ -353,6 +362,9 @@ def index_github(
         outdir = target
         # Same cleaning as cli.parse_formats: tolerate "jsonl, html".
         fmts = {f.strip() for f in formats.split(",") if f.strip()}
+        if target != initial_target:
+            lock = BuildLock(outdir)
+            lock.__enter__()
         written, n_chunks = dump_all(g, chunks, outdir, fmts, viz_nodes)
         meta = {
             "repo": f"{owner}/{repo}",
@@ -371,5 +383,7 @@ def index_github(
             fh.write(json.dumps(meta, indent=2))
         return meta
     finally:
+        if lock is not None:
+            lock.__exit__(None, None, None)
         if keep_clone is None:
             _rmtree(workdir)

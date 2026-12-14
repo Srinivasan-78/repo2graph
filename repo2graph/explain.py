@@ -479,9 +479,19 @@ def pack_context(
         budget = max(1, int(budget / (1 + token_margin)))
     bounded = budget > 0
     head = _head([n for n, _ in indexes], measure, budget if bounded else None)
-    # The header is paid for out of the budget; what is left may be 0.
-    room = max(0, budget - measure(head)) if bounded else None
-    picked = _fit(merged, lambda r: measure(block(r)), room)
+    if not bounded:
+        picked = merged
+    elif use_tokens:
+        picked, body = [], ""
+        for r in merged:
+            blk = block(r)
+            if measure(head + body + blk) <= budget:
+                picked.append(r)
+                body += blk
+    else:
+        # The header is paid for out of the budget; what is left may be 0.
+        room = max(0, budget - len(head))
+        picked = _fit(merged, lambda r: len(block(r)), room)
     markdown = head + "".join(block(r) for r in picked)
     truncated = len(picked) < len(merged)
     return {

@@ -402,6 +402,7 @@ __all__ = [
 
 _INDEXES: dict[str, Index] = {}
 _INDEX_MTIMES: dict[str, float] = {}
+_INDEX_BUILD_IDS: dict[str, str | None] = {}
 _INDEX_LOCKS_GUARD = threading.Lock()
 _INDEX_LOCKS: dict[str, threading.Lock] = {}
 
@@ -422,6 +423,30 @@ def _index_mtime(out_path: Path) -> float:
         return target.stat().st_mtime if target.is_file() else 0.0
     except OSError:
         return 0.0
+
+
+def _index_build_id(out_path: Path) -> str | None:
+    import json
+    import os
+    import stat
+
+    manifest = artifact_path(out_path, "manifest.json")
+    if manifest.is_symlink():
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(manifest, flags)
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, "r", encoding="utf8") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                return None
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    val = data.get("build_id") if isinstance(data, dict) else None
+    return str(val) if val else None
 
 
 def _has_index(out_path: Path) -> bool:
@@ -452,9 +477,15 @@ def open_index(
                 )
 
         current_mtime = _index_mtime(out_path)
+        current_build_id = _index_build_id(out_path)
 
         index = _INDEXES.get(key)
-        if index is not None and key in _INDEX_MTIMES and current_mtime <= _INDEX_MTIMES[key]:
+        if (
+            index is not None
+            and key in _INDEX_MTIMES
+            and current_mtime <= _INDEX_MTIMES[key]
+            and current_build_id == _INDEX_BUILD_IDS.get(key)
+        ):
             return index
 
         if index is not None and _has_index(out_path):
@@ -462,6 +493,7 @@ def open_index(
                 cache.clear()
             index = _INDEXES[key] = Index(out_path)
             _INDEX_MTIMES[key] = current_mtime
+            _INDEX_BUILD_IDS[key] = current_build_id
             if repo is not None:
                 index.repo_root = Path(repo).resolve()
             return index
@@ -480,8 +512,10 @@ def open_index(
             if cache is not None:
                 cache.clear()
             current_mtime = _index_mtime(out_path)
+            current_build_id = _index_build_id(out_path)
         index = _INDEXES[key] = Index(out_path)
         _INDEX_MTIMES[key] = current_mtime
+        _INDEX_BUILD_IDS[key] = current_build_id
         if repo is not None:
             index.repo_root = Path(repo).resolve()
         return index

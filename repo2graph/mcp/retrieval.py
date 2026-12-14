@@ -562,6 +562,9 @@ def _paged_neighbours(
 
 
 _AUX_CACHE: weakref.WeakKeyDictionary[Index, dict[str, Any]] = weakref.WeakKeyDictionary()
+_BY_PATH_CACHE: weakref.WeakKeyDictionary[Index, dict[str, list[dict[str, Any]]]] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def _chunk_body_lines(c: dict[str, Any]) -> list[str] | None:
@@ -606,6 +609,21 @@ def _aux(index: Index) -> dict[str, Any]:
                 last_seg[seg].append(node_id)
         if node.get("type") in ("symbol", "file") and node.get("path"):
             in_file[node["path"]].append(node_id)
+    built = {
+        "exact": dict(exact),
+        "ci": dict(ci),
+        "last_seg": dict(last_seg),
+        "in_file": dict(in_file),
+    }
+    _AUX_CACHE[index] = built
+    return built
+
+
+def _chunks_by_path(index: Index) -> dict[str, list[dict[str, Any]]]:
+    """Lazily index chunk bodies by path so symbol lookups avoid loading SQLite chunks."""
+    cached = _BY_PATH_CACHE.get(index)
+    if cached is not None:
+        return cached
     by_path: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for c in index.chunks:
         p = c.get("path")
@@ -619,14 +637,8 @@ def _aux(index: Index) -> dict[str, Any]:
         )
     for entries in by_path.values():
         entries.sort(key=lambda e: (e["start_line"], e["end_line"]))
-    built = {
-        "exact": dict(exact),
-        "ci": dict(ci),
-        "last_seg": dict(last_seg),
-        "by_path": dict(by_path),
-        "in_file": dict(in_file),
-    }
-    _AUX_CACHE[index] = built
+    built = dict(by_path)
+    _BY_PATH_CACHE[index] = built
     return built
 
 
@@ -853,7 +865,7 @@ def tool_repo_read(
     want_start = max(1, start - ctx)
     want_end = end + ctx
 
-    chunks = _aux(index)["by_path"].get(norm) or []
+    chunks = _chunks_by_path(index).get(norm) or []
     # (first line, last line, lines) of each indexed stretch of the range; the
     # lines are joined once per stretch, not re-copied per adjacent chunk.
     stretches: list[tuple[int, int, list[str]]] = []

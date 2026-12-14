@@ -371,9 +371,15 @@ def add_url_pattern_edges(
         if f["include"] and (target := receivers.module_file(rel, f["include"])) is not None
     }
 
+    seen_states: set[tuple[str, str, tuple[str, ...]]] = set()
+
     def emit(rel: str, prefix: str, trail: tuple[str, ...]) -> None:
+        state = (rel, prefix, trail)
+        if state in seen_states:
+            return
+        seen_states.add(state)
         for fact in patterns.get(rel, ()):
-            full = join_path(prefix, fact["path"])
+            full = (prefix or "/") if fact["path"] == "" else join_path(prefix, fact["path"])
             # Django routes `items` and `items/` apart; join_path strips the slash.
             if fact["path"].endswith("/") and not full.endswith("/"):
                 full += "/"
