@@ -125,7 +125,8 @@ BUILD_CAPABLE_TOOLS = frozenset(TOOL_DESCRIPTIONS) - {"repo_build_status"}
 
 # Paging is opt-in (#389): omitting `cursor` returns exactly the unpaged answer.
 _CURSOR_DESCRIPTION = (
-    'Pages through {page}: "" for the first, then each reply\'s `next_cursor:` token.'
+    'Pages through {page}: "" for the first page. Continue with the `next_cursor` '
+    "field in JSON or the `next_cursor:` line in Markdown."
 )
 
 TOOL_SCHEMAS = {
@@ -160,7 +161,10 @@ TOOL_SCHEMAS = {
             "detail": {
                 "type": "string",
                 "enum": ["code", "outline"],
-                "description": "code (default), or outline: one line per match, to read selectively.",
+                "description": (
+                    "code (default), or outline: one line per match, up to 20. "
+                    "With outline, omit cursor and budget_tokens."
+                ),
             },
             # `neighbours` / `max_neighbours` are not advertised: citation mode measured
             # worse than the default, and an agent picks its arguments from here.

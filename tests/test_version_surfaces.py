@@ -312,3 +312,12 @@ def test_no_assertion_in_the_suite_spells_out_the_current_version():
         f"bump breaks them inside the release pipeline: {offenders}. Read the "
         f"version from pyproject.toml or repo2graph/__init__.py instead."
     )
+
+
+def test_sibling_dist_info_invalid_utf8_metadata_falls_back_to_dir_version(tmp_path):
+    from repo2graph import _sibling_dist_info_version
+
+    dist = tmp_path / "repo2graph-1.2.3.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_bytes(b"\xff\xfe\x00")
+    assert _sibling_dist_info_version(tmp_path) == "1.2.3"

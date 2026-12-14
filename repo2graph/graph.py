@@ -644,8 +644,12 @@ def _reread_as_parsed(g: Graph, root: Path) -> Callable[[Path], bytes]:
     content the manifest does not describe."""
 
     def read(path: Path) -> bytes:
-        raw = _safe_read_bytes(path)
         rel = path.relative_to(root).as_posix()
+        try:
+            raw = _safe_read_bytes(path)
+        except OSError as exc:
+            g.stats["files_changed_during_build"] += 1
+            raise ParseError(f"{rel} could not be read: {exc}") from exc
         known = g.file_hashes.get(rel)
         if known is not None and hashlib.sha256(raw).hexdigest() != known:
             g.stats["files_changed_during_build"] += 1
@@ -799,16 +803,24 @@ def parse_incremental(
     from ._native import get_rust_core
 
     rust = get_rust_core()
-    hashed = (
-        rust.hash_files([str(abspath) for _, abspath in file_list]) if rust is not None else None
-    )
+    native_paths: list[str] = []
+    native_indices: list[int] = []
+    if rust is not None:
+        for idx, (_rel, abspath) in enumerate(file_list):
+            ext = abspath.suffix.lower()
+            lang = EXT_LANG.get(ext)
+            if ext not in (".h", ".m") and lang not in EMBEDDED_LANGS:
+                native_paths.append(str(abspath))
+                native_indices.append(idx)
+    hashed_list = rust.hash_files(native_paths) if rust is not None and native_paths else []
+    hashed_by_idx = dict(zip(native_indices, hashed_list, strict=True))
 
     for idx, (rel, abspath) in enumerate(file_list):
         order.append(rel)
         ext = abspath.suffix.lower()
         lang = EXT_LANG.get(ext)
-        if hashed is not None and ext not in (".h", ".m") and lang not in EMBEDDED_LANGS:
-            h = hashed[idx]
+        if idx in hashed_by_idx:
+            h = hashed_by_idx[idx]
             if h is None:
                 results[rel] = (rel, lang, None)
                 continue
@@ -1579,7 +1591,7 @@ class _CallResolver:
         self._maybes: dict[str, Record] = {}
         # external node -> the CALLS_EXTERNAL edge to it from that symbol.
         self._externals: dict[str, Record] = {}
-        self._base_memo: dict[tuple[str, str], tuple[list[str], list[str]]] = {}
+        self._base_memo: dict[tuple[str, str | None, str], tuple[list[str], list[str]]] = {}
         self.receivers = ReceiverResolver(
             g, parsed, file_index, ctx, self.members, self.match_bases
         )
@@ -1605,21 +1617,45 @@ class _CallResolver:
         found.sort(key=self.sym_order.__getitem__)
         return found
 
-    def match_bases(self, rel: str, base: str) -> tuple[list[str], list[str]]:
+    def match_bases(
+        self, rel: str, base: str, scope: str | None = None
+    ) -> tuple[list[str], list[str]]:
         """(matched base class ids, all same-named candidates) for one base."""
-        key = (rel, base)
+        key = (rel, scope, base)
         if key not in self._base_memo:
-            self._base_memo[key] = self._match_bases(rel, base)
+            self._base_memo[key] = self._match_bases(rel, base, scope)
         return self._base_memo[key]
 
-    def _match_bases(self, rel: str, base: str) -> tuple[list[str], list[str]]:
+    def _match_bases(
+        self, rel: str, base: str, scope: str | None = None
+    ) -> tuple[list[str], list[str]]:
         # Strip generics and every scope separator (`NS::Base`, `\App\Base`, #341).
         clean_base = (
             base.split("[")[0].split("<")[0].split("::")[-1].split("\\")[-1].split(".")[-1].strip()
         )
         base_cands = self.by_name.get(clean_base, [])
+        if scope and (pf := self.parsed.get(rel)) is not None and pf.lang == "python":
+            text = base.split("[", 1)[0].strip()
+            if text and all(part.isidentifier() for part in text.split(".")):
+                head, _, tail = text.rpartition(".")
+                cur: str | None = scope
+                while cur:
+                    owner_qual = f"{cur}.{head}" if head else cur
+                    scope_id = self.scope_of(rel, owner_qual)
+                    scoped = [
+                        c
+                        for c in self.members.get(scope_id or "", {}).get(tail, ())
+                        if self.g.nodes.get(c, {}).get("kind") == "class"
+                    ]
+                    if scoped:
+                        return scoped[:1], base_cands
+                    cur = cur.rpartition(".")[0] or None
         if (named := self.receivers.base(rel, base)) is not None:
-            return ([named.ref] if named.kind == "class" else []), base_cands
+            if named.kind != "class":
+                return [], base_cands
+            resolved_name = self.g.nodes.get(named.ref, {}).get("name")
+            cands = self.by_name.get(resolved_name, []) if resolved_name else []
+            return [named.ref], (cands or [named.ref])
         local_base = [c for c in base_cands if self.g.nodes[c].get("path") == rel]
         imported = self.imported_files.get(rel, set())
         imp_base = [c for c in base_cands if self.g.nodes[c].get("path") in imported]
@@ -1631,25 +1667,48 @@ class _CallResolver:
             return base_cands[: self.max_call_candidates], base_cands
         return [], base_cands
 
+    def _scope_methods(self, cls_id: str, callee: str) -> list[str]:
+        node = self.g.nodes.get(cls_id, {})
+        scope_id = self.scope_of(node.get("path", ""), node.get("qualname"))
+        return self.members.get(scope_id or "", {}).get(callee, [])
+
     def base_methods(self, cls_id: str, callee: str) -> list[str]:
-        """Same-named methods on `cls_id`'s resolved bases, nearest level first."""
+        """Same-named methods on `cls_id`'s resolved bases, in Python MRO or BFS."""
+        if self.g.nodes.get(cls_id, {}).get("lang") == "python":
+            chain, complete = self.receivers._chain(cls_id)
+            if complete:
+                for b in chain[1:]:
+                    if found := self._scope_methods(b, callee):
+                        return found
+                return []
+            # First resolved direct base comes first in MRO even when later bases are incomplete.
+            crel, bases = self.class_bases.get(cls_id, ("", []))
+            if bases:
+                pscope = self.g.nodes.get(cls_id, {}).get("qualname", "").rpartition(".")[0] or None
+                direct = self.match_bases(crel, bases[0], pscope)[0]
+                if len(direct) == 1:
+                    if found := self._scope_methods(direct[0], callee):
+                        return found
+            all_found: list[str] = []
+            seen_m: set[str] = set()
+            for b in chain[1:]:
+                for m in self._scope_methods(b, callee):
+                    if m not in seen_m:
+                        seen_m.add(m)
+                        all_found.append(m)
+            return all_found if len(all_found) > 1 else []
         seen, level = {cls_id}, [cls_id]
         for _depth in range(10):
             nxt: list[str] = []
             for cid in level:
                 crel, bases = self.class_bases.get(cid, ("", []))
+                pscope = self.g.nodes.get(cid, {}).get("qualname", "").rpartition(".")[0] or None
                 for b in bases:
-                    for bid in self.match_bases(crel, b)[0]:
+                    for bid in self.match_bases(crel, b, pscope)[0]:
                         if bid not in seen:
                             seen.add(bid)
                             nxt.append(bid)
-            found = [
-                m
-                for b in nxt
-                for m in self.members.get(
-                    self.scope_of(self.g.nodes[b]["path"], self.g.nodes[b]["qualname"]) or "", {}
-                ).get(callee, [])
-            ]
+            found = [m for b in nxt for m in self._scope_methods(b, callee)]
             if found or not nxt:
                 return found
             level = nxt
@@ -1767,6 +1826,19 @@ class _CallResolver:
                 settled.setdefault(cd["name"], []).append((verdict, cd))
         return rest
 
+    @staticmethod
+    def _merge_evidence(edge: Record, candidate: Record | None) -> None:
+        """Keep the earliest valid evidence line on `edge`."""
+        if not isinstance(candidate, dict):
+            return
+        new_line = candidate.get("line")
+        if not isinstance(new_line, int) or new_line < 1:
+            return
+        cur = edge.get("evidence")
+        cur_line = cur.get("line") if isinstance(cur, dict) else None
+        if not isinstance(cur_line, int) or cur_line < 1 or new_line < cur_line:
+            edge["evidence"] = candidate
+
     def _add_external(self, sid: str, callee: str, **attrs: Any) -> None:
         """Add a CALLS_EXTERNAL edge, or fold `count` into the one `sid` already has.
 
@@ -1779,6 +1851,7 @@ class _CallResolver:
         held = self._externals.get(eid)
         if held is not None:
             held["count"] += attrs.get("count", 1)
+            self._merge_evidence(held, attrs.get("evidence"))
             return
         before = len(g.edges)
         g.add_edge(sid, eid, "CALLS_EXTERNAL", **attrs)
@@ -1789,8 +1862,9 @@ class _CallResolver:
     def _add_call(self, sid: str, target: str, **attrs: Any) -> Record | None:
         """Add a CALLS edge; None when `target` already has one as good.
 
-        A certain call replaces an ambiguous edge to the same target, so the
-        order the calls are written in never decides the confidence.
+        A certain call replaces an ambiguous edge to the same target, and a
+        stronger ambiguous call replaces a weaker one, so the order the calls
+        are written in never decides the confidence.
         """
         g, ambiguous = self.g, attrs.get("ambiguous", False)
         before = len(g.edges)
@@ -1799,10 +1873,15 @@ class _CallResolver:
             if ambiguous:
                 self._maybes[target] = g.edges[-1]
             return g.edges[-1]
-        edge = None if ambiguous else self._maybes.pop(target, None)
-        if edge is not None:
-            edge.clear()
-            edge.update(normalize_edge(dict(src=sid, dst=target, type="CALLS", **attrs)))
+        edge = self._maybes.get(target)
+        if edge is None or (
+            ambiguous and attrs.get("confidence", 0.0) <= edge.get("confidence", 0.0)
+        ):
+            return None
+        if not ambiguous:
+            self._maybes.pop(target)
+        edge.clear()
+        edge.update(normalize_edge(dict(src=sid, dst=target, type="CALLS", **attrs)))
         return edge
 
     def _emit_settled(
@@ -1844,6 +1923,7 @@ class _CallResolver:
                 if target in exact:  # reached by another kind of verdict
                     if n == 1:
                         exact[target]["count"] += len(sites)
+                        self._merge_evidence(exact[target], common["evidence"])
                     continue
                 edge = self._add_call(sid, target, confidence=round(1.0 / n, 3), **common)
                 if n == 1 and edge is not None:
@@ -1982,6 +2062,7 @@ class _CallResolver:
                 facts.details.get(callee, []),
                 exact=exact,
                 original_details=list(original_details),
+                emit_external=lambda s, c, attrs: self._add_external(s, c, **attrs),
             )
             if not count:
                 return
@@ -2016,6 +2097,7 @@ class _CallResolver:
         if len(chosen) == 1 and not guessed_call:
             if chosen[0] in exact:
                 exact[chosen[0]]["count"] += count
+                self._merge_evidence(exact[chosen[0]], common["evidence"])
                 return
             self._add_call(sid, chosen[0], confidence=1.0, **common)
             if res_kind == "unique_global_name":
@@ -2053,7 +2135,7 @@ class _CallResolver:
             subtype = bd.get("subtype", "INHERITS")
             if scip is not None and scip.base(rel, sid, sym, base, subtype, raw_base):
                 continue
-            matched_base, base_cands = self.match_bases(rel, base)
+            matched_base, base_cands = self.match_bases(rel, base, sym.parent)
             if not matched_base:
                 self.g.stats["unresolved_bases"] += 1
                 continue
@@ -2212,7 +2294,10 @@ def build(
         add_framework_edges(
             g, parsed, resolver.imported_files, resolver.import_aliases, resolver.named_in
         )
+        changes_before = g.stats["files_changed_during_build"]
         add_url_pattern_edges(g, root, parsed, resolver.receivers, _reread_as_parsed(g, root))
+        if g.stats["files_changed_during_build"] > changes_before:
+            raise ParseError("A Django URL file changed during indexing. Retry the build.")
         add_pytest_fixture_edges(g, root, parsed)
 
     if git_history:

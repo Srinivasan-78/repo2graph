@@ -524,6 +524,9 @@ class Bindings:
     def _settle(self, hint: str, owner: Symbol | None, depth: int) -> str:
         """A hint whose root name is safe to look up from anywhere in the file."""
         kind, _, path = hint.partition(":")
+        if kind == "ann":
+            root = path.split(".", 1)[0]
+            return hint if self.lookup(owner, root, depth + 1) == FREE else UNKNOWN
         if kind == "var":
             got = self.lookup(owner, path, depth + 1) if depth < 4 else UNKNOWN
             return f"val:{path}" if got == FREE else got
@@ -549,7 +552,10 @@ class Bindings:
         while owner is not None:
             # A class body's names are invisible to the functions inside it.
             if owner is start or owner.kind in _FUNC_KINDS:
-                hints = self.scopes[id(owner)].names.get(name)
+                scope = self.scopes[id(owner)]
+                if name in scope.globals:
+                    break
+                hints = scope.names.get(name)
                 if hints is not None:
                     return self._combine(hints, owner, depth)
             owner = self.parents.get(id(owner))

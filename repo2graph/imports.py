@@ -175,6 +175,18 @@ def _nested(ctx: dict[str, Any], filename: str, suffix: str = "") -> list[str]:
     return []
 
 
+def _python_roots(src_dir: str, files: set[str]) -> list[str]:
+    """Import roots visible to a Python file in `src_dir`, repository root first."""
+    roots = ["", "src"]
+    here = src_dir
+    ancestors: list[str] = []
+    while here:
+        if f"{here}/__init__.py" not in files:
+            ancestors += [here, f"{here}/src"]
+        here = here.rpartition("/")[0]
+    return list(dict.fromkeys([*roots, *ancestors]))
+
+
 def _python_cands(target: str, src_dir: Path, files: set[str], ctx: dict[str, Any]) -> list[str]:
     dots = len(target) - len(target.lstrip("."))
     if dots:  # relative import: walk up (dots - 1) packages from the source dir
@@ -190,14 +202,9 @@ def _python_cands(target: str, src_dir: Path, files: set[str], ctx: dict[str, An
     stems = [base]
     if "/" in base:
         stems.append(base.rsplit("/", 1)[0])
-    # Import roots: the repository, the importing directory, `src/`, then each
-    # ancestor directory (a package nested below the root runs from its own).
-    prefixes = ["", f"{src_dir.as_posix()}/", "src/"]
-    for parent in src_dir.parents:
-        # A package is never itself an import root.
-        if f"{parent.as_posix()}/__init__.py".removeprefix("./") in files:
-            continue
-        prefixes += [f"{parent.as_posix()}/", f"{parent.as_posix()}/src/"]
+    # Import roots: the repository, `src/`, then each non-package ancestor dir.
+    src_dir_str = "" if src_dir == Path(".") else src_dir.as_posix()
+    prefixes = [f"{r}/" if r else "" for r in _python_roots(src_dir_str, files)]
     cands = [
         f"{prefix}{stem}{end}"
         for stem in stems
@@ -517,6 +524,10 @@ class Verdict(NamedTuple):
 MAX_CHAIN = 40
 
 
+class _ResolutionBudgetExceeded(Exception):
+    """The current lookup ran out of depth before it could decide."""
+
+
 class ReceiverResolver:
     """Resolves calls from captured bindings; one per build."""
 
@@ -527,7 +538,7 @@ class ReceiverResolver:
         file_index: set[str],
         ctx: dict[str, Any],
         members: Mapping[str, Mapping[str, list[str]]],
-        match_bases: Callable[[str, str], tuple[list[str], list[str]]],
+        match_bases: Callable[[str, str, str | None], tuple[list[str], list[str]]],
     ) -> None:
         self.g = g
         self.parsed = parsed
@@ -641,19 +652,17 @@ class ReceiverResolver:
                 return None
             roots.append("/".join(parts[: len(parts) - (dots - 1)]))
         else:
-            here = src_dir
-            while True:
-                if f"{here}/__init__.py".lstrip("/") not in self.files:
-                    roots += [here, f"{here}/src".lstrip("/")]
-                if not here:
-                    break
-                here = here.rpartition("/")[0]
+            roots = _python_roots(src_dir, self.files)
+        hits: list[str] = []
         for root in roots:
             stem = "/".join(p for p in (root, base) if p)
-            for cand in (f"{stem}.py", f"{stem}/__init__.py") if base else (f"{stem}/__init__.py",):
-                if cand.lstrip("/") in self.files:
-                    return cand.lstrip("/")
-        return None
+            cands = (f"{stem}.py", f"{stem}/__init__.py") if base else (f"{stem}/__init__.py",)
+            for cand in cands:
+                norm = cand.lstrip("/")
+                if norm in self.files:
+                    hits.append(norm)
+                    break
+        return hits[0] if len(hits) == 1 else None
 
     def _is_outside(self, module: str) -> bool:
         """No file or directory of this repository could be this module."""
@@ -674,11 +683,18 @@ class ReceiverResolver:
         key = (rel, name, exported)
         if key not in self._names:
             if self._depth >= MAX_CHAIN:
-                return None
+                raise _ResolutionBudgetExceeded
             self._names[key] = None  # a re-export cycle resolves to nothing
             self._depth += 1
-            self._names[key] = (self._find_export if exported else self._find_name)(rel, name)
-            self._depth -= 1
+            try:
+                self._names[key] = (self._find_export if exported else self._find_name)(rel, name)
+            except _ResolutionBudgetExceeded:
+                del self._names[key]
+                if self._depth != 1:
+                    raise
+                return None
+            finally:
+                self._depth -= 1
         return self._names[key]
 
     def star_targets(self, rel: str, name: str) -> list[str]:
@@ -806,11 +822,18 @@ class ReceiverResolver:
         key = (value.ref, attr)
         if key not in self._members:
             if self._depth >= MAX_CHAIN:
-                return None
+                raise _ResolutionBudgetExceeded
             self._members[key] = None  # `self.x = self.x.next` resolves to nothing
             self._depth += 1
-            self._members[key] = self._find_member(value, attr)
-            self._depth -= 1
+            try:
+                self._members[key] = self._find_member(value, attr)
+            except _ResolutionBudgetExceeded:
+                del self._members[key]
+                if self._depth != 1:
+                    raise
+                return None
+            finally:
+                self._depth -= 1
         return self._members[key]
 
     def _find_member(self, value: Value, attr: str) -> Value | None:
@@ -946,7 +969,11 @@ class ReceiverResolver:
                 return self._chains[cid]
             owner = self._symbol(cur)
             if owner is not None:
-                pending += [m for b in owner[1].bases for m in self.match_bases(owner[0], b)[0]]
+                pending += [
+                    m
+                    for b in owner[1].bases
+                    for m in self.match_bases(owner[0], b, owner[1].parent)[0]
+                ]
         self._chains[cid] = ([cid], False)  # what a cycle through `cid` sees
         found = self._symbol(cid)
         if found is None:
@@ -954,7 +981,7 @@ class ReceiverResolver:
         rel, sym = found
         complete, bases = True, []
         for base in sym.bases:
-            matched = self.match_bases(rel, base)[0]
+            matched = self.match_bases(rel, base, sym.parent)[0]
             complete = complete and self._known_base(rel, base, matched)
             bases += [m for m in matched if m not in bases and m != cid]
         seqs = []
@@ -1006,13 +1033,17 @@ class ReceiverResolver:
                 for s in pf.symbols:
                     for base in s.bases:
                         sid = f"sym:{rel}::{symbol_key(s)}"
-                        for parent in self.match_bases(rel, base)[0]:
+                        for parent in self.match_bases(rel, base, s.parent)[0]:
                             subs[parent].append(sid)
                         self._sub_names.setdefault(_last(base), set()).add(sid)
         subclasses = self._subs
         out = [cid]
+        seen = {cid}
         for cur in out:  # grows while iterating
-            out += [s for s in subclasses.get(cur, ()) if s not in out]
+            for sub in subclasses.get(cur, ()):
+                if sub not in seen:
+                    seen.add(sub)
+                    out.append(sub)
         return out[1:]
 
     def _substitutes(self, cid: str) -> list[str]:

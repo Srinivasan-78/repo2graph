@@ -717,7 +717,9 @@ def stream_answer(
     except _WriterError as werr:
         raise werr.exc from None  # the wrapper is internal; the original is the error
     except urllib.error.HTTPError as exc:
-        raise SystemExit(_http_error(spec, exc)) from None
+        with exc:
+            message = _http_error(spec, exc)
+        raise SystemExit(message) from None
     except (urllib.error.URLError, OSError, ValueError) as exc:
         raise SystemExit(f"{spec['name']} request failed: {exc}") from None
     except KeyboardInterrupt:

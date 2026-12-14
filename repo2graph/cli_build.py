@@ -284,6 +284,8 @@ def _finish_build(
         report["neo4j"] = _push_neo4j(args, outdir)
     _emit(json.dumps(report, indent=2))
     _save_query_cache(outdir, *built)
+    if built:
+        built[1]["chunks.jsonl"].clear()
     if getattr(args, "watch", False):
         _watch_and_rebuild(args, repo_path, outdir, config, baseline)
     return 0
@@ -487,7 +489,15 @@ def _mcp_launcher() -> tuple[str, list[str]] | None:
     if shutil.which("pipx"):
         return "pipx", ["run", "--spec", "repo2graph[mcp]", "repo2graph-mcp"]
     if find_spec("mcp"):
-        return sys.executable, ["-m", "repo2graph.mcp"]
+        from importlib.metadata import PackageNotFoundError, version
+
+        try:
+            installed = version("mcp")
+        except (PackageNotFoundError, OSError, ValueError):
+            return None
+        major = installed.split(".", 1)[0].strip()
+        if major.isdigit() and int(major) >= 2:
+            return sys.executable, ["-m", "repo2graph.mcp"]
     return None
 
 

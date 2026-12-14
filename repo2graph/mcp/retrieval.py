@@ -304,6 +304,8 @@ def tool_repo_neighbours(
     node_id = resolve_node(index, node_id)
     if isinstance(node_id, ToolError):
         return node_id
+    if _path_secret(index, node_id):
+        return ToolError("repo_neighbours refuses a secret-excluded node id.")
     note = _defaulted_notes(hops=(hops, 1), limit=(limit, MCP_NEIGHBOUR_LIMIT))
     as_json, format_note = _neighbour_format(format)
     note += format_note
@@ -324,7 +326,7 @@ def tool_repo_neighbours(
         shown = counted | {row[0] for rows_ in groups.values() for row in rows_}
         # A few edges per node first, for spread; then the rest, so the total is right.
         for per_hop in (6, MCP_MAX_PAGED_NEIGHBOURS):
-            for row in index.expand(
+            walk = index.expand(
                 [node_id],
                 hops=depth,
                 edge_types=_NEIGHBOUR_EDGES,
@@ -332,7 +334,8 @@ def tool_repo_neighbours(
                 edge_dirs=ALL_EDGE_DIRS,
                 min_confidence=floor,
                 max_results=MCP_MAX_PAGED_NEIGHBOURS + 1,
-            ):
+            )
+            for row in walk:
                 if (
                     row[0] != node_id
                     and row[3] != node_id
@@ -395,12 +398,7 @@ def _first_hop(
                 best[dst] = (etype, way)
     totals: dict[str, int] = {}
     counted: set[str] = set()
-    if hops:
-        for dst, (etype, way) in best.items():
-            # The seed itself is not its own neighbour (`expand` leaves it out too).
-            if dst != node_id and not _path_secret(index, dst):
-                totals[f"{etype} {way}"] = totals.get(f"{etype} {way}", 0) + 1
-                counted.add(dst)
+    expanded_dsts: set[str] = set()
     for dst, etype, way, _ in index.expand(
         [node_id],
         hops=hops,
@@ -411,7 +409,17 @@ def _first_hop(
     ):
         etype, way = best.get(dst, (etype, way))
         if not _path_secret(index, dst):
+            expanded_dsts.add(dst)
             groups.setdefault(f"{etype} {way}", []).append((dst, etype, way, node_id))
+    if hops:
+        for dst, (etype, way) in best.items():
+            # The seed itself is not its own neighbour (`expand` leaves it out too).
+            if dst != node_id and not _path_secret(index, dst):
+                key = f"{etype} {way}"
+                if dst not in expanded_dsts:
+                    groups.setdefault(key, []).append((dst, etype, way, node_id))
+                totals[key] = totals.get(key, 0) + 1
+                counted.add(dst)
     for dst, way, _ in _tests_of(index, node_id, floor):
         if not _path_secret(index, dst):
             groups.setdefault(f"TESTS {way}", []).append((dst, "TESTS", way, node_id))
@@ -705,6 +713,13 @@ def resolve_node(index: Index, given: str) -> str:
     for node_id in (given, f"sym:{given}", f"file:{given}"):
         if index.store.has(node_id):
             return node_id
+    path_candidate = given.replace("\\", "/")
+    while path_candidate.startswith("./"):
+        path_candidate = path_candidate[2:]
+    if path_candidate != given:
+        file_id = f"file:{path_candidate}"
+        if index.store.has(file_id):
+            return file_id
     lookup = _aux(index)
     path, qual = _split_name(given, lookup["in_file"])
     name = qual.rpartition(".")[2]
@@ -1176,6 +1191,8 @@ def tool_repo_blast_radius(
     node_id = resolve_node(index, node_id)
     if isinstance(node_id, ToolError):
         return node_id
+    if _path_secret(index, node_id):
+        return ToolError("repo_neighbours refuses a secret-excluded node id.")
     if _path_secret(index, node_id):
         return ToolError("repo_blast_radius refuses a secret-excluded node id.")
 
