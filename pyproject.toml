@@ -79,7 +79,7 @@ rag = ["sentence-transformers>=3.0", "numpy>=1.24"]
 rag-static = ["model2vec>=0.10,<1.0", "numpy>=1.24"]
 # Only `repo2graph-mcp` needs this. 1.x hangs on the parallel path (#407); 3.x is
 # untested. Keep in sync with `SDK_SPEC` in repo2graph/mcp/server.py.
-mcp = ["mcp>=2.0,<3.0"]
+mcp = ["mcp>=2.3.0,<3.0"]
 # Shell tab completion via argcomplete
 completion = ["argcomplete>=3.0"]
 
