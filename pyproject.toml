@@ -28,7 +28,7 @@ dependencies = [
     # Security cap: 1.x downloads ~21 MB of unsigned native grammars on first use,
     # breaking the no-network guarantee (README, SECURITY.md), the lockfile/SBOM and
     # offline CI. 1.x has no offline switch; raising this needs vendored grammars.
-    "tree-sitter-language-pack>=0.7,<1.0",
+    "tree-sitter-language-pack>=0.7,<3.0",
 ]
 
 [project.urls]
