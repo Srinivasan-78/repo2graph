@@ -1591,7 +1591,9 @@ class _CallResolver:
         self._maybes: dict[str, Record] = {}
         # external node -> the CALLS_EXTERNAL edge to it from that symbol.
         self._externals: dict[str, Record] = {}
-        self._base_memo: dict[tuple[str, str | None, str], tuple[list[str], list[str]]] = {}
+        self._base_memo: dict[
+            tuple[str, str | None, str, str | None], tuple[list[str], list[str]]
+        ] = {}
         self.receivers = ReceiverResolver(
             g, parsed, file_index, ctx, self.members, self.match_bases
         )
@@ -1618,16 +1620,20 @@ class _CallResolver:
         return found
 
     def match_bases(
-        self, rel: str, base: str, scope: str | None = None
+        self, rel: str, base: str, scope: str | None = None, exclude_sid: str | None = None
     ) -> tuple[list[str], list[str]]:
         """(matched base class ids, all same-named candidates) for one base."""
-        key = (rel, scope, base)
+        key = (rel, scope, base, exclude_sid)
         if key not in self._base_memo:
-            self._base_memo[key] = self._match_bases(rel, base, scope)
+            self._base_memo[key] = self._match_bases(rel, base, scope, exclude_sid)
         return self._base_memo[key]
 
     def _match_bases(
-        self, rel: str, base: str, scope: str | None = None
+        self,
+        rel: str,
+        base: str,
+        scope: str | None = None,
+        exclude_sid: str | None = None,
     ) -> tuple[list[str], list[str]]:
         # Strip generics and every scope separator (`NS::Base`, `\App\Base`, #341).
         clean_base = (
@@ -1640,15 +1646,20 @@ class _CallResolver:
                 head, _, tail = text.rpartition(".")
                 cur: str | None = scope
                 while cur:
-                    owner_qual = f"{cur}.{head}" if head else cur
-                    scope_id = self.scope_of(rel, owner_qual)
-                    scoped = [
-                        c
-                        for c in self.members.get(scope_id or "", {}).get(tail, ())
-                        if self.g.nodes.get(c, {}).get("kind") == "class"
-                    ]
-                    if scoped:
-                        return scoped[:1], base_cands
+                    cur_id = self.scope_of(rel, cur)
+                    if cur == scope or self.g.nodes.get(cur_id or "", {}).get("kind") in (
+                        "function",
+                        "method",
+                    ):
+                        owner_qual = f"{cur}.{head}" if head else cur
+                        scope_id = self.scope_of(rel, owner_qual)
+                        scoped = [
+                            c
+                            for c in self.members.get(scope_id or "", {}).get(tail, ())
+                            if c != exclude_sid and self.g.nodes.get(c, {}).get("kind") == "class"
+                        ]
+                        if scoped:
+                            return scoped[:1], base_cands
                     cur = cur.rpartition(".")[0] or None
         if (named := self.receivers.base(rel, base)) is not None:
             if named.kind != "class":
@@ -2135,7 +2146,7 @@ class _CallResolver:
             subtype = bd.get("subtype", "INHERITS")
             if scip is not None and scip.base(rel, sid, sym, base, subtype, raw_base):
                 continue
-            matched_base, base_cands = self.match_bases(rel, base, sym.parent)
+            matched_base, base_cands = self.match_bases(rel, base, sym.parent, exclude_sid=sid)
             if not matched_base:
                 self.g.stats["unresolved_bases"] += 1
                 continue
