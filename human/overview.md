@@ -9,7 +9,7 @@
 | Classes | 273 |
 | Total edges | 54190 |
 | Languages | python=236, md=48, json=46, typescript=25, yml=24, tsx=8, toml=4, rust=4, yaml=3, txt=2, lock=2 |
-| Built at | 3fd1c6b |
+| Built at | c62752f |
 
 ## Top 10 most-connected files (by in-degree)
 
@@ -32,11 +32,11 @@ These files are frequently edited together — treat as implicit dependencies ev
 
 | File A | File B | Co-change count |
 | --- | --- | --- |
-| repo2graph/export.py | repo2graph/graph.py | 32 |
-| repo2graph/graph.py | tests/test_repo2graph.py | 29 |
-| repo2graph/export.py | tests/test_repo2graph.py | 28 |
-| CHANGELOG.md | README.md | 28 |
-| repo2graph/graph.py | repo2graph/parse.py | 27 |
+| repo2graph/export.py | repo2graph/graph.py | 31 |
+| CHANGELOG.md | README.md | 29 |
+| repo2graph/graph.py | tests/test_repo2graph.py | 28 |
+| repo2graph/export.py | tests/test_repo2graph.py | 27 |
+| README.md | docs/cli.md | 26 |
 
 ## Edge type breakdown
 

@@ -121,32 +121,32 @@
   "index_schema_version": "2",
   "limits_hit": {},
   "tested_symbol_fraction": 0.507,
-  "built_at_commit": "3fd1c6b",
+  "built_at_commit": "c62752f",
   "co_change_hotspots": [
     {
       "file_a": "repo2graph/export.py",
       "file_b": "repo2graph/graph.py",
-      "weight": 32
-    },
-    {
-      "file_a": "repo2graph/graph.py",
-      "file_b": "tests/test_repo2graph.py",
-      "weight": 29
-    },
-    {
-      "file_a": "repo2graph/export.py",
-      "file_b": "tests/test_repo2graph.py",
-      "weight": 28
+      "weight": 31
     },
     {
       "file_a": "CHANGELOG.md",
       "file_b": "README.md",
-      "weight": 28
+      "weight": 29
     },
     {
       "file_a": "repo2graph/graph.py",
-      "file_b": "repo2graph/parse.py",
+      "file_b": "tests/test_repo2graph.py",
+      "weight": 28
+    },
+    {
+      "file_a": "repo2graph/export.py",
+      "file_b": "tests/test_repo2graph.py",
       "weight": 27
+    },
+    {
+      "file_a": "README.md",
+      "file_b": "docs/cli.md",
+      "weight": 26
     }
   ]
 }
