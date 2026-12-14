@@ -4,27 +4,27 @@
 
 | Metric | Value |
 | --- | --- |
-| Files indexed | 439 |
-| Functions | 3734 |
-| Classes | 240 |
-| Total edges | 46538 |
-| Languages | python=230, md=83, json=41, typescript=25, yml=24, tsx=8, toml=4, yaml=3, rust=3, javascript=2, txt=2 |
-| Built at | 5e70a70 |
+| Files indexed | 418 |
+| Functions | 4704 |
+| Classes | 273 |
+| Total edges | 54183 |
+| Languages | python=236, md=48, json=46, typescript=25, yml=24, tsx=8, toml=4, rust=4, yaml=3, txt=2, lock=2 |
+| Built at | c5233e9 |
 
 ## Top 10 most-connected files (by in-degree)
 
 | Rank | File | In-degree | Dominant edge type |
 | --- | --- | --- | --- |
-| 1 | repo2graph/query.py | 85 | IMPORTS |
-| 2 | repo2graph/export.py | 70 | IMPORTS |
-| 3 | repo2graph/parse.py | 67 | IMPORTS |
-| 4 | repo2graph/graph.py | 63 | IMPORTS |
-| 5 | benchmarks/corpus/python_backend/app/main.py | 59 | IMPORTS |
-| 6 | repo2graph/chunks.py | 30 | IMPORTS |
-| 7 | repo2graph/security.py | 27 | IMPORTS |
-| 8 | tests/test_doc_consistency.py | 27 | CO_CHANGE |
-| 9 | repo2graph/events.py | 26 | IMPORTS |
-| 10 | tests/conftest.py | 26 | IMPORTS |
+| 1 | repo2graph/query.py | 101 | IMPORTS |
+| 2 | repo2graph/export.py | 87 | IMPORTS |
+| 3 | repo2graph/graph.py | 87 | IMPORTS |
+| 4 | repo2graph/cli.py | 78 | IMPORTS |
+| 5 | repo2graph/parse.py | 74 | IMPORTS |
+| 6 | repo2graph/chunks.py | 43 | IMPORTS |
+| 7 | repo2graph/integrity.py | 39 | IMPORTS |
+| 8 | repo2graph/security.py | 37 | IMPORTS |
+| 9 | repo2graph/status.py | 30 | IMPORTS |
+| 10 | repo2graph/tasks.py | 30 | CO_CHANGE |
 
 ## CO_CHANGE hotspots
 
@@ -32,28 +32,28 @@ These files are frequently edited together — treat as implicit dependencies ev
 
 | File A | File B | Co-change count |
 | --- | --- | --- |
-| repo2graph/graph.py | tests/test_repo2graph.py | 27 |
-| repo2graph/export.py | tests/test_repo2graph.py | 27 |
-| repo2graph/cli.py | repo2graph/export.py | 27 |
-| repo2graph/graph.py | repo2graph/parse.py | 26 |
-| CHANGELOG.md | README.md | 25 |
+| repo2graph/export.py | repo2graph/graph.py | 32 |
+| repo2graph/graph.py | tests/test_repo2graph.py | 29 |
+| repo2graph/export.py | tests/test_repo2graph.py | 28 |
+| CHANGELOG.md | README.md | 28 |
+| repo2graph/graph.py | repo2graph/parse.py | 27 |
 
 ## Edge type breakdown
 
 | Edge type | Count | % of total |
 | --- | --- | --- |
-| TESTS | 19565 | 42.0% |
-| CALLS | 10357 | 22.3% |
-| CALLS_EXTERNAL | 9330 | 20.0% |
-| DEFINES | 4089 | 8.8% |
-| IMPORTS | 2027 | 4.4% |
-| CO_CHANGE | 625 | 1.3% |
-| CONTAINS | 526 | 1.1% |
-| INHERITS | 19 | 0.0% |
+| TESTS | 21366 | 39.4% |
+| CALLS_EXTERNAL | 12134 | 22.4% |
+| CALLS | 11904 | 22.0% |
+| DEFINES | 5098 | 9.4% |
+| IMPORTS | 2331 | 4.3% |
+| CO_CHANGE | 825 | 1.5% |
+| CONTAINS | 503 | 0.9% |
+| INHERITS | 22 | 0.0% |
 
 ## What was skipped
 
-- binary files: 9
+- binary files: 3
 - dotfiles: 2
 - .gitignore entries: 4
 
