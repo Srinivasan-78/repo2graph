@@ -115,6 +115,11 @@ def _post(url: str, headers: dict[str, str], statements: list[str]) -> None:
         item = errors[0]
         first = item if isinstance(item, dict) else {}
         raise PushError(f"{first.get('code', 'error')}: {first.get('message', item)}")
+    results = reply["results"]
+    if len(results) < len(statements):
+        raise PushError(
+            f"neo4j returned {len(results)} result entries for {len(statements)} statements"
+        )
 
 
 def push(
@@ -1598,18 +1603,21 @@ def _swap_entries(staging: Path, target: Path) -> None:
     try:
         for entry in sorted(staging.iterdir(), key=lambda p: (late.get(p.name, 0), p.name)):
             dest, old = target / entry.name, target / f".{entry.name}{tag}"
-            backup = None
             if dest.exists() or dest.is_symlink():
+                moved.append((entry, dest, old))
                 _rename(dest, old)
-                backup = old
-            moved.append((entry, dest, backup))
+            else:
+                moved.append((entry, dest, None))
             _rename(entry, dest)
     except BaseException as swap_exc:
         for entry, dest, backup in reversed(moved):
             try:
-                if dest.exists() or dest.is_symlink():
+                has_backup = backup is not None and (backup.exists() or backup.is_symlink())
+                # Only move `dest` back to `entry` if we actually moved `dest` to `backup`
+                # (or there was no old `dest`); otherwise `dest` is still the old index.
+                if (backup is None or has_backup) and (dest.exists() or dest.is_symlink()):
                     _rename(dest, entry)  # the new entry, back to staging
-                if backup is not None:
+                if backup is not None and has_backup:
                     _rename(backup, dest)
             except OSError as restore_exc:
                 # Keep restoring the rest; the caller learns of each failure.
@@ -1844,6 +1852,35 @@ def _checksums(staging_dir: Path, written: list[str]) -> dict[str, str]:
     return checksums
 
 
+_KNOWN_INDEX_ENTRIES = frozenset(
+    {
+        AGENT_DIR,
+        HUMAN_DIR,
+        "manifest.json",
+        LOCAL_FILE,
+        ".gitignore",
+        "graph.sqlite",
+        "index.json",
+        ".r2glock",
+    }
+)
+
+
+def _check_target_for_foreign_files(target: Path, staging_dir: Path | None = None) -> None:
+    """Refuse replacement when `target` contains non-index entries."""
+    if not target.is_dir():
+        return
+    for entry in target.iterdir():
+        if staging_dir is not None and entry == staging_dir:
+            continue
+        if entry.name in _KNOWN_INDEX_ENTRIES or entry.name.startswith("."):
+            continue
+        raise ValueError(
+            f"Output directory exists and contains non-repo2graph files: {target}. "
+            "Pass --force to allow overwriting an existing foreign directory."
+        )
+
+
 def dump_all(
     g: Graph,
     chunks: Iterable[Record] | None,
@@ -1852,6 +1889,7 @@ def dump_all(
     viz_nodes: int | None = MAX_NODES,
     *,
     auto_built: bool = False,
+    force: bool | None = None,
 ) -> tuple[list[str], int]:
     """Write all requested index artifacts to the output directory.
 
@@ -1903,6 +1941,8 @@ def dump_all(
         )
         write_local(g, staging_dir, auto_built)
         _restrict_if_unredacted(g, staging_dir)
+        if force is False:
+            _check_target_for_foreign_files(outdir, staging_dir)
         if in_target_staging:
             _merge_staging_into(staging_dir, outdir)
         else:

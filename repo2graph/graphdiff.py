@@ -370,19 +370,31 @@ def parse_git_diff_ranges(diff_text: str) -> DiffSpans:
     spans = DiffSpans()
     current: list[tuple[int, int]] | None = None
     header: list[str] = []
+    live: set[str] = set()
 
     def end_header() -> None:
         nonlocal current
         if header:
             path = _header_path(header)
-            current = None if path is None else spans.setdefault(path.replace("\\", "/"), [])
-            if path is not None and any(
+            norm_path = None if path is None else path.replace("\\", "/")
+            current = None if norm_path is None else spans.setdefault(norm_path, [])
+            is_deleted = norm_path is not None and any(
                 line.startswith("deleted file mode") or line == "+++ /dev/null" for line in header
-            ):
-                spans.deleted.add(path.replace("\\", "/"))
-            elif path is not None:
-                # A later block for the same path (a symlink became a file) means it lives.
-                spans.deleted.discard(path.replace("\\", "/"))
+            )
+            if norm_path is not None:
+                if is_deleted:
+                    spans.deleted.add(norm_path)
+                    live.discard(norm_path)
+                else:
+                    # A later block for the same path (a symlink became a file) means it lives.
+                    spans.deleted.discard(norm_path)
+                    live.add(norm_path)
+            for line in header[1:]:
+                if line.startswith("rename from "):
+                    old_path = _unquote_git_path(line[len("rename from ") :]).replace("\\", "/")
+                    if old_path and old_path not in live:
+                        spans.deleted.add(old_path)
+                    break
             header.clear()
 
     # split("\n"), not splitlines(): a form feed or U+2028 in a changed line

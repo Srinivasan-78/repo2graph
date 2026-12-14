@@ -336,6 +336,14 @@ def add_framework_edges(
                 _add_model(g, rel, sid, group, imported_files, import_aliases, named_in)
 
 
+def _url_budget_exhausted(g: Graph) -> bool:
+    if "build_duration_exceeded" in g.limits_hit or "memory_dropped" in g.limits_hit:
+        return True
+    if g.limit_policy == "fail":
+        return False
+    return "nodes_dropped" in g.limits_hit or "edges_dropped" in g.limits_hit
+
+
 def add_url_pattern_edges(
     g: Graph,
     root: Path,
@@ -351,6 +359,8 @@ def add_url_pattern_edges(
     """
     from .bindings import extract_url_patterns, join_path
 
+    if _url_budget_exhausted(g):
+        return
     patterns: dict[str, list[dict[str, Any]]] = {}
     for rel, pf in parsed.items():
         # Only a file importing Django's own `path` declares one.
@@ -374,11 +384,15 @@ def add_url_pattern_edges(
     seen_states: set[tuple[str, str, tuple[str, ...]]] = set()
 
     def emit(rel: str, prefix: str, trail: tuple[str, ...]) -> None:
+        if _url_budget_exhausted(g):
+            return
         state = (rel, prefix, trail)
         if state in seen_states:
             return
         seen_states.add(state)
         for fact in patterns.get(rel, ()):
+            if _url_budget_exhausted(g):
+                return
             full = (prefix or "/") if fact["path"] == "" else join_path(prefix, fact["path"])
             # Django routes `items` and `items/` apart; join_path strips the slash.
             if fact["path"].endswith("/") and not full.endswith("/"):
@@ -393,8 +407,12 @@ def add_url_pattern_edges(
                 g.stats["framework_edges_unresolved"] += 1
             else:
                 _add_route(g, rel, sid, fact, full, "urlpattern")
+                if _url_budget_exhausted(g):
+                    return
 
     for rel in patterns:
+        if _url_budget_exhausted(g):
+            break
         if rel not in included:
             emit(rel, "", (rel,))
 
