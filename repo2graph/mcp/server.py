@@ -40,7 +40,7 @@ from .tools import (
 )
 
 MISSING_SDK = 'the MCP server needs the optional `mcp` extra: pip install "repo2graph[mcp]"'
-SDK_SPEC = "mcp>=2.0,<3.0"
+SDK_SPEC = "mcp>=2.3.0,<3.0"
 
 
 class _ASGIResponse(Protocol):
