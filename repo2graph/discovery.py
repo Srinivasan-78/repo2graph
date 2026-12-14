@@ -306,8 +306,12 @@ def walk_skip_dirs(skip_dirs: Iterable[str], include_globs: Iterable[str] | None
             if part == "**":
                 continue
             if "*" in part or "?" in part or "[" in part:
-                break
-            walk.discard(part)
+                continue
+            if _GLOB_FLAGS:
+                literal = re.compile(re.escape(part), _GLOB_FLAGS)
+                walk.difference_update([name for name in walk if literal.fullmatch(name)])
+            else:
+                walk.discard(part)
     return walk
 
 
@@ -526,8 +530,7 @@ def discover(
     `announce=False` keeps its stderr notes to itself, for a caller that will
     run a build (and discovery again) if it does not like the answer.
     """
-    if config is None:
-        config = BuildConfig()
+    config = config or BuildConfig()
     skip_dirs, walk_skip_dirs = _build_skip_dirs(config, include_globs)
     tell = diagnostic if announce else _say_nothing
 
@@ -747,8 +750,7 @@ def explain_path(
         reason: human-readable explanation
         precedence_step: step number (1-10) where the decision was reached
     """
-    if config is None:
-        config = BuildConfig()
+    config = config or BuildConfig()
     file_values = repo_config.values if repo_config is not None else {}
     root_path = Path(root).resolve()
     target_path = Path(target)
@@ -773,6 +775,8 @@ def explain_path(
         return _verdict(target_path, rel_str, bad[0], bad[1], 1)
 
     # Step 2: skip directories, unless an include glob names the path (as in discover()).
+    if include_globs is not None:
+        include_globs = list(include_globs)
     if not (include_globs and matches_any(rel_str, include_globs)):
         skipped = _explain_skip_dir(rel, rel_str, target_path, config, repo_config)
         if skipped is not None:

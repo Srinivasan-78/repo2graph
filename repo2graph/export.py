@@ -230,7 +230,9 @@ def atomic_write(path: Path, mode: str = "w", **open_kw: Any) -> Iterator[IO[Any
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    hashed = _Sha256Writer(open(tmp, "wb", buffering=0)) if mode == "w" else None
+    hash_text = mode == "w" and not {"buffering", "opener", "closefd"} & open_kw.keys()
+    hashed = _Sha256Writer(open(tmp, "wb", buffering=0)) if hash_text else None
+    st: os.stat_result | None = None
     try:
         with (
             io.TextIOWrapper(io.BufferedWriter(hashed, 1 << 20), **open_kw)
@@ -242,6 +244,8 @@ def atomic_write(path: Path, mode: str = "w", **open_kw: Any) -> Iterator[IO[Any
             # pointing at an empty file that passes every "index exists" check.
             fh.flush()
             os.fsync(fh.fileno())
+            if hashed is not None:
+                st = os.fstat(fh.fileno())
         os.replace(tmp, path)
     except BaseException:
         if hashed is not None:
@@ -251,8 +255,9 @@ def atomic_write(path: Path, mode: str = "w", **open_kw: Any) -> Iterator[IO[Any
         except OSError:
             pass
         raise
-    if hashed is not None:
-        st = path.stat()
+    if hashed is None or st is None:
+        _WRITE_DIGESTS.pop(str(path), None)
+    else:
         while len(_WRITE_DIGESTS) >= _WRITE_DIGESTS_MAX:
             del _WRITE_DIGESTS[next(iter(_WRITE_DIGESTS))]
         _WRITE_DIGESTS[str(path)] = (
@@ -1376,7 +1381,9 @@ def register_written(outdir: Path | str, names: Iterable[str]) -> bool:
         artifact_file = Path(outdir) / name
         if artifact_file.exists():
             try:
-                checksums[name] = artifact_checksum(artifact_file)
+                from .integrity import compute_file_checksum
+
+                checksums[name] = compute_file_checksum(artifact_file)
             except OSError:
                 pass
     manifest["written"] = written

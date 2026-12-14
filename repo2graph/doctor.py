@@ -591,7 +591,7 @@ def _index_summary(out: Path, repo: Path | None, include_paths: bool) -> dict[st
             # Its message names the output directory, which the scrubber cannot
             # fully hide (a space in the path leaves its tail in the bundle).
             return {"available": False, "error": "no repo2graph index at the output directory"}
-        return {"available": False, "error": _scrub(f"{type(exc).__name__}: {exc}")}
+        return {"available": False, "error": "Index status could not be collected."}
 
     src = report["source"]
     # The commit stays (it makes a report reproducible); remote URL, repo name
@@ -700,12 +700,20 @@ def _doctor_summary() -> dict[str, Any]:
         from .events import reraise_if_debug
 
         reraise_if_debug(exc)
-        return {"available": False, "error": _scrub(f"{type(exc).__name__}: {exc}")}
+        return {"available": False, "error": "Diagnostics could not be collected."}
     return {
         "available": True,
         "ok": report.ok,
         "checks": [
-            {"name": c.name, "status": c.status, "summary": _scrub(c.summary)}
+            {
+                "name": c.name,
+                "status": c.status,
+                "summary": (
+                    "The directory write probe failed."
+                    if c.name == "Permissions"
+                    else _scrub(c.summary)
+                ),
+            }
             for c in report.checks
             if c.status != "ok"
         ],

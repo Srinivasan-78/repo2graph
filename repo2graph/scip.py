@@ -700,6 +700,7 @@ class ScipResolver:
         details: list[dict[str, Any]],
         exact: Mapping[str, dict[str, Any]] | None = None,
         original_details: list[dict[str, Any]] | None = None,
+        emit_external: Callable[[str, str, dict[str, Any]], None] | None = None,
     ) -> tuple[int, int | None]:
         """Resolve the call sites of `callee` in `sid` that the index covers.
 
@@ -752,11 +753,29 @@ class ScipResolver:
                 else:
                     resolved.append((line, verdict))
         if resolved:
-            self._emit_calls(rel, sid, callee, call_kind, resolved, exact)
+            self._emit_calls(rel, sid, callee, call_kind, resolved, exact, emit_external)
         remaining = count - len(resolved)
         self.stats["scip_call_sites_resolved"] += len(resolved)
         self.stats["scip_call_sites_heuristic"] += remaining
         return remaining, (min(leftover) if leftover else None)
+
+    @staticmethod
+    def _earlier_evidence(
+        cur: dict[str, Any] | None, cand: dict[str, Any] | None
+    ) -> dict[str, Any] | None:
+        if not isinstance(cand, dict):
+            return cur
+        if not isinstance(cur, dict):
+            return cand
+        cur_line = cur.get("line")
+        cand_line = cand.get("line")
+        if (
+            isinstance(cand_line, int)
+            and cand_line > 0
+            and (not isinstance(cur_line, int) or cur_line <= 0 or cand_line < cur_line)
+        ):
+            return cand
+        return cur
 
     def _emit_calls(
         self,
@@ -766,6 +785,7 @@ class ScipResolver:
         call_kind: str,
         resolved: list[tuple[int, str]],
         exact: Mapping[str, dict[str, Any]] | None = None,
+        emit_external: Callable[[str, str, dict[str, Any]], None] | None = None,
     ) -> None:
         first: dict[str, int] = {}
         hits: Counter[str] = Counter()
@@ -782,13 +802,19 @@ class ScipResolver:
                 evidence=make_evidence(rel, line),
             )
             if target == _EXTERNAL:
-                eid = f"external:{callee}"
-                self.g.add_node(eid, type="external", name=callee)
-                self.g.add_edge(sid, eid, "CALLS_EXTERNAL", candidate_count=0, **common)
-                self.stats["calls_external"] += 1
+                if emit_external is not None:
+                    emit_external(sid, callee, {**common, "candidate_count": 0})
+                else:
+                    eid = f"external:{callee}"
+                    self.g.add_node(eid, type="external", name=callee)
+                    self.g.add_edge(sid, eid, "CALLS_EXTERNAL", candidate_count=0, **common)
+                    self.stats["calls_external"] += 1
                 self.stats["scip_call_sites_external"] += hits[target]
             elif exact is not None and target in exact:
                 exact[target]["count"] += hits[target]  # the receiver pass's certain edge
+                exact[target]["evidence"] = self._earlier_evidence(
+                    exact[target].get("evidence"), common["evidence"]
+                )
             else:
                 self.emit_call(sid, target, candidate_count=1, **common)
 

@@ -94,13 +94,28 @@ def _sibling_dist_info_version(site: Path) -> str | None:
     """
     import re
 
-    found = [p.name for p in site.glob("repo2graph-*.dist-info")]
-    m = (
-        re.fullmatch(r"repo2graph-(\d+(?:\.\d+)*)\.dist-info", found[0])
-        if len(found) == 1
-        else None
-    )
-    return m.group(1) if m else None
+    found = list(site.glob("repo2graph-*.dist-info"))
+    if len(found) != 1:
+        return None
+    dist_info = found[0]
+    m = re.fullmatch(r"repo2graph-(\d+(?:\.\d+)*)\.dist-info", dist_info.name)
+    if not m:
+        return None
+    metadata = dist_info / "METADATA"
+    if metadata.is_file():
+        try:
+            for line in metadata.read_text(encoding="utf8").splitlines():
+                if not line:
+                    break
+                if line.startswith("Version:"):
+                    ver = line.split(":", 1)[1].strip()
+                    return ver or None
+        except UnicodeError:
+            return m.group(1)
+        except OSError:
+            return None
+        return None
+    return m.group(1)
 
 
 def _resolve_version() -> str:

@@ -24,3 +24,20 @@ def test_counts_as_call_confidence_threshold():
         counts_as_call({"type": "CALLS", "confidence": OVERVIEW_MIN_CALL_CONFIDENCE - 0.1}) is False
     )
     assert counts_as_call({"type": "CALLS"}) is True
+
+
+def test_counts_as_call_module_member_and_receiver_typed():
+    assert "module_member" in SCOPED_CALL_KINDS
+    assert "receiver_typed" not in SCOPED_CALL_KINDS
+    assert (
+        counts_as_call({"type": "CALLS", "resolution_kind": "module_member", "confidence": 0.3})
+        is True
+    )
+    assert (
+        counts_as_call({"type": "CALLS", "resolution_kind": "receiver_typed", "confidence": 0.3})
+        is False
+    )
+    assert (
+        counts_as_call({"type": "CALLS", "resolution_kind": "receiver_typed", "confidence": 1.0})
+        is True
+    )

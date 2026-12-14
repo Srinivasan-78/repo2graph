@@ -66,8 +66,7 @@ SCOPED_CALL_KINDS = frozenset(
         "same_file",
         "import_alias",
         "imported_symbol",
-        # imports.py: the receiver's class or module is known.
-        "receiver_typed",
+        # imports.py: the module member resolves to one target.
         "module_member",
     }
 )

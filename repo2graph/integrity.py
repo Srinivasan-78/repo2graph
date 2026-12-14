@@ -486,13 +486,13 @@ def get_source_provenance(root: str | Path) -> dict[str, Any]:
             ln for ln in status_out.split("\n") if ln.strip() and not _is_own_transient(ln)
         ]
         provenance["dirty"] = bool(dirty_lines)
-        if dirty_lines:
+        if dirty_lines and scope.get("filters_disabled"):
+            # Compared without the checkout's clean filters, a file they
+            # normalise reads as modified; that is not a verdict to publish.
+            provenance["dirty"] = None
+            provenance["dirty_unverified"] = "checkout filters disabled for the comparison"
+        elif dirty_lines:
             provenance["dirty_files"] = len(dirty_lines)
-            if scope.get("filters_disabled"):
-                # Compared without the checkout's clean filters, a file they
-                # normalise reads as modified; that is not a verdict to publish.
-                provenance["dirty"] = None
-                provenance["dirty_unverified"] = "checkout filters disabled for the comparison"
 
     # `origin/HEAD` is authoritative but CI checkouts often lack it.
     base = None
@@ -757,7 +757,15 @@ def is_foreign_index(outdir: str | Path) -> bool:
         build_id = manifest_data.get("build_id")
         if not marker or not build_id:
             return True
-        expected = compute_machine_marker(str(build_id))
-        return not hmac.compare_digest(str(marker).encode("utf8", "replace"), expected.encode())
+        presented = str(marker).encode("utf8", "replace")
+        expected = compute_machine_marker(str(build_id)).encode("ascii")
+        if hmac.compare_digest(presented, expected):
+            return False
+        fallback = (
+            hmac.new(_PROCESS_KEY, str(build_id).encode("utf8"), hashlib.sha256)
+            .hexdigest()
+            .encode("ascii")
+        )
+        return not hmac.compare_digest(presented, fallback)
     except (OSError, ValueError, RecursionError):
         return True

@@ -276,7 +276,10 @@ class _Sources:
     def retain(self, path: str) -> None:
         """Keep `path` cached for a later pass if the budget allows, else drop it."""
         text = self._cache.get(path)
-        if text is None or path in self._retained:
+        if not text:
+            self.drop(path)
+            return
+        if path in self._retained:
             return
         if self._retained_chars + len(text) > _RETAIN_CHARS:
             del self._cache[path]

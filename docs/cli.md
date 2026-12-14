@@ -669,8 +669,8 @@ from the same comparison, without the rename pairing.
 For automated pull request validation in CI pipelines, running every test across the entire codebase is often slow and expensive. `repo2graph diff` provides a semantic PR mode that maps git diff line spans to code symbols and traverses reverse graph dependencies (`CALLS`, `INHERITS`, `ROUTES_TO`, `TESTS`, `IMPORTS`) to compute the blast radius and select the minimal covering set of test files:
 
 ```bash
-# Minimal covering set of test files to pass directly to pytest:
-pytest $(repo2graph diff --base-commit origin/main --affected-tests)
+# Minimal covering set of test files to pass directly to pytest (portable, space-safe):
+python3 -c "import subprocess, sys; r = subprocess.run(['repo2graph', 'diff', '--base-commit', 'origin/main', '--affected-tests'], stdout=subprocess.PIPE, text=True); sys.exit(r.returncode) if r.returncode else None; files = [l for l in r.stdout.splitlines() if l.strip()]; sys.exit(subprocess.call(['pytest', *files]) if files else 0)"
 
 # Structured JSON blast radius analysis:
 repo2graph diff --base-commit origin/main --pr-mode --format json
