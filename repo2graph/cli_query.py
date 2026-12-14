@@ -304,6 +304,27 @@ def cmd_rag(args: argparse.Namespace) -> int:
     idx = _open_index(out, args)
     vectors, embedder = _resolve_vectors(idx, args, out)
     _warn_exclude_secrets_deprecated(args)
+    tok_name = getattr(args, "tokenizer", None)
+    margin = getattr(args, "token_margin", 0.0) or 0.0
+    if (
+        getattr(args, "answer", False)
+        and getattr(args, "budget_tokens", None) is not None
+        and margin == 0.0
+        and tok_name in (None, "heuristic")
+    ):
+        from .answer import TOKEN_ESTIMATE_MARGIN
+
+        margin = TOKEN_ESTIMATE_MARGIN
+    pack_vectors: dict[Any, Any] | None = vectors
+    if getattr(args, "hyde", False) and getattr(args, "answer", False) and embedder is not None:
+        from .answer import hyde_query
+
+        hypo = hyde_query(args.query, model=args.model, provider=args.provider)
+        if hypo and hypo != args.query:
+            qvecs = list(embedder.encode([hypo]))
+            if qvecs:
+                pack_vectors = dict(vectors) if vectors is not None else {}
+                pack_vectors["query"] = qvecs[0]
     pack = idx.pack_context(
         args.query,
         k=args.k,
@@ -313,25 +334,30 @@ def cmd_rag(args: argparse.Namespace) -> int:
         expand_graph=not args.no_expand,
         # Opt-in at query time only, --answer or not (see cmd_query).
         exclude_secrets=not getattr(args, "include_secrets", False),
-        vectors=vectors,
+        vectors=pack_vectors,
         embedder=embedder,
         budget_tokens=getattr(args, "budget_tokens", None),
         extra_secret_keywords=getattr(args, "extra_secret_keywords", None) or None,
         extra_secret_dirs=getattr(args, "extra_secret_dirs", None) or None,
         expansion=getattr(args, "expansion", None),
         edge_types=getattr(args, "edge_types", None) or None,
-        count_tokens=_token_counter(getattr(args, "tokenizer", None)),
-        token_margin=getattr(args, "token_margin", 0.0) or 0.0,
+        count_tokens=_token_counter(tok_name),
+        token_margin=margin,
         rerank=_resolve_reranker(args),
+        order="relevance" if getattr(args, "answer", False) else "reading",
     )
     return _rag_output(args, pack)
 
 
 def _rag_output(args: argparse.Namespace, pack: dict[str, Any]) -> int:
     if args.answer:
-        from .answer import stream_answer
+        from .answer import stream_answer, verify_grounding
 
         text = stream_answer(pack, model=args.model, provider=args.provider)
+        if getattr(args, "verify_answer", False) and text:
+            audit = verify_grounding(text, pack, model=args.model, provider=args.provider)
+            if audit:
+                _emit(f"\n{audit}")
         # 3: an answer was printed but a size or time bound cut it short.
         return 0 if getattr(text, "complete", True) else 3
     if args.format == "json":
@@ -351,10 +377,12 @@ def cmd_embed(args: argparse.Namespace) -> int | None:
     if getattr(args, "verify_rag", False):
         return cmd_verify_rag(args)
     from .embed import (
+        EMBED_PRESETS,
         build_vectors,
         make_embedder,
         model_id_of,
         text_hash,
+        write_ann_index,
         write_vectors,
     )
     from .export import register_written
@@ -362,25 +390,45 @@ def cmd_embed(args: argparse.Namespace) -> int | None:
 
     out = Path(args.out)
     chunks = read_jsonl(_require_index(out, "chunks.jsonl"))
+    model_name = args.model
+    preset = getattr(args, "embed_preset", None)
+    if not model_name and preset in EMBED_PRESETS:
+        model_name = EMBED_PRESETS[preset]
+    view = getattr(args, "embed_view", "full") or "full"
+    quantize = getattr(args, "quantize", "float32") or "float32"
+    dim_truncate = int(getattr(args, "dim", 0) or 0)
     try:
-        embedder = make_embedder(args.model, getattr(args, "embed_backend", None))
+        embedder = make_embedder(model_name, getattr(args, "embed_backend", None))
     except (RuntimeError, ValueError) as exc:
         raise SystemExit(str(exc)) from None
     model_id = model_id_of(embedder)
 
     npy = make_path(out, "vectors.npy")
     chunk_ids = [c["id"] for c in chunks if c.get("id")]
-    hashes = {c["id"]: text_hash(c) for c in chunks if c.get("id")}
+    hashes = {c["id"]: text_hash(c, view=view) for c in chunks if c.get("id")}
     reuse = {}
     if not args.force:
         reuse = _reusable_vectors(npy, model_id, hashes)
-    vectors = build_vectors(chunks, embedder, batch=args.batch, reuse=reuse)
+    vectors = build_vectors(
+        chunks,
+        embedder,
+        batch=args.batch,
+        reuse=reuse,
+        view=view,
+        dim_truncate=dim_truncate,
+    )
     widths = {len(v) for v in vectors.values()}
     if len(widths) > 1:
         # Same model id, different width: the stored vectors cannot be trusted
         # alongside the new ones, so drop every one of them and re-embed.
         reuse = {}
-        vectors = build_vectors(chunks, embedder, batch=args.batch)
+        vectors = build_vectors(
+            chunks,
+            embedder,
+            batch=args.batch,
+            view=view,
+            dim_truncate=dim_truncate,
+        )
         widths = {len(v) for v in vectors.values()}
     dim = widths.pop() if widths else 0
 
@@ -403,8 +451,14 @@ def cmd_embed(args: argparse.Namespace) -> int | None:
         chunk_ids,
         [hashes[cid] for cid in chunk_ids],
         build_id=build_id,
+        quantization=quantize,
+        embed_view=view,
     )
-    register_written(out, [artifact_rel("vectors.npy"), artifact_rel("vectors.meta.json")])
+    written_files = [artifact_rel("vectors.npy"), artifact_rel("vectors.meta.json")]
+    ann_path = write_ann_index(npy, vectors, chunk_ids, dim)
+    if ann_path is not None:
+        written_files.append(artifact_rel(ann_path.name))
+    register_written(out, written_files)
     reused = len(set(reuse) & set(vectors))
     _emit(
         json.dumps(

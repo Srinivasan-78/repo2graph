@@ -1,6 +1,7 @@
 """Turn graph nodes into retrieval chunks: code text + graph context header."""
 
 import hashlib
+import re
 from collections import Counter, defaultdict
 from collections.abc import Iterator
 from typing import Any
@@ -443,6 +444,45 @@ def _residual(lines: list[str], spans: list[tuple[int, int]]) -> tuple[str, list
     return body, line_indices[lead:]
 
 
+_MD_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+_MD_FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
+_MD_DOC_EXTS = (".md", ".mdx")
+
+
+def _markdown_sections(lines: list[str]) -> list[tuple[str, int, int, str]]:
+    """Split markdown lines into (section_path, 1-based start, end, body) spans."""
+    sections: list[tuple[str, int, int, str]] = []
+    stack: list[tuple[int, str]] = []
+    cur_start = 1
+    cur_lines: list[str] = []
+    cur_path = ""
+    in_fence = False
+
+    for idx, ln in enumerate(lines, 1):
+        if _MD_FENCE_RE.match(ln):
+            in_fence = not in_fence
+            cur_lines.append(ln)
+            continue
+        m = None if in_fence else _MD_HEADING_RE.match(ln)
+        if m:
+            if cur_lines and any(line.strip() for line in cur_lines):
+                sections.append((cur_path, cur_start, idx - 1, "\n".join(cur_lines)))
+            level = len(m.group(1))
+            title = m.group(2).strip()
+            while stack and stack[-1][0] >= level:
+                stack.pop()
+            stack.append((level, title))
+            cur_path = " > ".join(t for _lvl, t in stack)
+            cur_start = idx
+            cur_lines = [ln]
+        else:
+            cur_lines.append(ln)
+
+    if cur_lines and any(line.strip() for line in cur_lines):
+        sections.append((cur_path, cur_start, len(lines), "\n".join(cur_lines)))
+    return sections
+
+
 def _file_chunks(
     g: Any,
     nid: str,
@@ -482,6 +522,45 @@ def _file_chunks(
     if defines:
         header.append(f"# defines: {', '.join(defines)}")
     # Whole-body scan before the split, as for symbols.
+    # Only split Markdown by headings when the file exceeds MAX_CHARS so small
+    # docs remain a single chunk (preserving golden/compat baselines).
+    if not spans and len(body) > MAX_CHARS and n["path"].lower().endswith(_MD_DOC_EXTS):
+        sections = _markdown_sections(lines)
+        if len(sections) > 1:
+            chunk_idx = 0
+            for sec_path, sec_start, sec_end, sec_body in sections:
+                proc_sec, _ = _process_chunk_content(sec_body, nid, n["path"], policy, g)
+                if proc_sec is None:
+                    continue
+                sec_header = list(header)
+                if sec_path:
+                    sec_header.append(f"# section: {sec_path}")
+                for part, lo, hi in _split_spans(proc_sec):
+                    md_start = min(sec_end, sec_start + lo)
+                    md_end = min(sec_end, sec_start + hi)
+                    yield {
+                        "id": f"{nid}#{chunk_idx}" if chunk_idx else nid,
+                        "node_id": nid,
+                        "type": label_kind,
+                        "kind": n.get("file_type", "other"),
+                        "path": n["path"],
+                        "lang": n.get("lang"),
+                        "name": n["name"],
+                        "qualname": n["path"],
+                        "start_line": md_start,
+                        "end_line": md_end,
+                        "entrypoint": False,
+                        "callers": [],
+                        "callees": [],
+                        "callees_external": [],
+                        "caller_edges": [],
+                        "callee_edges": [],
+                        "base_edges": [],
+                        "text": "\n".join(sec_header) + "\n" + part,
+                    }
+                    chunk_idx += 1
+            return
+
     proc_body, _ = _process_chunk_content(body, nid, n["path"], policy, g)
     body_spans = _split_spans(proc_body) if proc_body is not None else []
     for i, (part, lo, hi) in enumerate(body_spans):

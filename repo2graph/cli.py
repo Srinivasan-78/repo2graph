@@ -639,6 +639,18 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
         help="force a specific LLM provider for --answer",
     )
     r.add_argument(
+        "--hyde",
+        action="store_true",
+        default=False,
+        help="with --answer and vectors, generate a hypothetical snippet for dense retrieval",
+    )
+    r.add_argument(
+        "--verify-answer",
+        action="store_true",
+        default=False,
+        help="with --answer, run a second pass to verify claims against retrieved chunks",
+    )
+    r.add_argument(
         "--include-secrets",
         action="store_true",
         default=False,
@@ -670,6 +682,31 @@ def _add_index_commands(sub: _Subparsers) -> None:
         "append @<commit> to pin a Hugging Face revision, e.g. MODEL@1a2b3c",
     )
     _add_embed_backend_flag(e)
+    e.add_argument(
+        "--embed-preset",
+        choices=("default", "code"),
+        default=None,
+        help="model preset when --model is omitted: 'default' (all-MiniLM-L6-v2) or "
+        "'code' (nomic-ai/CodeRankEmbed, 8k context)",
+    )
+    e.add_argument(
+        "--embed-view",
+        choices=("full", "compact"),
+        default="full",
+        help="text view to embed: 'full' (entire chunk) or 'compact' (header + opening 20 body lines)",
+    )
+    e.add_argument(
+        "--quantize",
+        choices=("float32", "int8"),
+        default="float32",
+        help="vector storage precision in vectors.npy (default: float32)",
+    )
+    e.add_argument(
+        "--dim",
+        type=_nonneg,
+        default=0,
+        help="truncate Matryoshka vectors to this width and L2-normalize (0 = keep model width)",
+    )
     e.add_argument("--batch", type=_nonneg, default=64, help="texts per encode() call")
     e.add_argument(
         "--force",

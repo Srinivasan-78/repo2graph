@@ -93,6 +93,8 @@ def tool_repo_search(
     cursor: Any = None,
     repo_map: Any = None,
     detail: Any = None,
+    path_prefix: Any = None,
+    lang: Any = None,
 ) -> str:
     """Cited markdown for `query`, bounded by budget_tokens.
 
@@ -157,6 +159,10 @@ def tool_repo_search(
     asked: dict[str, Any] = {"seed_offset": offset} if paged else {}
     if isinstance(repo_map, bool):
         asked["repo_map"] = repo_map
+    if isinstance(path_prefix, str) and path_prefix.strip():
+        asked["path_prefix"] = _str(path_prefix, 256).strip()
+    if isinstance(lang, str) and lang.strip():
+        asked["lang"] = _str(lang, 32).strip()
     pack = index.pack_context(
         query,
         k=_clamp(k, 8, 1, MCP_MAX_K),

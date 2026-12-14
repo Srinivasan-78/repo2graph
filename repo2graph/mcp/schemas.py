@@ -166,6 +166,14 @@ TOOL_SCHEMAS = {
                     "With outline, omit cursor and budget_tokens."
                 ),
             },
+            "path_prefix": {
+                "type": "string",
+                "description": "Optional path prefix filter (e.g. 'src/auth/').",
+            },
+            "lang": {
+                "type": "string",
+                "description": "Optional language filter (e.g. 'python', 'typescript').",
+            },
             # `neighbours` / `max_neighbours` are not advertised: citation mode measured
             # worse than the default, and an agent picks its arguments from here.
         },

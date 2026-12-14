@@ -6,7 +6,8 @@ import functools
 import json
 import math
 import re
-from collections import Counter, defaultdict
+import time
+from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -56,6 +57,7 @@ __all__ = [
     "is_lexical_weak",
     "is_test_path",
     "read_jsonl",
+    "rrf_weights_for",
     "tokenize",
     "write_bm25",
 ]
@@ -262,6 +264,7 @@ _TEST_PATTERNS = (
 # they exercise. A deliberately mild tie-breaker: a test loses a near-tie to
 # real source but is never buried when it is the best answer by a distance.
 TEST_SEED_PENALTY = 0.6
+MACHINE_SEED_PENALTY = 0.15
 
 
 def classify_query(query: str) -> str:
@@ -338,6 +341,17 @@ def edge_dirs_for(shape: str) -> dict[str, tuple[str, ...]] | None:
     if shape == "callees":
         return CALLEE_EDGE_DIRS
     return None
+
+
+def rrf_weights_for(shape: str) -> tuple[float, float]:
+    """RRF weights ``(w_bm25, w_vec)`` steered by question shape.
+
+    Structural questions name a symbol and are hurt by equal-weight dense
+    dilution; concept/prose questions benefit from balanced hybrid fusion.
+    """
+    if shape in ("callers", "callees", "tests", "trace"):
+        return (2.0, 0.5)
+    return (1.0, 1.0)
 
 
 # retrieve()'s default budget, shared with explain.explain_retrieval. Not shared
@@ -768,6 +782,7 @@ class SqliteByNode(dict[str, list[Record]]):
 class Index:
     # (fused, candidates) for the most recent score_rrf call, or None.
     fusion_coverage: tuple[int, int] | None = None
+    last_timings: dict[str, float] | None = None
     postings: Mapping[str, list[tuple[int, int]]]
     df: Mapping[str, int]
     lengths: list[int]
@@ -780,6 +795,8 @@ class Index:
     def __init__(self, outdir: Path, store: GraphStore | None = None):
         self.dir = Path(outdir).resolve()
         self._overview: str | None = None
+        self._query_vec_cache: OrderedDict[tuple[str, str], Vector] = OrderedDict()
+        self._ann_index: Any = None
         # Read at open: an unsupported format fails here, and the held graph is
         # tied to this build (a refresh must not change what `manifest` says it
         # answered from). `or None` keeps an unreadable manifest lazy.
@@ -919,6 +936,14 @@ class Index:
             self.vectors_unavailable = "vectors.npy was embedded for a different build"
             return
         self.vectors, self.vector_meta = vectors, meta
+        usearch_path = npy.with_suffix(".usearch")
+        if usearch_path.exists():
+            try:
+                from usearch.index import Index as UsearchIndex
+
+                self._ann_index = UsearchIndex.restore(str(usearch_path), view=True)
+            except (ImportError, OSError, RuntimeError):
+                self._ann_index = None
 
     def fuse_ok(self, embedder: Embedder) -> tuple[bool, str]:
         """Verify embedder compatibility with index vector dimensions and model.
@@ -1081,9 +1106,9 @@ class Index:
             return ranked
         rescored = [
             (
-                s * TEST_SEED_PENALTY
-                if is_test_path(path) or _MACHINE_WRITTEN_RE.search(path)
-                else s,
+                s * MACHINE_SEED_PENALTY
+                if _MACHINE_WRITTEN_RE.search(path)
+                else (s * TEST_SEED_PENALTY if is_test_path(path) else s),
                 i,
             )
             for s, i in ranked
@@ -1315,10 +1340,10 @@ class Index:
         if vectors is None and embedder is None:
             return base
         candidates = [i for _s, i in base[:RRF_CANDIDATES]]
-        if not candidates:
+        if not candidates and vectors is None:
             return base
         qvec, cvecs, why = self._vectors_for(query, candidates, vectors, embedder)
-        if qvec is None or not cvecs:
+        if qvec is None or (candidates and not cvecs):
             # Fusion turned itself off (e.g. a chunk rebuilt without re-`embed`
             # has no vector): say so rather than silently answer lexically.
             from .events import emit
@@ -1334,19 +1359,82 @@ class Index:
             self.fusion_coverage = (0, len(candidates))
             return base
         self.fusion_coverage = (len(cvecs), len(candidates))
-        by_sim = sorted(
-            range(len(candidates)), key=lambda p: (-_cosine(qvec, cvecs[p]), candidates[p])
-        )
-        vec_rank = {candidates[p]: r for r, p in enumerate(by_sim, 1)}
+        if vectors is not None:
+            vec_ranked = self._dense_top_k(qvec, vectors, limit=RRF_CANDIDATES)
+            vec_rank = {idx: r for r, (_sim, idx) in enumerate(vec_ranked, 1)}
+        else:
+            by_sim = sorted(
+                range(len(candidates)), key=lambda p: (-_cosine(qvec, cvecs[p]), candidates[p])
+            )
+            vec_rank = {candidates[p]: r for r, p in enumerate(by_sim, 1)}
         w_bm25, w_vec = weights
+        bm25_rank = {i: r for r, (_s, i) in enumerate(base, 1)}
+        all_ids = set(bm25_rank) | set(vec_rank)
         fused: list[tuple[float, int]] = []
-        for rank, (_s, i) in enumerate(base, 1):
-            score = w_bm25 / (RRF_K + rank)
+        for i in all_ids:
+            score = 0.0
+            if i in bm25_rank:
+                score += w_bm25 / (RRF_K + bm25_rank[i])
             if i in vec_rank:
                 score += w_vec / (RRF_K + vec_rank[i])
             fused.append((score, i))
         fused.sort(reverse=True)
         return fused
+
+    def _dense_top_k(
+        self,
+        qvec: Vector,
+        vectors: Mapping[Any, Vector],
+        limit: int = RRF_CANDIDATES,
+    ) -> list[tuple[float, int]]:
+        """Top-k chunks by cosine similarity across all precomputed vectors.
+
+        Uses numpy for vectorized scoring when installed, falling back to
+        stdlib `_cosine` so query-only installs stay dependency-free.
+        """
+        n_chunks = len(self.chunks)
+        if self._ann_index is not None and vectors is self.vectors:
+            try:
+                import numpy as np
+
+                matches = self._ann_index.search(np.asarray(qvec, dtype=np.float32), limit)
+                out: list[tuple[float, int]] = []
+                for key, dist in zip(matches.keys, matches.distances, strict=True):
+                    idx = int(key)
+                    if 0 <= idx < n_chunks:
+                        out.append((1.0 - float(dist), idx))
+                if out:
+                    return out[:limit]
+            except (ImportError, RuntimeError, ValueError):
+                pass
+        qdim = len(qvec)
+        ids: list[int] = []
+        vecs: list[Vector] = []
+        items: Iterable[tuple[Any, Vector]] = (
+            vectors.items() if isinstance(vectors, Mapping) else enumerate(vectors)
+        )
+        for k, v in items:
+            if isinstance(k, int) and 0 <= k < n_chunks and v is not None and len(v) == qdim:
+                ids.append(k)
+                vecs.append(v)
+        if not ids:
+            return []
+        try:
+            import numpy as np
+
+            mat = np.asarray(vecs, dtype=np.float32)
+            qv = np.asarray(qvec, dtype=np.float32)
+            qnorm = float(np.linalg.norm(qv))
+            if qnorm <= 0.0:
+                return []
+            norms = np.linalg.norm(mat, axis=1)
+            denom = norms * qnorm
+            sims = np.where(denom > 0.0, (mat @ qv) / np.where(denom > 0.0, denom, 1.0), 0.0)
+            scored = [(float(sims[p]), ids[p]) for p in range(len(ids))]
+        except ImportError:
+            scored = [(_cosine(qvec, vecs[p]), ids[p]) for p in range(len(ids))]
+        scored.sort(key=lambda x: (-x[0], x[1]))
+        return scored[:limit]
 
     def rerank(
         self, query: str, ranked: list[tuple[float, int]], reranker: Reranker
@@ -1411,7 +1499,7 @@ class Index:
                     ),
                 )
             if qvec is None and embedder is not None:
-                qvec = _first(embedder.encode([query]))
+                qvec = self._encode_query(query, embedder)
             if qvec is None:
                 return (
                     None,
@@ -1437,6 +1525,22 @@ class Index:
         if reason:
             return None, [], reason
         return qvec, cvecs, ""
+
+    def _encode_query(self, query: str, embedder: Embedder) -> Vector | None:
+        """Encode `query` with a bounded 256-entry LRU cache keyed by (model_id, query)."""
+        from .embed import model_id_of
+
+        key = (model_id_of(embedder), query)
+        cached = self._query_vec_cache.get(key)
+        if cached is not None:
+            self._query_vec_cache.move_to_end(key)
+            return cached
+        qvec = _first(embedder.encode([query]))
+        if qvec is not None:
+            self._query_vec_cache[key] = qvec
+            if len(self._query_vec_cache) > 256:
+                self._query_vec_cache.popitem(last=False)
+        return qvec
 
     def expand(
         self,
@@ -1638,6 +1742,25 @@ class Index:
         """A neighbour's provenance: the edge that admitted it and its source's name."""
         return f"{etype} {direction} of {(self.store.node(src) or {}).get('name') or src}"
 
+    def _demote_containers(
+        self,
+        ranked: list[tuple[float, int]],
+    ) -> list[tuple[float, int]]:
+        """Apply container seed penalty to top candidates without disturbing other ranks."""
+        head = ranked[:RERANK_CANDIDATES]
+        tail = ranked[RERANK_CANDIDATES:]
+        rescored: list[tuple[float, int]] = []
+        for s, i in head:
+            c = self.chunks[i]
+            if (
+                self.is_container_chunk(c)
+                and count_tokens(c.get("text") or "") >= CONTAINER_PENALTY_MIN_TOKENS
+            ):
+                s = s * CONTAINER_SEED_PENALTY
+            rescored.append((s, i))
+        rescored.sort(key=lambda si: si[0], reverse=True)
+        return rescored + tail
+
     def _rerank_by_answerability(
         self, query: str, ranked: list[tuple[float, int]], boost_tests: bool
     ) -> list[tuple[float, int]]:
@@ -1833,6 +1956,10 @@ class Index:
         rerank: Reranker | None = None,
         repo_map: bool | None = None,
         fill: bool | None = None,
+        order: str = "reading",
+        path_prefix: str | None = None,
+        lang: str | None = None,
+        include_timings: bool = False,
     ) -> dict[str, Any]:
         """Assemble an agent-ready markdown context pack within budget.
 
@@ -1894,6 +2021,7 @@ class Index:
             'tokens_used', 'tokens_budget', and 'truncated'; when paging, also
             'next_seed_offset' (None on the last page) and 'skipped_seeds'.
         """
+        t_total = time.perf_counter()
         paged = seed_offset is not None
         measure_tokens = count_tokens if callable(count_tokens) else _DEFAULT_MEASURE
         use_tokens = budget_tokens is not None
@@ -1905,7 +2033,25 @@ class Index:
             budget = max(1, int(budget / (1 + token_margin)))
         secret = _secret_filter(exclude_secrets, extra_secret_keywords, extra_secret_dirs)
 
-        ranked = self.score_rrf(query, vectors=vectors, embedder=embedder, word_forms=True)
+        shape = classify_query(query)
+        t_score = time.perf_counter()
+        ranked = self.score_rrf(
+            query,
+            vectors=vectors,
+            embedder=embedder,
+            weights=rrf_weights_for(shape),
+            word_forms=True,
+        )
+        score_ms = (time.perf_counter() - t_score) * 1000.0
+        if path_prefix or lang:
+            pfx = path_prefix.lstrip("/") if path_prefix else None
+            want_lang = lang.lower() if lang else None
+            ranked = [
+                (s, i)
+                for s, i in ranked
+                if (not pfx or (self.chunks[i].get("path") or "").startswith(pfx))
+                and (not want_lang or (self.chunks[i].get("lang") or "").lower() == want_lang)
+            ]
         # Before any re-rank: weakness is read off the lexical distribution.
         if conditional_expansion and not is_lexical_weak(
             self._lexical_for_weakness(query, ranked, vectors, embedder),
@@ -1914,13 +2060,18 @@ class Index:
         ):
             expand_graph = False
         reranked = False
+        t_rerank = time.perf_counter()
         if rerank is not None:
             ranked, reranked = self._apply_rerank(query, ranked, rerank)
         # Asked apart from the shape: a caller pattern claims "which tests use X".
         asks_tests = asks_about_tests(query)
-        # A cross-encoder that ran has already judged answer-shape.
-        if rerank_answerability and not reranked:
+        # A cross-encoder that ran has already judged answer-shape, but still
+        # needs container demotion so large class/file headers do not crowd bodies.
+        if reranked:
+            ranked = self._demote_containers(ranked)
+        elif rerank_answerability:
             ranked = self._rerank_by_answerability(query, ranked, asks_tests)
+        rerank_ms = (time.perf_counter() - t_rerank) * 1000.0
 
         if fill is None:
             fill = k == DEFAULT_SEEDS
@@ -1938,8 +2089,9 @@ class Index:
 
         # Validated even when nothing is expanded, so a bad preset always raises.
         expand_types, shape_dirs, min_confidence = _expansion_policy(
-            classify_query(query), expansion, edge_types, edge_dirs, min_confidence
+            shape, expansion, edge_types, edge_dirs, min_confidence
         )
+        t_expand = time.perf_counter()
         graph_neighbours: list[Record] = []
         if expand_graph and seeds:
             graph_neighbours = self._pack_neighbours(
@@ -1953,6 +2105,8 @@ class Index:
                 max_neighbours=max_neighbours,
                 secret=secret,
             )
+        expand_ms = (time.perf_counter() - t_expand) * 1000.0
+        t_pack = time.perf_counter()
 
         more: list[Record] = []
         if fill:
@@ -1991,13 +2145,14 @@ class Index:
             paged,
         )
         if head and budget > 0 and not repo_map:
-            body = "".join(_cite_block(c, text) for c, text in _pack_order(picked))
+            ordered = picked if order == "relevance" else _pack_order(picked)
+            body = "".join(_cite_block(c, text) for c, text in ordered)
             if measure(head + body) > budget:
                 head = shown_map = ""
         # A map nobody asked for is a bonus: leaving it out cuts nothing.
         truncated = cut or (bool(repo_map) and shown_map != full_map)
 
-        picked = _pack_order(picked)
+        picked = picked if order == "relevance" else _pack_order(picked)
         markdown = head + "".join(_cite_block(c, text) for c, text in picked)
         chunks = [{**c, "text": text} for c, text in picked]
         paging: dict[str, Any] = {}
@@ -2011,7 +2166,17 @@ class Index:
                 "next_seed_offset": (seed_offset or 0) + consumed if remaining else None,
                 "skipped_seeds": skipped,
             }
-        return {
+        pack_ms = (time.perf_counter() - t_pack) * 1000.0
+        total_ms = (time.perf_counter() - t_total) * 1000.0
+        timings = {
+            "score_ms": round(score_ms, 3),
+            "rerank_ms": round(rerank_ms, 3),
+            "expand_ms": round(expand_ms, 3),
+            "pack_ms": round(pack_ms, 3),
+            "total_ms": round(total_ms, 3),
+        }
+        self.last_timings = timings
+        result: dict[str, Any] = {
             **paging,
             "markdown": markdown,
             "chunks": chunks,
@@ -2034,6 +2199,9 @@ class Index:
             "token_count_method": getattr(measure_tokens, "token_count_method", "caller-supplied"),
             "token_safety_margin": token_margin if use_tokens else 0.0,
         }
+        if include_timings:
+            result["timings"] = timings
+        return result
 
 
 def _secret_filter(

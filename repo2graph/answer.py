@@ -756,6 +756,88 @@ class AnswerText(str):
     complete: bool = True
 
 
+def _complete_prompt(
+    system: str,
+    user: str,
+    *,
+    model: str | None = None,
+    env: dict[str, str] | os._Environ[str] | Any | None = None,
+    provider: str | None = None,
+) -> str:
+    """Run a bounded single-turn completion via the configured provider."""
+    spec = pick_provider(env, provider=provider)
+    if spec is None:
+        return ""
+    url, headers, payload = _request(spec, model, system, user)
+    req = urllib.request.Request(
+        url, data=json.dumps(payload).encode("utf8"), headers=headers, method="POST"
+    )
+    parts: list[str] = []
+    n_chars = 0
+    try:
+        with _OPENER.open(req, timeout=HTTP_TIMEOUT) as resp:
+            lines = _BoundedLines(resp, MAX_ANSWER_BYTES, MAX_ANSWER_SECONDS)
+            for raw in lines:
+                piece = _delta(spec["name"], raw)
+                if piece:
+                    if n_chars + len(piece) > MAX_ANSWER_CHARS:
+                        piece = piece[: MAX_ANSWER_CHARS - n_chars]
+                        parts.append(piece)
+                        break
+                    n_chars += len(piece)
+                    parts.append(piece)
+    except (urllib.error.URLError, urllib.error.HTTPError, OSError, ValueError):
+        return ""
+    return "".join(parts).strip()
+
+
+def hyde_query(
+    question: str,
+    *,
+    model: str | None = None,
+    env: dict[str, str] | os._Environ[str] | Any | None = None,
+    provider: str | None = None,
+) -> str:
+    """Generate a concise hypothetical code snippet/answer for HyDE dense search."""
+    if not (question or "").strip():
+        return question
+    system = (
+        "You are a code search assistant. Given a developer question, write a short, "
+        "plausible code snippet or technical explanation (under 150 words) that would "
+        "appear in the codebase to answer it. Output only the snippet/explanation."
+    )
+    hypo = _complete_prompt(system, question, model=model, env=env, provider=provider)
+    return hypo or question
+
+
+def verify_grounding(
+    answer_text: str,
+    pack: dict[str, Any] | None,
+    *,
+    model: str | None = None,
+    env: dict[str, str] | os._Environ[str] | Any | None = None,
+    provider: str | None = None,
+) -> str:
+    """Check whether every claim in `answer_text` is supported by `pack`."""
+    if not answer_text.strip() or not pack:
+        return ""
+    nonce = secrets.token_hex(12)
+    tag = f"{FENCE_LABEL}-{nonce}"
+    markdown = str(pack.get("markdown") or "")
+    system = (
+        "You are a strict citation auditor. Check whether every technical claim in the "
+        "draft answer is directly supported by the repository chunks inside the fence. "
+        + _FENCE_RULES.format(label=FENCE_LABEL, nonce=nonce)
+        + " Reply with 'Grounding check: PASS' if every claim is supported, or "
+        "'Grounding check: WARN' followed by a brief bullet list of unsupported claims."
+    )
+    user = (
+        f"BEGIN {tag}\n{markdown}\nEND {tag}\n\n"
+        f"Draft answer to audit:\n{answer_text}"
+    )
+    return _complete_prompt(system, user, model=model, env=env, provider=provider)
+
+
 def _note_incomplete(message: str) -> None:
     from .events import write_safe
 
