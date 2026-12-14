@@ -17,10 +17,9 @@
 #   human and the local gate decide.
 language: en-US
 tone_instructions: >-
-  Be direct and concrete. Every finding must name the file and line, say what breaks
-  and for which input, and give the exact replacement code. Skip style nits that ruff
-  or ruff format already enforce. Report a defect once; do not ask for a regression
-  test when the PR already adds one for the same function. Do not praise.
+  Be direct and concrete: cite file/line, what breaks, input, and replacement code.
+  Skip ruff-enforced style nits. Report each defect once; do not request a test
+  if one is already added. Do not praise.
 
 reviews:
   profile: chill
