@@ -1141,6 +1141,7 @@ class Index:
         chunk: Mapping[str, Any],
         *,
         boost_tests: bool = False,
+        holds_code_cache: dict[str, bool] | None = None,
     ) -> float:
         """Multiplier on a chunk's fused score, from how answer-shaped it is.
 
@@ -1151,9 +1152,19 @@ class Index:
         # One size test governs both halves of the container rule: a bulky
         # container is penalised *and* denied the name boost; a cheap residual
         # is neither (denying it the boost alone lost demo answers).
+        is_container = self.is_container_chunk(chunk)
+        holds_code = False
+        if is_container:
+            nid = str(chunk.get("node_id", ""))
+            if holds_code_cache is not None and nid in holds_code_cache:
+                holds_code = holds_code_cache[nid]
+            else:
+                holds_code = self._holds_code(chunk)
+                if holds_code_cache is not None:
+                    holds_code_cache[nid] = holds_code
         bulky_container = (
-            self.is_container_chunk(chunk)
-            and not self._holds_code(chunk)
+            is_container
+            and not holds_code
             and count_tokens(chunk.get("text") or "") > CONTAINER_PENALTY_MIN_TOKENS
         )
         score = 1.0
@@ -1632,9 +1643,19 @@ class Index:
     ) -> list[tuple[float, int]]:
         """`ranked` with its top RERANK_CANDIDATES scaled by `_answerability`."""
         terms = self.query_content_terms(query)
+        holds_code_cache: dict[str, bool] = {}
         head = sorted(
             (
-                (s * self._answerability(terms, self.chunks[i], boost_tests=boost_tests), i)
+                (
+                    s
+                    * self._answerability(
+                        terms,
+                        self.chunks[i],
+                        boost_tests=boost_tests,
+                        holds_code_cache=holds_code_cache,
+                    ),
+                    i,
+                )
                 for s, i in ranked[:RERANK_CANDIDATES]
             ),
             key=lambda si: (-si[0], si[1]),
@@ -2140,6 +2161,9 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
     truncated = False
     rejected_fill = 0
 
+    picked_ids: set[Any] = set()
+    picked_symbols_by_path: dict[str, list[tuple[int, int]]] = {}
+
     def take(rec: Record, text: str) -> bool:
         nonlocal body
         if bounded:
@@ -2148,6 +2172,14 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
                 return False
             body += block
         picked.append((rec, text))
+        rid = rec.get("id")
+        if rid is not None:
+            picked_ids.add(rid)
+        if rec.get("type") == "symbol":
+            path_key = str(rec.get("path") or "")
+            picked_symbols_by_path.setdefault(path_key, []).append(
+                (rec.get("start_line") or 0, rec.get("end_line") or 0)
+            )
         bodies.add(" ".join(text.split()))  # whitespace-insensitive: a reindented copy is a copy
         return True
 
@@ -2159,13 +2191,16 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
         code = " ".join((c.get("text") or "").split())
         if len(code) >= MIN_COPY_CHARS and code in bodies:
             return True
-        return any(p.get("id") == c.get("id") for p, _text in picked) or any(
-            c.get("type") == p.get("type") == "symbol"
-            and p.get("path") == c.get("path")
-            and (p.get("start_line") or 0) <= (c.get("start_line") or 0)
-            and (c.get("end_line") or 0) <= (p.get("end_line") or 0)
-            for p, _text in picked
-        )
+        cid = c.get("id")
+        if cid is not None and cid in picked_ids:
+            return True
+        if c.get("type") == "symbol":
+            c_start = c.get("start_line") or 0
+            c_end = c.get("end_line") or 0
+            for p_start, p_end in picked_symbols_by_path.get(str(c.get("path") or ""), ()):
+                if p_start <= c_start and c_end <= p_end:
+                    return True
+        return False
 
     fitted_seeds = 0
     for forms in seeds:

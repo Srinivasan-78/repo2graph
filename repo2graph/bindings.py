@@ -636,28 +636,40 @@ def _py_parameters(b: Bindings, node: Node, owner: Symbol | None) -> None:
 
 
 def _py_assignment(b: Bindings, node: Node, owner: Symbol | None) -> None:
-    left = node.child_by_field_name("left")
-    typ = node.child_by_field_name("type")
-    if left is None:
+    if (
+        node.parent is not None
+        and node.parent.type == "assignment"
+        and node.parent.child_by_field_name("right") == node
+    ):
+        # Handled in one pass from the outermost assignment in the chain.
         return
-    right = node.child_by_field_name("right")
-    while right is not None and right.type == "assignment":  # x = y = Foo()
-        right = right.child_by_field_name("right")
-    literal = _PY_LITERALS.get(right.type) if right is not None else None
-    if typ is not None and not literal:  # `x: dict[str, int] = {}` is exactly a dict
-        ann = annotation_type(_text(b.src, typ))
-        hint = f"ann:{ann}" if ann else UNKNOWN
-    else:
-        hint = literal or b.value(right)
-    if left.type == "identifier":
-        name = _text(b.src, left)
-        b.bind(owner, name, hint)
-        if owner is not None and owner.kind == "class":
-            b.add_attr(owner, name, hint, owner)
-    elif left.type == "attribute":
-        b.bind_attr(owner, left, hint)
-    else:
-        b.bind_all(owner, left)
+    targets: list[tuple[Node, Node | None]] = []
+    cur: Node | None = node
+    while cur is not None and cur.type == "assignment":
+        left = cur.child_by_field_name("left")
+        typ = cur.child_by_field_name("type")
+        if left is not None:
+            targets.append((left, typ))
+        cur = cur.child_by_field_name("right")
+    if not targets:
+        return
+    literal = _PY_LITERALS.get(cur.type) if cur is not None else None
+    val_hint = literal or b.value(cur)
+    for left, typ in targets:
+        if typ is not None and not literal:  # `x: dict[str, int] = {}` is exactly a dict
+            ann = annotation_type(_text(b.src, typ))
+            hint = f"ann:{ann}" if ann else UNKNOWN
+        else:
+            hint = val_hint
+        if left.type == "identifier":
+            name = _text(b.src, left)
+            b.bind(owner, name, hint)
+            if owner is not None and owner.kind == "class":
+                b.add_attr(owner, name, hint, owner)
+        elif left.type == "attribute":
+            b.bind_attr(owner, left, hint)
+        else:
+            b.bind_all(owner, left)
 
 
 def _py_walrus(b: Bindings, node: Node, owner: Symbol | None) -> None:

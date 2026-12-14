@@ -1548,15 +1548,21 @@ class _CallResolver:
         for rel, pf in parsed.items():
             for s_ in pf.symbols:
                 if s_.bases:
-                    self.class_bases[f"sym:{rel}::{symbol_key(s_)}"] = (rel, list(s_.bases))
+                    sid = f"sym:{rel}::{symbol_key(s_)}"
+                    if sid in g.nodes:
+                        self.class_bases[sid] = (rel, list(s_.bases))
         # member scope -> name -> every member id with that name (an overload set
         # whole). The scope is the enclosing qualname, so several `impl A` blocks
         # share one; for Go, the receiver type within the package directory.
         self.members: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+        self.declared_members: dict[str, set[str]] = defaultdict(set)
         for rel, pf in parsed.items():
             for s_ in pf.symbols:
+                sid = f"sym:{rel}::{symbol_key(s_)}"
                 if (scope_id := self.scope_of(rel, s_.parent)) is not None:
-                    self.members[scope_id][s_.name].append(f"sym:{rel}::{symbol_key(s_)}")
+                    self.declared_members[scope_id].add(s_.name)
+                    if sid in g.nodes:
+                        self.members[scope_id][s_.name].append(sid)
         # Same-named symbols per file and per directory, so the scoped tiers
         # never filter every same-named symbol in the repo (#456).
         self.by_name_path: dict[tuple[str, str], list[str]] = defaultdict(list)
@@ -1884,7 +1890,12 @@ class _CallResolver:
             # Tier 1: same class / enclosing scope (Go: the receiver type's package).
             if not (free_only and in_type):
                 return tier1, "same_class", 0
-        elif in_type and sites and all(cd.get("receiver") == "self" for cd in sites):
+        elif (
+            in_type
+            and sites
+            and all(cd.get("receiver") == "self" for cd in sites)
+            and callee not in self.declared_members.get(scope_id or "", ())
+        ):
             # `self.m()` where the class inherits `m`.
             if inherited := self.base_methods(f"sym:{rel}::{symbol_parent_key(sym)}", callee):
                 return inherited, "base_class", 0

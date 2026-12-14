@@ -1723,6 +1723,29 @@ def test_mcp_open_index_detects_external_rebuild(tmp_path):
     assert cache.get("test_key") is None
 
 
+def test_open_index_reloads_when_build_id_changes_with_same_mtime(tmp_path):
+    """open_index must invalidate even if a replacement manifest has the same mtime."""
+    import os
+
+    from repo2graph.export import path as artifact_path
+
+    mcp = mcp_module()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "a.py").write_text("def f():\n    return 1\n", encoding="utf8")
+    out = tmp_path / "idx"
+    build_mini_index(repo, out)
+
+    idx1 = mcp.open_index(out)
+    manifest = artifact_path(out, "manifest.json")
+    st = manifest.stat()
+    build_mini_index(repo, out)
+    os.utime(manifest, (st.st_atime, st.st_mtime))
+
+    idx2 = mcp.open_index(out)
+    assert idx2 is not idx1
+
+
 def test_repo_neighbours_explores_dir_file_and_calls(mini_index):
     """Issue 124: repo_neighbours explores CONTAINS edges for dirs and files, and includes low-confidence calls."""
     mcp = mcp_module()

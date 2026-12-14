@@ -479,18 +479,32 @@ def _spans_to_check(
         return {}
     delta = diff_indexes(old_index_dir, index.dir)
     touched: set[str] = set()
-    for n in delta.get("added_nodes", []) + delta.get("removed_nodes", []):
+    deleted: set[str] = set()
+    for n in delta.get("added_nodes", []):
         if n.get("path"):
             touched.add(n["path"])
+    for n in delta.get("removed_nodes", []):
+        if n.get("path"):
+            touched.add(n["path"])
+            if n.get("type") == "file":
+                deleted.add(n["path"].replace("\\", "/"))
     for r in delta.get("renamed", []) + delta.get("possible_renames", []):
-        for end in (r.get("from", ""), r.get("to", "")):
+        from_end = r.get("from", "")
+        if from_end.startswith("file:"):
+            old_path = from_end[5:].replace("\\", "/")
+            if f"file:{old_path}" not in index.nodes:
+                deleted.add(old_path)
+        for end in (from_end, r.get("to", "")):
             if end.startswith("file:"):
                 touched.add(end[5:])
     for c in delta.get("callers_changed", []):
         nid = c.get("node", "")
         if nid.startswith("sym:"):
             touched.add(nid[4:].split("::")[0])
-    return {f.replace("\\", "/"): [] for f in touched}
+    out = DiffSpans()
+    out.update({f.replace("\\", "/"): [] for f in touched})
+    out.deleted = deleted
+    return out
 
 
 def _modified_symbols(index: Any, spans: dict[str, list[tuple[int, int]]]) -> set[str]:

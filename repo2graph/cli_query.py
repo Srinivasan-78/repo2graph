@@ -293,6 +293,8 @@ def cmd_rag(args: argparse.Namespace) -> int:
                 min_confidence=args.min_conf,
                 expand_graph=not args.no_expand,
                 exclude_secrets=not getattr(args, "include_secrets", False),
+                extra_secret_keywords=getattr(args, "extra_secret_keywords", None) or None,
+                extra_secret_dirs=getattr(args, "extra_secret_dirs", None) or None,
                 rerank=_resolve_reranker(args),
             ),
         )

@@ -82,7 +82,22 @@ _RETRY_WHILE_HELD = (
 
 
 def _no_follow_opener(path: str, flags: int) -> int:
-    return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0), 0o666)
+    if hasattr(os, "O_NOFOLLOW"):
+        return os.open(path, flags | os.O_NOFOLLOW, 0o600)
+    import stat
+
+    if Path(path).is_symlink():
+        raise OSError(errno.ELOOP, "Refusing to follow lock-file symlink", path)
+    fd = os.open(path, flags, 0o600)
+    try:
+        lst = os.lstat(path)
+        fst = os.fstat(fd)
+        if stat.S_ISLNK(lst.st_mode) or (fst.st_dev, fst.st_ino) != (lst.st_dev, lst.st_ino):
+            raise OSError(errno.ELOOP, "Refusing to follow lock-file symlink", path)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
 
 
 class BuildLock:

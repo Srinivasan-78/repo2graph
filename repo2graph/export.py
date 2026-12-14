@@ -13,6 +13,7 @@ import os
 import random
 import re
 import shutil
+import stat
 import threading
 import time
 import urllib.error
@@ -101,10 +102,17 @@ def _post(url: str, headers: dict[str, str], statements: list[str]) -> None:
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")  # noqa: S310 - scheme checked by the caller
     with _OPENER.open(req, timeout=TIMEOUT) as resp:
         reply = json.loads(resp.read(8 << 20) or b"{}")
-    errors = reply.get("errors") if isinstance(reply, dict) else None
+    if (
+        not isinstance(reply, dict)
+        or not isinstance(reply.get("results"), list)
+        or not isinstance(reply.get("errors"), list)
+    ):
+        raise PushError(
+            "neo4j returned an unexpected response (expected JSON with results and errors lists)"
+        )
+    errors = reply["errors"]
     if errors:
-        # The reply is the server's to shape; anything but a list is one error.
-        item = errors[0] if isinstance(errors, list) else errors
+        item = errors[0]
         first = item if isinstance(item, dict) else {}
         raise PushError(f"{first.get('code', 'error')}: {first.get('message', item)}")
 
@@ -125,8 +133,17 @@ def push(
     """
     env = os.environ if env is None else env
     url = endpoint(uri, database)
+    parsed = urllib.parse.urlsplit(url)
+    host = parsed.hostname or "?"
+    if (
+        env.get("NEO4J_PASSWORD")
+        and parsed.scheme == "http"
+        and host.lower() not in ("localhost", "127.0.0.1", "::1")
+    ):
+        raise ValueError(
+            "refusing to send NEO4J_PASSWORD over unencrypted http:// to a non-local host; use https://"
+        )
     statements = read_statements(cypher_path)
-    host = urllib.parse.urlsplit(url).hostname or "?"
     diagnostic(
         f"repo2graph: pushing {len(statements)} Cypher statements to neo4j at {host} "
         f"(database {database})"
@@ -1464,7 +1481,12 @@ def load_parse_cache_report(outdir: Path, config: Any = None) -> tuple[dict[str,
                 return {}, "parse.cache.json resolves outside the index"
         except OSError:
             return {}, "parse.cache.json could not be resolved"
-        data = json.loads(cache_path.read_text(encoding="utf8"))
+        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(cache_path, flags)
+        with os.fdopen(fd, "r", encoding="utf8") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                return {}, "parse.cache.json is not a regular file"
+            data = json.load(fh)
     except (OSError, ValueError, KeyError) as exc:
         return {}, f"parse.cache.json is unreadable ({type(exc).__name__})"
     if not isinstance(data, dict):
@@ -1575,7 +1597,7 @@ def _swap_entries(staging: Path, target: Path) -> None:
                 backup = old
             moved.append((entry, dest, backup))
             _rename(entry, dest)
-    except OSError as swap_exc:
+    except BaseException as swap_exc:
         for entry, dest, backup in reversed(moved):
             try:
                 if dest.exists() or dest.is_symlink():
@@ -1584,7 +1606,7 @@ def _swap_entries(staging: Path, target: Path) -> None:
                     _rename(backup, dest)
             except OSError as restore_exc:
                 # Keep restoring the rest; the caller learns of each failure.
-                swap_exc.add_note(f"rollback failed; index may be incomplete: {restore_exc}")
+                swap_exc.add_note(f"rollback failed for {dest} (backup {backup}): {restore_exc}")
         raise
     kept = {entry.name for entry, _, _ in moved} | {"graph.sqlite"}
     for p in [*target.iterdir(), *(b for _, _, b in moved if b is not None)]:

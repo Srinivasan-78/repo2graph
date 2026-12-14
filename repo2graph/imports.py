@@ -904,16 +904,23 @@ class ReceiverResolver:
     def _methods(self, cid: str, name: str) -> list[str]:
         return [m for m in self._scope(cid).get(name, ()) if self._is_callable(m)]
 
+    def _has_attr_shadow(self, cid: str, name: str) -> bool:
+        """Whether `cid` assigns `name` as an instance/class attribute."""
+        found = self._symbol(cid)
+        return found is not None and name in found[1].attr_types
+
     def _may_hold(self, cid: str, name: str) -> bool:
         """Whether an instance could answer to `name` some way other than a method."""
-        found = self._symbol(cid)
-        return bool(self._methods(cid, "__getattr__")) or (
-            found is not None and name in found[1].attr_types
-        )
+        return bool(self._methods(cid, "__getattr__")) or self._has_attr_shadow(cid, name)
 
     def _found(self, cid: str, name: str) -> list[str]:
         """The methods a lookup of `name` on `cid` finds, its own or inherited."""
-        return next((m for c in self._chain(cid)[0] if (m := self._methods(c, name))), [])
+        for c in self._chain(cid)[0]:
+            if m := self._methods(c, name):
+                return m
+            if self._has_attr_shadow(c, name):
+                return []
+        return []
 
     def _is_callable(self, sid: str) -> bool:
         return self._kind(sid) in _FUNC_KINDS or self._kind(sid) == "class"
