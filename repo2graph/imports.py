@@ -538,7 +538,7 @@ class ReceiverResolver:
         file_index: set[str],
         ctx: dict[str, Any],
         members: Mapping[str, Mapping[str, list[str]]],
-        match_bases: Callable[[str, str, str | None], tuple[list[str], list[str]]],
+        match_bases: Callable[[str, str, str | None, str | None], tuple[list[str], list[str]]],
     ) -> None:
         self.g = g
         self.parsed = parsed
@@ -972,7 +972,7 @@ class ReceiverResolver:
                 pending += [
                     m
                     for b in owner[1].bases
-                    for m in self.match_bases(owner[0], b, owner[1].parent)[0]
+                    for m in self.match_bases(owner[0], b, owner[1].parent, cur)[0]
                 ]
         self._chains[cid] = ([cid], False)  # what a cycle through `cid` sees
         found = self._symbol(cid)
@@ -981,7 +981,7 @@ class ReceiverResolver:
         rel, sym = found
         complete, bases = True, []
         for base in sym.bases:
-            matched = self.match_bases(rel, base, sym.parent)[0]
+            matched = self.match_bases(rel, base, sym.parent, cid)[0]
             complete = complete and self._known_base(rel, base, matched)
             bases += [m for m in matched if m not in bases and m != cid]
         seqs = []
@@ -1033,7 +1033,7 @@ class ReceiverResolver:
                 for s in pf.symbols:
                     for base in s.bases:
                         sid = f"sym:{rel}::{symbol_key(s)}"
-                        for parent in self.match_bases(rel, base, s.parent)[0]:
+                        for parent in self.match_bases(rel, base, s.parent, sid)[0]:
                             subs[parent].append(sid)
                         self._sub_names.setdefault(_last(base), set()).add(sid)
         subclasses = self._subs

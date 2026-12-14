@@ -524,9 +524,12 @@ class Bindings:
     def _settle(self, hint: str, owner: Symbol | None, depth: int) -> str:
         """A hint whose root name is safe to look up from anywhere in the file."""
         kind, _, path = hint.partition(":")
-        if kind == "ann":
+        if kind in ("ann", "pann"):
             root = path.split(".", 1)[0]
-            return hint if self.lookup(owner, root, depth + 1) == FREE else UNKNOWN
+            scope_owner = (
+                self.parents.get(id(owner)) if kind == "pann" and owner is not None else owner
+            )
+            return f"ann:{path}" if self.lookup(scope_owner, root, depth + 1) == FREE else UNKNOWN
         if kind == "var":
             got = self.lookup(owner, path, depth + 1) if depth < 4 else UNKNOWN
             return f"val:{path}" if got == FREE else got
@@ -591,7 +594,7 @@ class Bindings:
         for sym in symbols:
             for name, seen in self.attrs.get(id(sym), {}).items():
                 hints = {self._settle(h, o, 0) for h, o in seen if h != NOTHING}
-                declared = {h for h in hints if h.startswith("ann:")}
+                declared = {h for h in hints if h.startswith(("ann:", "pann:"))}
                 # An annotation outranks an assignment nothing is known about.
                 best = declared if declared and hints <= declared | {UNKNOWN} else hints
                 hint = next(iter(best)) if len(best) == 1 else UNKNOWN
@@ -637,7 +640,7 @@ def _py_parameters(b: Bindings, node: Node, owner: Symbol | None) -> None:
         hint = UNKNOWN
         if typ is not None and target.type == "identifier":
             ann = annotation_type(_text(b.src, typ))
-            hint = f"ann:{ann}" if ann else UNKNOWN
+            hint = f"pann:{ann}" if ann else UNKNOWN
         b.bind_all(owner, target, hint)
 
 
