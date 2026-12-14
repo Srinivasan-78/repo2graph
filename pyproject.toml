@@ -60,26 +60,26 @@ repo2graph = ["py.typed"]
 # can turn the property suite red unaided; >=6.100 for `derandomize` with
 # `suppress_health_check` in test_properties.py.
 dev = [
-    "pytest>=7",
+    "pytest>=9.2.0",
     "pytest-cov>=4",
     "pytest-xdist>=3.5",
-    "hypothesis>=6.100,<7",
+    "hypothesis>=6.170.32,<7",
     "ruff>=0.5",
-    "mypy>=1.11",
+    "mypy>=2.4.1",
     "pre-commit>=3.5",
     "pyyaml>=6.0",
 ]
 # Optional: without these, retrieval falls back to BM25. numpy is never imported
 # (embed.py writes vectors.npy with `struct`); it is declared so the NPY output is
 # loadable with `numpy.load`. Do not remove it as unused.
-rag = ["sentence-transformers>=3.0", "numpy>=1.24"]
+rag = ["sentence-transformers>=6.3.0", "numpy>=1.24"]
 # Torch-free dense retrieval with a different (256-dim) model, so benchmark results
 # for `rag` do not transfer. <1.0 because the major version owns the vector width
 # recorded in vectors.meta.json.
 rag-static = ["model2vec>=0.10,<1.0", "numpy>=1.24"]
 # Only `repo2graph-mcp` needs this. 1.x hangs on the parallel path (#407); 3.x is
 # untested. Keep in sync with `SDK_SPEC` in repo2graph/mcp/server.py.
-mcp = ["mcp>=2.0,<3.0"]
+mcp = ["mcp>=2.3.0,<3.0"]
 # Shell tab completion via argcomplete
 completion = ["argcomplete>=3.0"]
 
