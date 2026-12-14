@@ -140,7 +140,10 @@ def test_an_index_the_server_built_refreshes_itself(project, index, monkeypatch)
     (project / "new.py").write_text("def brand_new():\n    return 1\n", encoding="utf8")
     out = project / ".r2g"
     assert tasks.refresh_in_background(project, out)
-    assert _wait(lambda: Index(out).store.has("sym:new.py::brand_new"))
+    # Wait for the background refresh to finish before opening Index(out) so we don't
+    # race with Windows file replacement inside .r2g/agent/.
+    assert _wait(lambda: tasks._next_refresh.get(out.resolve()) != float("inf"))
+    assert Index(out).store.has("sym:new.py::brand_new")
 
 
 def test_an_index_the_user_built_is_left_alone(project):
