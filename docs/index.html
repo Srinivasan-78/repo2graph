@@ -8,36 +8,41 @@
 <meta property="og:title" content="repo2graph">
 <meta property="og:description" content="Every answer cites file and line, and the benchmark against grep shows where grep wins.">
 <meta property="og:type" content="website">
-<meta property="og:url" content="https://srinivasan-78.github.io/repo2graph/">
+<meta property="og:url" content="https://srinidevops.com/repo2graph/">
 <meta property="og:image" content="https://raw.githubusercontent.com/Srinivasan-78/repo2graph/main/assets/social-preview.png">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="canonical" href="https://srinivasan-78.github.io/repo2graph/">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 4l8 4-6 5' fill='none' stroke='%230b7a5b' stroke-width='1.5'/%3E%3Cg fill='%230b7a5b'%3E%3Ccircle cx='4' cy='4' r='3'/%3E%3Ccircle cx='12' cy='8' r='3'/%3E%3Ccircle cx='6' cy='13' r='3'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="canonical" href="https://srinidevops.com/repo2graph/">
+<link rel="icon" href="favicon.png" type="image/png">
 <style>
-:root { --bg: #fff; --fg: #1a2127; --dim: #56636e; --line: #d9e0e5; --code: #f3f6f8; --accent: #0b7a5b; --on-accent: #fff; color-scheme: light dark; }
-@media (prefers-color-scheme: dark) {
-  :root { --bg: #0f1419; --fg: #e8edf1; --dim: #9aa8b3; --line: #2a3640; --code: #18212a; --accent: #5cc8a4; --on-accent: #0f1419; }
-}
+/* The srinidevops.com palette and type (srinivasan-78.github.io app/globals.css): graphite ground,
+   red as a mark and a fill (never as small text on dark), Mona Sans, the S78 mark in Titillium 900. */
+@font-face { font-family: "Mona Sans"; src: url("fonts/MonaSans-VF.woff2") format("woff2"); font-weight: 200 900; font-display: swap; }
+@font-face { font-family: "Titillium Web"; src: url("fonts/TitilliumWeb-Black-latin.woff2") format("woff2"); font-weight: 900; font-display: swap; }
+:root { --bg: #0f0f10; --fg: #f5f5f4; --dim: #b5b5b4; --line: #2f2f2f; --code: #1b1a18; --accent: #c8102e; --on-accent: #f5f5f4; color-scheme: dark; }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, "Segoe UI", sans-serif; overflow-wrap: break-word; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 "Mona Sans", system-ui, "Segoe UI", sans-serif; overflow-wrap: break-word; }
 main, footer { max-width: 780px; margin: 0 auto; padding: 0 20px; }
-.name { margin: 40px 0 0; font-weight: 700; color: var(--accent); }
-h1 { margin: 8px 0 16px; font-size: clamp(29px, 5.5vw, 44px); line-height: 1.15; letter-spacing: -.02em; text-wrap: balance; }
-h2 { margin: 56px 0 8px; font-size: 27px; line-height: 1.25; }
+.top { display: flex; align-items: center; gap: 12px; margin: 24px 0 0; }
+.s78 { font: 900 20px/1 "Titillium Web", "Mona Sans", sans-serif; letter-spacing: -.02em; color: var(--fg); text-decoration: none; padding-right: 12px; border-right: 1px solid var(--line); }
+.name { margin: 0; font-weight: 650; display: flex; align-items: center; gap: 8px; }
+.name::before { content: ""; width: 8px; height: 8px; border-radius: 999px; background: var(--accent); }
+h1 { margin: 32px 0 16px; font-size: clamp(29px, 5.5vw, 44px); line-height: 1.12; letter-spacing: -.015em; font-weight: 650; text-wrap: balance; }
+h2 { margin: 56px 0 8px; font-size: 27px; line-height: 1.25; font-weight: 650; letter-spacing: -.015em; }
 h3 { margin: 28px 0 8px; font-size: 18px; }
 p { margin: 8px 0 12px; }
 .lead { font-size: 20px; color: var(--dim); }
-a { color: var(--accent); text-underline-offset: 3px; }
+a { color: var(--fg); text-decoration-color: var(--accent); text-underline-offset: 3px; }
 a:active { opacity: .6; }
 a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-img { display: block; width: 100%; height: auto; margin: 28px 0 0; border: 1px solid var(--line); border-radius: 8px; }
+img { display: block; width: 100%; height: auto; margin: 28px 0 0; border: 1px solid var(--line); border-radius: 16px; }
 code, pre { font-family: ui-monospace, Consolas, Menlo, monospace; }
 :not(pre) > code { font-size: .9em; background: var(--code); padding: 1px 5px; border-radius: 4px; }
-.code { display: flex; align-items: flex-start; background: var(--code); border: 1px solid var(--line); border-radius: 8px; }
+.code { display: flex; align-items: flex-start; background: var(--code); border: 1px solid var(--line); border-radius: 16px; }
 pre { flex: 1; min-width: 0; margin: 0; padding: 14px 16px; overflow-x: auto; font-size: 14px; line-height: 1.55; }
-button { flex: none; min-width: 72px; min-height: 44px; margin: 4px; padding: 0 12px; font: 600 16px system-ui, "Segoe UI", sans-serif; color: var(--on-accent); background: var(--accent); border: 0; border-radius: 6px; cursor: pointer; touch-action: manipulation; }
+button { flex: none; min-width: 72px; min-height: 44px; margin: 4px; padding: 0 12px; font: 550 15px "Mona Sans", system-ui, sans-serif; color: var(--on-accent); background: var(--accent); border: 0; border-radius: 999px; cursor: pointer; touch-action: manipulation; }
 button:active { transform: scale(.96); opacity: .8; }
-@media (hover: hover) { button:hover { opacity: .88; } a:hover { text-decoration-thickness: 2px; } }
+@media (hover: hover) { button:hover { background: color-mix(in srgb, var(--accent) 88%, white); } a:hover { text-decoration-thickness: 2px; } }
+@media (prefers-reduced-motion: reduce) { button:active { transform: none; } }
 .scroll { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 th, td { padding: 8px 10px; text-align: right; border-bottom: 1px solid var(--line); }
@@ -49,7 +54,7 @@ footer { margin-top: 56px; padding-top: 20px; padding-bottom: 40px; border-top: 
 </head>
 <body>
 <main>
-<p class="name">repo2graph</p>
+<div class="top"><a class="s78" href="https://srinidevops.com/" aria-label="S78: srinidevops.com, home">S78</a><p class="name">repo2graph</p></div>
 <h1>AI coding agents hallucinate about your codebase: they answer confidently about code they never read.</h1>
 <p class="lead">Every answer cites file and line, and the benchmark against grep shows where grep wins.</p>
 <img src="images/demo.gif" width="900" height="460" alt="repo2graph building a map of a repository, then answering a question about it, in a terminal">
@@ -137,7 +142,7 @@ docker build -t repo2graph repo2graph</code></pre><button type="button" data-cop
 <li><a href="https://github.com/Srinivasan-78/repo2graph/blob/main/examples/README.md">Example output from well-known repositories</a></li>
 </ul>
 </main>
-<footer>MIT licensed.</footer>
+<footer>Part of <a href="https://srinidevops.com/">srinidevops.com</a> · <a href="https://srinidevops.com/garage/">All projects</a> · MIT licensed.</footer>
 <script>
 function legacyCopy(text) {
   var area = document.createElement("textarea");

@@ -1,0 +1,3 @@
+# Cloudflare Pages only. The page is deployed under /repo2graph/ so the path
+# matches srinidevops.com/repo2graph/; the bare pages.dev root sends visitors there.
+/ /repo2graph/ 302
