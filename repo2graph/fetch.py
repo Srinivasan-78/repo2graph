@@ -209,13 +209,10 @@ def _checkout_existing(target: Path, ref: str, token: str | None) -> None:
     except (OSError, subprocess.SubprocessError) as e:
         raise RuntimeError(f"git fetch failed: {e}") from None
     try:
-        proc = _git(["-C", str(target), "checkout", ref], token)
-        if proc.returncode != 0 and fetched:
-            # A shallow fetch leaves the commit in FETCH_HEAD only. Used only
-            # after a fetch that just succeeded, so it cannot be stale.
-            detached = _git(["-C", str(target), "checkout", "--detach", "FETCH_HEAD"], token)
-            if detached.returncode == 0:
-                proc = detached
+        # What was just fetched, not `ref`: the clone's own branch of that name
+        # still points at the commit it was cloned at.
+        what = ["--detach", "FETCH_HEAD"] if fetched else [ref]
+        proc = _git(["-C", str(target), "checkout", *what], token)
     except subprocess.TimeoutExpired:
         raise RuntimeError("git checkout timed out") from None
     except (OSError, subprocess.SubprocessError) as e:
@@ -225,6 +222,22 @@ def _checkout_existing(target: Path, ref: str, token: str | None) -> None:
         raise RuntimeError(
             f"git checkout {ref!r} in existing clone failed: "
             f"{_redact((proc.stderr or '').strip(), token)}"
+        )
+
+
+def _require_origin(target: Path, owner: str, repo: str) -> None:
+    """Refuse to reuse a clone of some other owner's repository of the same name."""
+    try:
+        config = (target / ".git" / "config").read_text(encoding="utf8", errors="replace")
+    except OSError:
+        return
+    url = re.search(r'(?m)^\[remote "origin"\][^\[]*?^\s*url\s*=\s*(\S+)', config)
+    if url is None:
+        return
+    found = "/".join(re.split(r"[/:]", url.group(1).rstrip("/"))[-2:]).removesuffix(".git")
+    if found.lower() != f"{owner}/{repo}".lower():
+        raise RuntimeError(
+            f"'{target}' is a clone of {found}, not {owner}/{repo}; use another --keep-clone folder"
         )
 
 
@@ -242,6 +255,7 @@ def clone(
     target = Path(dest) / repo
 
     if target.is_dir() and (target / ".git").exists():
+        _require_origin(target, owner, repo)
         if ref:
             _checkout_existing(target, ref, token)
         return target

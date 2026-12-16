@@ -18,7 +18,7 @@ import subprocess
 import sys
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import IO, Any
 
 from .security import sanitize_url
@@ -118,6 +118,11 @@ def validate_outdir(
             raise ValueError(
                 f"Refusing to use repository root as output directory: {target}. "
                 "Output directory must be a dedicated subfolder (e.g. .r2g)."
+            )
+        if r_root.is_relative_to(target):
+            raise ValueError(
+                f"Refusing to use {target} as output directory: it contains the repository root "
+                f"being indexed ({r_root}), which the build would delete."
             )
 
     if target.exists() and not target.is_dir():
@@ -526,7 +531,11 @@ def get_source_provenance(root: str | Path) -> dict[str, Any]:
 
 def _read_json_object(path: Path, what: str) -> dict[str, Any]:
     """A bounded metadata file parsed as a JSON object; ValueError otherwise."""
-    data = json.loads(read_bounded(path, MAX_METADATA_BYTES, what=what).decode("utf8", "replace"))
+    raw = read_bounded(path, MAX_METADATA_BYTES, what=what).decode("utf8", "replace")
+    try:
+        data = json.loads(raw)
+    except RecursionError:
+        raise ValueError(f"{what} is nested too deeply") from None
     if not isinstance(data, dict):
         raise ValueError(f"{what} is not a JSON object")
     return data
@@ -540,12 +549,16 @@ def _check_checksums(out: Path, checksums: Any, report: IntegrityReport) -> None
     for rel_path, expected_hash in checksums.items():
         # Untrusted keys: an absolute or `..` key would make this an arbitrary
         # file hash and existence oracle, so it is refused before anything is read.
+        # Judged as text first: on Windows, resolving `//host/share` contacts that host.
+        win = PureWindowsPath(rel_path)
         artifact_file = out / rel_path
-        try:
-            resolved: Path | None = artifact_file.resolve()
-        except (OSError, ValueError):
-            resolved = None
-        if Path(rel_path).is_absolute() or resolved is None or not resolved.is_relative_to(out):
+        resolved: Path | None = None
+        if not win.anchor and ".." not in win.parts:
+            try:
+                resolved = artifact_file.resolve()
+            except (OSError, ValueError):
+                pass
+        if resolved is None or not resolved.is_relative_to(out):
             report.status = "corrupt"
             report.errors.append(f"Manifest names a path outside the index: {rel_path}")
             continue
@@ -566,8 +579,21 @@ def _check_checksums(out: Path, checksums: Any, report: IntegrityReport) -> None
             report.errors.append(f"Cannot read artifact {rel_path}: {exc}")
 
 
-def _chunk_text_hashes(chunks_path: Path, report: IntegrityReport) -> dict[str, str]:
-    """chunk id -> sha256 of its text, for comparison with the vectors sidecar."""
+def _embed_view(agent_dir: Path) -> str:
+    """The text view the vectors were embedded from; "full" when there is no readable record."""
+    try:
+        meta = _read_json_object(agent_dir / "vectors.meta.json", "vectors.meta.json")
+    except (OSError, ValueError):
+        return "full"
+    return str(meta.get("embed_view") or "full")
+
+
+def _chunk_text_hashes(
+    chunks_path: Path, report: IntegrityReport, view: str = "full"
+) -> dict[str, str]:
+    """chunk id -> sha256 of its embedded text, for comparison with the vectors sidecar."""
+    from .embed import text_hash
+
     hashes: dict[str, str] = {}
     try:
         for lineno, c in iter_jsonl_bounded(
@@ -578,7 +604,7 @@ def _chunk_text_hashes(chunks_path: Path, report: IntegrityReport) -> dict[str, 
             cid, text = c["id"], c.get("text") or ""
             if not isinstance(cid, str) or not isinstance(text, str):
                 raise ValueError(f"line {lineno} has a non-string id or text")
-            hashes[cid] = hashlib.sha256(text.encode("utf8", "surrogateescape")).hexdigest()
+            hashes[cid] = text_hash(text, view)
     except ValueError as exc:
         # Malformed JSON, an oversized line or the total ceiling: all "corrupt".
         report.status = "corrupt"
@@ -682,7 +708,11 @@ def verify_artifacts(outdir: str | Path) -> IntegrityReport:
     _check_checksums(out, manifest.get("checksums") or {}, report)
 
     chunks_path = agent_dir / "chunks.jsonl"
-    text_hashes = _chunk_text_hashes(chunks_path, report) if chunks_path.exists() else {}
+    text_hashes = (
+        _chunk_text_hashes(chunks_path, report, _embed_view(agent_dir))
+        if chunks_path.exists()
+        else {}
+    )
     _check_vectors(agent_dir, text_hashes, report)
     return report
 

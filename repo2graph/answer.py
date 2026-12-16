@@ -551,7 +551,9 @@ def _empty_answer(spec: dict[str, str], raw_tail: list[bytes]) -> str:
     )
 
 
-def _disclose(name: str, env: str, url: str, n_chars: int) -> None:
+def _disclose(
+    name: str, env: str, url: str, n_chars: int, what: str = "repository context"
+) -> None:
     """Tell the user, on stderr, where their repository content is going.
 
     Takes scalars rather than the provider `spec`, which holds the API key: a
@@ -563,7 +565,8 @@ def _disclose(name: str, env: str, url: str, n_chars: int) -> None:
         env: Name of the environment variable that selected it -- the variable's
             *name*, never its value.
         url: Endpoint URL; only its hostname is printed.
-        n_chars: How many characters of repository context are being sent.
+        n_chars: How many characters are being sent.
+        what: What those characters are.
     """
     host = urllib.parse.urlsplit(url).hostname or url
     # write_safe, not print: a non-ASCII hostname must not crash the disclosure.
@@ -571,7 +574,7 @@ def _disclose(name: str, env: str, url: str, n_chars: int) -> None:
 
     write_safe(
         sys.stderr,
-        f"repo2graph: sending {n_chars} chars of repository context to "
+        f"repo2graph: sending {n_chars} chars of {what} to "
         f"provider {name} at {host} (selected by {env})",
     )
     _flush(sys.stderr)
@@ -763,8 +766,9 @@ def _complete_prompt(
     model: str | None = None,
     env: dict[str, str] | os._Environ[str] | Any | None = None,
     provider: str | None = None,
+    what: str = "repository context",
 ) -> str:
-    """Run a bounded single-turn completion via the configured provider."""
+    """Run a bounded single-turn completion via the configured provider; "" on failure."""
     spec = pick_provider(env, provider=provider)
     if spec is None:
         return ""
@@ -772,6 +776,7 @@ def _complete_prompt(
     req = urllib.request.Request(
         url, data=json.dumps(payload).encode("utf8"), headers=headers, method="POST"
     )
+    _disclose(str(spec["name"]), str(spec["env"]), url, len(user), what)
     parts: list[str] = []
     n_chars = 0
     try:
@@ -806,7 +811,9 @@ def hyde_query(
         "plausible code snippet or technical explanation (under 150 words) that would "
         "appear in the codebase to answer it. Output only the snippet/explanation."
     )
-    hypo = _complete_prompt(system, question, model=model, env=env, provider=provider)
+    hypo = _complete_prompt(
+        system, question, model=model, env=env, provider=provider, what="your question"
+    )
     return hypo or question
 
 

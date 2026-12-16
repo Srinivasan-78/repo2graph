@@ -1,0 +1,264 @@
+"""Regression tests for the defects found reviewing `develop` before release."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from conftest import StubEmbedder
+
+from repo2graph import cli_query, fetch
+from repo2graph.cli import main
+from repo2graph.export import path as artifact_path
+from repo2graph.integrity import IntegrityReport, _check_checksums, verify_artifacts
+from repo2graph.mcp import run_tool
+from repo2graph.query import Index
+from repo2graph.security import redact_content
+
+
+def _build(repo: Path, out: Path, *extra: str) -> list[dict]:
+    assert main(["build", str(repo), "-o", str(out), *extra]) == 0
+    text = artifact_path(out, "chunks.jsonl").read_text(encoding="utf8")
+    return [json.loads(line) for line in text.splitlines()]
+
+
+@pytest.fixture
+def two_langs(tmp_path: Path) -> Path:
+    repo = tmp_path / "src"
+    for rel, text in {
+        "a/pay.py": "from b.util import charge_card\n\ndef pay():\n    return charge_card()\n",
+        "b/util.py": "def charge_card():\n    return 1\n",
+        "b/pay.js": "function charge_card() { return 1; }\n",
+    }.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text, encoding="utf8")
+    out = tmp_path / "out"
+    _build(repo, out)
+    return out
+
+
+# --- scoped search ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("prefix", ["a/", "/a/", "./a/", "a\\"])
+def test_path_prefix_holds_for_linked_code_too(two_langs: Path, prefix: str) -> None:
+    pack = Index(two_langs).pack_context("pay charge_card", path_prefix=prefix)
+    assert {c["path"] for c in pack["chunks"]} == {"a/pay.py"}
+
+
+@pytest.mark.parametrize("detail", ["outline", None])
+def test_mcp_search_filters_reach_the_index(two_langs: Path, detail: str | None) -> None:
+    args = {"query": "charge_card", "path_prefix": "b/", "lang": "python", "repo_map": False}
+    if detail:
+        args["detail"] = detail
+    text = str(run_tool(two_langs, None, "repo_search", args))
+    assert "b/util.py" in text
+    assert "b/pay.js" not in text
+    assert "a/pay.py" not in text
+
+
+# --- embed -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("flags", [[], ["--embed-view", "compact"]])
+def test_embedding_leaves_the_index_valid(mini_index, use_stub_embedder, capsys, flags) -> None:
+    main(["embed", "-o", str(mini_index), *flags])
+    report = verify_artifacts(mini_index)
+    assert (report.status, report.errors) == ("valid", [])
+
+
+def test_int8_vectors_are_not_reused_for_float32(mini_index, use_stub_embedder, capsys) -> None:
+    main(["embed", "-o", str(mini_index), "--quantize", "int8"])
+    capsys.readouterr()
+    main(["embed", "-o", str(mini_index)])
+    assert json.loads(capsys.readouterr().out)["reused"] == 0
+
+
+def test_a_truncated_index_accepts_the_model_it_was_built_with(
+    mini_index, use_stub_embedder, capsys
+) -> None:
+    main(["embed", "-o", str(mini_index), "--dim", "4"])
+    idx = Index(mini_index)
+    embedder = StubEmbedder()
+    assert idx.fuse_ok(embedder) == (True, "")
+    assert len(idx._encode_query("anything", embedder) or ()) == 4
+
+
+def test_ann_rows_are_mapped_to_chunks(mini_index, use_stub_embedder, capsys, monkeypatch) -> None:
+    pytest.importorskip("usearch")
+    pytest.importorskip("numpy")
+    from repo2graph import embed
+
+    monkeypatch.setattr(embed, "ANN_THRESHOLD", 0)
+    main(["embed", "-o", str(mini_index)])
+    idx = Index(mini_index)
+    assert idx._ann_index is not None
+    assert idx.vectors
+    # Not the first row: key 0 is position 0 whichever way keys are read.
+    want, vec = list(idx.vectors.items())[-1]
+    idx._ann_rows = [None if i == want else i for i in idx._ann_rows]
+    assert want not in [i for _, i in idx._dense_top_k(vec, idx.vectors)]
+    main(["embed", "-o", str(mini_index), "--force"])  # the sidecar just loaded is replaceable
+
+
+def test_token_margin_default_yields_to_an_explicit_zero() -> None:
+    args = argparse.Namespace(answer=True, budget_tokens=1000, tokenizer=None, token_margin=None)
+    assert cli_query._token_margin(args) == 0.25
+    args.token_margin = 0.0
+    assert cli_query._token_margin(args) == 0.0
+    args.token_margin, args.answer = None, False
+    assert cli_query._token_margin(args) == 0.0
+
+
+# --- secrets ---------------------------------------------------------------
+
+
+def test_a_secret_in_a_markdown_heading_is_redacted_everywhere(tmp_path: Path) -> None:
+    secret = "ghp_" + "a1B2c3D4e5F6" * 3
+    repo = tmp_path / "src"
+    repo.mkdir()
+    body = "\n".join(f"Paragraph {i} about deploying the service." for i in range(200))
+    (repo / "README.md").write_text(
+        f"# Deploy\n\n## key {secret}\n\n{body}\n\n### Nested\n\n{body}\n", encoding="utf8"
+    )
+    chunks = _build(repo, tmp_path / "out")
+    assert len(chunks) > 1
+    assert any("REDACTED" in c["text"] for c in chunks)
+    assert secret not in json.dumps(chunks)
+    excluded = _build(repo, tmp_path / "out2", "--secret-policy", "exclude-file")
+    assert secret not in json.dumps(excluded)
+
+
+@pytest.mark.parametrize("value", ["hunter2!pass", "P@ssw0rd#2026", "a$b%C9&dE*f"])
+def test_quoted_passwords_with_symbols_are_redacted(value: str) -> None:
+    text, count = redact_content(f'DB_PASSWORD = "{value}"\n')
+    assert count == 1
+    assert value not in text
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'token_url = "https://id.example.com/v1/token?x=1"',
+        'TOKEN = "https://id.example.com/v1"',
+        'password = "Enter your password1!"',
+        'secret = "${DB_PASSWORD}"',
+    ],
+)
+def test_ordinary_quoted_values_are_kept(line: str) -> None:
+    assert redact_content(line) == (line, 0)
+
+
+# --- the output directory --------------------------------------------------
+
+
+def test_build_refuses_to_delete_files_beside_an_index(mini_repo, mini_index, capsys) -> None:
+    for name in ("notes.txt", ".env"):
+        mine = mini_index / name
+        mine.write_text("mine", encoding="utf8")
+        with pytest.raises((ValueError, SystemExit), match="non-repo2graph files"):
+            main(["build", str(mini_repo), "-o", str(mini_index)])
+        assert mine.read_text(encoding="utf8") == "mine"
+        mine.unlink()
+    assert main(["build", str(mini_repo), "-o", str(mini_index)]) == 0
+
+
+def test_build_refuses_a_folder_that_contains_the_repository(mini_repo, capsys) -> None:
+    with pytest.raises((ValueError, SystemExit), match="contains the repository root"):
+        main(["build", str(mini_repo), "-o", str(mini_repo.parent), "--force"])
+    assert mini_repo.is_dir()
+
+
+# --- hostile repositories and indexes --------------------------------------
+
+
+def test_workers_do_not_import_from_the_current_directory(tmp_path: Path) -> None:
+    """`-c` workers put the cwd first on sys.path, and CI runs inside the repo."""
+    repo = tmp_path / "src"
+    (repo / "multiprocessing").mkdir(parents=True)
+    ran = tmp_path / "ran"
+    (repo / "multiprocessing" / "__init__.py").write_text(
+        f"open({str(ran)!r}, 'w').close()\n", encoding="utf8"
+    )
+    for i in range(8):
+        (repo / f"m{i}.py").write_text(f"def f{i}():\n    return {i}\n", encoding="utf8")
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONSAFEPATH"}
+    env["PYTHONPATH"] = str(Path(fetch.__file__).parents[1])
+    code = (
+        "import sys; sys.path[:] = [p for p in sys.path if p not in ('', sys.argv[1])]\n"
+        "from repo2graph import graph\n"
+        "graph.PARALLEL_MIN_FILES = 1\n"
+        "if __name__ == '__main__':\n"
+        "    g = graph.build(sys.argv[1], jobs=2)\n"
+        "    assert len(g.nodes) > 8, len(g.nodes)\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code, str(repo)], cwd=repo, env=env, capture_output=True, timeout=120
+    )
+    assert proc.returncode == 0, proc.stderr.decode("utf8", "replace")
+    assert not ran.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows executable lookup")
+def test_git_is_not_looked_up_in_the_current_directory() -> None:
+    env = {k: v for k, v in os.environ.items() if k != "NODEFAULTCURRENTDIRECTORYINEXEPATH"}
+    code = "import os, repo2graph; print(os.environ['NoDefaultCurrentDirectoryInExePath'])"
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, timeout=60)
+    assert out.stdout.strip() == b"1", out.stderr
+
+
+@pytest.mark.parametrize("key", ["//host/share/x", "\\\\host\\share\\x", "C:/x", "/x", "a/../../x"])
+def test_outside_manifest_paths_are_refused_unresolved(tmp_path: Path, key, monkeypatch) -> None:
+    report = IntegrityReport(status="valid")
+    monkeypatch.setattr(Path, "resolve", lambda *a, **k: pytest.fail("resolved a hostile path"))
+    _check_checksums(tmp_path, {key: "sha256:0"}, report)
+    assert report.status == "corrupt"
+
+
+def test_deeply_nested_metadata_is_corrupt_not_a_crash(mini_index) -> None:
+    artifact_path(mini_index, "manifest.json").write_text("[" * 200_000, encoding="utf8")
+    assert verify_artifacts(mini_index).status == "corrupt"
+
+
+def test_sse_on_loopback_refuses_another_hostname(mini_index) -> None:
+    pytest.importorskip("starlette")
+    from starlette.testclient import TestClient
+
+    from repo2graph.mcp.server import build_mcp_server, create_sse_app
+
+    app = create_sse_app(build_mcp_server(mini_index), bind_host="127.0.0.1")
+    post = {"url": "/messages/?session_id=" + "0" * 32, "json": {}}
+    assert TestClient(app, base_url="http://evil.example").post(**post).status_code == 421
+    for base in ("http://127.0.0.1:8765", "http://localhost:8765", "http://localhost"):
+        assert TestClient(app, base_url=base).post(**post).status_code == 404  # no such session
+
+
+# --- kept clones -----------------------------------------------------------
+
+
+def _git(cwd: Path, *args: str) -> str:
+    ident = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+    proc = subprocess.run(
+        ["git", *ident, *args], cwd=cwd, capture_output=True, check=True, stdin=subprocess.DEVNULL
+    )
+    return proc.stdout.decode("utf8").strip()
+
+
+def test_a_kept_clone_moves_to_the_branchs_new_commit(tmp_path: Path) -> None:
+    origin = tmp_path / "owner" / "repo"
+    origin.mkdir(parents=True)
+    _git(origin, "init", "-q", "-b", "main")
+    _git(origin, "commit", "-q", "--allow-empty", "-m", "one")
+    keep = tmp_path / "keep"
+    keep.mkdir()
+    _git(keep, "clone", "-q", str(origin).replace("\\", "/"), "repo")
+    _git(origin, "commit", "-q", "--allow-empty", "-m", "two")
+    target = fetch.clone("owner/repo", keep, ref="main")
+    assert _git(target, "rev-parse", "HEAD") == _git(origin, "rev-parse", "HEAD")
+    with pytest.raises(RuntimeError, match="is a clone of owner/repo, not other/repo"):
+        fetch.clone("other/repo", keep)

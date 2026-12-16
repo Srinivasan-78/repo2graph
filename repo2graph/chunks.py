@@ -521,21 +521,25 @@ def _file_chunks(
         header.append(f"# imports: {', '.join(i for i in imports if i)}")
     if defines:
         header.append(f"# defines: {', '.join(defines)}")
-    # Whole-body scan before the split, as for symbols.
+    # Whole-body scan before any split, as for symbols: a heading is repeated in the
+    # headers of its sections, so those must be cut from the redacted text.
+    proc_body, _ = _process_chunk_content(body, nid, n["path"], policy, g)
     # Only split Markdown by headings when the file exceeds MAX_CHARS so small
     # docs remain a single chunk (preserving golden/compat baselines).
-    if not spans and len(body) > MAX_CHARS and n["path"].lower().endswith(_MD_DOC_EXTS):
-        sections = _markdown_sections(lines)
+    if (
+        proc_body is not None
+        and not spans
+        and len(body) > MAX_CHARS
+        and n["path"].lower().endswith(_MD_DOC_EXTS)
+    ):
+        sections = _markdown_sections(_lines(proc_body))
         if len(sections) > 1:
             chunk_idx = 0
             for sec_path, sec_start, sec_end, sec_body in sections:
-                proc_sec, _ = _process_chunk_content(sec_body, nid, n["path"], policy, g)
-                if proc_sec is None:
-                    continue
                 sec_header = list(header)
                 if sec_path:
                     sec_header.append(f"# section: {sec_path}")
-                for part, lo, hi in _split_spans(proc_sec):
+                for part, lo, hi in _split_spans(sec_body):
                     md_start = min(sec_end, sec_start + lo)
                     md_end = min(sec_end, sec_start + hi)
                     yield {
@@ -561,7 +565,6 @@ def _file_chunks(
                     chunk_idx += 1
             return
 
-    proc_body, _ = _process_chunk_content(body, nid, n["path"], policy, g)
     body_spans = _split_spans(proc_body) if proc_body is not None else []
     for i, (part, lo, hi) in enumerate(body_spans):
         p_start: int | None

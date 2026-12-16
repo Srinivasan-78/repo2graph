@@ -36,6 +36,7 @@ import subprocess
 import sys
 import tempfile
 from collections import defaultdict
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -423,8 +424,10 @@ def main(argv: list[str] | None = None) -> int:
         for t in task_list:
             repo, idx, root = repos[t["repo"]], indexes[t["repo"]], roots[t["repo"]]
             for budget in budgets:
-                full = idx.pack_context(t["query"], budget_tokens=budget, exclude_secrets=True)
-                cite = idx.pack_context(
+                # Relevance order, because MRR is read off the pack; recall ignores order.
+                pack = partial(idx.pack_context, order="relevance", include_timings=True)
+                full = pack(t["query"], budget_tokens=budget, exclude_secrets=True)
+                cite = pack(
                     t["query"],
                     budget_tokens=budget,
                     exclude_secrets=True,
@@ -433,16 +436,16 @@ def main(argv: list[str] | None = None) -> int:
                     max_neighbours=2,
                     precision_first=True,
                 )
-                bm25 = idx.pack_context(
+                bm25 = pack(
                     t["query"], budget_tokens=budget, exclude_secrets=True, expand_graph=False
                 )
-                cond = idx.pack_context(
+                cond = pack(
                     t["query"],
                     budget_tokens=budget,
                     exclude_secrets=True,
                     conditional_expansion=True,
                 )
-                cond_cite = idx.pack_context(
+                cond_cite = pack(
                     t["query"],
                     budget_tokens=budget,
                     exclude_secrets=True,
@@ -454,40 +457,45 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 vec = vec_bm25 = vec_cite = vec_cond = None
                 if embedder is not None:
-                    vec = idx.pack_context(
-                        t["query"], budget_tokens=budget, exclude_secrets=True, embedder=embedder
-                    )
-                    vec_bm25 = idx.pack_context(
+                    vec = pack(
                         t["query"],
                         budget_tokens=budget,
                         exclude_secrets=True,
                         embedder=embedder,
+                        vectors=idx.vectors,
+                    )
+                    vec_bm25 = pack(
+                        t["query"],
+                        budget_tokens=budget,
+                        exclude_secrets=True,
+                        embedder=embedder,
+                        vectors=idx.vectors,
                         expand_graph=False,
                     )
                     # Both knobs were only ever measured without vectors, so neither
                     # verdict transferred to the dense configuration. Removing a
                     # public flag on evidence from one configuration would be a guess.
-                    vec_cite = idx.pack_context(
+                    vec_cite = pack(
                         t["query"],
                         budget_tokens=budget,
                         exclude_secrets=True,
                         embedder=embedder,
+                        vectors=idx.vectors,
                         k=10,
                         neighbours="cite",
                         max_neighbours=2,
                         precision_first=True,
                     )
-                    vec_cond = idx.pack_context(
+                    vec_cond = pack(
                         t["query"],
                         budget_tokens=budget,
                         exclude_secrets=True,
                         embedder=embedder,
+                        vectors=idx.vectors,
                         conditional_expansion=True,
                     )
                 reranked = (
-                    idx.pack_context(
-                        t["query"], budget_tokens=budget, exclude_secrets=True, rerank=reranker
-                    )
+                    pack(t["query"], budget_tokens=budget, exclude_secrets=True, rerank=reranker)
                     if reranker is not None
                     else None
                 )

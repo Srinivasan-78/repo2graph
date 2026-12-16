@@ -271,6 +271,22 @@ def _federated(args: argparse.Namespace) -> list[tuple[str, Index]] | None:
     return open_indexes(dirs)
 
 
+def _token_margin(args: argparse.Namespace) -> float:
+    """`--token-margin`, or when it was not given, headroom for an estimated `--answer` pack."""
+    margin: float | None = getattr(args, "token_margin", None)
+    if margin is not None:
+        return margin
+    if (
+        getattr(args, "answer", False)
+        and getattr(args, "budget_tokens", None) is not None
+        and getattr(args, "tokenizer", None) in (None, "heuristic")
+    ):
+        from .answer import TOKEN_ESTIMATE_MARGIN
+
+        return TOKEN_ESTIMATE_MARGIN
+    return 0.0
+
+
 @_retry_without_cache
 def cmd_rag(args: argparse.Namespace) -> int:
     """Pack an agent-ready, citation-carrying context for one question."""
@@ -289,7 +305,7 @@ def cmd_rag(args: argparse.Namespace) -> int:
                 budget_chars=args.budget,
                 budget_tokens=getattr(args, "budget_tokens", None),
                 count_tokens=_token_counter(getattr(args, "tokenizer", None)),
-                token_margin=getattr(args, "token_margin", 0.0) or 0.0,
+                token_margin=_token_margin(args),
                 min_confidence=args.min_conf,
                 expand_graph=not args.no_expand,
                 exclude_secrets=not getattr(args, "include_secrets", False),
@@ -304,27 +320,16 @@ def cmd_rag(args: argparse.Namespace) -> int:
     idx = _open_index(out, args)
     vectors, embedder = _resolve_vectors(idx, args, out)
     _warn_exclude_secrets_deprecated(args)
-    tok_name = getattr(args, "tokenizer", None)
-    margin = getattr(args, "token_margin", 0.0) or 0.0
-    if (
-        getattr(args, "answer", False)
-        and getattr(args, "budget_tokens", None) is not None
-        and margin == 0.0
-        and tok_name in (None, "heuristic")
-    ):
-        from .answer import TOKEN_ESTIMATE_MARGIN
-
-        margin = TOKEN_ESTIMATE_MARGIN
     pack_vectors: dict[Any, Any] | None = vectors
     if getattr(args, "hyde", False) and getattr(args, "answer", False) and embedder is not None:
         from .answer import hyde_query
 
         hypo = hyde_query(args.query, model=args.model, provider=args.provider)
         if hypo and hypo != args.query:
-            qvecs = list(embedder.encode([hypo]))
-            if qvecs:
+            qvec = idx._encode_query(hypo, embedder)
+            if qvec is not None:
                 pack_vectors = dict(vectors) if vectors is not None else {}
-                pack_vectors["query"] = qvecs[0]
+                pack_vectors["query"] = qvec
     pack = idx.pack_context(
         args.query,
         k=args.k,
@@ -341,8 +346,8 @@ def cmd_rag(args: argparse.Namespace) -> int:
         extra_secret_dirs=getattr(args, "extra_secret_dirs", None) or None,
         expansion=getattr(args, "expansion", None),
         edge_types=getattr(args, "edge_types", None) or None,
-        count_tokens=_token_counter(tok_name),
-        token_margin=margin,
+        count_tokens=_token_counter(getattr(args, "tokenizer", None)),
+        token_margin=_token_margin(args),
         rerank=_resolve_reranker(args),
         order="relevance" if getattr(args, "answer", False) else "reading",
     )
@@ -358,6 +363,8 @@ def _rag_output(args: argparse.Namespace, pack: dict[str, Any]) -> int:
             audit = verify_grounding(text, pack, model=args.model, provider=args.provider)
             if audit:
                 _emit(f"\n{audit}")
+            else:
+                diagnostic("warning: --verify-answer got no reply; the answer was not checked")
         # 3: an answer was printed but a size or time bound cut it short.
         return 0 if getattr(text, "complete", True) else 3
     if args.format == "json":
@@ -377,7 +384,6 @@ def cmd_embed(args: argparse.Namespace) -> int | None:
     if getattr(args, "verify_rag", False):
         return cmd_verify_rag(args)
     from .embed import (
-        EMBED_PRESETS,
         build_vectors,
         make_embedder,
         model_id_of,
@@ -390,15 +396,11 @@ def cmd_embed(args: argparse.Namespace) -> int | None:
 
     out = Path(args.out)
     chunks = read_jsonl(_require_index(out, "chunks.jsonl"))
-    model_name = args.model
-    preset = getattr(args, "embed_preset", None)
-    if not model_name and preset in EMBED_PRESETS:
-        model_name = EMBED_PRESETS[preset]
     view = getattr(args, "embed_view", "full") or "full"
     quantize = getattr(args, "quantize", "float32") or "float32"
     dim_truncate = int(getattr(args, "dim", 0) or 0)
     try:
-        embedder = make_embedder(model_name, getattr(args, "embed_backend", None))
+        embedder = make_embedder(args.model, getattr(args, "embed_backend", None))
     except (RuntimeError, ValueError) as exc:
         raise SystemExit(str(exc)) from None
     model_id = model_id_of(embedder)
@@ -408,7 +410,7 @@ def cmd_embed(args: argparse.Namespace) -> int | None:
     hashes = {c["id"]: text_hash(c, view=view) for c in chunks if c.get("id")}
     reuse = {}
     if not args.force:
-        reuse = _reusable_vectors(npy, model_id, hashes)
+        reuse = _reusable_vectors(npy, model_id, hashes, quantize, dim_truncate)
     vectors = build_vectors(
         chunks,
         embedder,
@@ -453,12 +455,11 @@ def cmd_embed(args: argparse.Namespace) -> int | None:
         build_id=build_id,
         quantization=quantize,
         embed_view=view,
+        dim_truncate=dim_truncate,
     )
-    written_files = [artifact_rel("vectors.npy"), artifact_rel("vectors.meta.json")]
-    ann_path = write_ann_index(npy, vectors, chunk_ids, dim)
-    if ann_path is not None:
-        written_files.append(artifact_rel(ann_path.name))
-    register_written(out, written_files)
+    # Not in the manifest: optional, and write_vectors drops it whenever the vectors change.
+    write_ann_index(npy, vectors, chunk_ids, dim)
+    register_written(out, [artifact_rel("vectors.npy"), artifact_rel("vectors.meta.json")])
     reused = len(set(reuse) & set(vectors))
     _emit(
         json.dumps(
@@ -476,10 +477,17 @@ def cmd_embed(args: argparse.Namespace) -> int | None:
     return None
 
 
-def _reusable_vectors(npy: Path, model_id: str, hashes: dict[str, Any]) -> dict[str, Any]:
+def _reusable_vectors(
+    npy: Path,
+    model_id: str,
+    hashes: dict[str, Any],
+    quantize: str = "float32",
+    dim_truncate: int = 0,
+) -> dict[str, Any]:
     """Stored vectors whose chunk id *and* chunk text are both unchanged.
 
-    Correct by construction: a chunk's vector depends on its own text only.
+    Vectors stored with less precision or width than now asked for are not
+    reused: what quantizing or truncating dropped cannot be restored.
     """
     from .embed import load_vectors
 
@@ -490,6 +498,10 @@ def _reusable_vectors(npy: Path, model_id: str, hashes: dict[str, Any]) -> dict[
     except (OSError, ValueError, KeyError, ImportError):
         return {}
     if not previous or meta.get("model_id") != model_id:
+        return {}
+    if meta.get("quantization") == "int8" and quantize != "int8":
+        return {}
+    if meta.get("dim_truncate", 0) not in (0, dim_truncate):
         return {}
     # Parallel lists read off disk: a length mismatch means corrupt metadata, and
     # pairing them anyway would reuse a vector against another chunk's hash.

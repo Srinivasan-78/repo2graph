@@ -245,7 +245,9 @@ def cmd_build(args: argparse.Namespace) -> int:
             )
         )
         prev = prev_state.result() if prev_state else None  # before dump_all replaces it
-        written, n_chunks = dump_all(g, chunks, outdir, formats, args.viz_nodes)
+        written, n_chunks = dump_all(
+            g, chunks, outdir, formats, args.viz_nodes, force=bool(getattr(args, "force", False))
+        )
 
         # Still under the lock: both rewrite files of the index just published.
         if write_human_changelog:

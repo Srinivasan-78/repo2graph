@@ -35,7 +35,8 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from ctypes import wintypes
 from typing import TYPE_CHECKING, Any
 
@@ -500,9 +501,28 @@ def _round(
     initializer: Callable[[Any], None],
 ) -> _Round:
     """One finished `_Round` over `todo`."""
-    this = _Round(fn, items, todo, jobs, timeout, initializer)
-    this.run()
+    with _safe_path():
+        this = _Round(fn, items, todo, jobs, timeout, initializer)
+        this.run()
     return this
+
+
+@contextmanager
+def _safe_path() -> Iterator[None]:
+    """Start workers without the current directory on `sys.path`.
+
+    multiprocessing launches them with `python -c`, which puts it first: a
+    `multiprocessing/` folder in the repository being indexed would be executed.
+    """
+    before = os.environ.get("PYTHONSAFEPATH")
+    os.environ["PYTHONSAFEPATH"] = "1"
+    try:
+        yield
+    finally:
+        if before is None:
+            del os.environ["PYTHONSAFEPATH"]
+        else:
+            os.environ["PYTHONSAFEPATH"] = before
 
 
 def _refuse_to_nest() -> None:

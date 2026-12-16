@@ -1,6 +1,13 @@
 import importlib
+import os
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+if sys.platform == "win32":
+    # Windows looks in the current directory before PATH, so a `git.exe` in the
+    # repository being indexed would run in place of git.
+    os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
 
 if TYPE_CHECKING:
     from .chunks import build_chunks, iter_chunks

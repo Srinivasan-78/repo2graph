@@ -109,6 +109,11 @@ def tool_repo_search(
             "repo_search needs a non-empty `query`: a question, search terms or a "
             "symbol name (e.g. 'pack_context' or 'how does export work')."
         )
+    scope: dict[str, Any] = {}
+    if isinstance(path_prefix, str) and path_prefix.strip():
+        scope["path_prefix"] = _str(path_prefix, 256).strip()
+    if isinstance(lang, str) and lang.strip():
+        scope["lang"] = _str(lang, 32).strip()
     if detail == "outline":
         if cursor is not None or budget_tokens is not None:
             return ToolError(
@@ -119,6 +124,7 @@ def tool_repo_search(
             query,
             extra_secret_keywords=SECRET_RULES["keywords"] or None,
             extra_secret_dirs=SECRET_RULES["dirs"] or None,
+            **scope,
         )
         return "\n".join(lines) or "No matches. Try other words."
     paged = cursor is not None
@@ -126,7 +132,7 @@ def tool_repo_search(
     digest = identity = ""
     if paged:
         digest = args_digest(
-            "repo_search", {"query": query, "hops": _clamp(hops, 1, 0, MCP_MAX_HOPS)}
+            "repo_search", {"query": query, "hops": _clamp(hops, 1, 0, MCP_MAX_HOPS), **scope}
         )
         identity = index_identity(index)
         try:
@@ -156,13 +162,9 @@ def tool_repo_search(
         else None
     )
     # Passed only when asked for, so the plain call stays exactly as it was.
-    asked: dict[str, Any] = {"seed_offset": offset} if paged else {}
+    asked: dict[str, Any] = {"seed_offset": offset, **scope} if paged else {**scope}
     if isinstance(repo_map, bool):
         asked["repo_map"] = repo_map
-    if isinstance(path_prefix, str) and path_prefix.strip():
-        asked["path_prefix"] = _str(path_prefix, 256).strip()
-    if isinstance(lang, str) and lang.strip():
-        asked["lang"] = _str(lang, 32).strip()
     pack = index.pack_context(
         query,
         k=_clamp(k, 8, 1, MCP_MAX_K),

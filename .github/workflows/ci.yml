@@ -253,6 +253,14 @@ jobs:
           pip install --require-hashes -r requirements-rag.txt
           pytest -q tests/test_vectors.py -k test_real_sentence_transformers_smoke_test
 
+      # Every other cell runs without numpy or usearch, so it only tests the fallbacks.
+      - name: Vector tests with numpy and usearch
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        run: |
+          uv export --locked --no-emit-project --extra rag-ann -o requirements-ann.txt
+          pip install --require-hashes -r requirements-ann.txt
+          pytest -q tests/test_rag.py tests/test_rag_improvements.py tests/test_vectors.py tests/test_static_embedder.py tests/test_develop_review.py
+
   drift:
     name: Upstream Dependency Drift Canary (Unlocked)
     # What the locked matrix gives up: it no longer notices that a new release

@@ -29,11 +29,6 @@ from .export import atomic_write
 # retrieval; it is also what lands in vectors.meta.json, so the mismatch guard
 # always compares two resolved names and never against None.
 DEFAULT_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
-CODE_EMBED_MODEL = "nomic-ai/CodeRankEmbed"
-EMBED_PRESETS: dict[str, str] = {
-    "default": DEFAULT_MODEL,
-    "code": CODE_EMBED_MODEL,
-}
 EMBED_VIEWS = ("full", "compact")
 QUANTIZATIONS = ("float32", "int8")
 ANN_THRESHOLD = 50_000
@@ -307,6 +302,7 @@ def write_vectors(
     build_id: str | None = None,
     quantization: str = "float32",
     embed_view: str = "full",
+    dim_truncate: int = 0,
 ) -> int:
     """Write vectors.npy plus its sibling vectors.meta.json; return the count.
 
@@ -320,6 +316,8 @@ def write_vectors(
     if quantization not in QUANTIZATIONS:
         raise ValueError(f"unknown quantization {quantization!r}; choose from {QUANTIZATIONS}")
     p = Path(path)
+    # An ANN sidecar belongs to the vectors being replaced.
+    p.with_suffix(".usearch").unlink(missing_ok=True)
     ids = list(chunk_ids)
     hashes = list(text_hashes) if text_hashes is not None else [""] * len(ids)
     if len(hashes) != len(ids):
@@ -346,6 +344,8 @@ def write_vectors(
         meta["scales"] = scales
     else:
         _npy_write(p, rows, dim, descr=_NPY_DESCR)
+    if dim_truncate:
+        meta["dim_truncate"] = dim_truncate
     if embed_view != "full":
         meta["embed_view"] = embed_view
     if build_id:
@@ -410,7 +410,10 @@ def write_ann_index(
     *,
     force: bool = False,
 ) -> Path | None:
-    """Optionally build a usearch HNSW sidecar (`vectors.usearch`) when `rag-ann` is installed."""
+    """Optionally build a usearch HNSW sidecar (`vectors.usearch`) when `rag-ann` is installed.
+
+    Key `i` is the vector of `chunk_ids[i]` in vectors.meta.json.
+    """
     ids = [cid for cid in chunk_ids if cid in vectors]
     if not force and len(ids) <= ANN_THRESHOLD:
         return None
@@ -424,7 +427,8 @@ def write_ann_index(
     keys = np.arange(len(ids), dtype=np.uint64)
     mat = np.asarray([vectors[cid] for cid in ids], dtype=np.float32)
     index.add(keys, mat)
-    index.save(str(out_path))
+    with atomic_write(out_path, "wb") as fh:
+        fh.write(index.save())
     return out_path
 
 

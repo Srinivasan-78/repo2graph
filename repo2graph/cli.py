@@ -595,10 +595,10 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
     r.add_argument(
         "--token-margin",
         type=_unit_float,
-        default=0.0,
+        default=None,
         metavar="FRACTION",
         help="fill the pack to --budget-tokens / (1 + FRACTION), headroom for a counter "
-        "that under-counts (default: 0)",
+        "that under-counts (default: 0, or 0.25 with --answer and the heuristic counter)",
     )
     r.add_argument(
         "--context-budget-tokens",
@@ -682,13 +682,6 @@ def _add_index_commands(sub: _Subparsers) -> None:
         "append @<commit> to pin a Hugging Face revision, e.g. MODEL@1a2b3c",
     )
     _add_embed_backend_flag(e)
-    e.add_argument(
-        "--embed-preset",
-        choices=("default", "code"),
-        default=None,
-        help="model preset when --model is omitted: 'default' (all-MiniLM-L6-v2) or "
-        "'code' (nomic-ai/CodeRankEmbed, 8k context)",
-    )
     e.add_argument(
         "--embed-view",
         choices=("full", "compact"),

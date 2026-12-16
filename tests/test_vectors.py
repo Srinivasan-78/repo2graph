@@ -245,7 +245,10 @@ def test_embed_appends_to_the_manifest_without_disturbing_it(mini_index, use_stu
     for name, note in before["files"].items():
         assert after["files"][name] == note, name
     # Checksums can only grow: any entry that existed before embed must not change
+    # (stats.json does: embed sets its `has_vectors`.)
     for rel, ck in before.get("checksums", {}).items():
+        if rel == "agent/stats.json":
+            continue
         assert after.get("checksums", {}).get(rel) == ck, (rel, ck)
 
 

@@ -797,6 +797,8 @@ class Index:
         self._overview: str | None = None
         self._query_vec_cache: OrderedDict[tuple[str, str], Vector] = OrderedDict()
         self._ann_index: Any = None
+        # ANN key -> chunk position; None for a vector whose chunk is gone.
+        self._ann_rows: list[int | None] = []
         # Read at open: an unsupported format fails here, and the held graph is
         # tied to this build (a refresh must not change what `manifest` says it
         # answered from). `or None` keeps an unreadable manifest lazy.
@@ -941,9 +943,13 @@ class Index:
             try:
                 from usearch.index import Index as UsearchIndex
 
-                self._ann_index = UsearchIndex.restore(str(usearch_path), view=True)
-            except (ImportError, OSError, RuntimeError):
-                self._ann_index = None
+                # Loaded, not memory-mapped: a map would block re-embedding on Windows.
+                ann = UsearchIndex.restore(str(usearch_path))
+            except (ImportError, OSError, RuntimeError, ValueError):
+                ann = None
+            rows = [pos.get(cid) for cid in meta.get("chunk_ids") or []]
+            if ann is not None and len(ann) == len(rows) and ann.ndim == meta.get("dim"):
+                self._ann_index, self._ann_rows = ann, rows
 
     def fuse_ok(self, embedder: Embedder) -> tuple[bool, str]:
         """Verify embedder compatibility with index vector dimensions and model.
@@ -976,6 +982,7 @@ class Index:
             query_dim = dim_of(embedder)
         except Exception as exc:  # noqa: BLE001 - resilience boundary: external embedder model inference failure
             return False, f"the active embedder could not be measured: {exc}"
+        query_dim = min(query_dim, self.vector_meta.get("dim_truncate") or query_dim)
         if index_dim != query_dim:
             return False, (
                 f"embedding width mismatch: the index vectors are {index_dim} "
@@ -1400,8 +1407,8 @@ class Index:
                 matches = self._ann_index.search(np.asarray(qvec, dtype=np.float32), limit)
                 out: list[tuple[float, int]] = []
                 for key, dist in zip(matches.keys, matches.distances, strict=True):
-                    idx = int(key)
-                    if 0 <= idx < n_chunks:
+                    idx = self._ann_rows[int(key)]
+                    if idx is not None:
                         out.append((1.0 - float(dist), idx))
                 if out:
                     return out[:limit]
@@ -1527,8 +1534,11 @@ class Index:
         return qvec, cvecs, ""
 
     def _encode_query(self, query: str, embedder: Embedder) -> Vector | None:
-        """Encode `query` with a bounded 256-entry LRU cache keyed by (model_id, query)."""
-        from .embed import model_id_of
+        """Encode `query` with a bounded 256-entry LRU cache keyed by (model_id, query).
+
+        Cut to the index's `embed --dim` width, so it compares with the stored vectors.
+        """
+        from .embed import _truncate_and_norm, model_id_of
 
         key = (model_id_of(embedder), query)
         cached = self._query_vec_cache.get(key)
@@ -1536,6 +1546,9 @@ class Index:
             self._query_vec_cache.move_to_end(key)
             return cached
         qvec = _first(embedder.encode([query]))
+        width = (self.vector_meta or {}).get("dim_truncate") or 0
+        if qvec is not None and width and len(qvec) > width:
+            qvec = _truncate_and_norm(qvec, width)
         if qvec is not None:
             self._query_vec_cache[key] = qvec
             if len(self._query_vec_cache) > 256:
@@ -1785,6 +1798,14 @@ class Index:
         )
         return head + ranked[RERANK_CANDIDATES:]
 
+    def _in_scope(
+        self, ranked: list[tuple[float, int]], path_prefix: str | None, lang: str | None
+    ) -> list[tuple[float, int]]:
+        """`ranked` without chunks outside `path_prefix` or in another language."""
+        if not path_prefix and not lang:
+            return ranked
+        return [(s, i) for s, i in ranked if _scoped(self.chunks[i], path_prefix, lang)]
+
     def outline(
         self,
         query: str,
@@ -1792,12 +1813,13 @@ class Index:
         *,
         extra_secret_keywords: tuple[str, ...] | list[str] | None = None,
         extra_secret_dirs: tuple[str, ...] | list[str] | None = None,
+        path_prefix: str | None = None,
+        lang: str | None = None,
     ) -> list[str]:
         """`path:start-end name: first line` for the best matches, best first."""
         asks_tests = asks_about_tests(query)
-        ranked = self._rerank_by_answerability(
-            query, self.score_rrf(query, word_forms=True), asks_tests
-        )
+        ranked = self._in_scope(self.score_rrf(query, word_forms=True), path_prefix, lang)
+        ranked = self._rerank_by_answerability(query, ranked, asks_tests)
         window = ranked[: limit * 3]
         if not asks_tests:
             window = self._demote_test_seeds(window)
@@ -2043,15 +2065,7 @@ class Index:
             word_forms=True,
         )
         score_ms = (time.perf_counter() - t_score) * 1000.0
-        if path_prefix or lang:
-            pfx = path_prefix.lstrip("/") if path_prefix else None
-            want_lang = lang.lower() if lang else None
-            ranked = [
-                (s, i)
-                for s, i in ranked
-                if (not pfx or (self.chunks[i].get("path") or "").startswith(pfx))
-                and (not want_lang or (self.chunks[i].get("lang") or "").lower() == want_lang)
-            ]
+        ranked = self._in_scope(ranked, path_prefix, lang)
         # Before any re-rank: weakness is read off the lexical distribution.
         if conditional_expansion and not is_lexical_weak(
             self._lexical_for_weakness(query, ranked, vectors, embedder),
@@ -2105,6 +2119,7 @@ class Index:
                 max_neighbours=max_neighbours,
                 secret=secret,
             )
+            graph_neighbours = [c for c in graph_neighbours if _scoped(c, path_prefix, lang)]
         expand_ms = (time.perf_counter() - t_expand) * 1000.0
         t_pack = time.perf_counter()
 
@@ -2202,6 +2217,14 @@ class Index:
         if include_timings:
             result["timings"] = timings
         return result
+
+
+def _scoped(chunk: Record, path_prefix: str | None, lang: str | None) -> bool:
+    """Whether `chunk` is under `path_prefix` and in `lang`; an empty filter admits all."""
+    prefix = (path_prefix or "").replace("\\", "/").removeprefix("./").lstrip("/")
+    return (chunk.get("path") or "").startswith(prefix) and (
+        not lang or (chunk.get("lang") or "").lower() == lang.lower()
+    )
 
 
 def _secret_filter(

@@ -168,11 +168,11 @@ TOOL_SCHEMAS = {
             },
             "path_prefix": {
                 "type": "string",
-                "description": "Optional path prefix filter (e.g. 'src/auth/').",
+                "description": "Only return code whose path starts with this (e.g. 'src/auth/').",
             },
             "lang": {
                 "type": "string",
-                "description": "Optional language filter (e.g. 'python', 'typescript').",
+                "description": "Only return code in this language (e.g. 'python', 'typescript').",
             },
             # `neighbours` / `max_neighbours` are not advertised: citation mode measured
             # worse than the default, and an agent picks its arguments from here.

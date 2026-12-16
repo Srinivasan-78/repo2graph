@@ -1460,7 +1460,6 @@ def test_rag_answer_exits_3_when_a_bound_cut_the_answer_short(monkeypatch, rag_o
 
 def test_score_rrf_with_precomputed_vectors(rag_index):
     """Item 7 (S-9): score_rrf with precomputed vectors dict ranks high-similarity chunks higher."""
-    numpy_was_loaded = "numpy" in sys.modules
     st_was_loaded = "sentence_transformers" in sys.modules
 
     base = rag_index.score("authenticate")
@@ -1478,8 +1477,6 @@ def test_score_rrf_with_precomputed_vectors(rag_index):
     fused_order = [i for _, i in fused]
     assert fused_order.index(candidates[1]) < fused_order.index(candidates[0])
 
-    if not numpy_was_loaded:
-        assert "numpy" not in sys.modules
     if not st_was_loaded:
         assert "sentence_transformers" not in sys.modules
 

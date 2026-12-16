@@ -428,8 +428,9 @@ DB_URL_RE = re.compile(
 
 # Credential assignments: api_key = "...", DB_PASSWORD = "hunter2..."
 ASSIGNMENT_RE = re.compile(
-    r"""(?i)(?:^|(?<=[^A-Za-z0-9_]))([A-Za-z0-9_.-]{0,40}?(?:pass(?:word|wd)|secret|token|api[-_]?key|auth[-_]?key|access[-_]?token)[A-Za-z0-9_.-]{0,40}?\s*[:=]\s*["'])([A-Za-z0-9_\-\.\+\/=]{6,})(["'])"""
+    r"""(?i)(?:^|(?<=[^A-Za-z0-9_]))([A-Za-z0-9_.-]{0,40}?(?:pass(?:word|wd)|secret|token|api[-_]?key|auth[-_]?key|access[-_]?token)(?P<suffix>[A-Za-z0-9_.-]{0,40}?)\s*[:=]\s*(?P<vq>["']))(?P<value>[A-Za-z0-9_\-\.\+\/=]{6,}|(?:(?!(?P=vq))[^\\\s]|\\[^\r\n]){6,1024})(?P=vq)"""
 )
+_PLAIN_VALUE_RE = re.compile(r"[A-Za-z0-9_\-.+/=]+")
 
 # Quoted-key credential pairs (`"password": "..."`, `'password': '...'`) and
 # YAML `db_password: "..."` at line start, which ASSIGNMENT_RE (quote right
@@ -769,11 +770,14 @@ def scan_content_secrets(text: str) -> list[tuple[str, int, int]]:
 
     windows = _keyword_windows(text)
     for m in _keyword_matches(ASSIGNMENT_RE, text, windows):
-        secret = m.group(2)
+        secret = m.group("value")
+        plain = _PLAIN_VALUE_RE.fullmatch(secret) is not None
+        if not plain and ("://" in secret or _NON_SECRET_SUFFIX_RE.match(m.group("suffix"))):
+            continue  # `token_url = "https://..."`
         if _json_secret_value_ok(secret):
-            findings.append(("CREDENTIAL_ASSIGNMENT", m.start(2), m.end(2)))
-        elif not _LOWER_IDENT_RE.fullmatch(secret) and _has_digit_and_letter(secret):
-            findings.append(("CREDENTIAL_ASSIGNMENT", m.start(2), m.end(2)))
+            findings.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
+        elif plain and not _LOWER_IDENT_RE.fullmatch(secret) and _has_digit_and_letter(secret):
+            findings.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
 
     findings.extend(
         ("CREDENTIAL_JSON", start, end) for start, end in _json_secret_spans(text, windows)
