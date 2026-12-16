@@ -1362,8 +1362,8 @@
       <data key="d3">CHANGELOG.md</data>
       <data key="d4">md</data>
       <data key="d5">doc</data>
-      <data key="d6">244717</data>
-      <data key="d7">3211</data>
+      <data key="d6">244821</data>
+      <data key="d7">3214</data>
       <data key="d8">0</data>
       <data key="d9">false</data>
       <data key="d_nodegraphics">
@@ -702050,6 +702050,582 @@ def describe(shape):
         </y:PolyLineEdge>
       </data>
     </edge>
+    <edge source="file:CHANGELOG.md" target="file:CITATION.cff">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.02</data>
+      <data key="d36">10</data>
+      <data key="d27">10</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:CHANGELOG.md" target="file:README.md">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.062</data>
+      <data key="d36">31</data>
+      <data key="d27">31</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:CHANGELOG.md" target="file:docs/cli.md">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.052</data>
+      <data key="d36">26</data>
+      <data key="d27">26</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:CHANGELOG.md" target="file:npm/package.json">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.018</data>
+      <data key="d36">9</data>
+      <data key="d27">9</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:CHANGELOG.md" target="file:pyproject.toml">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.052</data>
+      <data key="d36">26</data>
+      <data key="d27">26</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:CHANGELOG.md" target="file:repo2graph/__init__.py">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.036</data>
+      <data key="d36">18</data>
+      <data key="d27">18</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:CHANGELOG.md" target="file:server.json">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.036</data>
+      <data key="d36">18</data>
+      <data key="d27">18</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:CHANGELOG.md" target="file:uv.lock">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.042</data>
+      <data key="d36">21</data>
+      <data key="d27">21</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:CITATION.cff" target="file:README.md">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.02</data>
+      <data key="d36">10</data>
+      <data key="d27">10</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:CITATION.cff" target="file:docs/cli.md">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.016</data>
+      <data key="d36">8</data>
+      <data key="d27">8</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:CITATION.cff" target="file:npm/package.json">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.02</data>
+      <data key="d36">10</data>
+      <data key="d27">10</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:CITATION.cff" target="file:pyproject.toml">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.02</data>
+      <data key="d36">10</data>
+      <data key="d27">10</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:CITATION.cff" target="file:repo2graph/__init__.py">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.018</data>
+      <data key="d36">9</data>
+      <data key="d27">9</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:CITATION.cff" target="file:server.json">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.02</data>
+      <data key="d36">10</data>
+      <data key="d27">10</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:CITATION.cff" target="file:uv.lock">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.018</data>
+      <data key="d36">9</data>
+      <data key="d27">9</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:README.md" target="file:docs/cli.md">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.054</data>
+      <data key="d36">27</data>
+      <data key="d27">27</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:README.md" target="file:npm/package.json">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.018</data>
+      <data key="d36">9</data>
+      <data key="d27">9</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:README.md" target="file:pyproject.toml">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.038</data>
+      <data key="d36">19</data>
+      <data key="d27">19</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:README.md" target="file:repo2graph/__init__.py">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.026</data>
+      <data key="d36">13</data>
+      <data key="d27">13</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:README.md" target="file:server.json">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.022</data>
+      <data key="d36">11</data>
+      <data key="d27">11</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:README.md" target="file:uv.lock">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.024</data>
+      <data key="d36">12</data>
+      <data key="d27">12</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:docs/cli.md" target="file:npm/package.json">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.016</data>
+      <data key="d36">8</data>
+      <data key="d27">8</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:docs/cli.md" target="file:pyproject.toml">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.028</data>
+      <data key="d36">14</data>
+      <data key="d27">14</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:docs/cli.md" target="file:repo2graph/__init__.py">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.018</data>
+      <data key="d36">9</data>
+      <data key="d27">9</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:docs/cli.md" target="file:server.json">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.016</data>
+      <data key="d36">8</data>
+      <data key="d27">8</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:docs/cli.md" target="file:uv.lock">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.022</data>
+      <data key="d36">11</data>
+      <data key="d27">11</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:npm/package.json" target="file:pyproject.toml">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.02</data>
+      <data key="d36">10</data>
+      <data key="d27">10</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:npm/package.json" target="file:repo2graph/__init__.py">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.018</data>
+      <data key="d36">9</data>
+      <data key="d27">9</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:npm/package.json" target="file:server.json">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.02</data>
+      <data key="d36">10</data>
+      <data key="d27">10</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:npm/package.json" target="file:uv.lock">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.018</data>
+      <data key="d36">9</data>
+      <data key="d27">9</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:pyproject.toml" target="file:repo2graph/__init__.py">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.042</data>
+      <data key="d36">21</data>
+      <data key="d27">21</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:pyproject.toml" target="file:server.json">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.04</data>
+      <data key="d36">20</data>
+      <data key="d27">20</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:pyproject.toml" target="file:uv.lock">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.054</data>
+      <data key="d36">27</data>
+      <data key="d27">27</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:repo2graph/__init__.py" target="file:server.json">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.034</data>
+      <data key="d36">17</data>
+      <data key="d27">17</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:repo2graph/__init__.py" target="file:uv.lock">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.034</data>
+      <data key="d36">17</data>
+      <data key="d27">17</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
+    <edge source="file:server.json" target="file:uv.lock">
+      <data key="d19">CO_CHANGE</data>
+      <data key="d20">git-log</data>
+      <data key="d21">0.032</data>
+      <data key="d36">16</data>
+      <data key="d27">16</data>
+      <data key="d37">3</data>
+      <data key="d38">500</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
     <edge source="file:.github/SECURITY.md" target="file:README.md">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
@@ -702616,22 +703192,6 @@ def describe(shape):
       <data key="d21">0.006</data>
       <data key="d36">3</data>
       <data key="d27">3</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:CHANGELOG.md" target="file:README.md">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.06</data>
-      <data key="d36">30</data>
-      <data key="d27">30</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -704098,22 +704658,6 @@ def describe(shape):
         </y:PolyLineEdge>
       </data>
     </edge>
-    <edge source="file:docs/cli.md" target="file:pyproject.toml">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.026</data>
-      <data key="d36">13</data>
-      <data key="d27">13</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
     <edge source="file:docs/cli.md" target="file:repo2graph/answer.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
@@ -704472,550 +705016,6 @@ def describe(shape):
       <data key="d21">0.006</data>
       <data key="d36">3</data>
       <data key="d27">3</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:CHANGELOG.md" target="file:CITATION.cff">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.018</data>
-      <data key="d36">9</data>
-      <data key="d27">9</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:CHANGELOG.md" target="file:docs/cli.md">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.05</data>
-      <data key="d36">25</data>
-      <data key="d27">25</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:CHANGELOG.md" target="file:npm/package.json">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.016</data>
-      <data key="d36">8</data>
-      <data key="d27">8</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:CHANGELOG.md" target="file:pyproject.toml">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.05</data>
-      <data key="d36">25</data>
-      <data key="d27">25</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:CHANGELOG.md" target="file:repo2graph/__init__.py">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.034</data>
-      <data key="d36">17</data>
-      <data key="d27">17</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:CHANGELOG.md" target="file:server.json">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.034</data>
-      <data key="d36">17</data>
-      <data key="d27">17</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:CHANGELOG.md" target="file:uv.lock">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.04</data>
-      <data key="d36">20</data>
-      <data key="d27">20</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:CITATION.cff" target="file:README.md">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.018</data>
-      <data key="d36">9</data>
-      <data key="d27">9</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:CITATION.cff" target="file:docs/cli.md">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.014</data>
-      <data key="d36">7</data>
-      <data key="d27">7</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:CITATION.cff" target="file:npm/package.json">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.018</data>
-      <data key="d36">9</data>
-      <data key="d27">9</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:CITATION.cff" target="file:pyproject.toml">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.018</data>
-      <data key="d36">9</data>
-      <data key="d27">9</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:CITATION.cff" target="file:repo2graph/__init__.py">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.016</data>
-      <data key="d36">8</data>
-      <data key="d27">8</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:CITATION.cff" target="file:server.json">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.018</data>
-      <data key="d36">9</data>
-      <data key="d27">9</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:CITATION.cff" target="file:uv.lock">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.016</data>
-      <data key="d36">8</data>
-      <data key="d27">8</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:README.md" target="file:docs/cli.md">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.052</data>
-      <data key="d36">26</data>
-      <data key="d27">26</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:README.md" target="file:npm/package.json">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.016</data>
-      <data key="d36">8</data>
-      <data key="d27">8</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:README.md" target="file:pyproject.toml">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.036</data>
-      <data key="d36">18</data>
-      <data key="d27">18</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:README.md" target="file:repo2graph/__init__.py">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.024</data>
-      <data key="d36">12</data>
-      <data key="d27">12</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:README.md" target="file:server.json">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.02</data>
-      <data key="d36">10</data>
-      <data key="d27">10</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:README.md" target="file:uv.lock">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.022</data>
-      <data key="d36">11</data>
-      <data key="d27">11</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:docs/cli.md" target="file:npm/package.json">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.014</data>
-      <data key="d36">7</data>
-      <data key="d27">7</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:docs/cli.md" target="file:repo2graph/__init__.py">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.016</data>
-      <data key="d36">8</data>
-      <data key="d27">8</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:docs/cli.md" target="file:server.json">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.014</data>
-      <data key="d36">7</data>
-      <data key="d27">7</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:docs/cli.md" target="file:uv.lock">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.02</data>
-      <data key="d36">10</data>
-      <data key="d27">10</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:npm/package.json" target="file:pyproject.toml">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.018</data>
-      <data key="d36">9</data>
-      <data key="d27">9</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:npm/package.json" target="file:repo2graph/__init__.py">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.016</data>
-      <data key="d36">8</data>
-      <data key="d27">8</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:npm/package.json" target="file:server.json">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.018</data>
-      <data key="d36">9</data>
-      <data key="d27">9</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:npm/package.json" target="file:uv.lock">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.016</data>
-      <data key="d36">8</data>
-      <data key="d27">8</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:pyproject.toml" target="file:repo2graph/__init__.py">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.04</data>
-      <data key="d36">20</data>
-      <data key="d27">20</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:pyproject.toml" target="file:server.json">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.038</data>
-      <data key="d36">19</data>
-      <data key="d27">19</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:pyproject.toml" target="file:uv.lock">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.052</data>
-      <data key="d36">26</data>
-      <data key="d27">26</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:repo2graph/__init__.py" target="file:server.json">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.032</data>
-      <data key="d36">16</data>
-      <data key="d27">16</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:repo2graph/__init__.py" target="file:uv.lock">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.032</data>
-      <data key="d36">16</data>
-      <data key="d27">16</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:server.json" target="file:uv.lock">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.03</data>
-      <data key="d36">15</data>
-      <data key="d27">15</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">

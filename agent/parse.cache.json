@@ -1945,16 +1945,16 @@
     },
     "CHANGELOG.md": {
       "lang": "",
-      "lines": 3211,
+      "lines": 3214,
       "parsed": null,
-      "sha256": "21c994a987fece4dcdd135ffffe6e143c3ee2d23c5d25edf7dcbce186ba88fdc",
-      "size": 244717
+      "sha256": "39db3ee10baa77ff52867a7ad89eb2ca8482b3b25b80bcb36a50d72287cace63",
+      "size": 244821
     },
     "CITATION.cff": {
       "lang": "",
       "lines": 31,
       "parsed": null,
-      "sha256": "0647e01cd1f62b627263bd05d22d796eac4a96a69036538509817f2ffe576892",
+      "sha256": "d36c30060681a635e3a3294edff8564e76abf1000aab02be085e02f8abda2b03",
       "size": 1355
     },
     "CODE_OF_CONDUCT.md": {
@@ -1996,7 +1996,7 @@
       "lang": "",
       "lines": 305,
       "parsed": null,
-      "sha256": "0182505000322f3b34030b0e572720f51e889e44cc73f8d605796138ef18c170",
+      "sha256": "4cd830af3a8554aec77c10309191cdac0f80525218589f41f88920ad407c4350",
       "size": 18721
     },
     "REUSE.toml": {
@@ -8908,7 +8908,7 @@
       "lang": "",
       "lines": 1291,
       "parsed": null,
-      "sha256": "c223868abb4b6685d9af9bbb895cfbf73bd6813bfed7f5831a7ce379603439b2",
+      "sha256": "134dee5078e4c6762b3f400558aafef532252d763ddb2f28fdf751a599ba6261",
       "size": 81531
     },
     "docs/comparison.md": {
@@ -19581,14 +19581,14 @@
       "lang": "",
       "lines": 40,
       "parsed": null,
-      "sha256": "0aa82c6cf9159d681febec4509e070453741259a231165fbc8b396a56fd7783a",
+      "sha256": "acf3b09e06ba6198f03b81be16be52917928e1ec3fc52b384308ac1312bc71cf",
       "size": 977
     },
     "pyproject.toml": {
       "lang": "",
       "lines": 179,
       "parsed": null,
-      "sha256": "1f6dbb3d2288bb8ab42caf0da521edc792bd8c1744f40a584cdcece76649891f",
+      "sha256": "5f284eee0ba0be22675c82d8293fff1e7ecb907826283e53fe804a8d6ecfc74a",
       "size": 6785
     },
     "repo2graph/__init__.py": {
@@ -20106,7 +20106,7 @@
         "undecodable_slices": 0,
         "used_cpp": false
       },
-      "sha256": "cb1e2086b67617fe707b75868922527d839605f86e8ff870581da5d2b1aa0574",
+      "sha256": "931b262ccc408762e467eb9a2e4c308f9aee5291476a3a0c03d12d25e9e0337b",
       "size": 5746
     },
     "repo2graph/__main__.py": {
@@ -164343,7 +164343,7 @@
       "lang": "",
       "lines": 50,
       "parsed": null,
-      "sha256": "be2d5f0d42fd471dff424e33fb3fb7f0ea85dc2f7a132c85953ebcb9ae36f126",
+      "sha256": "76d264224e6c080601fa0bfb3f6bda0f32f73891602bbbe0c92e048b03c760e3",
       "size": 1759
     },
     "tests/_mcp_pool_server.py": {
@@ -378026,7 +378026,7 @@
       "lang": "",
       "lines": 3083,
       "parsed": null,
-      "sha256": "579819e47a2bf12efef943c1ff406d79f192cf8892bd7e6dad91c3e283bf7801",
+      "sha256": "6eb0eff050b75e65cbb216f0ec1c441af7a8a15756c1759ceeb8cbb1e035dd8c",
       "size": 610710
     }
   },

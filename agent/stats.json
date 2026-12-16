@@ -120,12 +120,22 @@
   "index_schema_version": "2",
   "limits_hit": {},
   "tested_symbol_fraction": 0.514,
-  "built_at_commit": "e651c00",
+  "built_at_commit": "580a439",
   "co_change_hotspots": [
     {
       "file_a": "CHANGELOG.md",
       "file_b": "README.md",
-      "weight": 30
+      "weight": 31
+    },
+    {
+      "file_a": "README.md",
+      "file_b": "docs/cli.md",
+      "weight": 27
+    },
+    {
+      "file_a": "pyproject.toml",
+      "file_b": "uv.lock",
+      "weight": 27
     },
     {
       "file_a": "repo2graph/export.py",
@@ -133,19 +143,9 @@
       "weight": 27
     },
     {
-      "file_a": "README.md",
+      "file_a": "CHANGELOG.md",
       "file_b": "docs/cli.md",
       "weight": 26
-    },
-    {
-      "file_a": "pyproject.toml",
-      "file_b": "uv.lock",
-      "weight": 26
-    },
-    {
-      "file_a": "repo2graph/graph.py",
-      "file_b": "tests/test_repo2graph.py",
-      "weight": 25
     }
   ]
 }

@@ -9,7 +9,7 @@
 | Classes | 273 |
 | Total edges | 55794 |
 | Languages | python=239, md=49, json=47, yml=25, typescript=25, tsx=8, toml=4, rust=4, yaml=3, txt=3, lock=2 |
-| Built at | e651c00 |
+| Built at | 580a439 |
 
 ## Top 10 most-connected files (by in-degree)
 
@@ -32,11 +32,11 @@ These files are frequently edited together — treat as implicit dependencies ev
 
 | File A | File B | Co-change count |
 | --- | --- | --- |
-| CHANGELOG.md | README.md | 30 |
+| CHANGELOG.md | README.md | 31 |
+| README.md | docs/cli.md | 27 |
+| pyproject.toml | uv.lock | 27 |
 | repo2graph/export.py | repo2graph/graph.py | 27 |
-| README.md | docs/cli.md | 26 |
-| pyproject.toml | uv.lock | 26 |
-| repo2graph/graph.py | tests/test_repo2graph.py | 25 |
+| CHANGELOG.md | docs/cli.md | 26 |
 
 ## Edge type breakdown
 
