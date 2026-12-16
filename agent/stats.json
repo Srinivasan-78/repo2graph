@@ -3,8 +3,8 @@
   "skipped_gitignore": 4,
   "skipped_dotfile": 2,
   "skipped_binary": 7,
-  "files": 421,
-  "edge:CONTAINS": 508,
+  "files": 420,
+  "edge:CONTAINS": 506,
   "parsed": 274,
   "parse_errors": 0,
   "symbol:function": 4704,
@@ -41,8 +41,8 @@
   "testable_symbols": 1623,
   "tested_symbols": 823,
   "entrypoints": 2818,
-  "nodes": 6807,
-  "edges": 54191,
+  "nodes": 6805,
+  "edges": 54189,
   "parse_errors_summary": "Files with parse errors: 0  (0 C/C++ files used cpp fallback)",
   "redacted_secret_chunks": 240,
   "hidden_unicode_chars": 16,
@@ -112,7 +112,6 @@
     "txt": 3,
     "lock": 2,
     "cff": 1,
-    "svg": 1,
     "html": 1,
     "javascript": 1,
     "typed": 1
@@ -121,7 +120,7 @@
   "index_schema_version": "2",
   "limits_hit": {},
   "tested_symbol_fraction": 0.507,
-  "built_at_commit": "5b1372e",
+  "built_at_commit": "037bc45",
   "co_change_hotspots": [
     {
       "file_a": "repo2graph/export.py",

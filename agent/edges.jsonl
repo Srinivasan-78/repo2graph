@@ -70,8 +70,6 @@
 {"src": "repo:repo2graph", "dst": "file:README.md", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
 {"src": "repo:repo2graph", "dst": "file:REUSE.toml", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
 {"src": "repo:repo2graph", "dst": "file:action.yml", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
-{"src": "repo:repo2graph", "dst": "dir:assets", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
-{"src": "dir:assets", "dst": "file:assets/social-preview.svg", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
 {"src": "repo:repo2graph", "dst": "dir:benchmarks", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
 {"src": "dir:benchmarks", "dst": "file:benchmarks/README.md", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
 {"src": "dir:benchmarks", "dst": "dir:benchmarks/corpus", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
@@ -32180,7 +32178,7 @@
 {"src": "file:repo2graph/chunks.py", "dst": "file:repo2graph/query.py", "type": "CO_CHANGE", "method": "git-log", "confidence": 0.03, "evidence": null, "cochange_count": 15, "count": 15, "min_pairs": 3, "sampled_commits": 500}
 {"src": "file:repo2graph/chunks.py", "dst": "file:repo2graph/security.py", "type": "CO_CHANGE", "method": "git-log", "confidence": 0.012, "evidence": null, "cochange_count": 6, "count": 6, "min_pairs": 3, "sampled_commits": 500}
 {"src": "file:repo2graph/chunks.py", "dst": "file:repo2graph/tasks.py", "type": "CO_CHANGE", "method": "git-log", "confidence": 0.006, "evidence": null, "cochange_count": 3, "count": 3, "min_pairs": 3, "sampled_commits": 500}
-{"src": "file:repo2graph/chunks.py", "dst": "file:tests/test_repo2graph.py", "type": "CO_CHANGE", "method": "git-log", "confidence": 0.028, "evidence": null, "cochange_count": 14, "count": 14, "min_pairs": 3, "sampled_commits": 500}
+{"src": "file:repo2graph/chunks.py", "dst": "file:tests/test_repo2graph.py", "type": "CO_CHANGE", "method": "git-log", "confidence": 0.026, "evidence": null, "cochange_count": 13, "count": 13, "min_pairs": 3, "sampled_commits": 500}
 {"src": "file:repo2graph/demo.py", "dst": "file:repo2graph/query.py", "type": "CO_CHANGE", "method": "git-log", "confidence": 0.006, "evidence": null, "cochange_count": 3, "count": 3, "min_pairs": 3, "sampled_commits": 500}
 {"src": "file:repo2graph/graph.py", "dst": "file:tests/test_repo2graph.py", "type": "CO_CHANGE", "method": "git-log", "confidence": 0.054, "evidence": null, "cochange_count": 27, "count": 27, "min_pairs": 3, "sampled_commits": 500}
 {"src": "file:repo2graph/mcp/retrieval.py", "dst": "file:repo2graph/security.py", "type": "CO_CHANGE", "method": "git-log", "confidence": 0.008, "evidence": null, "cochange_count": 4, "count": 4, "min_pairs": 3, "sampled_commits": 500}
@@ -32731,7 +32729,7 @@
 {"src": "file:repo2graph/__init__.py", "dst": "file:repo2graph/viz.py", "type": "CO_CHANGE", "method": "git-log", "confidence": 0.008, "evidence": null, "cochange_count": 4, "count": 4, "min_pairs": 3, "sampled_commits": 500}
 {"src": "file:repo2graph/export.py", "dst": "file:repo2graph/viz.py", "type": "CO_CHANGE", "method": "git-log", "confidence": 0.018, "evidence": null, "cochange_count": 9, "count": 9, "min_pairs": 3, "sampled_commits": 500}
 {"src": "file:repo2graph/query.py", "dst": "file:repo2graph/viz.py", "type": "CO_CHANGE", "method": "git-log", "confidence": 0.016, "evidence": null, "cochange_count": 8, "count": 8, "min_pairs": 3, "sampled_commits": 500}
-{"src": "file:repo2graph/viz.py", "dst": "file:tests/test_repo2graph.py", "type": "CO_CHANGE", "method": "git-log", "confidence": 0.02, "evidence": null, "cochange_count": 10, "count": 10, "min_pairs": 3, "sampled_commits": 500}
+{"src": "file:repo2graph/viz.py", "dst": "file:tests/test_repo2graph.py", "type": "CO_CHANGE", "method": "git-log", "confidence": 0.018, "evidence": null, "cochange_count": 9, "count": 9, "min_pairs": 3, "sampled_commits": 500}
 {"src": "file:repo2graph/viz.py", "dst": "file:tests/test_viz_safety.py", "type": "CO_CHANGE", "method": "git-log", "confidence": 0.006, "evidence": null, "cochange_count": 3, "count": 3, "min_pairs": 3, "sampled_commits": 500}
 {"src": "file:repo2graph/parse.py", "dst": "file:tests/test_mcp.py", "type": "CO_CHANGE", "method": "git-log", "confidence": 0.008, "evidence": null, "cochange_count": 4, "count": 4, "min_pairs": 3, "sampled_commits": 500}
 {"src": "file:repo2graph/query.py", "dst": "file:tests/test_rag.py", "type": "CO_CHANGE", "method": "git-log", "confidence": 0.014, "evidence": null, "cochange_count": 7, "count": 7, "min_pairs": 3, "sampled_commits": 500}
@@ -32812,7 +32810,7 @@
 {"src": "file:repo2graph/__init__.py", "dst": "file:repo2graph/fetch.py", "type": "CO_CHANGE", "method": "git-log", "confidence": 0.006, "evidence": null, "cochange_count": 3, "count": 3, "min_pairs": 3, "sampled_commits": 500}
 {"src": "file:repo2graph/__init__.py", "dst": "file:repo2graph/parse.py", "type": "CO_CHANGE", "method": "git-log", "confidence": 0.008, "evidence": null, "cochange_count": 4, "count": 4, "min_pairs": 3, "sampled_commits": 500}
 {"src": "file:repo2graph/chunks.py", "dst": "file:repo2graph/fetch.py", "type": "CO_CHANGE", "method": "git-log", "confidence": 0.012, "evidence": null, "cochange_count": 6, "count": 6, "min_pairs": 3, "sampled_commits": 500}
-{"src": "file:repo2graph/chunks.py", "dst": "file:repo2graph/viz.py", "type": "CO_CHANGE", "method": "git-log", "confidence": 0.012, "evidence": null, "cochange_count": 6, "count": 6, "min_pairs": 3, "sampled_commits": 500}
+{"src": "file:repo2graph/chunks.py", "dst": "file:repo2graph/viz.py", "type": "CO_CHANGE", "method": "git-log", "confidence": 0.01, "evidence": null, "cochange_count": 5, "count": 5, "min_pairs": 3, "sampled_commits": 500}
 {"src": "file:repo2graph/fetch.py", "dst": "file:repo2graph/viz.py", "type": "CO_CHANGE", "method": "git-log", "confidence": 0.012, "evidence": null, "cochange_count": 6, "count": 6, "min_pairs": 3, "sampled_commits": 500}
 {"src": "file:repo2graph/graph.py", "dst": "file:repo2graph/viz.py", "type": "CO_CHANGE", "method": "git-log", "confidence": 0.012, "evidence": null, "cochange_count": 6, "count": 6, "min_pairs": 3, "sampled_commits": 500}
 {"src": "file:.github/workflows/self-index.yml", "dst": "file:pyproject.toml", "type": "CO_CHANGE", "method": "git-log", "confidence": 0.006, "evidence": null, "cochange_count": 3, "count": 3, "min_pairs": 3, "sampled_commits": 500}

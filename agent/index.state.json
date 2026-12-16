@@ -44,7 +44,6 @@
     "README.md": "d25ad4e72b0ffabc77c3af0241e4a73b190e85f990b5de52318f34a10268448f",
     "REUSE.toml": "08bf91873a176fd0ed7c1e9ae3f0d02342bb7946625999942ed28759d6471791",
     "action.yml": "3649aa7099b7b2d74bce99970fbe6b2cd9434b349f6edf6bb5dfbb4d864f31d3",
-    "assets/social-preview.svg": "40ff25fd7cf7d49ee3f3820cf9f89d18daa9e567f42a3e37f01520c6dec709f4",
     "benchmarks/README.md": "affad152858a04d6a457a634d22b685f5de60facded41f5e74ff403a3ca7d03b",
     "benchmarks/corpus/README.md": "8254129033a1fd164fd10a4f8e637678fcf720148c6b93cbd3e323e52b3dd17a",
     "benchmarks/corpus/dynamic_patterns/dynamic_repo/barrel/index.py": "d14ed77b5a480c3e197798c0f1dea91baefecaa79ceab9d8c232b2428a24a2d2",
@@ -423,7 +422,7 @@
     "tests/test_workflow_summaries.py": "e7ac7a3fc05ada78ca40d1d10b7420d8a9c787b96d998be630a52de72ab6e51b",
     "uv.lock": "9c5215e8e5452a67ee059ffabc21cc0db5721f1a7176780bb2dc21f8077139ce"
   },
-  "chunks": 6957,
+  "chunks": 6956,
   "filters": {
     "include": null,
     "exclude": null,

@@ -1999,13 +1999,6 @@
       "sha256": "3649aa7099b7b2d74bce99970fbe6b2cd9434b349f6edf6bb5dfbb4d864f31d3",
       "size": 24576
     },
-    "assets/social-preview.svg": {
-      "lang": "",
-      "lines": 16,
-      "parsed": null,
-      "sha256": "40ff25fd7cf7d49ee3f3820cf9f89d18daa9e567f42a3e37f01520c6dec709f4",
-      "size": 1090
-    },
     "benchmarks/README.md": {
       "lang": "",
       "lines": 61,
