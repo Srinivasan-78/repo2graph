@@ -4,26 +4,26 @@
 
 | Metric | Value |
 | --- | --- |
-| Files indexed | 420 |
-| Functions | 4704 |
+| Files indexed | 423 |
+| Functions | 4775 |
 | Classes | 273 |
-| Total edges | 54189 |
-| Languages | python=236, md=49, json=46, typescript=25, yml=24, tsx=8, toml=4, rust=4, yaml=3, txt=3, lock=2 |
-| Built at | 037bc45 |
+| Total edges | 55600 |
+| Languages | python=238, md=49, json=46, typescript=25, yml=24, tsx=8, toml=4, rust=4, yaml=3, txt=3, lock=2 |
+| Built at | c300006 |
 
 ## Top 10 most-connected files (by in-degree)
 
 | Rank | File | In-degree | Dominant edge type |
 | --- | --- | --- | --- |
-| 1 | repo2graph/query.py | 100 | IMPORTS |
-| 2 | repo2graph/export.py | 87 | IMPORTS |
+| 1 | repo2graph/query.py | 105 | IMPORTS |
+| 2 | repo2graph/export.py | 89 | IMPORTS |
 | 3 | repo2graph/graph.py | 87 | IMPORTS |
 | 4 | repo2graph/cli.py | 78 | IMPORTS |
 | 5 | repo2graph/parse.py | 73 | IMPORTS |
-| 6 | repo2graph/chunks.py | 43 | IMPORTS |
-| 7 | repo2graph/integrity.py | 39 | IMPORTS |
-| 8 | repo2graph/security.py | 37 | IMPORTS |
-| 9 | repo2graph/mcp/server.py | 30 | CO_CHANGE |
+| 6 | repo2graph/chunks.py | 44 | IMPORTS |
+| 7 | repo2graph/integrity.py | 40 | IMPORTS |
+| 8 | repo2graph/security.py | 38 | IMPORTS |
+| 9 | repo2graph/mcp/server.py | 33 | CO_CHANGE |
 | 10 | repo2graph/status.py | 30 | IMPORTS |
 
 ## CO_CHANGE hotspots
@@ -32,23 +32,23 @@ These files are frequently edited together — treat as implicit dependencies ev
 
 | File A | File B | Co-change count |
 | --- | --- | --- |
-| repo2graph/export.py | repo2graph/graph.py | 30 |
 | CHANGELOG.md | README.md | 29 |
-| repo2graph/graph.py | tests/test_repo2graph.py | 27 |
+| repo2graph/export.py | repo2graph/graph.py | 28 |
+| repo2graph/graph.py | tests/test_repo2graph.py | 26 |
 | README.md | docs/cli.md | 26 |
-| CHANGELOG.md | docs/cli.md | 25 |
+| pyproject.toml | uv.lock | 26 |
 
 ## Edge type breakdown
 
 | Edge type | Count | % of total |
 | --- | --- | --- |
-| TESTS | 21366 | 39.4% |
-| CALLS_EXTERNAL | 12135 | 22.4% |
-| CALLS | 11907 | 22.0% |
-| DEFINES | 5098 | 9.4% |
-| IMPORTS | 2331 | 4.3% |
-| CO_CHANGE | 824 | 1.5% |
-| CONTAINS | 506 | 0.9% |
+| TESTS | 22179 | 39.9% |
+| CALLS_EXTERNAL | 12391 | 22.3% |
+| CALLS | 12107 | 21.8% |
+| DEFINES | 5169 | 9.3% |
+| IMPORTS | 2383 | 4.3% |
+| CO_CHANGE | 840 | 1.5% |
+| CONTAINS | 509 | 0.9% |
 | INHERITS | 22 | 0.0% |
 
 ## What was skipped
