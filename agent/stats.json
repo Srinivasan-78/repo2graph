@@ -121,7 +121,7 @@
   "index_schema_version": "2",
   "limits_hit": {},
   "tested_symbol_fraction": 0.507,
-  "built_at_commit": "43465fb",
+  "built_at_commit": "c1a70ce",
   "co_change_hotspots": [
     {
       "file_a": "repo2graph/export.py",

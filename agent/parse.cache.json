@@ -8878,10 +8878,10 @@
     },
     "cloudflare/_headers": {
       "lang": "",
-      "lines": 15,
+      "lines": 17,
       "parsed": null,
-      "sha256": "128d49e22212658597fa16de7b8c0ba352f027e9ca8ec7d776bc22d507536a06",
-      "size": 900
+      "sha256": "3fe73c1eec143b43b26075762381ea11da6349956300696b1e3b049b8ec3f116",
+      "size": 1155
     },
     "cloudflare/_redirects": {
       "lang": "",
