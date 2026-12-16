@@ -1412,7 +1412,7 @@ class Index:
                         out.append((1.0 - float(dist), idx))
                 if out:
                     return out[:limit]
-            except (ImportError, RuntimeError, ValueError):
+            except (ImportError, IndexError, RuntimeError, ValueError):
                 pass
         qdim = len(qvec)
         ids: list[int] = []
@@ -2536,6 +2536,7 @@ def _compress(text: str) -> str:
 _HEADER_PREFIXES = (
     "# imports: ",
     "# defines: ",
+    "# section: ",
     "# entry point:",
     "# inherits: ",
     "# called by: ",

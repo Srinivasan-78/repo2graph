@@ -398,6 +398,8 @@ def load_vectors(path: str | Path) -> tuple[dict[str, list[float]], dict[str, An
         scales = meta.get("scales")
         if not isinstance(scales, list) or len(scales) != len(rows):
             raise ValueError(f"{meta_path(path)}: int8 quantization missing matching scales")
+        if not all(type(s) in (int, float) and 0 < s < math.inf for s in scales):
+            raise ValueError(f"{meta_path(path)}: scales must be positive numbers")
         rows = [[x * float(s) for x in row] for row, s in zip(rows, scales, strict=True)]
     return dict(zip(ids, rows, strict=True)), meta
 

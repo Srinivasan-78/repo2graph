@@ -768,7 +768,7 @@ def _complete_prompt(
     provider: str | None = None,
     what: str = "repository context",
 ) -> str:
-    """Run a bounded single-turn completion via the configured provider; "" on failure."""
+    """Run a bounded single-turn completion via the configured provider; "" if it fails or is cut short."""
     spec = pick_provider(env, provider=provider)
     if spec is None:
         return ""
@@ -786,12 +786,12 @@ def _complete_prompt(
                 piece = _delta(spec["name"], raw)
                 if piece:
                     if n_chars + len(piece) > MAX_ANSWER_CHARS:
-                        piece = piece[: MAX_ANSWER_CHARS - n_chars]
-                        parts.append(piece)
-                        break
+                        return ""
                     n_chars += len(piece)
                     parts.append(piece)
     except (urllib.error.URLError, urllib.error.HTTPError, OSError, ValueError):
+        return ""
+    if lines.truncated or lines.timed_out:
         return ""
     return "".join(parts).strip()
 

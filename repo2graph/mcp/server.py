@@ -566,7 +566,9 @@ def create_sse_app(
     if bind_host is not None and not auth_token and not _binds_beyond_loopback(bind_host):
         # A web page can point its own hostname at 127.0.0.1 (DNS rebinding); its
         # requests still carry that name. With a token it could not get in anyway.
-        names = ("127.0.0.1", "localhost", "[::1]", bind_host)
+        names = ["127.0.0.1", "localhost", "[::1]", bind_host]
+        if ":" in bind_host:
+            names += [f"[{bind_host}]", f"[{ipaddress.ip_address(bind_host).compressed}]"]
         security = importlib.import_module(
             "mcp.server.transport_security"
         ).TransportSecuritySettings(

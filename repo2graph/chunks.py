@@ -445,7 +445,8 @@ def _residual(lines: list[str], spans: list[tuple[int, int]]) -> tuple[str, list
 
 
 _MD_HEADING_RE = re.compile(r"^(#{1,6})\s+(\S.*)$")
-_MD_FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
+_MD_FENCE_RE = re.compile(r"^\s*(`{3,}(?!.*`)|~{3,})(.*)")
+_MD_TITLE_CHARS = 80  # a title is repeated in the header of every section below it
 _MD_DOC_EXTS = (".md", ".mdx")
 
 
@@ -456,22 +457,28 @@ def _markdown_sections(lines: list[str]) -> list[tuple[str, int, int, str]]:
     cur_start = 1
     cur_lines: list[str] = []
     cur_path = ""
-    in_fence = False
+    fence = ""  # the run of backticks or tildes that opened the current code block
 
     for idx, ln in enumerate(lines, 1):
-        if _MD_FENCE_RE.match(ln):
-            in_fence = not in_fence
+        if f := _MD_FENCE_RE.match(ln):
+            if not fence:
+                fence = f.group(1)
+            elif f.group(1).startswith(fence) and not f.group(2).strip():
+                fence = ""
             cur_lines.append(ln)
             continue
-        m = None if in_fence else _MD_HEADING_RE.match(ln)
+        m = None if fence else _MD_HEADING_RE.match(ln)
         if m:
             if cur_lines and any(line.strip() for line in cur_lines):
                 sections.append((cur_path, cur_start, idx - 1, "\n".join(cur_lines)))
             level = len(m.group(1))
-            title = m.group(2).rstrip().rstrip("#").rstrip()
+            title = m.group(2).rstrip()
+            bare = title.rstrip("#")
+            if bare != title and bare[-1:].isspace():  # `## Title ##`, not `# C#`
+                title = bare.rstrip()
             while stack and stack[-1][0] >= level:
                 stack.pop()
-            stack.append((level, title))
+            stack.append((level, title[:_MD_TITLE_CHARS]))
             cur_path = " > ".join(t for _lvl, t in stack)
             cur_start = idx
             cur_lines = [ln]

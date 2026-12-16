@@ -233,7 +233,7 @@ def _require_origin(target: Path, owner: str, repo: str, host: str | None) -> No
         config = (target / ".git" / "config").read_text(encoding="utf8", errors="replace")
     except OSError:
         return
-    url = re.search(r'(?m)^\[remote "origin"\][^\[]*?^\s*url\s*=\s*(\S+)', config)
+    url = re.search(r'(?mi)^\s*\[remote "origin"\][^\[]*?^\s*url\s*=\s*"?([^\s"]+)', config)
     if url is None:
         return
     found = "/".join(re.split(r"[/:]", url.group(1).rstrip("/"))[-2:]).removesuffix(".git")

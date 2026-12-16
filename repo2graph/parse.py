@@ -1011,6 +1011,15 @@ def _safe_name(name: str, redact: bool) -> str:
     return redact_content(name)[0] if redact and _LONG_WORD_RE.fullmatch(name) else name
 
 
+def _safe_import(raw: str, lang: str) -> str:
+    """An import statement without secrets."""
+    if lang == "bash" or '"' in raw or "'" in raw:
+        return redact_content(raw)[0]
+    # Without quotes, judge word by word: Rust's `use token::parser` and C#'s
+    # `using Token = A.B` would read as `key: value`.
+    return _LONG_WORD_RE.sub(lambda m: redact_content(m.group())[0], raw)
+
+
 def _docstring(src: bytes, node: Node, lang: str, redact: bool = False) -> str:
     if lang == "python":
         body = node.child_by_field_name("body")
@@ -2031,10 +2040,7 @@ def parse_source(
             _import_statement(source, node, lang, import_types, owner) if ntype in importing else ""
         )
         if raw:
-            # Unquoted, only a shell argument can be a secret: Rust's `use token::parser`
-            # and C#'s `using Token = A.B` would read as `key: value`.
-            secretive = lang == "bash" or '"' in raw or "'" in raw
-            raw = redact_content(raw)[0] if redact and secretive else raw
+            raw = _safe_import(raw, lang) if redact else raw
             imports.append(raw[:300])
             imports_full.append((raw, node.start_point[0] + 1))
         elif (

@@ -260,24 +260,24 @@ METHODS = (
 
 
 def _chunk_rr10_and_recall10(
-    evidence: list[dict], pack: dict[str, Any] | None
+    evidence: list[dict], pack: dict[str, Any] | None, root: Path
 ) -> tuple[float, float]:
     """Compute Reciprocal Rank@10 and Evidence Recall@10 over packed chunks."""
     if not pack or not evidence:
         return 0.0, 0.0
     chunks = pack.get("chunks") or []
     top10 = chunks[:10]
+    covered = [covered_lines_r2g({"chunks": [c]}, root) for c in top10]
     first_rank: int | None = None
     found_ev = 0
     for ev in evidence:
         ev_path = ev.get("path", "")
         s, e = ev.get("lines", [0, 0])
+        lines = set(range(s, e + 1))
         matched = False
-        for rank, c in enumerate(top10, 1):
-            if (c.get("path") or "") != ev_path:
-                continue
-            cs, ce = c.get("start_line") or 0, c.get("end_line") or 0
-            if cs <= e and ce >= s:
+        for rank in range(1, len(top10) + 1):
+            # By returned text: a file residual spans lines whose symbols were cut out.
+            if covered[rank - 1].get(ev_path, set()) & lines:
                 matched = True
                 if first_rank is None or rank < first_rank:
                     first_rank = rank
@@ -556,7 +556,7 @@ def main(argv: list[str] | None = None) -> int:
                     ("ripgrep", rg_lines, count_tokens(rg_text), None),
                 ):
                     hit = found(t["evidence"], lines)
-                    rr10, rec10 = _chunk_rr10_and_recall10(t["evidence"], pack_obj)
+                    rr10, rec10 = _chunk_rr10_and_recall10(t["evidence"], pack_obj, root)
                     row_entry: dict[str, Any] = {
                         "task": t["id"],
                         "repo": t["repo"],

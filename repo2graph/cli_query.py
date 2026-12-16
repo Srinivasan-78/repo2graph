@@ -458,9 +458,9 @@ def cmd_embed(args: argparse.Namespace) -> int | None:
         embed_view=view,
         dim_truncate=dim_truncate,
     )
+    register_written(out, [artifact_rel("vectors.npy"), artifact_rel("vectors.meta.json")])
     # Not in the manifest: optional, and write_vectors drops it whenever the vectors change.
     write_ann_index(npy, vectors, chunk_ids, dim)
-    register_written(out, [artifact_rel("vectors.npy"), artifact_rel("vectors.meta.json")])
     reused = len(set(reuse) & set(vectors))
     _emit(
         json.dumps(

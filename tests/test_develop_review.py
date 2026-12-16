@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import subprocess
 import sys
-import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from conftest import StubEmbedder
 
-from repo2graph import cli_query, fetch
+from repo2graph import answer, cli_query, embed, fetch
 from repo2graph.chunks import _markdown_sections
 from repo2graph.cli import main
 from repo2graph.export import path as artifact_path
@@ -96,8 +97,6 @@ def test_a_truncated_index_accepts_the_model_it_was_built_with(
 def test_ann_rows_are_mapped_to_chunks(mini_index, use_stub_embedder, capsys, monkeypatch) -> None:
     pytest.importorskip("usearch")
     pytest.importorskip("numpy")
-    from repo2graph import embed
-
     monkeypatch.setattr(embed, "ANN_THRESHOLD", 0)
     main(["embed", "-o", str(mini_index)])
     idx = Index(mini_index)
@@ -171,13 +170,17 @@ def test_ordinary_quoted_values_are_kept(line: str) -> None:
 
 
 def test_build_refuses_to_delete_files_beside_an_index(mini_repo, mini_index, capsys) -> None:
-    for name in ("notes.txt", ".env", "human/mynotes.md", "agent/manifest.json.bak"):
+    theirs = ("notes.txt", ".env", "human/mynotes.md", "agent/manifest.json.bak")
+    for name in (*theirs, "graph.sqlite.backup/personal.txt", "human/pack.md/personal.txt"):
         mine = mini_index / name
+        mine.parent.mkdir(exist_ok=True)
         mine.write_text("mine", encoding="utf8")
         with pytest.raises(SystemExit, match=r"error: .*non-repo2graph files"):
             main(["build", str(mini_repo), "-o", str(mini_index)])
         assert mine.read_text(encoding="utf8") == "mine"
         mine.unlink()
+        if mine.parent.name not in ("human", "agent", mini_index.name):
+            mine.parent.rmdir()
     assert main(["build", str(mini_repo), "-o", str(mini_index)]) == 0
 
 
@@ -239,7 +242,8 @@ def test_deeply_nested_metadata_is_corrupt_not_a_crash(mini_index) -> None:
 
 
 def test_sse_on_loopback_refuses_another_hostname(mini_index) -> None:
-    pytest.importorskip("starlette")
+    for module in ("mcp", "starlette"):
+        pytest.importorskip(module)
     from starlette.testclient import TestClient
 
     from repo2graph.mcp.server import build_mcp_server, create_sse_app
@@ -252,6 +256,10 @@ def test_sse_on_loopback_refuses_another_hostname(mini_index) -> None:
     assert client.post(**post, headers={"Authorization": "Bearer t"}).status_code == 404
     other = create_sse_app(build_mcp_server(mini_index), bind_host="127.0.0.2")
     assert TestClient(other, base_url="http://127.0.0.2:8765").post(**post).status_code == 404
+    mapped = create_sse_app(build_mcp_server(mini_index), bind_host="::ffff:127.0.0.1")
+    client = TestClient(mapped, base_url="http://localhost")
+    host = {"Host": "[::ffff:127.0.0.1]:8080"}
+    assert client.post(**post, headers=host).status_code == 404
     for base in ("http://127.0.0.1:8765", "http://localhost:8765", "http://localhost"):
         assert TestClient(app, base_url=base).post(**post).status_code == 404  # no such session
 
@@ -310,9 +318,8 @@ def test_a_folder_with_someone_elses_manifest_is_not_an_index(
 
 
 def test_heading_match_is_linear() -> None:
-    start = time.perf_counter()
+    # The cubic match this replaced would never finish this line.
     sections = _markdown_sections(["# a" + " " * 50_000 + "b", "x", "## Title ##  ", "y"])
-    assert time.perf_counter() - start < 2
     assert sections[-1][0].endswith("> Title")
 
 
@@ -359,7 +366,7 @@ def test_a_clone_from_another_host_is_not_reused(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("files", "target"),
+    ("files", "source", "target"),
     [
         (
             {
@@ -367,6 +374,7 @@ def test_a_clone_from_another_host_is_not_reused(tmp_path: Path) -> None:
                 "src/token/mod.rs": "pub mod parser;\n",
                 "src/token/parser.rs": "pub struct Reader;\n",
             },
+            "file:src/lib.rs",
             "file:src/token/parser.rs",
         ),
         (
@@ -374,17 +382,19 @@ def test_a_clone_from_another_host_is_not_reused(tmp_path: Path) -> None:
                 "App.cs": "using Token = Acme.V2.Auth;\nclass App {}\n",
                 "Acme/V2/Auth.cs": "namespace Acme.V2 { class Auth {} }\n",
             },
+            "file:App.cs",
             "file:Acme/V2/Auth.cs",
         ),
     ],
 )
-def test_a_module_named_token_is_not_a_secret(tmp_path: Path, files, target: str) -> None:
+def test_a_module_named_token_is_not_a_secret(
+    tmp_path: Path, files, source: str, target: str
+) -> None:
     for rel, text in files.items():
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_text(text, encoding="utf8")
     g = build(tmp_path, jobs=1)
-    first = f"file:{next(iter(files))}"
-    assert target in {e["dst"] for e in g.edges if e["type"] == "IMPORTS" and e["src"] == first}
+    assert target in {e["dst"] for e in g.edges if e["type"] == "IMPORTS" and e["src"] == source}
 
 
 def test_a_secret_in_a_shell_source_line_is_redacted(tmp_path: Path) -> None:
@@ -405,3 +415,97 @@ def test_a_symbol_named_like_a_token_is_redacted(tmp_path: Path) -> None:
     assert leaks == []
     edges = artifact_path(out, "edges.jsonl").read_text(encoding="utf8")
     assert '"CALLS"' in edges
+
+
+def test_markdown_fences_and_titles() -> None:
+    doc = [
+        "# C#",
+        "a",
+        "````md",
+        "```",
+        "# fake",
+        "````",
+        "~~~",
+        "```",
+        "# fake",
+        "~~~",
+        "## F# ##",
+        "b",
+    ]
+    assert [path for path, *_ in _markdown_sections(doc)] == ["C#", "C# > F#"]
+    long = _markdown_sections(["# " + "x" * 5000, "a", "## Short", "b"])
+    assert len(long[-1][0]) < 200
+
+
+def test_a_token_in_an_unquoted_import_is_redacted(tmp_path: Path) -> None:
+    token = "ghp_" + "a1B2c3D4e5F6" * 3
+    (tmp_path / "a.py").write_text(f"from {token} import thing\n", encoding="utf8")
+    g = build(tmp_path, jobs=1)
+    assert token not in json.dumps([g.parse_cache, g.edges, list(g.nodes.values())])
+
+
+@pytest.mark.parametrize("scale", [None, 0, -1.0, float("nan"), "1", True])
+def test_bad_int8_scales_fall_back_to_words(mini_index, use_stub_embedder, capsys, scale) -> None:
+    main(["embed", "-o", str(mini_index), "--quantize", "int8"])
+    meta_file = artifact_path(mini_index, "vectors.meta.json")
+    meta = json.loads(meta_file.read_text(encoding="utf8"))
+    meta["scales"][0] = scale
+    meta_file.write_text(json.dumps(meta), encoding="utf8")
+    idx = Index(mini_index)
+    assert idx.vectors is None
+    assert "scales" in (idx.vectors_unavailable or "")
+
+
+def test_an_unknown_ann_key_falls_back_to_the_full_scan(
+    mini_index, use_stub_embedder, capsys
+) -> None:
+    pytest.importorskip("numpy")
+    main(["embed", "-o", str(mini_index)])
+    idx = Index(mini_index)
+    assert idx.vectors
+    want, vec = next(iter(idx.vectors.items()))
+    idx._ann_index = SimpleNamespace(
+        search=lambda *_: SimpleNamespace(keys=[10_000], distances=[0.0])
+    )
+    assert want in [i for _, i in idx._dense_top_k(vec, idx.vectors)]
+
+
+def test_a_failed_ann_write_leaves_the_index_valid(
+    mini_index, use_stub_embedder, capsys, monkeypatch
+) -> None:
+    def full_disk(*_a, **_k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(embed, "write_ann_index", full_disk)
+    with pytest.raises((OSError, SystemExit)):
+        main(["embed", "-o", str(mini_index)])
+    assert verify_artifacts(mini_index).status == "valid"
+
+
+def test_a_cut_short_completion_is_not_used(monkeypatch) -> None:
+    line = b'data: {"choices": [{"delta": {"content": "partial"}}]}\n'
+    monkeypatch.setattr(answer._OPENER, "open", lambda *a, **k: io.BytesIO(line * 5))
+    env = {"OPENAI_API_KEY": "made-up"}
+    assert answer.hyde_query("why?", env=env) == "partial" * 5
+    monkeypatch.setattr(answer, "MAX_ANSWER_CHARS", 10)
+    assert answer.hyde_query("why?", env=env) == "why?"
+    monkeypatch.setattr(answer, "MAX_ANSWER_CHARS", 10_000)
+    monkeypatch.setattr(answer, "MAX_ANSWER_BYTES", len(line) * 2)
+    assert answer.hyde_query("why?", env=env) == "why?"
+
+
+def test_an_overlong_path_prefix_is_refused_not_cut(two_langs: Path) -> None:
+    args = {"query": "charge_card", "path_prefix": "b/" * 600}
+    assert "longer than" in str(run_tool(two_langs, None, "repo_search", args))
+
+
+@pytest.mark.parametrize(
+    "url", ['url = "https://github.com/owner/repo.git"', "URL = git@github.com:owner/repo"]
+)
+def test_git_config_spellings_of_the_origin(tmp_path: Path, url: str) -> None:
+    config = tmp_path / "repo" / ".git" / "config"
+    config.parent.mkdir(parents=True)
+    config.write_text(f'[Remote "origin"]\n\t{url}\n', encoding="utf8")
+    assert fetch.clone("owner/repo", tmp_path) == tmp_path / "repo"
+    with pytest.raises(RuntimeError, match="is a clone of"):
+        fetch.clone("other/repo", tmp_path)

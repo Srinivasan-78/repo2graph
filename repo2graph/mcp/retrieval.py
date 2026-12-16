@@ -111,7 +111,9 @@ def tool_repo_search(
         )
     scope: dict[str, Any] = {}
     if isinstance(path_prefix, str) and path_prefix.strip():
-        scope["path_prefix"] = _str(path_prefix, 256).strip()
+        if len(path_prefix) > 1024:  # cutting it would widen the search
+            return ToolError("`path_prefix` is longer than 1024 characters.")
+        scope["path_prefix"] = path_prefix.strip()
     if isinstance(lang, str) and lang.strip():
         scope["lang"] = _str(lang, 32).strip()
     if detail == "outline":

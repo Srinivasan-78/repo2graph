@@ -1899,14 +1899,28 @@ def check_no_foreign_files(target: Path, staging_dir: Path | None = None) -> Non
         if staging_dir is not None and entry == staging_dir:
             continue
         name = entry.name
-        if entry.parent != target and (name in SECTIONS or name in _SECTION_EXTRAS):
-            continue
         # Our own leftovers (a crashed write, a lock), and what a file browser drops.
-        leftover = name.startswith("graph.sqlite") or (
-            name.startswith(".")
-            and (name.endswith((".tmp", ".r2glock")) or ".staging." in name or ".old." in name)
-        )
-        if name in known or leftover or name in (".DS_Store", "Thumbs.db"):
+        files = {*SECTIONS, *_SECTION_EXTRAS} if entry.parent != target else known
+        if entry.is_dir():
+            ours = (entry.parent == target and name in known & {AGENT_DIR, HUMAN_DIR}) or (
+                name.startswith(".") and (".staging." in name or ".old." in name)
+            )
+        else:
+            ours = (
+                name in files
+                or name in (".DS_Store", "Thumbs.db")
+                or name.startswith("graph.sqlite.tmp.")
+                or name in ("graph.sqlite-journal", "graph.sqlite-wal", "graph.sqlite-shm")
+                or (
+                    name.startswith(".")
+                    and (
+                        name.endswith((".tmp", ".r2glock"))
+                        or ".staging." in name
+                        or ".old." in name
+                    )
+                )
+            )
+        if ours:
             continue
         raise ValueError(
             f"Output directory exists and contains non-repo2graph files: {target} ({entry.relative_to(target)}). "
