@@ -591,6 +591,20 @@ def test_the_first_process_to_make_the_machine_key_wins(tmp_path, monkeypatch, h
     assert [p.name for p in tmp_path.iterdir()] == [integrity.MACHINE_KEY_FILE]
 
 
+def test_a_stored_machine_key_survives_a_failed_cleanup(tmp_path, monkeypatch):
+    """Antivirus can hold the temporary file open on Windows."""
+    from repo2graph import integrity
+
+    monkeypatch.setattr(integrity.Path, "home", lambda: tmp_path)
+
+    def refuse(*_args, **_kwargs):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(integrity.Path, "unlink", refuse)
+
+    assert integrity.get_machine_key() == (tmp_path / integrity.MACHINE_KEY_FILE).read_bytes()
+
+
 # --- store --------------------------------------------------------------------
 
 

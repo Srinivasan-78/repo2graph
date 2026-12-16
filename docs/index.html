@@ -94,7 +94,7 @@ repo2graph rag "how does routing work" -o .r2g</code></pre><button type="button"
 <p>The MCP server as a non-root image, for Intel and ARM:</p>
 <div class="code"><pre><code>docker run -i --rm --user "$(id -u):$(id -g)" -v /path/to/project:/repo \
   -v repo2graph-home:/home/repo2graph ghcr.io/srinivasan-78/repo2graph repo2graph-mcp /repo</code></pre><button type="button" data-copy>Copy</button></div>
-<p><a href="https://github.com/Srinivasan-78/repo2graph/blob/main/.github/SECURITY.md#container-deployment">How to run it</a></p>
+<p>Leave <code>--user</code> out on Windows. <a href="https://github.com/Srinivasan-78/repo2graph/blob/main/docs/mcp.md#install">What each option is for</a></p>
 
 <h3>VS Code</h3>
 <p>The extension is a preview, built from source, and not on the Marketplace: <a href="https://github.com/Srinivasan-78/repo2graph/blob/main/editors/vscode/README.md">build steps</a>.</p>

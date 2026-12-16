@@ -305,11 +305,17 @@ def test_launcher_never_runs_itself(tmp_path, readable):
     target = LAUNCHER_PATH if readable else tmp_path / "opaque.js"
     if not readable:
         target.write_text(f"require({str(LAUNCHER_PATH.with_suffix(''))!r})", encoding="utf8")
+    # Its second run stops, so a regression fails here instead of filling the machine.
+    ran = tmp_path / "ran"
     if sys.platform == "win32":
-        (shim_dir / "repo2graph-mcp.cmd").write_bytes(f'@"{NODE}" "{target}" %*\r\n'.encode())
+        (shim_dir / "repo2graph-mcp.cmd").write_bytes(
+            f'@if exist "{ran}" exit /b 99\r\n@echo.>"{ran}"\r\n@"{NODE}" "{target}" %*\r\n'.encode()
+        )
     else:
         shim = shim_dir / "repo2graph-mcp"
-        shim.write_text(f'#!/bin/sh\nexec "{NODE}" "{target}" "$@"\n')
+        shim.write_text(
+            f'#!/bin/sh\n[ -e "{ran}" ] && exit 99\n: >"{ran}"\nexec "{NODE}" "{target}" "$@"\n'
+        )
         shim.chmod(0o755)
 
     proc = _run_launcher(tmp_path, shim_dir, ["."])

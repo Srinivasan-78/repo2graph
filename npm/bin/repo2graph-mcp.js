@@ -169,7 +169,8 @@ function main() {
     return;
   }
 
-  // The variable stops a shim `isThisLauncher` cannot read, such as a global bun install's .exe.
+  // The variable stops a shim `isThisLauncher` cannot read, such as a global bun
+  // install's .exe.
   const direct = process.env.REPO2GRAPH_MCP_LAUNCHER ? null : resolveCommand(CONSOLE_SCRIPT);
   if (direct) {
     process.env.REPO2GRAPH_MCP_LAUNCHER = "1";

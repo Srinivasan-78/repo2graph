@@ -9,6 +9,7 @@ Implements:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -751,7 +752,9 @@ def get_machine_key() -> bytes:
                     return stored
                 os.replace(tmp, key_path)  # a damaged key, or no hard links here
         finally:
-            tmp.unlink(missing_ok=True)
+            # A leftover file is harmless; raising would discard the stored key.
+            with contextlib.suppress(OSError):
+                tmp.unlink()
         return key
     except (OSError, RuntimeError):  # Path.home() raises RuntimeError
         return _PROCESS_KEY
