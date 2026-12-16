@@ -312,6 +312,7 @@ def cmd_rag(args: argparse.Namespace) -> int:
                 extra_secret_keywords=getattr(args, "extra_secret_keywords", None) or None,
                 extra_secret_dirs=getattr(args, "extra_secret_dirs", None) or None,
                 rerank=_resolve_reranker(args),
+                order="relevance" if getattr(args, "answer", False) else "reading",
             ),
         )
 

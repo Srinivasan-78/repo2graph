@@ -34,6 +34,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -507,6 +508,12 @@ def _round(
     return this
 
 
+# Builds can overlap in one process; the last one out restores the variable.
+_safe_path_lock = threading.Lock()
+_safe_path_users = 0
+_safe_path_before: str | None = None
+
+
 @contextmanager
 def _safe_path() -> Iterator[None]:
     """Start workers without the current directory on `sys.path`.
@@ -514,15 +521,22 @@ def _safe_path() -> Iterator[None]:
     multiprocessing launches them with `python -c`, which puts it first: a
     `multiprocessing/` folder in the repository being indexed would be executed.
     """
-    before = os.environ.get("PYTHONSAFEPATH")
-    os.environ["PYTHONSAFEPATH"] = "1"
+    global _safe_path_users, _safe_path_before
+    with _safe_path_lock:
+        if _safe_path_users == 0:
+            _safe_path_before = os.environ.get("PYTHONSAFEPATH")
+            os.environ["PYTHONSAFEPATH"] = "1"
+        _safe_path_users += 1
     try:
         yield
     finally:
-        if before is None:
-            del os.environ["PYTHONSAFEPATH"]
-        else:
-            os.environ["PYTHONSAFEPATH"] = before
+        with _safe_path_lock:
+            _safe_path_users -= 1
+            if _safe_path_users == 0:
+                if _safe_path_before is None:
+                    os.environ.pop("PYTHONSAFEPATH", None)
+                else:
+                    os.environ["PYTHONSAFEPATH"] = _safe_path_before
 
 
 def _refuse_to_nest() -> None:

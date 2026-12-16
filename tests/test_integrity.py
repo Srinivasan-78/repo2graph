@@ -41,7 +41,7 @@ class TestValidateOutdir:
         assert result == (tmp_path / "index").resolve()
 
     def test_ok_for_an_existing_index_dir(self, tmp_path):
-        """An `agent/` subdirectory is what marks a directory as ours to reuse.
+        """The nodes file in `agent/` is what marks a directory as ours to reuse.
 
         That, and not the directory's name, is the recognition signal -- the
         contrast is `test_rejects_foreign_dir` below, which is the same call
@@ -56,6 +56,7 @@ class TestValidateOutdir:
         idx = tmp_path / ".r2g"
         idx.mkdir()
         (idx / "agent").mkdir()
+        (idx / "agent" / "nodes.jsonl").touch()
         result = validate_outdir(idx)
         assert result == idx.resolve()
 

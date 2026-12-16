@@ -444,7 +444,7 @@ def _residual(lines: list[str], spans: list[tuple[int, int]]) -> tuple[str, list
     return body, line_indices[lead:]
 
 
-_MD_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+_MD_HEADING_RE = re.compile(r"^(#{1,6})\s+(\S.*)$")
 _MD_FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
 _MD_DOC_EXTS = (".md", ".mdx")
 
@@ -468,7 +468,7 @@ def _markdown_sections(lines: list[str]) -> list[tuple[str, int, int, str]]:
             if cur_lines and any(line.strip() for line in cur_lines):
                 sections.append((cur_path, cur_start, idx - 1, "\n".join(cur_lines)))
             level = len(m.group(1))
-            title = m.group(2).strip()
+            title = m.group(2).rstrip().rstrip("#").rstrip()
             while stack and stack[-1][0] >= level:
                 stack.pop()
             stack.append((level, title))

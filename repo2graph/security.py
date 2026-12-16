@@ -469,6 +469,14 @@ _NON_SECRET_SUFFIX_RE = re.compile(
     r"(?i)^[_.-]?(?:url|uri|endpoint|name|field|header|izer|type|id|length|policy)"
 )
 
+#: More of the same, for the wide quoted rule: what the key names (`tokenColor`,
+#: `PASSWORD_REGEX`), or a value that is a URL, a colour or a shell/Ruby reference.
+_NON_SECRET_QUOTED_RE = re.compile(
+    r"""(?i:(?:regexp?|pattern|colou?r|bg|background|selector|file|path)\s*[:=]\s*["'])"""
+    r"""|["'](?:\#[0-9a-fA-F]{3,8}|\$[A-Z_][A-Z0-9_]*|\$\(.*\)|\$env:\w+|%\w+%|\#\{.*\})["']$"""
+    r"""|://"""
+)
+
 #: Values that are placeholders rather than credentials: `${DB_PASSWORD}`,
 #: `{{ secret }}`, `<your-token>`, `%(pw)s`, `********`, `xxxxxxxx`.
 _JSON_PLACEHOLDER_RE = re.compile(r"^(?:\$\{.*|\{\{.*|<.*>|%\(.*|(.)\1*)$")
@@ -772,7 +780,10 @@ def scan_content_secrets(text: str) -> list[tuple[str, int, int]]:
     for m in _keyword_matches(ASSIGNMENT_RE, text, windows):
         secret = m.group("value")
         plain = _PLAIN_VALUE_RE.fullmatch(secret) is not None
-        if not plain and ("://" in secret or _NON_SECRET_SUFFIX_RE.match(m.group("suffix"))):
+        if not plain and (
+            _NON_SECRET_SUFFIX_RE.match(m.group("suffix"))
+            or _NON_SECRET_QUOTED_RE.search(m.group())
+        ):
             continue  # `token_url = "https://..."`
         if _json_secret_value_ok(secret):
             findings.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))

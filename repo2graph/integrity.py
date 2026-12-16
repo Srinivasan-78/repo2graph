@@ -23,10 +23,8 @@ from typing import IO, Any
 
 from .security import sanitize_url
 
+
 # Standard repo2graph markers indicating a valid index directory
-INDEX_MARKERS = ("agent", "human", "manifest.json", ".r2glock")
-
-
 @dataclass
 class IntegrityReport:
     """Detailed diagnostic report on an index's integrity."""
@@ -128,16 +126,10 @@ def validate_outdir(
     if target.exists() and not target.is_dir():
         raise ValueError(f"Output path exists and is not a directory: {target}")
 
-    if target.is_dir() and any(target.iterdir()) and not force:
-        has_marker = (
-            any((target / marker).exists() for marker in INDEX_MARKERS)
-            or (target / "agent" / "manifest.json").exists()
-        )
-        if not has_marker:
-            raise ValueError(
-                f"Output directory exists and contains non-repo2graph files: {target}. "
-                "Pass --force to allow overwriting an existing foreign directory."
-            )
+    if not force:
+        from .export import check_no_foreign_files
+
+        check_no_foreign_files(target)
 
     return target
 

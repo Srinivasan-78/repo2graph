@@ -74,7 +74,7 @@ def test_a_deleted_test_file_is_impact_but_not_a_test_to_run():
 
 def test_the_demo_refuses_an_index_dir_holding_other_files(tmp_path):
     out = tmp_path / ".r2g"
-    (out / "human").mkdir(parents=True)
+    _write(out, {"agent/nodes.jsonl": "", "human/overview.md": ""})
     (out / "notes.txt").write_text("keep me", encoding="utf8")
     with pytest.raises(FileExistsError, match=r"notes.txt"):
         demo._check_demo_index_dir(tmp_path)
@@ -337,8 +337,14 @@ def test_an_unreadable_source_during_chunking_withholds_reuse(tmp_path, monkeypa
 @pytest.mark.parametrize(
     "layout, stranger",
     [
-        ({"manifest.json": "{}", "nodes.jsonl": ""}, "notes.txt"),  # the old flat layout
-        ({"agent/manifest.json": "{}"}, ".notes"),  # a dotfile is not the exporter's
+        (
+            {"manifest.json": '{"format": "repo2graph/1"}', "nodes.jsonl": ""},
+            "notes.txt",
+        ),  # the old flat layout
+        (
+            {"agent/manifest.json": '{"format": "repo2graph/1"}'},
+            ".notes",
+        ),  # a dotfile is not the exporter's
     ],
 )
 def test_the_demo_refuses_strangers_in_every_layout(tmp_path, layout, stranger):

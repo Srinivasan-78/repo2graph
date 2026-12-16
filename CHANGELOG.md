@@ -21,7 +21,10 @@ makes keeping it current a release-blocking step rather than a good intention.
 - **A secret in a Markdown heading is redacted** in every section that repeats the heading, and
   `--secret-policy exclude-file` now drops such a file.
 - **Quoted passwords with symbols** (`DB_PASSWORD = "hunter2!x"`) are redacted.
-- The SSE server on a loopback address refuses requests for any other hostname (DNS rebinding).
+- **Secrets in signatures, docstrings and imports** are redacted before the text is shortened, and in
+  `parse.cache.json`, which kept them in clear. Rebuild an index you have shared.
+- The SSE server on a loopback address, when it has no token, refuses requests for any other hostname
+  (DNS rebinding).
 - `doctor` refuses a network path in a downloaded manifest without contacting that host.
 
 ### Added
@@ -39,9 +42,10 @@ makes keeping it current a release-blocking step rather than a good intention.
 - Long Markdown files are split at their headings.
 - `rag --answer` gives the model the best matches first.
 - Machine-written files rank lower.
-- **`build` refuses to replace an index folder that also holds your files**, and, even with `--force`,
-  a folder that contains the repository. It used to delete them.
-- A reused `--keep-clone` folder that belongs to another repository is an error.
+- **`build` refuses to replace an index folder with your files beside the index, or a folder
+  that is not an index, without `--force`**; a folder that contains the repository is always refused.
+  Files you add inside `agent/` or `human/` are still replaced.
+- A reused `--keep-clone` folder that belongs to another repository or host is an error.
 
 ### Fixed
 

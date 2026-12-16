@@ -35,7 +35,7 @@ from .bindings import (
 )
 from .events import diagnostic
 from .parsepool import PARSE_TIMEOUT_S
-from .security import MAX_QUALNAME_CHARS, clean_identifier
+from .security import MAX_QUALNAME_CHARS, clean_identifier, redact_content
 
 # Shared with graph._IMPORT_RE so the two readers of an import line cannot drift.
 PY_FROM_IMPORT_RE = re.compile(r"^from\s+(\.*[\w.]*)\s+import\s+([\w\s,*()]+)")
@@ -997,7 +997,12 @@ def _hcl_reference(src: bytes, node: Node) -> str | None:
     return ".".join([head, *attrs[:need]]) if len(attrs) >= need else None
 
 
-def _docstring(src: bytes, node: Node, lang: str) -> str:
+def _clip(text: str, limit: int, redact: bool) -> str:
+    """`text` cut to `limit`, redacted first: a cut can drop the quote that marks a secret."""
+    return (redact_content(text)[0] if redact else text)[:limit]
+
+
+def _docstring(src: bytes, node: Node, lang: str, redact: bool = False) -> str:
     if lang == "python":
         body = node.child_by_field_name("body")
         if body is not None and body.named_child_count:
@@ -1020,7 +1025,7 @@ def _docstring(src: bytes, node: Node, lang: str) -> str:
                     ):
                         body_txt = body_txt[len(q) : -len(q)]
                         break
-                return body_txt.strip()[:600]
+                return _clip(body_txt.strip(), 600, redact)
         return ""
     # otherwise: comment lines immediately above the definition, skipping attributes/annotations
     out, prev = [], node.prev_sibling
@@ -1028,13 +1033,13 @@ def _docstring(src: bytes, node: Node, lang: str) -> str:
         if prev.type in _COMMENT_TYPES:
             out.append(_text(src, prev))
         prev = prev.prev_sibling
-    return "\n".join(reversed(out)).strip()[:600]
+    return _clip("\n".join(reversed(out)).strip(), 600, redact)
 
 
-def _signature(src: bytes, node: Node) -> str:
+def _signature(src: bytes, node: Node, redact: bool = False) -> str:
     body = node.child_by_field_name("body")
-    end = body.start_byte if body is not None else min(node.end_byte, node.start_byte + 300)
-    return src[node.start_byte : end].decode("utf8", "replace").strip()[:300]
+    end = body.start_byte if body is not None else min(node.end_byte, node.start_byte + 4096)
+    return _clip(src[node.start_byte : end].decode("utf8", "replace").strip(), 300, redact)
 
 
 # ---------- JS/TS export aliases ----------
@@ -1913,6 +1918,7 @@ def _new_symbol(
     scope: tuple[str, ...],
     owner: Symbol | None,
     used_keys: set[str],
+    redact: bool = False,
 ) -> tuple[Symbol, tuple[str, ...]]:
     """The Symbol for a definition node, and the scope it is qualified in."""
     ntype = node.type
@@ -1938,8 +1944,8 @@ def _new_symbol(
         parent=".".join(sym_scope) or None,
         key=disambiguate_key(qualname, start_line, used_keys),
         parent_key=(owner.key if owner is not None and owner.key and not recv_type else ""),
-        signature=_signature(src, node),
-        docstring=_docstring(src, node, lang),
+        signature=_signature(src, node, redact),
+        docstring=_docstring(src, node, lang, redact),
         bases=bases_list,
         base_details=base_details,
     )
@@ -1956,7 +1962,13 @@ def parse_source(
     filepath: Path | str | None = None,
     refs: bool = False,
     frameworks: bool = False,
+    redact: bool = False,
 ) -> ParsedFile:
+    """Symbols, imports and calls of one file.
+
+    `redact` removes secrets from signatures, docstrings and imports, which are
+    stored as text in the graph and in the parse cache.
+    """
     cfg = LANG_CFG.get(lang)
     parser = parser_for(lang)
     if cfg is None or parser is None:
@@ -2003,6 +2015,7 @@ def parse_source(
             _import_statement(source, node, lang, import_types, owner) if ntype in importing else ""
         )
         if raw:
+            raw = redact_content(raw)[0] if redact else raw
             imports.append(raw[:300])
             imports_full.append((raw, node.start_point[0] + 1))
         elif (
@@ -2034,7 +2047,15 @@ def parse_source(
             kind, name = _resolve_kind(source, node, lang, kind, name, owner, rs)
             if kind and name:
                 sym, sym_scope = _new_symbol(
-                    source, node, lang, kind, clean_identifier(name), scope, owner, used_keys
+                    source,
+                    node,
+                    lang,
+                    kind,
+                    clean_identifier(name),
+                    scope,
+                    owner,
+                    used_keys,
+                    redact,
                 )
                 _add_decorators(source, node, sym, lang, want_fw, binds)
                 if want_fw:
@@ -2123,7 +2144,7 @@ class ChunkedParsedFile(ParsedFile):
 # Bump whenever extraction output or a cache entry's shape changes: an older
 # cache is ignored wholesale, never half-read, so an incremental build can never
 # differ from a full one. The per-version history is in git.
-PARSE_CACHE_FORMAT = 13  # 13: named declaration exports recorded structurally
+PARSE_CACHE_FORMAT = 14  # 14: signatures, docstrings and imports are redacted
 
 
 def cache_entry(

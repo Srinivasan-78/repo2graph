@@ -438,8 +438,16 @@ def build_mcp_server(
 
     async def _read_resource(ctx: Any, params: Any) -> Any:
         uri = str(params.uri)
-        text, mime = run_resource_read(
-            index_dir, uri, audit=audit, cache=cache, allow_foreign_index=allow_foreign_index
+        text, mime = await anyio.to_thread.run_sync(
+            partial(
+                run_resource_read,
+                index_dir,
+                uri,
+                audit=audit,
+                cache=cache,
+                allow_foreign_index=allow_foreign_index,
+            ),
+            limiter=one_call,
         )
         return mcp.types.ReadResourceResult(
             contents=[mcp.types.TextResourceContents(uri=uri, mime_type=mime, text=text)]
@@ -537,8 +545,8 @@ def create_sse_app(
 ) -> Any:
     """Create a Starlette ASGI application serving MCP over Server-Sent Events (SSE).
 
-    `bind_host` only decides whether an absent `auth_token` warns: loopback is
-    silent, and an unknown bind is assumed public.
+    Without an `auth_token`, a loopback `bind_host` limits requests to local
+    hostnames, and any other (or unknown) one warns.
     """
     import importlib
 
@@ -555,10 +563,10 @@ def create_sse_app(
     Route = starlette_routing.Route
 
     security = None
-    if bind_host is not None and not _binds_beyond_loopback(bind_host):
+    if bind_host is not None and not auth_token and not _binds_beyond_loopback(bind_host):
         # A web page can point its own hostname at 127.0.0.1 (DNS rebinding); its
-        # requests still carry that name.
-        names = ("127.0.0.1", "localhost", "[::1]")
+        # requests still carry that name. With a token it could not get in anyway.
+        names = ("127.0.0.1", "localhost", "[::1]", bind_host)
         security = importlib.import_module(
             "mcp.server.transport_security"
         ).TransportSecuritySettings(

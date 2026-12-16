@@ -3627,6 +3627,7 @@ def test_clone_fetches_ref_on_existing_clone(tmp_path, monkeypatch):
 
     target = tmp_path / "repo"
     (target / ".git").mkdir(parents=True)
+    (target / ".git" / "shallow").touch()
 
     recorded_cmds = []
 

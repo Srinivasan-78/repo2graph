@@ -7,16 +7,19 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 from conftest import StubEmbedder
 
 from repo2graph import cli_query, fetch
+from repo2graph.chunks import _markdown_sections
 from repo2graph.cli import main
 from repo2graph.export import path as artifact_path
 from repo2graph.integrity import IntegrityReport, _check_checksums, verify_artifacts
 from repo2graph.mcp import run_tool
+from repo2graph.parsepool import _safe_path
 from repo2graph.query import Index
 from repo2graph.security import redact_content
 
@@ -148,6 +151,15 @@ def test_quoted_passwords_with_symbols_are_redacted(value: str) -> None:
         'TOKEN = "https://id.example.com/v1"',
         'password = "Enter your password1!"',
         'secret = "${DB_PASSWORD}"',
+        'tokenColor="#ff00aa"',
+        '--token-bg: "#1a2b3c"',
+        'PASSWORD_REGEX = "^(?=.*[A-Z])(?=.*[0-9]).{8,}$"',
+        'password_selector = "input[name=pw1]"',
+        'token_file = "~/.config/tok1"',
+        'token="$(TOKEN_V1)"',
+        'token = "$env:TOKEN1"',
+        'token = "%TOKEN1%"',
+        'token = "#{ENV[:PW1]}"',
     ],
 )
 def test_ordinary_quoted_values_are_kept(line: str) -> None:
@@ -161,7 +173,7 @@ def test_build_refuses_to_delete_files_beside_an_index(mini_repo, mini_index, ca
     for name in ("notes.txt", ".env"):
         mine = mini_index / name
         mine.write_text("mine", encoding="utf8")
-        with pytest.raises((ValueError, SystemExit), match="non-repo2graph files"):
+        with pytest.raises(SystemExit, match=r"error: .*non-repo2graph files"):
             main(["build", str(mini_repo), "-o", str(mini_index)])
         assert mine.read_text(encoding="utf8") == "mine"
         mine.unlink()
@@ -169,7 +181,7 @@ def test_build_refuses_to_delete_files_beside_an_index(mini_repo, mini_index, ca
 
 
 def test_build_refuses_a_folder_that_contains_the_repository(mini_repo, capsys) -> None:
-    with pytest.raises((ValueError, SystemExit), match="contains the repository root"):
+    with pytest.raises(SystemExit, match="contains the repository root"):
         main(["build", str(mini_repo), "-o", str(mini_repo.parent), "--force"])
     assert mini_repo.is_dir()
 
@@ -234,6 +246,11 @@ def test_sse_on_loopback_refuses_another_hostname(mini_index) -> None:
     app = create_sse_app(build_mcp_server(mini_index), bind_host="127.0.0.1")
     post = {"url": "/messages/?session_id=" + "0" * 32, "json": {}}
     assert TestClient(app, base_url="http://evil.example").post(**post).status_code == 421
+    proxied = create_sse_app(build_mcp_server(mini_index), auth_token="t", bind_host="127.0.0.1")
+    client = TestClient(proxied, base_url="http://mcp.example.com")
+    assert client.post(**post, headers={"Authorization": "Bearer t"}).status_code == 404
+    other = create_sse_app(build_mcp_server(mini_index), bind_host="127.0.0.2")
+    assert TestClient(other, base_url="http://127.0.0.2:8765").post(**post).status_code == 404
     for base in ("http://127.0.0.1:8765", "http://localhost:8765", "http://localhost"):
         assert TestClient(app, base_url=base).post(**post).status_code == 404  # no such session
 
@@ -259,6 +276,75 @@ def test_a_kept_clone_moves_to_the_branchs_new_commit(tmp_path: Path) -> None:
     _git(keep, "clone", "-q", str(origin).replace("\\", "/"), "repo")
     _git(origin, "commit", "-q", "--allow-empty", "-m", "two")
     target = fetch.clone("owner/repo", keep, ref="main")
+    assert _git(target, "rev-list", "--count", "HEAD") == "2"  # --git-history needs it all
     assert _git(target, "rev-parse", "HEAD") == _git(origin, "rev-parse", "HEAD")
     with pytest.raises(RuntimeError, match="is a clone of owner/repo, not other/repo"):
         fetch.clone("other/repo", keep)
+
+
+def test_our_own_leftovers_do_not_block_a_rebuild(mini_repo, mini_index, capsys) -> None:
+    for name in ("graph.sqlite.tmp.1.ab", ".agent.old.1.ab", ".x.staging.1.ab", ".r2glock"):
+        (mini_index / name).write_text("", encoding="utf8")
+    assert main(["build", str(mini_repo), "-o", str(mini_index)]) == 0
+
+
+@pytest.mark.parametrize("theirs", [["agent/my.py", "manifest.json"], ["manifest.json"]])
+def test_a_folder_with_someone_elses_manifest_is_not_an_index(
+    mini_repo, tmp_path: Path, theirs: list[str]
+) -> None:
+    out = tmp_path / "extension"
+    for rel in theirs:
+        (out / rel).parent.mkdir(parents=True, exist_ok=True)
+        (out / rel).write_text('{"name": "mine"}', encoding="utf8")
+    with pytest.raises(SystemExit, match=r"error: .*non-repo2graph files"):
+        main(["build", str(mini_repo), "-o", str(out)])
+    assert all((out / rel).is_file() for rel in theirs)
+
+
+def test_heading_match_is_linear() -> None:
+    start = time.perf_counter()
+    sections = _markdown_sections(["# a" + " " * 50_000 + "b", "x", "## Title ##  ", "y"])
+    assert time.perf_counter() - start < 2
+    assert sections[-1][0].endswith("> Title")
+
+
+def test_no_artifact_holds_a_secret_from_a_signature_docstring_or_import(tmp_path: Path) -> None:
+    secret = "Hunter2xyz9Q"
+    pad = ", ".join(f"argument_{i}=None" for i in range(14))
+    repo = tmp_path / "src"
+    repo.mkdir()
+    (repo / "a.py").write_text(
+        f'def short(user, password="{secret}"):\n    return 1\n\n'
+        # Cut at 300 characters: the closing quote is past the cut.
+        f'def long({pad}, password="{secret}{"a1" * 60}"):\n    return 1\n\n'
+        f'def documented():\n    """{"x " * 270}\n    password = "{secret}{"b2" * 60}"\n    """\n',
+        encoding="utf8",
+    )
+    (repo / "b.js").write_text(
+        f'import x from "https://user:{secret}@host.example/x.js";\nexport const f = () => x();\n',
+        encoding="utf8",
+    )
+    out = tmp_path / "out"
+    _build(repo, out)
+    assert main(["build", str(repo), "-o", str(out), "--incremental"]) == 0
+    leaks = [p.name for p in out.rglob("*") if p.is_file() and secret.encode() in p.read_bytes()]
+    assert leaks == []
+
+
+def test_overlapping_builds_both_keep_the_safe_path(monkeypatch) -> None:
+    monkeypatch.delenv("PYTHONSAFEPATH", raising=False)
+    first, second = _safe_path(), _safe_path()
+    first.__enter__()
+    second.__enter__()
+    first.__exit__(None, None, None)
+    assert os.environ.get("PYTHONSAFEPATH") == "1"
+    second.__exit__(None, None, None)
+    assert "PYTHONSAFEPATH" not in os.environ
+
+
+def test_a_clone_from_another_host_is_not_reused(tmp_path: Path) -> None:
+    config = tmp_path / "repo" / ".git" / "config"
+    config.parent.mkdir(parents=True)
+    config.write_text('[remote "origin"]\n\turl = https://evil.example/owner/repo.git\n')
+    with pytest.raises(RuntimeError, match=r"evil\.example"):
+        fetch.clone("owner/repo", tmp_path)

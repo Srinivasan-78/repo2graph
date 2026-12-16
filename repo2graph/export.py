@@ -1867,20 +1867,34 @@ _KNOWN_INDEX_ENTRIES = frozenset(
 )
 
 
-def _check_target_for_foreign_files(target: Path, staging_dir: Path | None = None) -> None:
+def _is_own_index(target: Path) -> bool:
+    """Whether `target` holds an index any release wrote, even one since damaged."""
+    if (target / AGENT_DIR / "nodes.jsonl").is_file():
+        return True
+    for manifest in (target / AGENT_DIR / "manifest.json", target / "manifest.json"):
+        with suppress(OSError), open(manifest, "rb") as fh:
+            if b'"format": "repo2graph/' in fh.read(4096):
+                return True
+    return False
+
+
+def check_no_foreign_files(target: Path, staging_dir: Path | None = None) -> None:
     """Refuse replacement when `target` contains non-index entries."""
     if not target.is_dir():
         return
     known = set(_KNOWN_INDEX_ENTRIES)
-    if not (target / AGENT_DIR).is_dir() and (target / "manifest.json").is_file():
+    if not _is_own_index(target):
+        known -= {AGENT_DIR, HUMAN_DIR, "manifest.json", "index.json"}  # someone else's
+    elif not (target / AGENT_DIR).is_dir():
         known.update(SECTIONS)  # the old flat layout: every artifact at the root
     for entry in target.iterdir():
         if staging_dir is not None and entry == staging_dir:
             continue
         name = entry.name
         # Our own leftovers (a crashed write, a lock), and what a file browser drops.
-        leftover = name.startswith(".") and (
-            name.endswith((".tmp", ".r2glock")) or ".staging." in name
+        leftover = name.startswith("graph.sqlite") or (
+            name.startswith(".")
+            and (name.endswith((".tmp", ".r2glock")) or ".staging." in name or ".old." in name)
         )
         if name in known or leftover or name in (".DS_Store", "Thumbs.db"):
             continue
@@ -1952,7 +1966,7 @@ def dump_all(
         write_local(g, staging_dir, auto_built)
         _restrict_if_unredacted(g, staging_dir)
         if not force:
-            _check_target_for_foreign_files(outdir, staging_dir)
+            check_no_foreign_files(outdir, staging_dir)
         if in_target_staging:
             _merge_staging_into(staging_dir, outdir)
         else:

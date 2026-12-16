@@ -555,25 +555,13 @@ def _check_demo_index_dir(root: Path) -> None:
     Raises:
         FileExistsError: When `root/.r2g` is a symlink or holds non-repo2graph files.
     """
-    from .export import LOCAL_FILE, SECTIONS
-    from .integrity import INDEX_MARKERS, validate_outdir
+    from .integrity import validate_outdir
 
     out = root / ".r2g"
     try:
         validate_outdir(out, repo_root=root)
     except ValueError as exc:
         raise FileExistsError(str(exc)) from None
-    # validate_outdir accepts any directory with an index marker in it; the demo
-    # has no --force, so a file beside the index (`notes.txt`) must stop it too.
-    known = {*INDEX_MARKERS, LOCAL_FILE, ".gitignore", "graph.sqlite"}
-    if out.is_dir() and not (out / "agent").is_dir() and (out / "manifest.json").is_file():
-        known.update(SECTIONS)  # the old flat layout: every artifact at the root
-    strangers = sorted(p.name for p in out.iterdir() if p.name not in known) if out.is_dir() else []
-    if strangers:
-        raise FileExistsError(
-            f"{out} holds files that are not a repo2graph index ({', '.join(strangers[:5])}); "
-            "the demo would delete them. Move them, or point --out elsewhere."
-        )
 
 
 def run_demo(

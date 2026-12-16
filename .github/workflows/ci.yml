@@ -576,7 +576,7 @@ jobs:
 
       - name: Run composite action against this repository
         id: r2g
-        uses: ./
+        uses: ./  # zizmor: ignore[self-repository] -- the checked-out tree is what is under test
         with:
           path: .
           out: .r2g

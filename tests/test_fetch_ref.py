@@ -89,6 +89,7 @@ def _existing_checkout(tmp_path):
     """dest/<repo>/.git, so clone() takes the reuse checkout 'reuse the checkout' branch."""
     target = tmp_path / "repo"
     (target / ".git").mkdir(parents=True)
+    (target / ".git" / "shallow").touch()
     return target
 
 
