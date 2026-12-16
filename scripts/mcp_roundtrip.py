@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
-"""Drive a real stdio MCP session against the installed console script.
+"""Ask a packaged MCP server the golden prompts, over a real stdio session.
 
 The test suite imports `repo2graph.mcp` directly, so it cannot notice an install
 without the `mcp` extra (the Glama build failure). This imports nothing from
 repo2graph: it spawns the installed executable and speaks JSON-RPC over its
 pipes, as a third-party host would.
 
+The prompts and what each answer must contain are in tests/golden/mcp_prompts.json,
+and are the same for every package: pip, npm and the container image.
+
 Usage:
-    python scripts/mcp_roundtrip.py [path-to-repo2graph-mcp]
+    python scripts/mcp_roundtrip.py [--version X.Y.Z] [server command ...]
+
+`{repo}` in the command becomes the sample repository; without it the path is
+appended. `--version` is what the server must report, by default the version of
+repo2graph installed beside this script.
 """
 
+import argparse
 import json
 import os
 import queue
@@ -19,15 +27,21 @@ import sys
 import tempfile
 import threading
 import time
+from pathlib import Path
+
+PROMPTS = Path(__file__).resolve().parent.parent / "tests" / "golden" / "mcp_prompts.json"
 
 # Per reply: long enough for a cold tree-sitter import plus indexing a
-# three-file repo, short enough that a wedged server fails instead of hanging.
+# small repo, short enough that a wedged server fails instead of hanging.
 TIMEOUT = 120
 
 SAMPLE = {
     "pkg/__init__.py": "VERSION = '1.0'\n",
     "pkg/service.py": (
         "ROUTES = {'/health': 'ok'}\n\n\ndef handle(request):\n    return ROUTES.get(request)\n"
+    ),
+    "pkg/app.py": (
+        "from pkg.service import handle\n\n\ndef main():\n    return handle('/health')\n"
     ),
 }
 
@@ -54,9 +68,11 @@ def default_executable() -> str:
 class Session:
     """One stdio JSON-RPC session against the server process."""
 
-    def __init__(self, executable: str, repo: str):
+    def __init__(self, command: list[str]):
+        # Resolved, because Windows does not find `npx.cmd` by its bare name.
+        program = shutil.which(command[0]) or command[0]
         self.proc = subprocess.Popen(
-            [executable, repo], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+            [program, *command[1:]], stdin=subprocess.PIPE, stdout=subprocess.PIPE
         )
         self._id = 0
         # A reader thread, so a reply can be awaited with a timeout on every
@@ -114,12 +130,20 @@ class Session:
 
 def main(argv: list[str]) -> int:
     """Run the round trip; return 0 on success."""
-    executable = argv[1] if len(argv) > 1 else default_executable()
+    parser = argparse.ArgumentParser(description="Ask a packaged MCP server the golden prompts.")
+    parser.add_argument("--version", help="version the server must report")
+    parser.add_argument("command", nargs=argparse.REMAINDER, help="server command")
+    args = parser.parse_args(argv[1:])
+
     repo = sample_repo()
-    print(f"executable: {executable}\nrepo: {repo}")
+    command = args.command or [default_executable()]
+    if not any("{repo}" in part for part in command):
+        command = [*command, "{repo}"]
+    command = [part.replace("{repo}", repo) for part in command]
+    print(f"command: {command}")
 
     try:
-        session = Session(executable, repo)
+        session = Session(command)
         try:
             reply = session.send(
                 "initialize",
@@ -140,12 +164,11 @@ def main(argv: list[str]) -> int:
             # whatever release of `mcp` happens to be installed.
             from importlib.metadata import version
 
-            installed = version("repo2graph")
-            if info.get("version") != installed:
+            expected = args.version or version("repo2graph")
+            if info.get("version") != expected:
                 print(
-                    f"::error::serverInfo.version is {info.get('version')!r} but "
-                    f"the installed package is {installed!r} -- the SDK version "
-                    f"is leaking through"
+                    f"::error::serverInfo.version is {info.get('version')!r}, expected "
+                    f"{expected!r} -- the wrong package, or the SDK version leaking through"
                 )
                 return 1
 
@@ -153,32 +176,25 @@ def main(argv: list[str]) -> int:
 
             names = [t["name"] for t in session.send("tools/list")["result"]["tools"]]
             print("tools:", names)
-            missing = {"repo_map", "repo_search", "repo_neighbours"} - set(names)
-            if missing:
-                print(f"::error::tools/list is missing {sorted(missing)}")
+            prompts = json.loads(PROMPTS.read_text(encoding="utf8"))
+            # The first prompt triggers the on-demand build, the one slow path a
+            # host's first call takes.
+            failed = 0
+            for prompt in prompts:
+                label = f"{prompt['tool']} {json.dumps(prompt['arguments'])}"
+                result = session.send(
+                    "tools/call", {"name": prompt["tool"], "arguments": prompt["arguments"]}
+                ).get("result", {})
+                text = "\n".join(c.get("text", "") for c in result.get("content", []))
+                missing = [want for want in prompt["expect"] if want not in text]
+                if result.get("isError") or missing:
+                    failed += 1
+                    print(f"::error::{label}: missing {missing}\n{text}")
+                else:
+                    print(f"ok: {label}")
+            if failed:
+                print(f"{failed} of {len(prompts)} golden prompts failed")
                 return 1
-
-            # repo_map triggers the on-demand build, so this covers the one slow
-            # path a host's first call actually takes.
-            text = session.send("tools/call", {"name": "repo_map", "arguments": {}})["result"][
-                "content"
-            ][0]["text"]
-            if not text.strip():
-                print("::error::repo_map returned nothing")
-                return 1
-            print("repo_map:", text.splitlines()[0][:70])
-
-            found = session.send(
-                "tools/call",
-                {
-                    "name": "repo_search",
-                    "arguments": {"query": "how is a request handled"},
-                },
-            )["result"]["content"][0]["text"]
-            if not found.strip():
-                print("::error::repo_search returned nothing")
-                return 1
-            print("repo_search: ok")
         finally:
             session.close()
     finally:

@@ -666,3 +666,15 @@ jobs:
           NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/npmrc" npm publish --provenance --access public
           rm -f "$RUNNER_TEMP/npmrc"
           echo "- **npm**: https://www.npmjs.com/package/repo2graph-mcp/v/$VERSION" >> "$GITHUB_STEP_SUMMARY"
+
+  # --------------------------------------------------------------------------
+  # docker: the container image, from the same tag, beside `release` like npm
+  # --------------------------------------------------------------------------
+  docker:
+    needs: [prepare-release, pypi]
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker.yml  # zizmor: ignore[self-repository] -- same commit as this file
+    with:
+      tag: ${{ needs.prepare-release.outputs.tag }}

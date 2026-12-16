@@ -359,7 +359,7 @@ def test_mcp_roundtrip_times_out_instead_of_hanging(tmp_path, monkeypatch):
 
     monkeypatch.setattr(rt, "TIMEOUT", 1)
     exe, script = _fake_server(tmp_path, "import time\ntime.sleep(30)\n")
-    session = rt.Session(exe, script)
+    session = rt.Session([exe, script])
     try:
         with pytest.raises(SystemExit, match="no reply"):
             session.send("initialize")
@@ -381,7 +381,7 @@ def test_mcp_roundtrip_skips_a_notification_sent_before_the_reply(tmp_path):
         sys.stdout.flush()
         """,
     )
-    session = rt.Session(exe, script)
+    session = rt.Session([exe, script])
     try:
         assert session.send("ping") == {"jsonrpc": "2.0", "id": 1, "result": {"ok": True}}
     finally:
