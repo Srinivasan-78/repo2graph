@@ -51,7 +51,11 @@ def test_direct_call_answers_the_golden_prompts(sample):
 
 def test_stdio_server_answers_the_golden_prompts():
     pytest.importorskip("mcp")
-    assert mcp_roundtrip.main(["mcp_roundtrip.py", *SERVER]) == 0
+    from repo2graph import __version__
+
+    # Not the installed metadata: a release tests the bumped tree before reinstalling it.
+    command = ["mcp_roundtrip.py", "--version", __version__, *SERVER]
+    assert mcp_roundtrip.main(command) == 0
 
 
 def test_sse_server_answers_the_golden_prompts(sample):
