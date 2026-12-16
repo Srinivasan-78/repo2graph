@@ -65,7 +65,9 @@ def test_launcher_spawns_batch_shims_through_a_shell():
     assert ".shell = true" in src, "launcher must set shell: true for a .cmd/.bat shim"
 
 
-def _run_launcher(tmp_path: Path, shim_dir: Path, args: list[str]) -> subprocess.CompletedProcess:
+def _run_launcher(
+    tmp_path: Path, shim_dir: Path | str, args: list[str]
+) -> subprocess.CompletedProcess:
     """Run the launcher with PATH pointing only at `shim_dir`.
 
     Bytes, never `text=True`: the same decoding discipline CONTRIBUTING.md requires
@@ -243,3 +245,111 @@ def test_the_launcher_is_published_from_the_release_tag_after_pypi():
     checkout = npm["steps"][0]
     assert checkout["with"]["persist-credentials"] is False
     assert "prepare-release.outputs.tag" in checkout["with"]["ref"]
+
+
+@needs_node
+@pytest.mark.parametrize(
+    "batch",
+    [
+        False,
+        pytest.param(
+            True, marks=pytest.mark.skipif(sys.platform != "win32", reason="Windows batch shim")
+        ),
+    ],
+    ids=["python", "python.bat"],
+)
+def test_launcher_finds_a_pip_install_whose_script_is_not_on_path(tmp_path, monkeypatch, batch):
+    """Only Python is on PATH, with the server importable; a `repo2graph/` in the
+    current directory must not be run in its place."""
+    import venv
+
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    env_dir = tmp_path / "env"
+    venv.create(env_dir, with_pip=False)
+    windows = sys.platform == "win32"
+    site = (
+        env_dir / "Lib" / "site-packages"
+        if windows
+        else next((env_dir / "lib").glob("python*")) / "site-packages"
+    )
+    for root, says in ((site, "INSTALLED"), (tmp_path, "PLANTED")):
+        (root / "repo2graph" / "mcp").mkdir(parents=True)
+        (root / "repo2graph" / "__init__.py").write_text("")
+        (root / "repo2graph" / "mcp" / "__init__.py").write_text("")
+        (root / "repo2graph" / "mcp" / "__main__.py").write_text(
+            f"import sys; print({says!r}, sys.argv[1:])"
+        )
+    (site / "mcp.py").write_text("")
+
+    python_dir = env_dir / ("Scripts" if windows else "bin")
+    if batch:
+        shim_dir = tmp_path / "pyenv shims"
+        shim_dir.mkdir()
+        (shim_dir / "python.bat").write_bytes(f'@"{python_dir / "python.exe"}" %*\r\n'.encode())
+        python_dir = shim_dir
+
+    proc = _run_launcher(tmp_path, python_dir, ["my repo"])
+
+    assert proc.returncode == 0, proc.stderr.decode("utf8", "surrogateescape")
+    assert proc.stdout.decode().strip() == "INSTALLED ['my repo']"
+
+
+@needs_node
+@pytest.mark.parametrize("readable", [True, False], ids=["npm-shim", "opaque-shim"])
+def test_launcher_never_runs_itself(tmp_path, readable):
+    """npx puts the launcher's own shim first on PATH, under the server's name.
+    5.2.0 ran it, which ran it again, until the machine was out of processes."""
+    shim_dir = tmp_path / "bin"
+    shim_dir.mkdir()
+    # An opaque shim (bun's .exe) does not name the launcher's file.
+    target = LAUNCHER_PATH if readable else tmp_path / "opaque.js"
+    if not readable:
+        target.write_text(f"require({str(LAUNCHER_PATH.with_suffix(''))!r})", encoding="utf8")
+    if sys.platform == "win32":
+        (shim_dir / "repo2graph-mcp.cmd").write_bytes(f'@"{NODE}" "{target}" %*\r\n'.encode())
+    else:
+        shim = shim_dir / "repo2graph-mcp"
+        shim.write_text(f'#!/bin/sh\nexec "{NODE}" "{target}" "$@"\n')
+        shim.chmod(0o755)
+
+    proc = _run_launcher(tmp_path, shim_dir, ["."])
+
+    assert proc.returncode == 1
+    assert b"no working Python launcher found" in proc.stderr
+
+
+@needs_node
+def test_launcher_skips_a_runner_shim_for_the_server_behind_it(tmp_path):
+    """bunx's Windows shim is an .exe that names nothing, so its directory has to tell."""
+    # `~/.bin` is an ordinary directory, so only `node_modules/.bin` is skipped.
+    on_path = [("SHIM", tmp_path / "node_modules" / ".bin"), ("SERVER", tmp_path / ".bin")]
+    for says, directory in on_path:
+        directory.mkdir(parents=True)
+        if sys.platform == "win32":
+            (directory / "repo2graph-mcp.cmd").write_bytes(f"@echo {says}\r\n".encode())
+        else:
+            (directory / "repo2graph-mcp").write_text(f"#!/bin/sh\necho {says}\n")
+            (directory / "repo2graph-mcp").chmod(0o755)
+
+    proc = _run_launcher(
+        tmp_path, os.pathsep.join(str(directory) for _, directory in on_path), ["."]
+    )
+
+    assert proc.stdout.decode().strip() == "SERVER", proc.stderr
+
+
+@needs_node
+def test_launcher_passes_over_a_python_without_the_server(tmp_path):
+    """Python being on PATH is not enough; pipx is next in line."""
+    for name, status in (("python3", 1), ("pipx", 0)):
+        if sys.platform == "win32":
+            body = f"@echo {name} %*\r\n@exit /b {status}\r\n".encode()
+            (tmp_path / f"{name}.cmd").write_bytes(body)
+        else:
+            (tmp_path / name).write_text(f'#!/bin/sh\necho {name} "$@"\nexit {status}\n')
+            (tmp_path / name).chmod(0o755)
+
+    proc = _run_launcher(tmp_path, tmp_path, ["."])
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.startswith(b"pipx run --spec"), proc.stdout

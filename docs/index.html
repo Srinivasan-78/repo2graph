@@ -100,7 +100,8 @@ docker build -t repo2graph repo2graph</code></pre><button type="button" data-cop
 <p>The extension is a preview, built from source, and not on the Marketplace: <a href="https://github.com/Srinivasan-78/repo2graph/blob/main/editors/vscode/README.md">build steps</a>.</p>
 
 <h3>npm</h3>
-<p>The <code>npx</code> launcher is not published yet. Use the <code>uvx</code> commands above.</p>
+<p>A launcher for MCP clients that expect <code>npx</code>. It still needs <code>uvx</code>, <code>pipx</code> or a pip install of <code>repo2graph[mcp]</code>:</p>
+<div class="code"><pre><code>npx -y repo2graph-mcp /path/to/project</code></pre><button type="button" data-copy>Copy</button></div>
 
 <h2 id="grep">Is it better than grep?</h2>
 <p>Yes, on average, for both kinds of question. On 168 questions about twelve projects it was never tuned on, held to the same token budget, this is how much of the code that answers the question each one found.</p>

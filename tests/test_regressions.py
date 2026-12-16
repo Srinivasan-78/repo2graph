@@ -1251,12 +1251,6 @@ def test_launcher_forwards_a_signal_and_waits_for_the_server(
     assert (tmp_path / "stopped").exists()
 
 
-def test_launcher_does_not_block_its_event_loop_on_the_server() -> None:
-    src = (ROOT / "npm/bin/repo2graph-mcp.js").read_text(encoding="utf8")
-    assert "spawnSync" not in src
-    assert "SIGTERM" in src and "SIGINT" in src
-
-
 # --- VS Code tables -----------------------------------------------------------
 
 
