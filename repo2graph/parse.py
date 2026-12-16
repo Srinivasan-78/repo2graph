@@ -2015,7 +2015,10 @@ def parse_source(
             _import_statement(source, node, lang, import_types, owner) if ntype in importing else ""
         )
         if raw:
-            raw = redact_content(raw)[0] if redact else raw
+            # Unquoted, only a shell argument can be a secret: Rust's `use token::parser`
+            # and C#'s `using Token = A.B` would read as `key: value`.
+            secretive = lang == "bash" or '"' in raw or "'" in raw
+            raw = redact_content(raw)[0] if redact and secretive else raw
             imports.append(raw[:300])
             imports_full.append((raw, node.start_point[0] + 1))
         elif (

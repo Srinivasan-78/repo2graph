@@ -17,6 +17,7 @@ from repo2graph import cli_query, fetch
 from repo2graph.chunks import _markdown_sections
 from repo2graph.cli import main
 from repo2graph.export import path as artifact_path
+from repo2graph.graph import build
 from repo2graph.integrity import IntegrityReport, _check_checksums, verify_artifacts
 from repo2graph.mcp import run_tool
 from repo2graph.parsepool import _safe_path
@@ -348,3 +349,38 @@ def test_a_clone_from_another_host_is_not_reused(tmp_path: Path) -> None:
     config.write_text('[remote "origin"]\n\turl = https://evil.example/owner/repo.git\n')
     with pytest.raises(RuntimeError, match=r"evil\.example"):
         fetch.clone("owner/repo", tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("files", "target"),
+    [
+        (
+            {
+                "src/lib.rs": "mod token;\nuse crate::token::parser::Reader;\n",
+                "src/token/mod.rs": "pub mod parser;\n",
+                "src/token/parser.rs": "pub struct Reader;\n",
+            },
+            "file:src/token/parser.rs",
+        ),
+        (
+            {
+                "App.cs": "using Token = Acme.V2.Auth;\nclass App {}\n",
+                "Acme/V2/Auth.cs": "namespace Acme.V2 { class Auth {} }\n",
+            },
+            "file:Acme/V2/Auth.cs",
+        ),
+    ],
+)
+def test_a_module_named_token_is_not_a_secret(tmp_path: Path, files, target: str) -> None:
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf8")
+    g = build(tmp_path, jobs=1)
+    first = f"file:{next(iter(files))}"
+    assert target in {e["dst"] for e in g.edges if e["type"] == "IMPORTS" and e["src"] == first}
+
+
+def test_a_secret_in_a_shell_source_line_is_redacted(tmp_path: Path) -> None:
+    (tmp_path / "a.sh").write_text("source ./env.sh --password=Hunter2xyz9Q\n", encoding="utf8")
+    g = build(tmp_path, jobs=1)
+    assert "Hunter2xyz9Q" not in json.dumps([g.parse_cache, g.edges, list(g.nodes.values())])
