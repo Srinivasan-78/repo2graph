@@ -718,6 +718,11 @@ MACHINE_KEY_FILE = ".repo2graph_machine_key"
 _PROCESS_KEY = secrets.token_bytes(32)
 
 
+def _stored_key(path: Path) -> bytes | None:
+    key = path.read_bytes() if path.is_file() else b""
+    return key if len(key) == 32 else None
+
+
 def get_machine_key() -> bytes:
     """Return this user/machine's private secret key for local provenance.
 
@@ -726,10 +731,8 @@ def get_machine_key() -> bytes:
     """
     try:
         key_path = Path.home() / MACHINE_KEY_FILE
-        if key_path.is_file():
-            key = key_path.read_bytes()
-            if len(key) == 32:
-                return key
+        if stored := _stored_key(key_path):
+            return stored
         key = secrets.token_bytes(32)
         # Created owner-only, never narrowed after writing: a chmod afterwards
         # leaves a window in which another local user can read the key.
@@ -739,10 +742,16 @@ def get_machine_key() -> bytes:
         try:
             with os.fdopen(fd, "wb") as fh:
                 fh.write(key)
-            os.replace(tmp, key_path)
-        except OSError:
+            # A link, unlike a replace, fails when another process made the key
+            # first. Replacing that one would turn its index foreign.
+            try:
+                os.link(tmp, key_path)
+            except OSError:
+                if stored := _stored_key(key_path):
+                    return stored
+                os.replace(tmp, key_path)  # a damaged key, or no hard links here
+        finally:
             tmp.unlink(missing_ok=True)
-            raise
         return key
     except (OSError, RuntimeError):  # Path.home() raises RuntimeError
         return _PROCESS_KEY
