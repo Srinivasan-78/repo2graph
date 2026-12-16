@@ -468,11 +468,17 @@
 {"src": "dir:benchmarks/real", "dst": "file:benchmarks/real/tasks_structural.json", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
 {"src": "dir:benchmarks", "dst": "file:benchmarks/results.json", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
 {"src": "dir:benchmarks", "dst": "file:benchmarks/tasks.json", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
+{"src": "repo:repo2graph", "dst": "dir:cloudflare", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
+{"src": "dir:cloudflare", "dst": "file:cloudflare/README.md", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
+{"src": "dir:cloudflare", "dst": "file:cloudflare/_headers", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
+{"src": "dir:cloudflare", "dst": "file:cloudflare/_redirects", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
 {"src": "repo:repo2graph", "dst": "dir:docs", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
 {"src": "dir:docs", "dst": "file:docs/.nojekyll", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
 {"src": "dir:docs", "dst": "file:docs/architecture.md", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
 {"src": "dir:docs", "dst": "file:docs/cli.md", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
 {"src": "dir:docs", "dst": "file:docs/comparison.md", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
+{"src": "dir:docs", "dst": "dir:docs/fonts", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
+{"src": "dir:docs/fonts", "dst": "file:docs/fonts/OFL-1.1.txt", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
 {"src": "dir:docs", "dst": "file:docs/index.html", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
 {"src": "dir:docs", "dst": "file:docs/mcp.md", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
 {"src": "dir:docs", "dst": "file:docs/python-api.md", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}

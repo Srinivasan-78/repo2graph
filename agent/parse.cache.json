@@ -8869,6 +8869,27 @@
       "sha256": "d4c2583a747fe0aa5b9b6bcd7b86e7e1add727ebcbf3a253e812d135c151d516",
       "size": 14619
     },
+    "cloudflare/README.md": {
+      "lang": "",
+      "lines": 15,
+      "parsed": null,
+      "sha256": "0e8ddaa9793a239c4694421de09bfd374bd26b86aec69e520970d1fc47259f5d",
+      "size": 815
+    },
+    "cloudflare/_headers": {
+      "lang": "",
+      "lines": 6,
+      "parsed": null,
+      "sha256": "20a65dbf79b9b0583b32f6cc8fdffdb822ea6d4c21a8cc8515897b4246400694",
+      "size": 161
+    },
+    "cloudflare/_redirects": {
+      "lang": "",
+      "lines": 4,
+      "parsed": null,
+      "sha256": "878cb489819b1dae94f20ea9933119b2b5f60f4d439610175cbf86da2d44598a",
+      "size": 181
+    },
     "docs/.nojekyll": {
       "lang": "",
       "lines": 1,
@@ -8897,12 +8918,19 @@
       "sha256": "694d0f08aef22624ce531868137e537a7ffba1a8322a6837ad1c7707d9660309",
       "size": 21987
     },
+    "docs/fonts/OFL-1.1.txt": {
+      "lang": "",
+      "lines": 94,
+      "parsed": null,
+      "sha256": "9261dcb61fb5e3c587d50d7a9fdae12bc7422d8822d7ac06b8f34550479575de",
+      "size": 4419
+    },
     "docs/index.html": {
       "lang": "",
-      "lines": 171,
+      "lines": 176,
       "parsed": null,
-      "sha256": "414845cb7e026b90ed5d8a0d789e7980126a1f035afd135c11bdc81f838dc8c5",
-      "size": 9994
+      "sha256": "91b039ded31104f746dd6fb50687129663657a909f8b859f5d176afd1e5d0ac4",
+      "size": 10888
     },
     "docs/mcp.md": {
       "lang": "",

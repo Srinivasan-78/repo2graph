@@ -389,12 +389,18 @@
 {"id": "file:benchmarks/real/tasks_structural.json", "type": "file", "name": "tasks_structural.json", "path": "benchmarks/real/tasks_structural.json", "lang": "json", "file_type": "config", "size": 3836, "lines": 136, "parse_errors": 0, "chunked": false}
 {"id": "file:benchmarks/results.json", "type": "file", "name": "results.json", "path": "benchmarks/results.json", "lang": "json", "file_type": "config", "size": 4440, "lines": 149, "parse_errors": 0, "chunked": false}
 {"id": "file:benchmarks/tasks.json", "type": "file", "name": "tasks.json", "path": "benchmarks/tasks.json", "lang": "json", "file_type": "config", "size": 14619, "lines": 384, "parse_errors": 0, "chunked": false}
+{"id": "file:cloudflare/README.md", "type": "file", "name": "README.md", "path": "cloudflare/README.md", "lang": "md", "file_type": "doc", "size": 815, "lines": 15, "parse_errors": 0, "chunked": false}
+{"id": "dir:cloudflare", "type": "dir", "name": "cloudflare", "path": "cloudflare"}
+{"id": "file:cloudflare/_headers", "type": "file", "name": "_headers", "path": "cloudflare/_headers", "lang": "", "file_type": "other", "size": 161, "lines": 6, "parse_errors": 0, "chunked": false}
+{"id": "file:cloudflare/_redirects", "type": "file", "name": "_redirects", "path": "cloudflare/_redirects", "lang": "", "file_type": "other", "size": 181, "lines": 4, "parse_errors": 0, "chunked": false}
 {"id": "file:docs/.nojekyll", "type": "file", "name": ".nojekyll", "path": "docs/.nojekyll", "lang": "", "file_type": "other", "size": 0, "lines": 1, "parse_errors": 0, "chunked": false}
 {"id": "dir:docs", "type": "dir", "name": "docs", "path": "docs"}
 {"id": "file:docs/architecture.md", "type": "file", "name": "architecture.md", "path": "docs/architecture.md", "lang": "md", "file_type": "doc", "size": 48639, "lines": 677, "parse_errors": 0, "chunked": false}
 {"id": "file:docs/cli.md", "type": "file", "name": "cli.md", "path": "docs/cli.md", "lang": "md", "file_type": "doc", "size": 80696, "lines": 1285, "parse_errors": 0, "chunked": false}
 {"id": "file:docs/comparison.md", "type": "file", "name": "comparison.md", "path": "docs/comparison.md", "lang": "md", "file_type": "doc", "size": 21987, "lines": 274, "parse_errors": 0, "chunked": false}
-{"id": "file:docs/index.html", "type": "file", "name": "index.html", "path": "docs/index.html", "lang": "html", "file_type": "other", "size": 9994, "lines": 171, "parse_errors": 0, "chunked": false}
+{"id": "file:docs/fonts/OFL-1.1.txt", "type": "file", "name": "OFL-1.1.txt", "path": "docs/fonts/OFL-1.1.txt", "lang": "txt", "file_type": "doc", "size": 4419, "lines": 94, "parse_errors": 0, "chunked": false}
+{"id": "dir:docs/fonts", "type": "dir", "name": "fonts", "path": "docs/fonts"}
+{"id": "file:docs/index.html", "type": "file", "name": "index.html", "path": "docs/index.html", "lang": "html", "file_type": "other", "size": 10888, "lines": 176, "parse_errors": 0, "chunked": false}
 {"id": "file:docs/mcp.md", "type": "file", "name": "mcp.md", "path": "docs/mcp.md", "lang": "md", "file_type": "doc", "size": 54262, "lines": 1095, "parse_errors": 0, "chunked": false}
 {"id": "file:docs/python-api.md", "type": "file", "name": "python-api.md", "path": "docs/python-api.md", "lang": "md", "file_type": "doc", "size": 8427, "lines": 198, "parse_errors": 0, "chunked": false}
 {"id": "file:editors/vscode/.gitignore", "type": "file", "name": ".gitignore", "path": "editors/vscode/.gitignore", "lang": "", "file_type": "other", "size": 26, "lines": 4, "parse_errors": 0, "chunked": false}

@@ -4,12 +4,12 @@
 
 | Metric | Value |
 | --- | --- |
-| Files indexed | 418 |
+| Files indexed | 422 |
 | Functions | 4704 |
 | Classes | 273 |
-| Total edges | 54190 |
-| Languages | python=236, md=48, json=46, typescript=25, yml=24, tsx=8, toml=4, rust=4, yaml=3, txt=2, lock=2 |
-| Built at | c62752f |
+| Total edges | 54196 |
+| Languages | python=236, md=49, json=46, typescript=25, yml=24, tsx=8, toml=4, rust=4, yaml=3, txt=3, lock=2 |
+| Built at | b915940 |
 
 ## Top 10 most-connected files (by in-degree)
 
@@ -48,12 +48,12 @@ These files are frequently edited together — treat as implicit dependencies ev
 | DEFINES | 5098 | 9.4% |
 | IMPORTS | 2331 | 4.3% |
 | CO_CHANGE | 828 | 1.5% |
-| CONTAINS | 503 | 0.9% |
+| CONTAINS | 509 | 0.9% |
 | INHERITS | 22 | 0.0% |
 
 ## What was skipped
 
-- binary files: 3
+- binary files: 6
 - dotfiles: 2
 - .gitignore entries: 4
 
