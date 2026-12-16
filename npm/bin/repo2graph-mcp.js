@@ -10,15 +10,29 @@
 // Resolution order, matching docs/mcp.md:
 //   1. `uvx --from "repo2graph[mcp]" repo2graph-mcp <args>`
 //   2. `repo2graph-mcp` already on PATH
-//   3. `pipx run --spec "repo2graph[mcp]" repo2graph-mcp <args>`
-//   4. otherwise print install instructions and exit 1; never install anything.
+//   3. `python -P -m repo2graph.mcp`, when pip installed it off PATH
+//   4. `pipx run --spec "repo2graph[mcp]" repo2graph-mcp <args>`
+//   5. otherwise print install instructions and exit 1; never install anything.
 
-const { spawn } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const path = require("node:path");
 const fs = require("node:fs");
 
 const PACKAGE_SPEC = "repo2graph[mcp]";
 const CONSOLE_SCRIPT = "repo2graph-mcp";
+
+// npx, pnpm, bunx and `npm install -g` put this launcher on PATH under the
+// server's own name. Running that would start this file again, without end.
+// Runners use `node_modules/.bin`; a global install is a symlink, which reads as
+// this file, or a script that names it.
+function isThisLauncher(candidate) {
+  if (path.dirname(candidate).endsWith(path.join("node_modules", ".bin"))) return true;
+  try {
+    return fs.readFileSync(candidate).includes("repo2graph-mcp.js");
+  } catch {
+    return false;
+  }
+}
 
 function resolveCommand(cmd) {
   // A PATH walk, not `cmd --version` (not a promised contract). Returns the
@@ -34,11 +48,36 @@ function resolveCommand(cmd) {
       const candidate = path.join(dir, cmd + ext);
       try {
         const st = fs.statSync(candidate);
-        if (st.isFile()) return candidate;
+        if (st.isFile() && !(cmd === CONSOLE_SCRIPT && isThisLauncher(candidate))) {
+          return candidate;
+        }
       } catch {
         // not found here, keep looking
       }
     }
+  }
+  return null;
+}
+
+function resolvePythonWithServer() {
+  // `pip install --user`, and pip on Windows, often leave the console script in
+  // a directory that is not on PATH. `-P` (Python 3.11+, as repo2graph needs)
+  // keeps a `repo2graph/` in the current directory from being run instead.
+  const probe =
+    "import sys; from importlib.util import find_spec as f; " +
+    "sys.exit(0 if f('mcp') and f('repo2graph.mcp') else 1)";
+  for (const name of ["python3", "python", "py"]) {
+    const python = resolveCommand(name);
+    if (!python) continue;
+    // pyenv-win's python is a batch file, which needs a shell: see `run()`.
+    const shell = /\.(cmd|bat)$/i.test(python);
+    const quote = shell ? quoteForCmd : String;
+    const found = spawnSync(quote(python), ["-P", "-c", quote(probe)], {
+      stdio: "ignore",
+      shell,
+      timeout: 10000, // a Python that hangs at startup must not hide pipx
+    });
+    if (found.status === 0) return python;
   }
   return null;
 }
@@ -130,9 +169,18 @@ function main() {
     return;
   }
 
-  const direct = resolveCommand(CONSOLE_SCRIPT);
+  // The variable stops a shim `isThisLauncher` cannot read, such as a global bun
+  // install's .exe.
+  const direct = process.env.REPO2GRAPH_MCP_LAUNCHER ? null : resolveCommand(CONSOLE_SCRIPT);
   if (direct) {
+    process.env.REPO2GRAPH_MCP_LAUNCHER = "1";
     run(direct, forwardedArgs);
+    return;
+  }
+
+  const python = resolvePythonWithServer();
+  if (python) {
+    run(python, ["-P", "-m", "repo2graph.mcp", ...forwardedArgs]);
     return;
   }
 

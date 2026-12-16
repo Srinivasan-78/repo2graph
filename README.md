@@ -263,8 +263,9 @@ been visible without a real repository to ask questions about.
 The CLI, MCP tools and output schema follow semver. Default paths run locally, send no telemetry and exclude secrets from agent replies
 unconditionally ([what never leaves your machine](.github/SECURITY.md#what-never-leaves-your-machine),
 [how credential files are excluded](.github/SECURITY.md#how-credential-files-are-excluded),
-[reporting a vulnerability](.github/SECURITY.md#reporting-a-vulnerability)). A Dockerfile for
-read-only, non-root local builds is provided ([.github/SECURITY.md](.github/SECURITY.md#container-deployment)).
+[reporting a vulnerability](.github/SECURITY.md#reporting-a-vulnerability)). A non-root container
+image is published as `ghcr.io/srinivasan-78/repo2graph`
+([.github/SECURITY.md](.github/SECURITY.md#container-deployment)).
 
 ## Platform & Environment Requirements
 

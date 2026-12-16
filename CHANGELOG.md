@@ -34,6 +34,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 - `embed` takes `--embed-view compact`, `--quantize int8` and `--dim`.
 - The `rag-ann` extra adds a nearest-neighbour index for repositories over 50,000 chunks.
 - `repo_search` takes `path_prefix` and `lang`.
+- **A container image**, `ghcr.io/srinivasan-78/repo2graph`, for amd64 and arm64, published with each
+  release. Pull requests now ask the pip, npm and container packages the same golden prompts.
 
 ### Changed
 
@@ -52,6 +54,11 @@ makes keeping it current a release-blocking step rather than a good intention.
 - A reused clone stayed on the commit it was first cloned at when given a branch.
 - A long tool call no longer stalls the SSE server's health probes.
 - Deeply nested JSON in a downloaded index is reported as corrupt instead of crashing.
+- **`npx repo2graph-mcp` started copies of itself without end** on a machine without `uvx`, because
+  it found its own `npx` shim on `PATH`.
+- `npx repo2graph-mcp` works when pip installed the server in a directory that is not on `PATH`.
+- The docs said the npm package was not published.
+- Two servers starting at once on a new machine could make one refuse its own index as foreign.
 
 ## [5.2.0] — 2026-12-14
 

@@ -264,15 +264,15 @@ or a released package, independent of anything the tool does at runtime:
 
 ## Container deployment
 
-This repository includes a `Dockerfile` for users who wish to build a read-only, non-root
-container image locally (`docker build -t repo2graph .`). The image is **not published to any
-container registry** — build it yourself if containerized execution is required. It *is* built and
-smoke-tested on every pull request by the `container` job in `.github/workflows/ci.yml`, which
-checks the properties claimed below rather than only that the build succeeds: that it runs as
-`10000:10000`, that it can build a graph with `--read-only` and no writable `HOME`, that discovery
-went through `git ls-files` (a gitignored file is absent from the index) and read git history (a
-`CO_CHANGE` edge exists), and that `rag` returns a cited pack from inside the image. The container
-image:
+Each release publishes a non-root image to `ghcr.io/srinivasan-78/repo2graph`, built from this
+repository's `Dockerfile` by `.github/workflows/docker.yml`; [docs/mcp.md](../docs/mcp.md#install)
+has the command to run it. To build it yourself instead, run `docker build -t repo2graph .`. The
+`Dockerfile` is also built and smoke-tested on every pull request by the `container` job in
+`.github/workflows/ci.yml`, which checks the properties claimed below rather than only that the build
+succeeds: that it runs as `10000:10000`, that it can build a graph with `--read-only` and no writable
+`HOME`, that discovery went through `git ls-files` (a gitignored file is absent from the index) and
+read git history (a `CO_CHANGE` edge exists), that `rag` returns a cited pack from inside the image,
+and that the MCP server answers again from a second container. The container image:
 
 - Runs as UID/GID `10000:10000`, created in the image; nothing in it needs root.
 - `PYTHONDONTWRITEBYTECODE=1`, so a read-only root filesystem does not break the interpreter.
@@ -288,8 +288,8 @@ An index is only served by `repo2graph-mcp` on the machine that built it, which 
 key in the user's home directory. With no writable `HOME` there is nowhere to keep that key, so each
 process uses a random one of its own: `build`, `query` and `rag` work as above, and an MCP server
 serves the index it built itself, but one built by an earlier container is refused as foreign. Either
-give the container a writable, persistent `HOME`, or pass `--allow-foreign-index` if you trust the
-volume.
+keep `HOME` in a volume (`-v repo2graph-home:/home/repo2graph`), or pass `--allow-foreign-index` if
+you trust the index.
 
 The image never calls an LLM. It opens no listening socket on any documented entry point —
 `build`, `query` and `rag` — and the only way to make it listen is to ask for it by name with

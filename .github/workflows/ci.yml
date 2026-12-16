@@ -347,6 +347,30 @@ jobs:
           uv sync --extra mcp
           uv run python scripts/mcp_roundtrip.py
 
+      - name: Ask uvx and pipx installs the golden prompts
+        id: wheel_golden
+        run: |
+          set -euo pipefail
+          uv build --wheel -o "$RUNNER_TEMP/wheel"
+          spec="repo2graph[mcp] @ file://$(ls "$RUNNER_TEMP"/wheel/*.whl)"
+          version="$(uv run python -c "import repo2graph; print(repo2graph.__version__)")"
+          python scripts/mcp_roundtrip.py --version "$version" \
+            uvx --from "$spec" repo2graph-mcp
+          python scripts/mcp_roundtrip.py --version "$version" \
+            pipx run --spec "$spec" repo2graph-mcp
+
+      # The tarball npm would publish, handing over to the server built above.
+      # The short PATH hides any `uvx`, which would fetch the released server.
+      - name: Ask the npm package the golden prompts
+        id: npm_golden
+        run: |
+          set -euo pipefail
+          tarball="$PWD/$(npm pack ./npm --silent)"
+          version="$(node -p "require('./npm/package.json').version")"
+          bins="$PWD/.venv/bin:$(dirname "$(command -v node)"):/usr/bin:/bin"
+          python scripts/mcp_roundtrip.py --version "$version" \
+            env "PATH=$bins" npx --yes --package "$tarball" repo2graph-mcp
+
       - name: Append Packaging & MCP Smoke Summary
         if: always()
         shell: bash
@@ -357,6 +381,8 @@ jobs:
           LOCK_CHECK: ${{ steps.lock_check.outcome }}
           MCP_REFUSAL: ${{ steps.mcp_refusal.outcome }}
           MCP_ROUNDTRIP: ${{ steps.mcp_roundtrip.outcome }}
+          WHEEL_GOLDEN: ${{ steps.wheel_golden.outcome }}
+          NPM_GOLDEN: ${{ steps.npm_golden.outcome }}
         run: |
           status() { [ "$1" = "success" ] && echo "✅ Passed" || echo "❌ Failed ($1)"; }
           {
@@ -365,7 +391,9 @@ jobs:
             printf '| :--- | :---: | :--- |\n'
             printf '| **uv.lock Currency** | %s | Up to date with `pyproject.toml` |\n' "$(status "$LOCK_CHECK")"
             printf '| **Refusal Without MCP Extra** | %s | Fails cleanly with installation guidance |\n' "$(status "$MCP_REFUSAL")"
-            printf '| **Real MCP Stdio Round-Trip** | %s | Verified stdio handshake and query response |\n' "$(status "$MCP_ROUNDTRIP")"
+            printf '| **Real MCP Stdio Round-Trip** | %s | Golden prompts answered by the installed server |\n' "$(status "$MCP_ROUNDTRIP")"
+            printf '| **uvx and pipx** | %s | Golden prompts answered by the built wheel |\n' "$(status "$WHEEL_GOLDEN")"
+            printf '| **npm Package** | %s | Golden prompts answered through `npx` |\n' "$(status "$NPM_GOLDEN")"
           } >> "$GITHUB_STEP_SUMMARY"
 
   container:
@@ -386,8 +414,8 @@ jobs:
       # written into the system config -- and then says the image "is not
       # currently built in CI". Every one of those claims was therefore
       # unverified, and a Dockerfile nothing builds is a Dockerfile that
-      # breaks without anyone finding out. This job does not publish an image;
-      # it builds it and checks the documented properties actually hold.
+      # breaks without anyone finding out. docker.yml publishes the image;
+      # this job builds it and checks the documented properties actually hold.
       - name: Build the image
         id: build
         run: docker build -t repo2graph:ci .
@@ -454,6 +482,16 @@ jobs:
             -o /out > pack.txt
           grep -q '\[cite:' pack.txt
 
+      - name: Ask the MCP server the golden prompts
+        id: mcp_golden
+        run: |
+          set -euo pipefail
+          version="$(python3 -c "import json; print(json.load(open('server.json'))['version'])")"
+          python3 scripts/mcp_roundtrip.py --version "$version" \
+            docker run -i --rm --user "$(id -u):$(id -g)" -v '{repo}:/repo' \
+            -v repo2graph-home:/home/repo2graph \
+            repo2graph:ci repo2graph-mcp /repo
+
       - name: Append Container Smoke Summary
         if: always()
         shell: bash
@@ -465,6 +503,7 @@ jobs:
           READONLY: ${{ steps.readonly.outcome }}
           GIT_BACKED: ${{ steps.git_backed.outcome }}
           QUERY: ${{ steps.query.outcome }}
+          MCP_GOLDEN: ${{ steps.mcp_golden.outcome }}
         run: |
           status() { [ "$1" = "success" ] && echo "✅ Passed" || echo "❌ Failed ($1)"; }
           {
@@ -476,6 +515,7 @@ jobs:
             printf '| **Read-only rootfs build** | %s | No writable HOME needed |\n' "$(status "$READONLY")"
             printf '| **git-backed discovery** | %s | `git ls-files`, not `os.walk` |\n' "$(status "$GIT_BACKED")"
             printf '| **Cited pack from container** | %s | `rag` works in the image |\n' "$(status "$QUERY")"
+            printf '| **MCP golden prompts** | %s | The documented `docker run` command answers with citations |\n' "$(status "$MCP_GOLDEN")"
           } >> "$GITHUB_STEP_SUMMARY"
 
   windows-cp1252-pipe:

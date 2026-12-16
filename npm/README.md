@@ -1,12 +1,5 @@
 # repo2graph-mcp (npx launcher)
 
-> **Not yet published to npm.** This package's `name` is not currently claimed on the npm
-> registry. Until it is published, do not reference `npx repo2graph-mcp` as a working install path
-> in any documentation or announcement -- an unpublished-but-documented package name is squattable,
-> and anyone who later claims it could ship arbitrary code to people following those instructions.
-> Use `uvx --from "repo2graph[mcp]" repo2graph-mcp` (see [`docs/mcp.md`](../docs/mcp.md)) instead
-> until this is published and this notice is removed.
-
 **AI coding agents hallucinate about your codebase: they answer confidently about code they never read.**
 Every answer cites file and line, and the benchmark against grep shows where grep wins.
 
@@ -54,9 +47,11 @@ npx -y repo2graph-mcp /path/to/project
    [`docs/mcp.md`](../docs/mcp.md), so a working `uvx` gives you the identical behavior either way.
 2. **`repo2graph-mcp`** already on `PATH` — an existing `pip install "repo2graph[mcp]"` or a
    virtualenv script, run directly with no extra process in between.
-3. **`pipx`** — `pipx run --spec "repo2graph[mcp]" repo2graph-mcp <args>`, pipx's own on-demand-run
+3. **Python with `repo2graph[mcp]` installed** — `python -P -m repo2graph.mcp <args>`, for a pip
+   install whose scripts directory is not on `PATH`.
+4. **`pipx`** — `pipx run --spec "repo2graph[mcp]" repo2graph-mcp <args>`, pipx's own on-demand-run
    equivalent of `uvx`.
-4. **None of the above** — prints the actual install instructions to stderr (never stdout, which
+5. **None of the above** — prints the actual install instructions to stderr (never stdout, which
    would corrupt the stdio JSON-RPC stream a real MCP client is reading) and exits non-zero. This
    package never installs a Python toolchain behind your back.
 
@@ -91,8 +86,8 @@ checks.
 (matching the `attestations: true` on the PyPI step), after the PyPI job succeeds and checking
 first that `package.json`'s version is the release's. It runs beside the GitHub Release rather
 than before it, so a failed npm publish can neither block nor half-complete the PyPI release it
-pairs with. It needs an `NPM_TOKEN` secret in the `npm` environment; without one the job warns
-and skips.
+pairs with. It needs an `NPM_TOKEN` secret in the `npm` environment; without one the job
+fails.
 
 ## Local development
 

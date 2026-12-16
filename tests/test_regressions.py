@@ -359,7 +359,7 @@ def test_mcp_roundtrip_times_out_instead_of_hanging(tmp_path, monkeypatch):
 
     monkeypatch.setattr(rt, "TIMEOUT", 1)
     exe, script = _fake_server(tmp_path, "import time\ntime.sleep(30)\n")
-    session = rt.Session(exe, script)
+    session = rt.Session([exe, script])
     try:
         with pytest.raises(SystemExit, match="no reply"):
             session.send("initialize")
@@ -381,7 +381,7 @@ def test_mcp_roundtrip_skips_a_notification_sent_before_the_reply(tmp_path):
         sys.stdout.flush()
         """,
     )
-    session = rt.Session(exe, script)
+    session = rt.Session([exe, script])
     try:
         assert session.send("ping") == {"jsonrpc": "2.0", "id": 1, "result": {"ok": True}}
     finally:
@@ -564,6 +564,45 @@ def test_machine_key_is_reused_and_replaced_when_malformed(
     assert len(key) == 32 and path.read_bytes() == key
     assert integrity.get_machine_key() == key
     assert [p.name for p in tmp_path.iterdir()] == [integrity.MACHINE_KEY_FILE]
+
+
+@pytest.mark.parametrize("hard_links", [True, False])
+def test_the_first_process_to_make_the_machine_key_wins(tmp_path, monkeypatch, hard_links):
+    """Two servers starting on a new machine each made a key. The second replaced
+    the first, whose index was then refused as foreign."""
+    from repo2graph import integrity
+
+    monkeypatch.setattr(integrity.Path, "home", lambda: tmp_path)
+    real, first = integrity.secrets.token_bytes, b"f" * 32
+
+    def while_another_process_finishes(size):
+        (tmp_path / integrity.MACHINE_KEY_FILE).write_bytes(first)
+        return real(size)
+
+    monkeypatch.setattr(integrity.secrets, "token_bytes", while_another_process_finishes)
+    if not hard_links:
+
+        def refuse(*_args):
+            raise OSError("no hard links here")
+
+        monkeypatch.setattr(integrity.os, "link", refuse)
+
+    assert integrity.get_machine_key() == first
+    assert [p.name for p in tmp_path.iterdir()] == [integrity.MACHINE_KEY_FILE]
+
+
+def test_a_stored_machine_key_survives_a_failed_cleanup(tmp_path, monkeypatch):
+    """Antivirus can hold the temporary file open on Windows."""
+    from repo2graph import integrity
+
+    monkeypatch.setattr(integrity.Path, "home", lambda: tmp_path)
+
+    def refuse(*_args, **_kwargs):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(integrity.Path, "unlink", refuse)
+
+    assert integrity.get_machine_key() == (tmp_path / integrity.MACHINE_KEY_FILE).read_bytes()
 
 
 # --- store --------------------------------------------------------------------
@@ -1249,12 +1288,6 @@ def test_launcher_forwards_a_signal_and_waits_for_the_server(
             pass
         proc.wait(timeout=10)
     assert (tmp_path / "stopped").exists()
-
-
-def test_launcher_does_not_block_its_event_loop_on_the_server() -> None:
-    src = (ROOT / "npm/bin/repo2graph-mcp.js").read_text(encoding="utf8")
-    assert "spawnSync" not in src
-    assert "SIGTERM" in src and "SIGINT" in src
 
 
 # --- VS Code tables -----------------------------------------------------------

@@ -36,8 +36,24 @@ pip install "repo2graph[mcp]"
 
 Or from a checkout, if you want to change it: `pip install -e ".[mcp]"`.
 
-There is no `npx` package yet: do not run `npx repo2graph-mcp`, because that name is not registered
-on npm and anyone could claim it. [`npm/`](../npm/README.md) holds the launcher it will be.
+If your client expects `npx`, `npx -y repo2graph-mcp /path/to/project` starts the same server. The
+[npm package](https://www.npmjs.com/package/repo2graph-mcp) is only a launcher: it still needs `uvx`,
+`pipx` or a pip-installed `repo2graph[mcp]` ([how it picks one](../npm/README.md#resolution-order)).
+
+With Docker and no Python at all, run the published image on your project:
+
+```bash
+docker run -i --rm --user "$(id -u):$(id -g)" -v /path/to/project:/repo \
+  -v repo2graph-home:/home/repo2graph ghcr.io/srinivasan-78/repo2graph repo2graph-mcp /repo
+```
+
+`--user` lets it write the index to your project's `.r2g` on Linux; leave it out on Windows. In a
+client config, which runs no shell, write your numeric ids, for example `--user 1000:1000`.
+
+Keep the `repo2graph-home` volume, and the same `--user`: it holds the key that proves an index was
+built here, which only that user can read, and without it the next container refuses the index. For the
+same reason an index built outside Docker is refused inside it, and the reverse: delete `.r2g` when
+you switch.
 
 The extra pins `mcp>=2.0,<3.0`. `serve()` speaks only the 2.x `Server`
 registration API (`on_list_tools=`/`on_call_tool=`) -- the earlier 1.x
@@ -1085,6 +1101,9 @@ Or configure the token via environment variable:
 export REPO2GRAPH_MCP_AUTH_TOKEN="your-secure-token"
 repo2graph-mcp /path/to/repo --transport sse --host 0.0.0.0 --port 8080
 ```
+
+If the index is on a volume that outlives the container, keep the server's home directory on one too.
+Otherwise a restarted container [refuses the index](../.github/SECURITY.md#container-deployment).
 
 ### Endpoints and Health Probes
 

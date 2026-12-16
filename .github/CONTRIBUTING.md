@@ -930,7 +930,13 @@ workflow's OIDC token, so there is no account to create and no secret to store.
 The namespace `io.github.Srinivasan-78/*` is yours automatically because it
 matches the repo owner.
 
-### 4. GitHub Marketplace listing is manual, and does not survive automation
+### 4. Make the container image public, once
+
+`docker.yml` pushes `ghcr.io/srinivasan-78/repo2graph` with the workflow's own token, so there is no
+secret to store. GitHub creates the package as private, and only its settings page can change that:
+the first run fails its last step and prints the link. Re-run that job afterwards.
+
+### 5. GitHub Marketplace listing is manual, and does not survive automation
 
 `publish.yml`'s `release` job creates every GitHub Release via `gh release
 create`. Neither the GitHub REST API nor the `gh` CLI exposes the "Publish
