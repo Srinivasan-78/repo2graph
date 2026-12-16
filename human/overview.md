@@ -7,19 +7,19 @@
 | Files indexed | 421 |
 | Functions | 4704 |
 | Classes | 273 |
-| Total edges | 54195 |
+| Total edges | 54193 |
 | Languages | python=236, md=49, json=46, typescript=25, yml=24, tsx=8, toml=4, rust=4, yaml=3, txt=3, lock=2 |
-| Built at | d55287b |
+| Built at | 43465fb |
 
 ## Top 10 most-connected files (by in-degree)
 
 | Rank | File | In-degree | Dominant edge type |
 | --- | --- | --- | --- |
-| 1 | repo2graph/query.py | 101 | IMPORTS |
+| 1 | repo2graph/query.py | 100 | IMPORTS |
 | 2 | repo2graph/export.py | 87 | IMPORTS |
 | 3 | repo2graph/graph.py | 87 | IMPORTS |
 | 4 | repo2graph/cli.py | 78 | IMPORTS |
-| 5 | repo2graph/parse.py | 74 | IMPORTS |
+| 5 | repo2graph/parse.py | 73 | IMPORTS |
 | 6 | repo2graph/chunks.py | 43 | IMPORTS |
 | 7 | repo2graph/integrity.py | 39 | IMPORTS |
 | 8 | repo2graph/security.py | 37 | IMPORTS |
@@ -32,11 +32,11 @@ These files are frequently edited together — treat as implicit dependencies ev
 
 | File A | File B | Co-change count |
 | --- | --- | --- |
-| repo2graph/export.py | repo2graph/graph.py | 31 |
+| repo2graph/export.py | repo2graph/graph.py | 30 |
 | CHANGELOG.md | README.md | 29 |
-| repo2graph/graph.py | tests/test_repo2graph.py | 28 |
-| repo2graph/export.py | tests/test_repo2graph.py | 27 |
+| repo2graph/graph.py | tests/test_repo2graph.py | 27 |
 | README.md | docs/cli.md | 26 |
+| repo2graph/export.py | tests/test_repo2graph.py | 26 |
 
 ## Edge type breakdown
 
@@ -47,7 +47,7 @@ These files are frequently edited together — treat as implicit dependencies ev
 | CALLS | 11907 | 22.0% |
 | DEFINES | 5098 | 9.4% |
 | IMPORTS | 2331 | 4.3% |
-| CO_CHANGE | 828 | 1.5% |
+| CO_CHANGE | 826 | 1.5% |
 | CONTAINS | 508 | 0.9% |
 | INHERITS | 22 | 0.0% |
 

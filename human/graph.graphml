@@ -1116,7 +1116,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="7953.12" y="0.00" width="153.90" height="35.10" />
+          <y:Geometry x="7953.12" y="0.00" width="148.20" height="33.80" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">index-repo.yml</y:NodeLabel>
@@ -1137,7 +1137,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="8131.02" y="0.00" width="112.50" height="29.25" />
+          <y:Geometry x="8125.32" y="0.00" width="112.50" height="29.25" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">lockfile.yml</y:NodeLabel>
@@ -1158,7 +1158,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="8267.52" y="0.00" width="73.80" height="26.65" />
+          <y:Geometry x="8261.83" y="0.00" width="73.80" height="26.65" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">perf.yml</y:NodeLabel>
@@ -1179,7 +1179,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="8365.32" y="0.00" width="102.50" height="26.65" />
+          <y:Geometry x="8359.62" y="0.00" width="102.50" height="26.65" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">pr-check.yml</y:NodeLabel>
@@ -1200,7 +1200,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="8491.82" y="0.00" width="120.90" height="33.80" />
+          <y:Geometry x="8486.12" y="0.00" width="120.90" height="33.80" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">publish.yml</y:NodeLabel>
@@ -1221,7 +1221,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="8636.72" y="0.00" width="125.40" height="28.60" />
+          <y:Geometry x="8631.02" y="0.00" width="125.40" height="28.60" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">self-index.yml</y:NodeLabel>
@@ -1242,7 +1242,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="8786.12" y="0.00" width="88.15" height="26.65" />
+          <y:Geometry x="8780.42" y="0.00" width="88.15" height="26.65" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">vscode.yml</y:NodeLabel>
@@ -1263,7 +1263,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="8898.27" y="0.00" width="94.60" height="28.60" />
+          <y:Geometry x="8892.57" y="0.00" width="94.60" height="28.60" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">zizmor.yml</y:NodeLabel>
@@ -1284,7 +1284,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9016.87" y="0.00" width="111.80" height="33.80" />
+          <y:Geometry x="9011.17" y="0.00" width="111.80" height="33.80" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">.gitignore</y:NodeLabel>
@@ -1305,7 +1305,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9152.67" y="0.00" width="166.38" height="35.75" />
+          <y:Geometry x="9146.97" y="0.00" width="166.38" height="35.75" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">.pre-commit-co…</y:NodeLabel>
@@ -1326,7 +1326,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9343.05" y="0.00" width="250.00" height="65.00" />
+          <y:Geometry x="9337.35" y="0.00" width="250.00" height="65.00" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">CHANGELOG.md</y:NodeLabel>
@@ -1347,7 +1347,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9617.05" y="0.00" width="125.00" height="32.50" />
+          <y:Geometry x="9611.35" y="0.00" width="125.00" height="32.50" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">CITATION.cff</y:NodeLabel>
@@ -1368,7 +1368,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9766.05" y="0.00" width="124.02" height="26.65" />
+          <y:Geometry x="9760.35" y="0.00" width="124.02" height="26.65" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">CODE_OF_CONDUC…</y:NodeLabel>
@@ -1389,7 +1389,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9914.07" y="0.00" width="90.30" height="27.30" />
+          <y:Geometry x="9908.37" y="0.00" width="90.30" height="27.30" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">Dockerfile</y:NodeLabel>
@@ -1410,7 +1410,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="10028.37" y="0.00" width="66.62" height="26.65" />
+          <y:Geometry x="10022.67" y="0.00" width="66.62" height="26.65" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">LICENSE</y:NodeLabel>
@@ -1431,7 +1431,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="10119.00" y="0.00" width="66.62" height="26.65" />
+          <y:Geometry x="10113.30" y="0.00" width="66.62" height="26.65" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">MIT.txt</y:NodeLabel>
@@ -1446,7 +1446,7 @@
       <data key="d3">LICENSES</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="10209.62" y="0.00" width="75.60" height="27.30" />
+          <y:Geometry x="10203.92" y="0.00" width="75.60" height="27.30" />
           <y:Fill color="#D9C8AE" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">LICENSES</y:NodeLabel>
@@ -1467,7 +1467,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="10309.22" y="0.00" width="77.40" height="27.95" />
+          <y:Geometry x="10303.52" y="0.00" width="77.40" height="27.95" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">Makefile</y:NodeLabel>
@@ -8047,8 +8047,8 @@
       <data key="d3">cloudflare/_headers</data>
       <data key="d4" />
       <data key="d5">other</data>
-      <data key="d6">161</data>
-      <data key="d7">6</data>
+      <data key="d6">900</data>
+      <data key="d7">15</data>
       <data key="d8">0</data>
       <data key="d9">false</data>
       <data key="d_nodegraphics">
@@ -687959,9 +687959,9 @@ def describe(shape):
     <edge source="file:repo2graph/export.py" target="file:repo2graph/fetch.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.034</data>
-      <data key="d36">17</data>
-      <data key="d27">17</data>
+      <data key="d21">0.032</data>
+      <data key="d36">16</data>
+      <data key="d27">16</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -687975,9 +687975,9 @@ def describe(shape):
     <edge source="file:repo2graph/export.py" target="file:repo2graph/graph.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.062</data>
-      <data key="d36">31</data>
-      <data key="d27">31</data>
+      <data key="d21">0.06</data>
+      <data key="d36">30</data>
+      <data key="d27">30</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -688055,9 +688055,9 @@ def describe(shape):
     <edge source="file:repo2graph/fetch.py" target="file:repo2graph/graph.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.036</data>
-      <data key="d36">18</data>
-      <data key="d27">18</data>
+      <data key="d21">0.034</data>
+      <data key="d36">17</data>
+      <data key="d27">17</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -689271,9 +689271,9 @@ def describe(shape):
     <edge source="file:repo2graph/export.py" target="file:repo2graph/query.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.048</data>
-      <data key="d36">24</data>
-      <data key="d27">24</data>
+      <data key="d21">0.046</data>
+      <data key="d36">23</data>
+      <data key="d27">23</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -689303,9 +689303,9 @@ def describe(shape):
     <edge source="file:repo2graph/fetch.py" target="file:repo2graph/query.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.024</data>
-      <data key="d36">12</data>
-      <data key="d27">12</data>
+      <data key="d21">0.022</data>
+      <data key="d36">11</data>
+      <data key="d27">11</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -689319,9 +689319,9 @@ def describe(shape):
     <edge source="file:repo2graph/graph.py" target="file:repo2graph/query.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.046</data>
-      <data key="d36">23</data>
-      <data key="d27">23</data>
+      <data key="d21">0.044</data>
+      <data key="d36">22</data>
+      <data key="d27">22</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -689495,9 +689495,9 @@ def describe(shape):
     <edge source="file:repo2graph/parse.py" target="file:repo2graph/query.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.034</data>
-      <data key="d36">17</data>
-      <data key="d27">17</data>
+      <data key="d21">0.032</data>
+      <data key="d36">16</data>
+      <data key="d27">16</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -689623,9 +689623,9 @@ def describe(shape):
     <edge source="file:repo2graph/export.py" target="file:repo2graph/parse.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.044</data>
-      <data key="d36">22</data>
-      <data key="d27">22</data>
+      <data key="d21">0.042</data>
+      <data key="d36">21</data>
+      <data key="d27">21</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -689639,9 +689639,9 @@ def describe(shape):
     <edge source="file:repo2graph/graph.py" target="file:repo2graph/parse.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.052</data>
-      <data key="d36">26</data>
-      <data key="d27">26</data>
+      <data key="d21">0.05</data>
+      <data key="d36">25</data>
+      <data key="d27">25</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -690023,9 +690023,9 @@ def describe(shape):
     <edge source="file:repo2graph/graph.py" target="file:tests/test_repo2graph.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.056</data>
-      <data key="d36">28</data>
-      <data key="d27">28</data>
+      <data key="d21">0.054</data>
+      <data key="d36">27</data>
+      <data key="d27">27</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -690087,9 +690087,9 @@ def describe(shape):
     <edge source="file:repo2graph/query.py" target="file:tests/test_repo2graph.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.036</data>
-      <data key="d36">18</data>
-      <data key="d27">18</data>
+      <data key="d21">0.034</data>
+      <data key="d36">17</data>
+      <data key="d27">17</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -690295,9 +690295,9 @@ def describe(shape):
     <edge source="file:repo2graph/export.py" target="file:tests/test_repo2graph.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.054</data>
-      <data key="d36">27</data>
-      <data key="d27">27</data>
+      <data key="d21">0.052</data>
+      <data key="d36">26</data>
+      <data key="d27">26</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -692375,9 +692375,9 @@ def describe(shape):
     <edge source="file:repo2graph/cli.py" target="file:repo2graph/graph.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.05</data>
-      <data key="d36">25</data>
-      <data key="d27">25</data>
+      <data key="d21">0.048</data>
+      <data key="d36">24</data>
+      <data key="d27">24</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -692439,9 +692439,9 @@ def describe(shape):
     <edge source="file:repo2graph/cli.py" target="file:repo2graph/query.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.04</data>
-      <data key="d36">20</data>
-      <data key="d27">20</data>
+      <data key="d21">0.038</data>
+      <data key="d36">19</data>
+      <data key="d27">19</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -692647,9 +692647,9 @@ def describe(shape):
     <edge source="file:action.yml" target="file:repo2graph/export.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.018</data>
-      <data key="d36">9</data>
-      <data key="d27">9</data>
+      <data key="d21">0.016</data>
+      <data key="d36">8</data>
+      <data key="d27">8</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -692663,9 +692663,9 @@ def describe(shape):
     <edge source="file:action.yml" target="file:repo2graph/query.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.016</data>
-      <data key="d36">8</data>
-      <data key="d27">8</data>
+      <data key="d21">0.014</data>
+      <data key="d36">7</data>
+      <data key="d27">7</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -692871,9 +692871,9 @@ def describe(shape):
     <edge source="file:.gitignore" target="file:repo2graph/graph.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.008</data>
-      <data key="d36">4</data>
-      <data key="d27">4</data>
+      <data key="d21">0.006</data>
+      <data key="d36">3</data>
+      <data key="d27">3</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -694423,9 +694423,9 @@ def describe(shape):
     <edge source="file:repo2graph/cli.py" target="file:repo2graph/export.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.052</data>
-      <data key="d36">26</data>
-      <data key="d27">26</data>
+      <data key="d21">0.05</data>
+      <data key="d36">25</data>
+      <data key="d27">25</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -697351,9 +697351,9 @@ def describe(shape):
     <edge source="file:repo2graph/cli.py" target="file:repo2graph/fetch.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.03</data>
-      <data key="d36">15</data>
-      <data key="d27">15</data>
+      <data key="d21">0.028</data>
+      <data key="d36">14</data>
+      <data key="d27">14</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -697367,9 +697367,9 @@ def describe(shape):
     <edge source="file:repo2graph/cli.py" target="file:repo2graph/parse.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.038</data>
-      <data key="d36">19</data>
-      <data key="d27">19</data>
+      <data key="d21">0.036</data>
+      <data key="d36">18</data>
+      <data key="d27">18</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -697415,9 +697415,9 @@ def describe(shape):
     <edge source="file:repo2graph/fetch.py" target="file:repo2graph/parse.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.02</data>
-      <data key="d36">10</data>
-      <data key="d27">10</data>
+      <data key="d21">0.018</data>
+      <data key="d36">9</data>
+      <data key="d27">9</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -697847,9 +697847,9 @@ def describe(shape):
     <edge source="file:repo2graph/parse.py" target="file:tests/test_repo2graph.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.032</data>
-      <data key="d36">16</data>
-      <data key="d27">16</data>
+      <data key="d21">0.03</data>
+      <data key="d36">15</data>
+      <data key="d27">15</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -698903,9 +698903,9 @@ def describe(shape):
     <edge source="file:action.yml" target="file:repo2graph/fetch.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.012</data>
-      <data key="d36">6</data>
-      <data key="d27">6</data>
+      <data key="d21">0.01</data>
+      <data key="d36">5</data>
+      <data key="d27">5</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -698919,9 +698919,9 @@ def describe(shape):
     <edge source="file:action.yml" target="file:tests/test_repo2graph.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.018</data>
-      <data key="d36">9</data>
-      <data key="d27">9</data>
+      <data key="d21">0.016</data>
+      <data key="d36">8</data>
+      <data key="d27">8</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -698935,9 +698935,9 @@ def describe(shape):
     <edge source="file:repo2graph/fetch.py" target="file:tests/test_repo2graph.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.028</data>
-      <data key="d36">14</data>
-      <data key="d27">14</data>
+      <data key="d21">0.026</data>
+      <data key="d36">13</data>
+      <data key="d27">13</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -699463,9 +699463,9 @@ def describe(shape):
     <edge source="file:action.yml" target="file:repo2graph/graph.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.012</data>
-      <data key="d36">6</data>
-      <data key="d27">6</data>
+      <data key="d21">0.01</data>
+      <data key="d36">5</data>
+      <data key="d27">5</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -699607,9 +699607,9 @@ def describe(shape):
     <edge source="file:repo2graph/cli.py" target="file:tests/test_repo2graph.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.042</data>
-      <data key="d36">21</data>
-      <data key="d27">21</data>
+      <data key="d21">0.04</data>
+      <data key="d36">20</data>
+      <data key="d27">20</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -699671,9 +699671,9 @@ def describe(shape):
     <edge source="file:action.yml" target="file:repo2graph/cli.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.016</data>
-      <data key="d36">8</data>
-      <data key="d27">8</data>
+      <data key="d21">0.014</data>
+      <data key="d36">7</data>
+      <data key="d27">7</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -699687,9 +699687,9 @@ def describe(shape):
     <edge source="file:action.yml" target="file:repo2graph/parse.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.008</data>
-      <data key="d36">4</data>
-      <data key="d27">4</data>
+      <data key="d21">0.006</data>
+      <data key="d36">3</data>
+      <data key="d27">3</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -700183,9 +700183,9 @@ def describe(shape):
     <edge source="file:.github/workflows/index-repo.yml" target="file:repo2graph/cli.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.01</data>
-      <data key="d36">5</data>
-      <data key="d27">5</data>
+      <data key="d21">0.008</data>
+      <data key="d36">4</data>
+      <data key="d27">4</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -700199,22 +700199,6 @@ def describe(shape):
     <edge source="file:.github/workflows/index-repo.yml" target="file:repo2graph/export.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.012</data>
-      <data key="d36">6</data>
-      <data key="d27">6</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:.github/workflows/index-repo.yml" target="file:repo2graph/fetch.py">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
       <data key="d21">0.01</data>
       <data key="d36">5</data>
       <data key="d27">5</data>
@@ -700228,7 +700212,7 @@ def describe(shape):
         </y:PolyLineEdge>
       </data>
     </edge>
-    <edge source="file:.github/workflows/index-repo.yml" target="file:repo2graph/graph.py">
+    <edge source="file:.github/workflows/index-repo.yml" target="file:repo2graph/fetch.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
       <data key="d21">0.008</data>
@@ -700244,7 +700228,7 @@ def describe(shape):
         </y:PolyLineEdge>
       </data>
     </edge>
-    <edge source="file:.github/workflows/index-repo.yml" target="file:repo2graph/parse.py">
+    <edge source="file:.github/workflows/index-repo.yml" target="file:repo2graph/graph.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
       <data key="d21">0.006</data>
@@ -700263,9 +700247,9 @@ def describe(shape):
     <edge source="file:.github/workflows/index-repo.yml" target="file:tests/test_repo2graph.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.01</data>
-      <data key="d36">5</data>
-      <data key="d27">5</data>
+      <data key="d21">0.008</data>
+      <data key="d36">4</data>
+      <data key="d27">4</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -700279,9 +700263,9 @@ def describe(shape):
     <edge source="file:.github/workflows/index-repo.yml" target="file:action.yml">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.012</data>
-      <data key="d36">6</data>
-      <data key="d27">6</data>
+      <data key="d21">0.01</data>
+      <data key="d36">5</data>
+      <data key="d27">5</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -700293,22 +700277,6 @@ def describe(shape):
       </data>
     </edge>
     <edge source="file:.github/workflows/index-repo.yml" target="file:README.md">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.006</data>
-      <data key="d36">3</data>
-      <data key="d27">3</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:.github/workflows/index-repo.yml" target="file:repo2graph/query.py">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
       <data key="d21">0.006</data>

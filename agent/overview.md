@@ -1,6 +1,6 @@
 # Repo map: repo2graph
 
-files: 421  nodes: 6807  edges: 54195
+files: 421  nodes: 6807  edges: 54193
 languages: python=236, md=49, json=46, typescript=25, yml=24, tsx=8, toml=4, rust=4, yaml=3, txt=3, lock=2
 
 ## Most depended-on files

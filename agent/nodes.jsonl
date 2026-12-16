@@ -391,7 +391,7 @@
 {"id": "file:benchmarks/tasks.json", "type": "file", "name": "tasks.json", "path": "benchmarks/tasks.json", "lang": "json", "file_type": "config", "size": 14619, "lines": 384, "parse_errors": 0, "chunked": false}
 {"id": "file:cloudflare/README.md", "type": "file", "name": "README.md", "path": "cloudflare/README.md", "lang": "md", "file_type": "doc", "size": 815, "lines": 15, "parse_errors": 0, "chunked": false}
 {"id": "dir:cloudflare", "type": "dir", "name": "cloudflare", "path": "cloudflare"}
-{"id": "file:cloudflare/_headers", "type": "file", "name": "_headers", "path": "cloudflare/_headers", "lang": "", "file_type": "other", "size": 161, "lines": 6, "parse_errors": 0, "chunked": false}
+{"id": "file:cloudflare/_headers", "type": "file", "name": "_headers", "path": "cloudflare/_headers", "lang": "", "file_type": "other", "size": 900, "lines": 15, "parse_errors": 0, "chunked": false}
 {"id": "file:cloudflare/_redirects", "type": "file", "name": "_redirects", "path": "cloudflare/_redirects", "lang": "", "file_type": "other", "size": 181, "lines": 4, "parse_errors": 0, "chunked": false}
 {"id": "file:docs/architecture.md", "type": "file", "name": "architecture.md", "path": "docs/architecture.md", "lang": "md", "file_type": "doc", "size": 48639, "lines": 677, "parse_errors": 0, "chunked": false}
 {"id": "dir:docs", "type": "dir", "name": "docs", "path": "docs"}
