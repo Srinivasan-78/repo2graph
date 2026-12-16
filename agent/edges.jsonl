@@ -473,7 +473,6 @@
 {"src": "dir:cloudflare", "dst": "file:cloudflare/_headers", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
 {"src": "dir:cloudflare", "dst": "file:cloudflare/_redirects", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
 {"src": "repo:repo2graph", "dst": "dir:docs", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
-{"src": "dir:docs", "dst": "file:docs/.nojekyll", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
 {"src": "dir:docs", "dst": "file:docs/architecture.md", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
 {"src": "dir:docs", "dst": "file:docs/cli.md", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}
 {"src": "dir:docs", "dst": "file:docs/comparison.md", "type": "CONTAINS", "method": "filesystem", "confidence": 1.0, "evidence": null}

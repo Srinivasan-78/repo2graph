@@ -87,10 +87,10 @@
     },
     ".github/dependabot.yml": {
       "lang": "",
-      "lines": 67,
+      "lines": 68,
       "parsed": null,
-      "sha256": "d590f2a74b6dc7b6c183a2a26ca9c388bb2be560a55200025eb7c946f79a02a5",
-      "size": 1985
+      "sha256": "499301a5099a4afdb1fd5bd75f30510edc75843de4fbd0a03cc96c14e2e6b5b7",
+      "size": 2047
     },
     ".github/pull_request_template.md": {
       "lang": "",
@@ -8889,13 +8889,6 @@
       "parsed": null,
       "sha256": "878cb489819b1dae94f20ea9933119b2b5f60f4d439610175cbf86da2d44598a",
       "size": 181
-    },
-    "docs/.nojekyll": {
-      "lang": "",
-      "lines": 1,
-      "parsed": null,
-      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "size": 0
     },
     "docs/architecture.md": {
       "lang": "",

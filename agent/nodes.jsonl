@@ -13,7 +13,7 @@
 {"id": "file:.github/ISSUE_TEMPLATE/incorrect_edge.yml", "type": "file", "name": "incorrect_edge.yml", "path": ".github/ISSUE_TEMPLATE/incorrect_edge.yml", "lang": "yml", "file_type": "config", "size": 5950, "lines": 157, "parse_errors": 0, "chunked": false}
 {"id": "file:.github/ISSUE_TEMPLATE/language_support.yml", "type": "file", "name": "language_support.yml", "path": ".github/ISSUE_TEMPLATE/language_support.yml", "lang": "yml", "file_type": "config", "size": 4299, "lines": 120, "parse_errors": 0, "chunked": false}
 {"id": "file:.github/SECURITY.md", "type": "file", "name": "SECURITY.md", "path": ".github/SECURITY.md", "lang": "md", "file_type": "doc", "size": 21083, "lines": 301, "parse_errors": 0, "chunked": false}
-{"id": "file:.github/dependabot.yml", "type": "file", "name": "dependabot.yml", "path": ".github/dependabot.yml", "lang": "yml", "file_type": "config", "size": 1985, "lines": 67, "parse_errors": 0, "chunked": false}
+{"id": "file:.github/dependabot.yml", "type": "file", "name": "dependabot.yml", "path": ".github/dependabot.yml", "lang": "yml", "file_type": "config", "size": 2047, "lines": 68, "parse_errors": 0, "chunked": false}
 {"id": "file:.github/pull_request_template.md", "type": "file", "name": "pull_request_template.md", "path": ".github/pull_request_template.md", "lang": "md", "file_type": "doc", "size": 744, "lines": 17, "parse_errors": 0, "chunked": false}
 {"id": "file:.github/scripts/summary.py", "type": "file", "name": "summary.py", "path": ".github/scripts/summary.py", "lang": "python", "file_type": "code", "size": 13994, "lines": 393, "parse_errors": 0, "chunked": false}
 {"id": "dir:.github/scripts", "type": "dir", "name": "scripts", "path": ".github/scripts"}
@@ -393,9 +393,8 @@
 {"id": "dir:cloudflare", "type": "dir", "name": "cloudflare", "path": "cloudflare"}
 {"id": "file:cloudflare/_headers", "type": "file", "name": "_headers", "path": "cloudflare/_headers", "lang": "", "file_type": "other", "size": 161, "lines": 6, "parse_errors": 0, "chunked": false}
 {"id": "file:cloudflare/_redirects", "type": "file", "name": "_redirects", "path": "cloudflare/_redirects", "lang": "", "file_type": "other", "size": 181, "lines": 4, "parse_errors": 0, "chunked": false}
-{"id": "file:docs/.nojekyll", "type": "file", "name": ".nojekyll", "path": "docs/.nojekyll", "lang": "", "file_type": "other", "size": 0, "lines": 1, "parse_errors": 0, "chunked": false}
-{"id": "dir:docs", "type": "dir", "name": "docs", "path": "docs"}
 {"id": "file:docs/architecture.md", "type": "file", "name": "architecture.md", "path": "docs/architecture.md", "lang": "md", "file_type": "doc", "size": 48639, "lines": 677, "parse_errors": 0, "chunked": false}
+{"id": "dir:docs", "type": "dir", "name": "docs", "path": "docs"}
 {"id": "file:docs/cli.md", "type": "file", "name": "cli.md", "path": "docs/cli.md", "lang": "md", "file_type": "doc", "size": 80696, "lines": 1285, "parse_errors": 0, "chunked": false}
 {"id": "file:docs/comparison.md", "type": "file", "name": "comparison.md", "path": "docs/comparison.md", "lang": "md", "file_type": "doc", "size": 21987, "lines": 274, "parse_errors": 0, "chunked": false}
 {"id": "file:docs/fonts/OFL-1.1.txt", "type": "file", "name": "OFL-1.1.txt", "path": "docs/fonts/OFL-1.1.txt", "lang": "txt", "file_type": "doc", "size": 4419, "lines": 94, "parse_errors": 0, "chunked": false}

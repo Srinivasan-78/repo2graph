@@ -1,7 +1,7 @@
 {
   "format": "repo2graph/bm25-1",
   "count": 6957,
-  "avgdl": 233.67845335633174,
+  "avgdl": 233.67960327727468,
   "chunk_ids": [
     "sym:.github/scripts/summary.py::load_stats",
     "sym:.github/scripts/summary.py::read_jsonl",
@@ -12212,7 +12212,7 @@
     597,
     546,
     387,
-    226,
+    234,
     121,
     391,
     433,
