@@ -31,6 +31,11 @@ RUN apt-get update \
 RUN groupadd -g 10000 repo2graph && \
     useradd -u 10000 -g 10000 -s /bin/bash repo2graph
 
+# Holds the key that marks an index as built here, so a volume mounted on it lets
+# the next container serve that index. World-writable for `docker run --user`.
+ENV HOME=/home/repo2graph
+RUN mkdir -m 1777 "$HOME"
+
 # Copy the virtual environment from the builder stage
 COPY --from=builder /opt/venv /opt/venv
 

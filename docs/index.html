@@ -93,7 +93,7 @@ repo2graph rag "how does routing work" -o .r2g</code></pre><button type="button"
 <h3>Docker</h3>
 <p>The MCP server as a non-root image, for Intel and ARM:</p>
 <div class="code"><pre><code>docker run -i --rm --user "$(id -u):$(id -g)" -v /path/to/project:/repo \
-  ghcr.io/srinivasan-78/repo2graph repo2graph-mcp /repo</code></pre><button type="button" data-copy>Copy</button></div>
+  -v repo2graph-home:/home/repo2graph ghcr.io/srinivasan-78/repo2graph repo2graph-mcp /repo</code></pre><button type="button" data-copy>Copy</button></div>
 <p><a href="https://github.com/Srinivasan-78/repo2graph/blob/main/.github/SECURITY.md#container-deployment">How to run it</a></p>
 
 <h3>VS Code</h3>

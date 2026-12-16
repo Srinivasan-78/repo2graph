@@ -489,6 +489,7 @@ jobs:
           version="$(python3 -c "import json; print(json.load(open('server.json'))['version'])")"
           python3 scripts/mcp_roundtrip.py --version "$version" \
             docker run -i --rm --user "$(id -u):$(id -g)" -v '{repo}:/repo' \
+            -v repo2graph-home:/home/repo2graph \
             repo2graph:ci repo2graph-mcp /repo
 
       - name: Append Container Smoke Summary
