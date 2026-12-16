@@ -52,6 +52,10 @@ makes keeping it current a release-blocking step rather than a good intention.
 - A reused clone stayed on the commit it was first cloned at when given a branch.
 - A long tool call no longer stalls the SSE server's health probes.
 - Deeply nested JSON in a downloaded index is reported as corrupt instead of crashing.
+- **`npx repo2graph-mcp` started copies of itself without end** on a machine without `uvx`, because
+  it found its own `npx` shim on `PATH`.
+- `npx repo2graph-mcp` works when pip installed the server in a directory that is not on `PATH`.
+- The docs said the npm package was not published.
 
 ## [5.2.0] — 2026-12-14
 

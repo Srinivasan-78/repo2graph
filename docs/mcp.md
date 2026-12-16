@@ -36,8 +36,9 @@ pip install "repo2graph[mcp]"
 
 Or from a checkout, if you want to change it: `pip install -e ".[mcp]"`.
 
-There is no `npx` package yet: do not run `npx repo2graph-mcp`, because that name is not registered
-on npm and anyone could claim it. [`npm/`](../npm/README.md) holds the launcher it will be.
+If your client expects `npx`, `npx -y repo2graph-mcp /path/to/project` starts the same server. The
+[npm package](https://www.npmjs.com/package/repo2graph-mcp) is only a launcher: it still needs `uvx`,
+`pipx` or a pip-installed `repo2graph[mcp]` ([how it picks one](../npm/README.md#resolution-order)).
 
 The extra pins `mcp>=2.0,<3.0`. `serve()` speaks only the 2.x `Server`
 registration API (`on_list_tools=`/`on_call_tool=`) -- the earlier 1.x
