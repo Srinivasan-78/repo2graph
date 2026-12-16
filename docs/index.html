@@ -63,6 +63,10 @@ footer { margin-top: 56px; padding-top: 20px; padding-bottom: 40px; border-top: 
 <p>No model, no API key, no network calls by default (<a href="https://github.com/Srinivasan-78/repo2graph/blob/main/.github/SECURITY.md#what-never-leaves-your-machine">details</a>). With <a href="https://docs.astral.sh/uv/getting-started/installation/">uv</a>, which provides <code>uvx</code>, there is nothing else to install:</p>
 <div class="code"><pre><code>uvx repo2graph demo</code></pre><button type="button" data-copy>Copy</button></div>
 
+<h3>Connect your coding agent</h3>
+<p>Run this in your project. It indexes the code and connects Claude Code, plus Cursor and VS Code if the project has a <code>.cursor</code> or <code>.vscode</code> folder. Or set one up by hand below.</p>
+<div class="code"><pre><code>uvx repo2graph setup</code></pre><button type="button" data-copy>Copy</button></div>
+
 <h3>pip</h3>
 <div class="code"><pre><code>pip install repo2graph
 repo2graph build . -o .r2g
@@ -94,7 +98,7 @@ repo2graph rag "how does routing work" -o .r2g</code></pre><button type="button"
 <p>The MCP server as a non-root image, for Intel and ARM:</p>
 <div class="code"><pre><code>docker run -i --rm --user "$(id -u):$(id -g)" -v /path/to/project:/repo \
   -v repo2graph-home:/home/repo2graph ghcr.io/srinivasan-78/repo2graph repo2graph-mcp /repo</code></pre><button type="button" data-copy>Copy</button></div>
-<p><a href="https://github.com/Srinivasan-78/repo2graph/blob/main/.github/SECURITY.md#container-deployment">How to run it</a></p>
+<p>Leave <code>--user</code> out on Windows. <a href="https://github.com/Srinivasan-78/repo2graph/blob/main/docs/mcp.md#install">What each option is for</a></p>
 
 <h3>VS Code</h3>
 <p>The extension is a preview, built from source, and not on the Marketplace: <a href="https://github.com/Srinivasan-78/repo2graph/blob/main/editors/vscode/README.md">build steps</a>.</p>
@@ -102,6 +106,30 @@ repo2graph rag "how does routing work" -o .r2g</code></pre><button type="button"
 <h3>npm</h3>
 <p>A launcher for MCP clients that expect <code>npx</code>. It still needs <code>uvx</code>, <code>pipx</code> or a pip install of <code>repo2graph[mcp]</code>:</p>
 <div class="code"><pre><code>npx -y repo2graph-mcp /path/to/project</code></pre><button type="button" data-copy>Copy</button></div>
+
+<h2 id="tools">What your agent can ask</h2>
+<p>The MCP server has nine tools. These seven read the code, and none of them changes it:</p>
+<ul>
+<li><code>repo_search</code> answers a question with cited source.</li>
+<li><code>repo_map</code> gives an overview: languages, hub files and entry points.</li>
+<li><code>repo_find_symbol</code> says where a name is defined.</li>
+<li><code>repo_neighbours</code> lists what calls a symbol, what it calls, and its tests.</li>
+<li><code>repo_path_between</code> shows how one symbol reaches another.</li>
+<li><code>repo_blast_radius</code> lists everything that depends on a symbol.</li>
+<li><code>repo_read</code> returns the source lines behind a citation.</li>
+</ul>
+<p>The other two, <code>repo_cache_stats</code> and <code>repo_build_status</code>, report on the server itself. <a href="https://github.com/Srinivasan-78/repo2graph/blob/main/docs/mcp.md#the-nine-tools">Every argument and limit</a></p>
+
+<h2 id="new">New since 5.2.0</h2>
+<ul>
+<li>A container image for Intel and ARM.</li>
+<li>The <code>npx</code> launcher no longer starts itself over and over on a machine without <code>uvx</code>.</li>
+<li><code>repo_search</code> can be limited to a folder or a language.</li>
+<li><code>rag --answer --verify-answer</code> has your AI provider check its answer against the code, and <code>--hyde</code> searches with a made-up snippet first. Each is one extra request.</li>
+<li>Secrets in headings, signatures, docstrings and imports are redacted. Rebuild any index you have shared.</li>
+<li><code>build</code> will not replace a folder that holds your own files unless you add <code>--force</code>.</li>
+</ul>
+<p><a href="https://github.com/Srinivasan-78/repo2graph/blob/main/CHANGELOG.md">Full changelog</a></p>
 
 <h2 id="grep">Is it better than grep?</h2>
 <p>Yes, on average, for both kinds of question. On 168 questions about twelve projects it was never tuned on, held to the same token budget, this is how much of the code that answers the question each one found.</p>

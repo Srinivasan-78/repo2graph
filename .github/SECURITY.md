@@ -265,13 +265,14 @@ or a released package, independent of anything the tool does at runtime:
 ## Container deployment
 
 Each release publishes a non-root image to `ghcr.io/srinivasan-78/repo2graph`, built from this
-repository's `Dockerfile` by `.github/workflows/docker.yml`. To build it yourself instead, run
-`docker build -t repo2graph .`. The `Dockerfile` is also built and smoke-tested on every pull request by the `container` job in `.github/workflows/ci.yml`, which
-checks the properties claimed below rather than only that the build succeeds: that it runs as
-`10000:10000`, that it can build a graph with `--read-only` and no writable `HOME`, that discovery
-went through `git ls-files` (a gitignored file is absent from the index) and read git history (a
-`CO_CHANGE` edge exists), and that `rag` returns a cited pack from inside the image. The container
-image:
+repository's `Dockerfile` by `.github/workflows/docker.yml`; [docs/mcp.md](../docs/mcp.md#install)
+has the command to run it. To build it yourself instead, run `docker build -t repo2graph .`. The
+`Dockerfile` is also built and smoke-tested on every pull request by the `container` job in
+`.github/workflows/ci.yml`, which checks the properties claimed below rather than only that the build
+succeeds: that it runs as `10000:10000`, that it can build a graph with `--read-only` and no writable
+`HOME`, that discovery went through `git ls-files` (a gitignored file is absent from the index) and
+read git history (a `CO_CHANGE` edge exists), that `rag` returns a cited pack from inside the image,
+and that the MCP server answers again from a second container. The container image:
 
 - Runs as UID/GID `10000:10000`, created in the image; nothing in it needs root.
 - `PYTHONDONTWRITEBYTECODE=1`, so a read-only root filesystem does not break the interpreter.
