@@ -2,7 +2,7 @@
   "discovery": "git",
   "skipped_gitignore": 4,
   "skipped_dotfile": 2,
-  "skipped_binary": 6,
+  "skipped_binary": 7,
   "files": 421,
   "edge:CONTAINS": 508,
   "parsed": 274,
@@ -36,13 +36,13 @@
   "cochange_sampled_commits": 500,
   "cochange_min_pairs": 3,
   "cochange_commits_skipped": 18,
-  "edge:CO_CHANGE": 826,
+  "edge:CO_CHANGE": 824,
   "edge:TESTS": 21366,
   "testable_symbols": 1623,
   "tested_symbols": 823,
   "entrypoints": 2818,
   "nodes": 6807,
-  "edges": 54193,
+  "edges": 54191,
   "parse_errors_summary": "Files with parse errors: 0  (0 C/C++ files used cpp fallback)",
   "redacted_secret_chunks": 240,
   "hidden_unicode_chars": 16,
@@ -121,7 +121,7 @@
   "index_schema_version": "2",
   "limits_hit": {},
   "tested_symbol_fraction": 0.507,
-  "built_at_commit": "c1a70ce",
+  "built_at_commit": "5b1372e",
   "co_change_hotspots": [
     {
       "file_a": "repo2graph/export.py",
@@ -144,9 +144,9 @@
       "weight": 26
     },
     {
-      "file_a": "repo2graph/export.py",
-      "file_b": "tests/test_repo2graph.py",
-      "weight": 26
+      "file_a": "CHANGELOG.md",
+      "file_b": "docs/cli.md",
+      "weight": 25
     }
   ]
 }

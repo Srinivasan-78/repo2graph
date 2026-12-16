@@ -68,7 +68,7 @@
 {"id": "file:LICENSES/MIT.txt", "type": "file", "name": "MIT.txt", "path": "LICENSES/MIT.txt", "lang": "txt", "file_type": "doc", "size": 1078, "lines": 22, "parse_errors": 0, "chunked": false}
 {"id": "dir:LICENSES", "type": "dir", "name": "LICENSES", "path": "LICENSES"}
 {"id": "file:Makefile", "type": "file", "name": "Makefile", "path": "Makefile", "lang": "", "file_type": "other", "size": 1910, "lines": 53, "parse_errors": 0, "chunked": false}
-{"id": "file:README.md", "type": "file", "name": "README.md", "path": "README.md", "lang": "md", "file_type": "doc", "size": 18473, "lines": 302, "parse_errors": 0, "chunked": false}
+{"id": "file:README.md", "type": "file", "name": "README.md", "path": "README.md", "lang": "md", "file_type": "doc", "size": 18705, "lines": 304, "parse_errors": 0, "chunked": false}
 {"id": "file:REUSE.toml", "type": "file", "name": "REUSE.toml", "path": "REUSE.toml", "lang": "toml", "file_type": "config", "size": 282, "lines": 9, "parse_errors": 0, "chunked": false}
 {"id": "file:action.yml", "type": "file", "name": "action.yml", "path": "action.yml", "lang": "yml", "file_type": "config", "size": 24576, "lines": 571, "parse_errors": 0, "chunked": false}
 {"id": "file:assets/social-preview.svg", "type": "file", "name": "social-preview.svg", "path": "assets/social-preview.svg", "lang": "svg", "file_type": "other", "size": 1090, "lines": 16, "parse_errors": 0, "chunked": false}

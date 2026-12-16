@@ -1980,10 +1980,10 @@
     },
     "README.md": {
       "lang": "",
-      "lines": 302,
+      "lines": 304,
       "parsed": null,
-      "sha256": "75e865ec64b01d41f49a32f420ccce4af5f05655e5f47fb933b276348eda18b0",
-      "size": 18473
+      "sha256": "d25ad4e72b0ffabc77c3af0241e4a73b190e85f990b5de52318f34a10268448f",
+      "size": 18705
     },
     "REUSE.toml": {
       "lang": "",

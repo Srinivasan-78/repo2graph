@@ -7,9 +7,9 @@
 | Files indexed | 421 |
 | Functions | 4704 |
 | Classes | 273 |
-| Total edges | 54193 |
+| Total edges | 54191 |
 | Languages | python=236, md=49, json=46, typescript=25, yml=24, tsx=8, toml=4, rust=4, yaml=3, txt=3, lock=2 |
-| Built at | c1a70ce |
+| Built at | 5b1372e |
 
 ## Top 10 most-connected files (by in-degree)
 
@@ -36,7 +36,7 @@ These files are frequently edited together — treat as implicit dependencies ev
 | CHANGELOG.md | README.md | 29 |
 | repo2graph/graph.py | tests/test_repo2graph.py | 27 |
 | README.md | docs/cli.md | 26 |
-| repo2graph/export.py | tests/test_repo2graph.py | 26 |
+| CHANGELOG.md | docs/cli.md | 25 |
 
 ## Edge type breakdown
 
@@ -47,13 +47,13 @@ These files are frequently edited together — treat as implicit dependencies ev
 | CALLS | 11907 | 22.0% |
 | DEFINES | 5098 | 9.4% |
 | IMPORTS | 2331 | 4.3% |
-| CO_CHANGE | 826 | 1.5% |
+| CO_CHANGE | 824 | 1.5% |
 | CONTAINS | 508 | 0.9% |
 | INHERITS | 22 | 0.0% |
 
 ## What was skipped
 
-- binary files: 6
+- binary files: 7
 - dotfiles: 2
 - .gitignore entries: 4
 
