@@ -23,10 +23,10 @@ const CONSOLE_SCRIPT = "repo2graph-mcp";
 
 // npx, pnpm, bunx and `npm install -g` put this launcher on PATH under the
 // server's own name. Running that would start this file again, without end.
-// Runners use a `.bin` directory; a global install is a symlink, which reads as
+// Runners use `node_modules/.bin`; a global install is a symlink, which reads as
 // this file, or a script that names it.
 function isThisLauncher(candidate) {
-  if (path.basename(path.dirname(candidate)) === ".bin") return true;
+  if (path.dirname(candidate).endsWith(path.join("node_modules", ".bin"))) return true;
   try {
     return fs.readFileSync(candidate).includes("repo2graph-mcp.js");
   } catch {
@@ -68,9 +68,12 @@ function resolvePythonWithServer() {
     "sys.exit(0 if f('mcp') and f('repo2graph.mcp') else 1)";
   for (const name of ["python3", "python", "py"]) {
     const python = resolveCommand(name);
-    if (python && spawnSync(python, ["-P", "-c", probe], { stdio: "ignore" }).status === 0) {
-      return python;
-    }
+    if (!python) continue;
+    // pyenv-win's python is a batch file, which needs a shell: see `run()`.
+    const shell = /\.(cmd|bat)$/i.test(python);
+    const quote = shell ? quoteForCmd : String;
+    const found = spawnSync(quote(python), ["-P", "-c", quote(probe)], { stdio: "ignore", shell });
+    if (found.status === 0) return python;
   }
   return null;
 }
