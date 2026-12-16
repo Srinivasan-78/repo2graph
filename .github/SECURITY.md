@@ -287,8 +287,8 @@ An index is only served by `repo2graph-mcp` on the machine that built it, which 
 key in the user's home directory. With no writable `HOME` there is nowhere to keep that key, so each
 process uses a random one of its own: `build`, `query` and `rag` work as above, and an MCP server
 serves the index it built itself, but one built by an earlier container is refused as foreign. Either
-give the container a writable, persistent `HOME`, or pass `--allow-foreign-index` if you trust the
-volume.
+keep `HOME` in a volume (`-v repo2graph-home:/home/repo2graph`), or pass `--allow-foreign-index` if
+you trust the index.
 
 The image never calls an LLM. It opens no listening socket on any documented entry point —
 `build`, `query` and `rag` — and the only way to make it listen is to ask for it by name with

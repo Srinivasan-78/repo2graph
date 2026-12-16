@@ -58,6 +58,7 @@ makes keeping it current a release-blocking step rather than a good intention.
   it found its own `npx` shim on `PATH`.
 - `npx repo2graph-mcp` works when pip installed the server in a directory that is not on `PATH`.
 - The docs said the npm package was not published.
+- Two servers starting at once on a new machine could make one refuse its own index as foreign.
 
 ## [5.2.0] — 2026-12-14
 

@@ -5,6 +5,6 @@
   {"tool": "repo_find_symbol", "arguments": {"name": "handle"}, "expect": ["pkg/service.py"]},
   {"tool": "repo_neighbours", "arguments": {"node_id": "handle"}, "expect": ["main", "pkg/app.py"]},
   {"tool": "repo_blast_radius", "arguments": {"node_id": "handle"}, "expect": ["main", "pkg/app.py"]},
-  {"tool": "repo_path_between", "arguments": {"from_id": "main", "to_id": "handle"}, "expect": ["pkg/app.py", "pkg/service.py"]},
+  {"tool": "repo_path_between", "arguments": {"from_id": "main", "to_id": "handle"}, "expect": ["pkg/app.py", "pkg/service.py", "via_edge", "CALLS"]},
   {"tool": "repo_read", "arguments": {"path": "pkg/service.py", "start_line": 4, "end_line": 5}, "expect": ["return ROUTES.get(request)"]}
 ]

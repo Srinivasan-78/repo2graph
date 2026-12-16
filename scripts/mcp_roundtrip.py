@@ -128,6 +128,65 @@ class Session:
             self.proc.kill()
 
 
+def ask(command: list[str], version: str | None) -> int:
+    """One session: handshake, then every golden prompt. Return 0 on success."""
+    session = Session(command)
+    try:
+        reply = session.send(
+            "initialize",
+            {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "roundtrip", "version": "1"},
+            },
+        )
+        info = reply["result"]["serverInfo"]
+        print("serverInfo:", info)
+        if info["name"] != "repo2graph":
+            print(f"::error::serverInfo.name is {info['name']!r}")
+            return 1
+
+        # The server must report *its* version. Left unset, the MCP SDK fills
+        # this in from its own package, so clients are told repo2graph is
+        # whatever release of `mcp` happens to be installed.
+        from importlib.metadata import version as package_version
+
+        expected = version or package_version("repo2graph")
+        if info.get("version") != expected:
+            print(
+                f"::error::serverInfo.version is {info.get('version')!r}, expected "
+                f"{expected!r} -- the wrong package, or the SDK version leaking through"
+            )
+            return 1
+
+        session.send("notifications/initialized", notify=True)
+
+        names = [t["name"] for t in session.send("tools/list")["result"]["tools"]]
+        print("tools:", names)
+        prompts = json.loads(PROMPTS.read_text(encoding="utf8"))
+        # The first prompt triggers the on-demand build, the one slow path a
+        # host's first call takes.
+        failed = 0
+        for prompt in prompts:
+            label = f"{prompt['tool']} {json.dumps(prompt['arguments'])}"
+            result = session.send(
+                "tools/call", {"name": prompt["tool"], "arguments": prompt["arguments"]}
+            ).get("result", {})
+            text = "\n".join(c.get("text", "") for c in result.get("content", []))
+            missing = [want for want in prompt["expect"] if want not in text]
+            if result.get("isError") or missing:
+                failed += 1
+                print(f"::error::{label}: missing {missing}\n{text}")
+            else:
+                print(f"ok: {label}")
+        if failed:
+            print(f"{failed} of {len(prompts)} golden prompts failed")
+            return 1
+    finally:
+        session.close()
+    return 0
+
+
 def main(argv: list[str]) -> int:
     """Run the round trip; return 0 on success."""
     parser = argparse.ArgumentParser(description="Ask a packaged MCP server the golden prompts.")
@@ -143,60 +202,12 @@ def main(argv: list[str]) -> int:
     print(f"command: {command}")
 
     try:
-        session = Session(command)
-        try:
-            reply = session.send(
-                "initialize",
-                {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {},
-                    "clientInfo": {"name": "roundtrip", "version": "1"},
-                },
-            )
-            info = reply["result"]["serverInfo"]
-            print("serverInfo:", info)
-            if info["name"] != "repo2graph":
-                print(f"::error::serverInfo.name is {info['name']!r}")
+        # Twice: the first session builds the index and the next must accept it. A
+        # container that loses its provenance key refuses its own index there.
+        for session in ("first", "second"):
+            print(f"{session} session")
+            if ask(command, args.version):
                 return 1
-
-            # The server must report *its* version. Left unset, the MCP SDK fills
-            # this in from its own package, so clients are told repo2graph is
-            # whatever release of `mcp` happens to be installed.
-            from importlib.metadata import version
-
-            expected = args.version or version("repo2graph")
-            if info.get("version") != expected:
-                print(
-                    f"::error::serverInfo.version is {info.get('version')!r}, expected "
-                    f"{expected!r} -- the wrong package, or the SDK version leaking through"
-                )
-                return 1
-
-            session.send("notifications/initialized", notify=True)
-
-            names = [t["name"] for t in session.send("tools/list")["result"]["tools"]]
-            print("tools:", names)
-            prompts = json.loads(PROMPTS.read_text(encoding="utf8"))
-            # The first prompt triggers the on-demand build, the one slow path a
-            # host's first call takes.
-            failed = 0
-            for prompt in prompts:
-                label = f"{prompt['tool']} {json.dumps(prompt['arguments'])}"
-                result = session.send(
-                    "tools/call", {"name": prompt["tool"], "arguments": prompt["arguments"]}
-                ).get("result", {})
-                text = "\n".join(c.get("text", "") for c in result.get("content", []))
-                missing = [want for want in prompt["expect"] if want not in text]
-                if result.get("isError") or missing:
-                    failed += 1
-                    print(f"::error::{label}: missing {missing}\n{text}")
-                else:
-                    print(f"ok: {label}")
-            if failed:
-                print(f"{failed} of {len(prompts)} golden prompts failed")
-                return 1
-        finally:
-            session.close()
     finally:
         shutil.rmtree(repo, ignore_errors=True)
 

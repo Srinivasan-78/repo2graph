@@ -566,6 +566,31 @@ def test_machine_key_is_reused_and_replaced_when_malformed(
     assert [p.name for p in tmp_path.iterdir()] == [integrity.MACHINE_KEY_FILE]
 
 
+@pytest.mark.parametrize("hard_links", [True, False])
+def test_the_first_process_to_make_the_machine_key_wins(tmp_path, monkeypatch, hard_links):
+    """Two servers starting on a new machine each made a key. The second replaced
+    the first, whose index was then refused as foreign."""
+    from repo2graph import integrity
+
+    monkeypatch.setattr(integrity.Path, "home", lambda: tmp_path)
+    real, first = integrity.secrets.token_bytes, b"f" * 32
+
+    def while_another_process_finishes(size):
+        (tmp_path / integrity.MACHINE_KEY_FILE).write_bytes(first)
+        return real(size)
+
+    monkeypatch.setattr(integrity.secrets, "token_bytes", while_another_process_finishes)
+    if not hard_links:
+
+        def refuse(*_args):
+            raise OSError("no hard links here")
+
+        monkeypatch.setattr(integrity.os, "link", refuse)
+
+    assert integrity.get_machine_key() == first
+    assert [p.name for p in tmp_path.iterdir()] == [integrity.MACHINE_KEY_FILE]
+
+
 # --- store --------------------------------------------------------------------
 
 

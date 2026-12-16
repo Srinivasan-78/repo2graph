@@ -17,6 +17,12 @@ on:
         required: true
         type: string
 
+# One run at a time, whatever the tag: two would race over `latest`. A constant,
+# because `github.workflow` is the caller's name when publish.yml calls this.
+concurrency:
+  group: docker-image
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
@@ -42,13 +48,17 @@ jobs:
     env:
       ARCH: ${{ matrix.arch }}
     steps:
-      - name: Refuse anything but a release tag
+      - name: Refuse anything but a released tag
         run: |
           set -euo pipefail
           if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::'$TAG' is not a release tag like v5.2.0"
             exit 1
           fi
+          # A tag alone can be left over from a release whose tests failed. The
+          # retries cover PyPI's cache just after an upload.
+          curl -fsS --retry 30 --retry-delay 10 --retry-all-errors -o /dev/null \
+            "https://pypi.org/pypi/repo2graph/${TAG#v}/json"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -77,6 +87,7 @@ jobs:
           set -euo pipefail
           python3 scripts/mcp_roundtrip.py --version "${TAG#v}" \
             docker run -i --rm --user "$(id -u):$(id -g)" -v '{repo}:/repo' \
+            -v repo2graph-home:/home/repo2graph \
             "$IMAGE:${TAG#v}-$ARCH" repo2graph-mcp /repo
 
       - name: Push

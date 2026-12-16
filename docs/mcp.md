@@ -44,11 +44,15 @@ With Docker and no Python at all, run the published image on your project:
 
 ```bash
 docker run -i --rm --user "$(id -u):$(id -g)" -v /path/to/project:/repo \
-  ghcr.io/srinivasan-78/repo2graph repo2graph-mcp /repo
+  -v repo2graph-home:/home/repo2graph ghcr.io/srinivasan-78/repo2graph repo2graph-mcp /repo
 ```
 
 `--user` lets it write the index to your project's `.r2g` on Linux; leave it out on Windows. In a
 client config, which runs no shell, write your numeric ids, for example `--user 1000:1000`.
+
+Keep the `repo2graph-home` volume: it holds the key that proves an index was built here, and without
+it the next container refuses the index. For the same reason an index built outside Docker is refused
+inside it, and the reverse: delete `.r2g` when you switch.
 
 The extra pins `mcp>=2.0,<3.0`. `serve()` speaks only the 2.x `Server`
 registration API (`on_list_tools=`/`on_call_tool=`) -- the earlier 1.x

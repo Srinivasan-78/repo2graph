@@ -72,7 +72,11 @@ function resolvePythonWithServer() {
     // pyenv-win's python is a batch file, which needs a shell: see `run()`.
     const shell = /\.(cmd|bat)$/i.test(python);
     const quote = shell ? quoteForCmd : String;
-    const found = spawnSync(quote(python), ["-P", "-c", quote(probe)], { stdio: "ignore", shell });
+    const found = spawnSync(quote(python), ["-P", "-c", quote(probe)], {
+      stdio: "ignore",
+      shell,
+      timeout: 10000, // a Python that hangs at startup must not hide pipx
+    });
     if (found.status === 0) return python;
   }
   return null;
