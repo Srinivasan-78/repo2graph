@@ -20,7 +20,7 @@ authors:
 repository-code: "https://github.com/Srinivasan-78/repo2graph"
 url: "https://github.com/Srinivasan-78/repo2graph"
 license: MIT
-version: 5.2.0
+version: 5.3.0
 keywords:
   - code-graph
   - graphrag

@@ -52,7 +52,7 @@ def __dir__() -> list[str]:
 # quoted __version__ literal in this file (tests/test_compat.py asserts
 # exactly that) -- _resolve_version() below never assigns a second one, only
 # the result of a function call.
-__version__ = "5.2.0"
+__version__ = "5.3.0"
 
 
 def _parse_toml(content: str) -> dict[str, Any] | None:
