@@ -316,3 +316,18 @@ def test_launcher_skips_a_runner_shim_for_the_server_behind_it(tmp_path):
     proc = _run_launcher(tmp_path, os.pathsep.join(map(str, dirs.values())), ["."])
 
     assert proc.stdout.decode().strip() == "SERVER", proc.stderr
+
+
+def test_the_container_image_is_published_from_the_release_tag_after_pypi():
+    """Like npm: from the tag, after PyPI, and unable to hold up the GitHub Release."""
+    import yaml
+
+    workflows = REPO_ROOT / ".github" / "workflows"
+    jobs = yaml.safe_load((workflows / "publish.yml").read_text(encoding="utf8"))["jobs"]
+    docker = jobs["docker"]
+    assert docker["uses"] == "./.github/workflows/docker.yml"
+    assert set(docker["needs"]) == {"prepare-release", "pypi"}
+    assert "docker" not in jobs["release"]["needs"]
+    assert "prepare-release.outputs.tag" in docker["with"]["tag"]
+    # A called workflow can only use permissions its caller grants.
+    assert docker["permissions"]["packages"] == "write"

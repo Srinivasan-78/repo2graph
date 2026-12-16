@@ -40,6 +40,16 @@ If your client expects `npx`, `npx -y repo2graph-mcp /path/to/project` starts th
 [npm package](https://www.npmjs.com/package/repo2graph-mcp) is only a launcher: it still needs `uvx`,
 `pipx` or a pip-installed `repo2graph[mcp]` ([how it picks one](../npm/README.md#resolution-order)).
 
+With Docker and no Python at all, run the published image on your project:
+
+```bash
+docker run -i --rm --user "$(id -u):$(id -g)" -v /path/to/project:/repo \
+  ghcr.io/srinivasan-78/repo2graph repo2graph-mcp /repo
+```
+
+`--user` lets it write the index to your project's `.r2g` on Linux; leave it out on Windows. In a
+client config, which runs no shell, write your numeric ids, for example `--user 1000:1000`.
+
 The extra pins `mcp>=2.0,<3.0`. `serve()` speaks only the 2.x `Server`
 registration API (`on_list_tools=`/`on_call_tool=`) -- the earlier 1.x
 decorator API (`@server.list_tools()`/`@server.call_tool()`) is not supported:

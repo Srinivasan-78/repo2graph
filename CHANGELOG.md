@@ -34,6 +34,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 - `embed` takes `--embed-view compact`, `--quantize int8` and `--dim`.
 - The `rag-ann` extra adds a nearest-neighbour index for repositories over 50,000 chunks.
 - `repo_search` takes `path_prefix` and `lang`.
+- **A container image**, `ghcr.io/srinivasan-78/repo2graph`, for amd64 and arm64, published with each
+  release. Pull requests now ask the pip, npm and container packages the same golden prompts.
 
 ### Changed
 

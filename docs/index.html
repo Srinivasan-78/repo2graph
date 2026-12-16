@@ -91,9 +91,9 @@ repo2graph rag "how does routing work" -o .r2g</code></pre><button type="button"
     git-history: "500"</code></pre><button type="button" data-copy>Copy</button></div>
 
 <h3>Docker</h3>
-<p>No image is published. Build the read-only, non-root one from source:</p>
-<div class="code"><pre><code>git clone https://github.com/Srinivasan-78/repo2graph
-docker build -t repo2graph repo2graph</code></pre><button type="button" data-copy>Copy</button></div>
+<p>The MCP server as a non-root image, for Intel and ARM:</p>
+<div class="code"><pre><code>docker run -i --rm --user "$(id -u):$(id -g)" -v /path/to/project:/repo \
+  ghcr.io/srinivasan-78/repo2graph repo2graph-mcp /repo</code></pre><button type="button" data-copy>Copy</button></div>
 <p><a href="https://github.com/Srinivasan-78/repo2graph/blob/main/.github/SECURITY.md#container-deployment">How to run it</a></p>
 
 <h3>VS Code</h3>
