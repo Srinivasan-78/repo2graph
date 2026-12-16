@@ -16,8 +16,9 @@ updates:
       default-days: 7
     ignore:
       # Security cap below 1.0; see the pyproject.toml comment.
+      # `versions`, not `update-types`: that one does not stop a PR widening the range.
       - dependency-name: "tree-sitter-language-pack"
-        update-types: ["version-update:semver-major"]
+        versions: [">=1.0"]
   # Keeps the pinned action SHAs and their tag comments current.
   - package-ecosystem: "github-actions"
     directory: "/"

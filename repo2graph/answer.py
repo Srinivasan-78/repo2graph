@@ -831,10 +831,7 @@ def verify_grounding(
         + " Reply with 'Grounding check: PASS' if every claim is supported, or "
         "'Grounding check: WARN' followed by a brief bullet list of unsupported claims."
     )
-    user = (
-        f"BEGIN {tag}\n{markdown}\nEND {tag}\n\n"
-        f"Draft answer to audit:\n{answer_text}"
-    )
+    user = f"BEGIN {tag}\n{markdown}\nEND {tag}\n\nDraft answer to audit:\n{answer_text}"
     return _complete_prompt(system, user, model=model, env=env, provider=provider)
 
 
