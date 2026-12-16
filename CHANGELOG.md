@@ -13,8 +13,6 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ## [Unreleased]
 
-## [5.3.0] — 2026-12-16
-
 ### Security
 
 - **Parse workers no longer import modules from the current directory.** Indexing from inside a
@@ -3187,8 +3185,7 @@ A whole-repository audit landed as one batch:
 - First release: tree-sitter parsing into a code graph, JSONL/GraphML/Cypher
   exports, an interactive HTML map, retrieval chunks, and a GitHub Action.
 
-[Unreleased]: https://github.com/Srinivasan-78/repo2graph/compare/v5.3.0...HEAD
-[5.3.0]: https://github.com/Srinivasan-78/repo2graph/compare/v5.2.0...v5.3.0
+[Unreleased]: https://github.com/Srinivasan-78/repo2graph/compare/v5.2.0...HEAD
 [5.2.0]: https://github.com/Srinivasan-78/repo2graph/compare/v5.1.0...v5.2.0
 [5.1.0]: https://github.com/Srinivasan-78/repo2graph/compare/v5.0.0...v5.1.0
 [5.0.0]: https://github.com/Srinivasan-78/repo2graph/compare/v4.1.0...v5.0.0
