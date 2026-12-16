@@ -365,7 +365,7 @@
     "tests/test_mcp_compat.py": "8233757a8c3e55704d1e9c3f1f4c6f95135996b23c160061db0c2bfee25e2d8e",
     "tests/test_mcp_conformance.py": "02fd90e2ecd6033ec2c75ebc3a05329c348254c394ef7467eab0075221ffc2b9",
     "tests/test_mcp_editor.py": "e17f7c9fa67a72d2b9991e4b2eee3b25697c8dea20afd1364be51d9e7c33ebe0",
-    "tests/test_mcp_golden.py": "a611cb2a2bf28f96db61e22bf2da89e3b42e7e0a062fccd5535705481e49a382",
+    "tests/test_mcp_golden.py": "0d8c9a9d0e81c8687669edeaf9707279c3e484c07d9c5c96c107ba31c1611c50",
     "tests/test_mcp_pagination.py": "e941de329268443ed68a4bd20c5a337df1fc593de6766d83d7f174bbb33ef335",
     "tests/test_mcp_resources.py": "fc65ccd3f79ccc30e66d5186400c3c9ff5e81a20560d4842d7d00905c59b7ef0",
     "tests/test_mcp_sse.py": "211039403ed2aee484264641d77e47e2d1678b7ebc145fc8f5b922daaaf5c159",

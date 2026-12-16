@@ -265402,7 +265402,7 @@
     },
     "tests/test_mcp_golden.py": {
       "lang": "python",
-      "lines": 94,
+      "lines": 98,
       "parsed": {
         "import_details": [
           {
@@ -265498,14 +265498,21 @@
           },
           {
             "alias": null,
-            "line": 59,
+            "line": 54,
+            "module": "repo2graph",
+            "name": "__version__",
+            "raw": "from repo2graph import __version__"
+          },
+          {
+            "alias": null,
+            "line": 63,
             "module": "mcp",
             "name": "ClientSession",
             "raw": "from mcp import ClientSession"
           },
           {
             "alias": null,
-            "line": 60,
+            "line": 64,
             "module": "mcp.client.sse",
             "name": "sse_client",
             "raw": "from mcp.client.sse import sse_client"
@@ -265525,8 +265532,9 @@
           20,
           39,
           46,
-          59,
-          60
+          54,
+          63,
+          64
         ],
         "imports": [
           "import asyncio",
@@ -265542,6 +265550,7 @@
           "from scripts import mcp_roundtrip",
           "from repo2graph.mcp import TOOL_DESCRIPTIONS",
           "from repo2graph.mcp.server import run_tool",
+          "from repo2graph import __version__",
           "from mcp import ClientSession",
           "from mcp.client.sse import sse_client"
         ],
@@ -265684,7 +265693,7 @@
               },
               {
                 "kind": "static",
-                "line": 54,
+                "line": 58,
                 "name": "main",
                 "receiver": "other",
                 "receiver_head": "mcp_roundtrip"
@@ -265695,7 +265704,7 @@
               "main"
             ],
             "docstring": "",
-            "end_line": 54,
+            "end_line": 58,
             "key": "",
             "kind": "function",
             "name": "test_stdio_server_answers_the_golden_prompts",
@@ -265711,21 +265720,21 @@
             "call_details": [
               {
                 "kind": "static",
-                "line": 58,
+                "line": 62,
                 "name": "importorskip",
                 "receiver": "other",
                 "receiver_head": "pytest"
               },
               {
                 "kind": "static",
-                "line": 62,
+                "line": 66,
                 "name": "socket",
                 "receiver": "other",
                 "receiver_head": "socket"
               },
               {
                 "kind": "static",
-                "line": 63,
+                "line": 67,
                 "local": true,
                 "name": "bind",
                 "receiver": "other",
@@ -265733,7 +265742,7 @@
               },
               {
                 "kind": "static",
-                "line": 64,
+                "line": 68,
                 "local": true,
                 "name": "getsockname",
                 "receiver": "other",
@@ -265741,27 +265750,27 @@
               },
               {
                 "kind": "static",
-                "line": 75,
+                "line": 79,
                 "name": "Popen",
                 "receiver": "other",
                 "receiver_head": "subprocess"
               },
               {
                 "kind": "static",
-                "line": 76,
+                "line": 80,
                 "name": "str",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 81,
+                "line": 85,
                 "name": "monotonic",
                 "receiver": "other",
                 "receiver_head": "time"
               },
               {
                 "kind": "static",
-                "line": 84,
+                "line": 88,
                 "name": "close",
                 "receiver": "other",
                 "receiver_head": "socket.create_connection((\"127.0.0.1\", port), timeout=1)",
@@ -265769,14 +265778,14 @@
               },
               {
                 "kind": "static",
-                "line": 84,
+                "line": 88,
                 "name": "create_connection",
                 "receiver": "other",
                 "receiver_head": "socket"
               },
               {
                 "kind": "static",
-                "line": 87,
+                "line": 91,
                 "name": "poll",
                 "receiver": "other",
                 "receiver_head": "server",
@@ -265784,42 +265793,42 @@
               },
               {
                 "kind": "static",
-                "line": 88,
+                "line": 92,
                 "name": "monotonic",
                 "receiver": "other",
                 "receiver_head": "time"
               },
               {
                 "kind": "static",
-                "line": 89,
+                "line": 93,
                 "name": "sleep",
                 "receiver": "other",
                 "receiver_head": "time"
               },
               {
                 "kind": "static",
-                "line": 90,
+                "line": 94,
                 "name": "run",
                 "receiver": "other",
                 "receiver_head": "asyncio"
               },
               {
                 "kind": "static",
-                "line": 90,
+                "line": 94,
                 "name": "wait_for",
                 "receiver": "other",
                 "receiver_head": "asyncio"
               },
               {
                 "kind": "static",
-                "line": 90,
+                "line": 94,
                 "local": true,
                 "name": "ask",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 92,
+                "line": 96,
                 "name": "kill",
                 "receiver": "other",
                 "receiver_head": "server",
@@ -265827,7 +265836,7 @@
               },
               {
                 "kind": "static",
-                "line": 93,
+                "line": 97,
                 "name": "wait",
                 "receiver": "other",
                 "receiver_head": "server",
@@ -265854,7 +265863,7 @@
               "wait"
             ],
             "docstring": "",
-            "end_line": 93,
+            "end_line": 97,
             "key": "",
             "kind": "function",
             "name": "test_sse_server_answers_the_golden_prompts",
@@ -265862,7 +265871,7 @@
             "parent_key": "",
             "qualname": "test_sse_server_answers_the_golden_prompts",
             "signature": "def test_sse_server_answers_the_golden_prompts(sample):",
-            "start_line": 57
+            "start_line": 61
           },
           {
             "base_details": [],
@@ -265870,19 +265879,19 @@
             "call_details": [
               {
                 "kind": "static",
-                "line": 68,
+                "line": 72,
                 "name": "sse_client",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 69,
+                "line": 73,
                 "name": "ClientSession",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 70,
+                "line": 74,
                 "local": true,
                 "name": "initialize",
                 "receiver": "other",
@@ -265890,7 +265899,7 @@
               },
               {
                 "kind": "static",
-                "line": 72,
+                "line": 76,
                 "local": true,
                 "name": "call_tool",
                 "receiver": "other",
@@ -265898,13 +265907,13 @@
               },
               {
                 "kind": "static",
-                "line": 73,
+                "line": 77,
                 "name": "_check",
                 "receiver": "none"
               },
               {
                 "kind": "static",
-                "line": 73,
+                "line": 77,
                 "name": "join",
                 "receiver": "other",
                 "receiver_head": "\"\\n\"",
@@ -265920,7 +265929,7 @@
               "join"
             ],
             "docstring": "",
-            "end_line": 73,
+            "end_line": 77,
             "key": "",
             "kind": "function",
             "name": "ask",
@@ -265928,14 +265937,14 @@
             "parent_key": "",
             "qualname": "test_sse_server_answers_the_golden_prompts.ask",
             "signature": "async def ask() -> None:",
-            "start_line": 66
+            "start_line": 70
           }
         ],
         "undecodable_slices": 0,
         "used_cpp": false
       },
-      "sha256": "a611cb2a2bf28f96db61e22bf2da89e3b42e7e0a062fccd5535705481e49a382",
-      "size": 3084
+      "sha256": "0d8c9a9d0e81c8687669edeaf9707279c3e484c07d9c5c96c107ba31c1611c50",
+      "size": 3262
     },
     "tests/test_mcp_pagination.py": {
       "lang": "python",

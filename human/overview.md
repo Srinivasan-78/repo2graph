@@ -9,7 +9,7 @@
 | Classes | 273 |
 | Total edges | 55794 |
 | Languages | python=239, md=49, json=47, yml=25, typescript=25, tsx=8, toml=4, rust=4, yaml=3, txt=3, lock=2 |
-| Built at | 83efa88 |
+| Built at | e651c00 |
 
 ## Top 10 most-connected files (by in-degree)
 
@@ -46,8 +46,8 @@ These files are frequently edited together — treat as implicit dependencies ev
 | CALLS_EXTERNAL | 12473 | 22.4% |
 | CALLS | 12132 | 21.7% |
 | DEFINES | 5189 | 9.3% |
-| IMPORTS | 2402 | 4.3% |
-| CO_CHANGE | 863 | 1.5% |
+| IMPORTS | 2403 | 4.3% |
+| CO_CHANGE | 862 | 1.5% |
 | CONTAINS | 512 | 0.9% |
 | INHERITS | 22 | 0.0% |
 

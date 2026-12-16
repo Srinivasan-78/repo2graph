@@ -990,7 +990,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="7111.25" y="0.00" width="106.50" height="46.15" />
+          <y:Geometry x="7111.25" y="0.00" width="105.00" height="45.50" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">ci.yml</y:NodeLabel>
@@ -1011,7 +1011,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="7241.75" y="0.00" width="92.45" height="27.95" />
+          <y:Geometry x="7240.25" y="0.00" width="92.45" height="27.95" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">codeql.yml</y:NodeLabel>
@@ -1032,7 +1032,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="7358.20" y="0.00" width="119.70" height="27.30" />
+          <y:Geometry x="7356.70" y="0.00" width="119.70" height="27.30" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">compliance.yml</y:NodeLabel>
@@ -1053,7 +1053,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="7501.90" y="0.00" width="124.02" height="26.65" />
+          <y:Geometry x="7500.40" y="0.00" width="124.02" height="26.65" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">dependabot-tri…</y:NodeLabel>
@@ -1074,7 +1074,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="7649.92" y="0.00" width="148.23" height="31.85" />
+          <y:Geometry x="7648.42" y="0.00" width="148.23" height="31.85" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">dependency-aud…</y:NodeLabel>
@@ -1095,7 +1095,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="7822.15" y="0.00" width="127.05" height="27.30" />
+          <y:Geometry x="7820.65" y="0.00" width="127.05" height="27.30" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">dependency-rev…</y:NodeLabel>
@@ -1116,7 +1116,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="7973.20" y="0.00" width="88.15" height="26.65" />
+          <y:Geometry x="7971.70" y="0.00" width="88.15" height="26.65" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">docker.yml</y:NodeLabel>
@@ -1137,7 +1137,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="8085.35" y="0.00" width="112.50" height="29.25" />
+          <y:Geometry x="8083.85" y="0.00" width="112.50" height="29.25" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">examples.yml</y:NodeLabel>
@@ -1158,7 +1158,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="8221.85" y="0.00" width="116.85" height="26.65" />
+          <y:Geometry x="8220.35" y="0.00" width="116.85" height="26.65" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">index-repo.yml</y:NodeLabel>
@@ -1179,7 +1179,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="8362.70" y="0.00" width="112.50" height="29.25" />
+          <y:Geometry x="8361.20" y="0.00" width="112.50" height="29.25" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">lockfile.yml</y:NodeLabel>
@@ -1200,7 +1200,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="8499.20" y="0.00" width="73.80" height="26.65" />
+          <y:Geometry x="8497.70" y="0.00" width="73.80" height="26.65" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">perf.yml</y:NodeLabel>
@@ -1221,7 +1221,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="8597.00" y="0.00" width="102.50" height="26.65" />
+          <y:Geometry x="8595.50" y="0.00" width="102.50" height="26.65" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">pr-check.yml</y:NodeLabel>
@@ -1242,7 +1242,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="8723.50" y="0.00" width="123.22" height="34.45" />
+          <y:Geometry x="8722.00" y="0.00" width="123.22" height="34.45" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">publish.yml</y:NodeLabel>
@@ -1263,7 +1263,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="8870.72" y="0.00" width="116.85" height="26.65" />
+          <y:Geometry x="8869.22" y="0.00" width="116.85" height="26.65" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">self-index.yml</y:NodeLabel>
@@ -1284,7 +1284,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9011.57" y="0.00" width="88.15" height="26.65" />
+          <y:Geometry x="9010.07" y="0.00" width="88.15" height="26.65" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">vscode.yml</y:NodeLabel>
@@ -1305,7 +1305,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9123.72" y="0.00" width="94.60" height="28.60" />
+          <y:Geometry x="9122.22" y="0.00" width="94.60" height="28.60" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">zizmor.yml</y:NodeLabel>
@@ -1326,7 +1326,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9242.32" y="0.00" width="111.80" height="33.80" />
+          <y:Geometry x="9240.82" y="0.00" width="111.80" height="33.80" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">.gitignore</y:NodeLabel>
@@ -1347,7 +1347,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9378.12" y="0.00" width="166.38" height="35.75" />
+          <y:Geometry x="9376.62" y="0.00" width="166.38" height="35.75" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">.pre-commit-co…</y:NodeLabel>
@@ -1368,7 +1368,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9568.50" y="0.00" width="250.00" height="65.00" />
+          <y:Geometry x="9567.00" y="0.00" width="250.00" height="65.00" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">CHANGELOG.md</y:NodeLabel>
@@ -1389,7 +1389,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9842.50" y="0.00" width="125.00" height="32.50" />
+          <y:Geometry x="9841.00" y="0.00" width="125.00" height="32.50" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">CITATION.cff</y:NodeLabel>
@@ -1410,7 +1410,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9991.50" y="0.00" width="124.02" height="26.65" />
+          <y:Geometry x="9990.00" y="0.00" width="124.02" height="26.65" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">CODE_OF_CONDUC…</y:NodeLabel>
@@ -1431,7 +1431,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="10139.52" y="0.00" width="92.45" height="27.95" />
+          <y:Geometry x="10138.02" y="0.00" width="92.45" height="27.95" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">Dockerfile</y:NodeLabel>
@@ -1452,7 +1452,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="10255.97" y="0.00" width="66.62" height="26.65" />
+          <y:Geometry x="10254.47" y="0.00" width="66.62" height="26.65" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">LICENSE</y:NodeLabel>
@@ -1473,7 +1473,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="10346.60" y="0.00" width="66.62" height="26.65" />
+          <y:Geometry x="10345.10" y="0.00" width="66.62" height="26.65" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">MIT.txt</y:NodeLabel>
@@ -1488,7 +1488,7 @@
       <data key="d3">LICENSES</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="10437.22" y="0.00" width="75.60" height="27.30" />
+          <y:Geometry x="10435.72" y="0.00" width="75.60" height="27.30" />
           <y:Fill color="#D9C8AE" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">LICENSES</y:NodeLabel>
@@ -1572,7 +1572,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="427.15" y="89.00" width="113.95" height="34.45" />
+          <y:Geometry x="427.15" y="89.00" width="111.80" height="33.80" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">action.yml</y:NodeLabel>
@@ -1593,7 +1593,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="565.10" y="89.00" width="80.97" height="26.65" />
+          <y:Geometry x="562.95" y="89.00" width="80.97" height="26.65" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">README.md</y:NodeLabel>
@@ -1608,7 +1608,7 @@
       <data key="d3">benchmarks</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="670.07" y="89.00" width="103.20" height="31.20" />
+          <y:Geometry x="667.93" y="89.00" width="103.20" height="31.20" />
           <y:Fill color="#D9C8AE" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">benchmarks</y:NodeLabel>
@@ -1629,7 +1629,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="797.27" y="89.00" width="80.97" height="26.65" />
+          <y:Geometry x="795.13" y="89.00" width="80.97" height="26.65" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">README.md</y:NodeLabel>
@@ -1644,7 +1644,7 @@
       <data key="d3">benchmarks/corpus</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="902.25" y="89.00" width="70.50" height="30.55" />
+          <y:Geometry x="900.10" y="89.00" width="70.50" height="30.55" />
           <y:Fill color="#D9C8AE" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">corpus</y:NodeLabel>
@@ -1665,7 +1665,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="996.75" y="89.00" width="79.20" height="28.60" />
+          <y:Geometry x="994.60" y="89.00" width="79.20" height="28.60" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">index.py</y:NodeLabel>
@@ -1680,7 +1680,7 @@
       <data key="d3">benchmarks/corpus/dynamic_patterns</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="1099.95" y="89.00" width="130.07" height="27.95" />
+          <y:Geometry x="1097.80" y="89.00" width="130.07" height="27.95" />
           <y:Fill color="#D9C8AE" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">dynamic_patter…</y:NodeLabel>
@@ -1695,7 +1695,7 @@
       <data key="d3">benchmarks/corpus/dynamic_patterns/dynamic_repo</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="1254.03" y="89.00" width="120.00" height="31.20" />
+          <y:Geometry x="1251.88" y="89.00" width="120.00" height="31.20" />
           <y:Fill color="#D9C8AE" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">dynamic_repo</y:NodeLabel>
@@ -1710,7 +1710,7 @@
       <data key="d3">benchmarks/corpus/dynamic_patterns/dynamic_repo/barrel</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="1398.03" y="89.00" width="63.00" height="27.30" />
+          <y:Geometry x="1395.88" y="89.00" width="63.00" height="27.30" />
           <y:Fill color="#D9C8AE" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">barrel</y:NodeLabel>
@@ -1731,7 +1731,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="1485.03" y="89.00" width="120.38" height="29.25" />
+          <y:Geometry x="1482.88" y="89.00" width="120.38" height="29.25" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">dispatcher.py</y:NodeLabel>
@@ -1753,7 +1753,7 @@
       <data key="d15" />
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="1629.40" y="89.00" width="133.10" height="28.60" />
+          <y:Geometry x="1627.25" y="89.00" width="133.10" height="28.60" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">DynamicDispatc…</y:NodeLabel>
@@ -1776,7 +1776,7 @@
       <data key="d15" />
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="1786.50" y="89.00" width="163.35" height="35.10" />
+          <y:Geometry x="1784.35" y="89.00" width="163.35" height="35.10" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">DynamicDispatc…</y:NodeLabel>
@@ -1797,7 +1797,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="1973.85" y="89.00" width="92.45" height="27.95" />
+          <y:Geometry x="1971.70" y="89.00" width="92.45" height="27.95" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">factory.py</y:NodeLabel>
@@ -1819,7 +1819,7 @@
       <data key="d15" />
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="2090.30" y="89.00" width="119.70" height="27.30" />
+          <y:Geometry x="2088.15" y="89.00" width="119.70" height="27.30" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">DynamicFactory</y:NodeLabel>
@@ -1843,7 +1843,7 @@
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="2234.00" y="89.00" width="136.12" height="29.25" />
+          <y:Geometry x="2231.85" y="89.00" width="136.12" height="29.25" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">DynamicFactory…</y:NodeLabel>
@@ -1858,7 +1858,7 @@
       <data key="d17">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="2394.12" y="89.00" width="104.67" height="34.45" />
+          <y:Geometry x="2391.97" y="89.00" width="104.67" height="34.45" />
           <y:Fill color="#8DCC93" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">importlib</y:NodeLabel>
@@ -1879,7 +1879,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="2522.80" y="89.00" width="133.10" height="28.60" />
+          <y:Geometry x="2520.65" y="89.00" width="133.10" height="28.60" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">base_handler.py</y:NodeLabel>
@@ -1894,7 +1894,7 @@
       <data key="d3">benchmarks/corpus/dynamic_patterns/dynamic_repo/handlers</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="2679.90" y="89.00" width="79.20" height="28.60" />
+          <y:Geometry x="2677.75" y="89.00" width="79.20" height="28.60" />
           <y:Fill color="#D9C8AE" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">handlers</y:NodeLabel>
@@ -1916,7 +1916,7 @@
       <data key="d15" />
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="2783.10" y="89.00" width="104.62" height="29.25" />
+          <y:Geometry x="2780.95" y="89.00" width="104.62" height="29.25" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">BaseHandler</y:NodeLabel>
@@ -1939,7 +1939,7 @@
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="2911.72" y="89.00" width="133.10" height="28.60" />
+          <y:Geometry x="2909.57" y="89.00" width="133.10" height="28.60" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">BaseHandler.ha…</y:NodeLabel>
@@ -1961,7 +1961,7 @@
       <data key="d15" />
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="3068.82" y="89.00" width="127.05" height="27.30" />
+          <y:Geometry x="3066.67" y="89.00" width="127.05" height="27.30" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">BaseHandler.de…</y:NodeLabel>
@@ -1982,7 +1982,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="3219.87" y="89.00" width="130.07" height="27.95" />
+          <y:Geometry x="3217.72" y="89.00" width="130.07" height="27.95" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">order_handler.…</y:NodeLabel>
@@ -2004,7 +2004,7 @@
       <data key="d15" />
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="3373.95" y="89.00" width="115.00" height="29.90" />
+          <y:Geometry x="3371.80" y="89.00" width="115.00" height="29.90" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">OrderHandler</y:NodeLabel>
@@ -2026,7 +2026,7 @@
       <data key="d15" />
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="3512.95" y="89.00" width="142.18" height="30.55" />
+          <y:Geometry x="3510.80" y="89.00" width="142.18" height="30.55" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">OrderHandler.o…</y:NodeLabel>
@@ -2049,7 +2049,7 @@
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="3679.12" y="89.00" width="139.15" height="29.90" />
+          <y:Geometry x="3676.97" y="89.00" width="139.15" height="29.90" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">OrderHandler.o…</y:NodeLabel>
@@ -2073,7 +2073,7 @@
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="3842.27" y="89.00" width="148.23" height="31.85" />
+          <y:Geometry x="3840.12" y="89.00" width="148.23" height="31.85" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">OrderHandler.v…</y:NodeLabel>
@@ -2097,7 +2097,7 @@
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="4014.50" y="89.00" width="202.68" height="43.55" />
+          <y:Geometry x="4012.35" y="89.00" width="202.68" height="43.55" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">OrderHandler.e…</y:NodeLabel>
@@ -2118,7 +2118,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="4241.17" y="89.00" width="133.10" height="28.60" />
+          <y:Geometry x="4239.02" y="89.00" width="133.10" height="28.60" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">user_handler.py</y:NodeLabel>
@@ -2140,7 +2140,7 @@
       <data key="d15" />
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="4398.27" y="89.00" width="106.95" height="29.90" />
+          <y:Geometry x="4396.12" y="89.00" width="106.95" height="29.90" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">UserHandler</y:NodeLabel>
@@ -2162,7 +2162,7 @@
       <data key="d15" />
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="4529.22" y="89.00" width="142.18" height="30.55" />
+          <y:Geometry x="4527.07" y="89.00" width="142.18" height="30.55" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">UserHandler.on…</y:NodeLabel>
@@ -2185,7 +2185,7 @@
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="4695.40" y="89.00" width="139.15" height="29.90" />
+          <y:Geometry x="4693.25" y="89.00" width="139.15" height="29.90" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">UserHandler.on…</y:NodeLabel>
@@ -2209,7 +2209,7 @@
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="4858.55" y="89.00" width="148.23" height="31.85" />
+          <y:Geometry x="4856.40" y="89.00" width="148.23" height="31.85" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">UserHandler.va…</y:NodeLabel>
@@ -2233,7 +2233,7 @@
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="5030.77" y="89.00" width="202.68" height="43.55" />
+          <y:Geometry x="5028.62" y="89.00" width="202.68" height="43.55" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">UserHandler.ex…</y:NodeLabel>
@@ -2254,7 +2254,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="5257.45" y="89.00" width="71.50" height="28.60" />
+          <y:Geometry x="5255.30" y="89.00" width="71.50" height="28.60" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">meta.py</y:NodeLabel>
@@ -2276,7 +2276,7 @@
       <data key="d15" />
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="5352.95" y="89.00" width="110.00" height="28.60" />
+          <y:Geometry x="5350.80" y="89.00" width="110.00" height="28.60" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">MetaRegistry</y:NodeLabel>
@@ -2299,7 +2299,7 @@
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="5486.95" y="89.00" width="130.07" height="27.95" />
+          <y:Geometry x="5484.80" y="89.00" width="130.07" height="27.95" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">MetaRegistry._…</y:NodeLabel>
@@ -2321,7 +2321,7 @@
       <data key="d15" />
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="5641.02" y="89.00" width="77.40" height="27.95" />
+          <y:Geometry x="5638.88" y="89.00" width="77.40" height="27.95" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">ServiceA</y:NodeLabel>
@@ -2344,7 +2344,7 @@
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="5742.42" y="89.00" width="124.02" height="26.65" />
+          <y:Geometry x="5740.27" y="89.00" width="124.02" height="26.65" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">ServiceA.perfo…</y:NodeLabel>
@@ -2366,7 +2366,7 @@
       <data key="d15" />
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="5890.45" y="89.00" width="77.40" height="27.95" />
+          <y:Geometry x="5888.30" y="89.00" width="77.40" height="27.95" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">ServiceB</y:NodeLabel>
@@ -2389,7 +2389,7 @@
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="5991.85" y="89.00" width="124.02" height="26.65" />
+          <y:Geometry x="5989.70" y="89.00" width="124.02" height="26.65" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">ServiceB.perfo…</y:NodeLabel>
@@ -2410,7 +2410,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="6139.87" y="89.00" width="79.20" height="28.60" />
+          <y:Geometry x="6137.72" y="89.00" width="79.20" height="28.60" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">alpha.py</y:NodeLabel>
@@ -2425,7 +2425,7 @@
       <data key="d3">benchmarks/corpus/dynamic_patterns/dynamic_repo/plugins</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="6243.07" y="89.00" width="71.50" height="28.60" />
+          <y:Geometry x="6240.92" y="89.00" width="71.50" height="28.60" />
           <y:Fill color="#D9C8AE" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">plugins</y:NodeLabel>
@@ -2447,7 +2447,7 @@
       <data key="d15" />
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="6338.57" y="89.00" width="104.62" height="29.25" />
+          <y:Geometry x="6336.42" y="89.00" width="104.62" height="29.25" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">AlphaPlugin</y:NodeLabel>
@@ -2470,7 +2470,7 @@
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="6467.20" y="89.00" width="130.07" height="27.95" />
+          <y:Geometry x="6465.05" y="89.00" width="130.07" height="27.95" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">AlphaPlugin.va…</y:NodeLabel>
@@ -2493,7 +2493,7 @@
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="6621.27" y="89.00" width="214.77" height="46.15" />
+          <y:Geometry x="6619.12" y="89.00" width="214.77" height="46.15" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">AlphaPlugin.ex…</y:NodeLabel>
@@ -2516,7 +2516,7 @@
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="6860.05" y="89.00" width="124.02" height="26.65" />
+          <y:Geometry x="6857.90" y="89.00" width="124.02" height="26.65" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">AlphaPlugin.cl…</y:NodeLabel>
@@ -2537,7 +2537,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="7008.07" y="89.00" width="69.88" height="27.95" />
+          <y:Geometry x="7005.92" y="89.00" width="69.88" height="27.95" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">beta.py</y:NodeLabel>
@@ -2559,7 +2559,7 @@
       <data key="d15" />
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="7101.95" y="89.00" width="96.75" height="29.25" />
+          <y:Geometry x="7099.80" y="89.00" width="96.75" height="29.25" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">BetaPlugin</y:NodeLabel>
@@ -2582,7 +2582,7 @@
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="7222.70" y="89.00" width="130.07" height="27.95" />
+          <y:Geometry x="7220.55" y="89.00" width="130.07" height="27.95" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">BetaPlugin.val…</y:NodeLabel>
@@ -2605,7 +2605,7 @@
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="7376.77" y="89.00" width="214.77" height="46.15" />
+          <y:Geometry x="7374.62" y="89.00" width="214.77" height="46.15" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">BetaPlugin.exe…</y:NodeLabel>
@@ -2628,7 +2628,7 @@
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="7615.55" y="89.00" width="124.02" height="26.65" />
+          <y:Geometry x="7613.40" y="89.00" width="124.02" height="26.65" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">BetaPlugin.cle…</y:NodeLabel>
@@ -2649,7 +2649,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="7763.57" y="89.00" width="77.40" height="27.95" />
+          <y:Geometry x="7761.42" y="89.00" width="77.40" height="27.95" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">gamma.py</y:NodeLabel>
@@ -2671,7 +2671,7 @@
       <data key="d15" />
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="7864.97" y="89.00" width="104.62" height="29.25" />
+          <y:Geometry x="7862.82" y="89.00" width="104.62" height="29.25" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">GammaPlugin</y:NodeLabel>
@@ -2694,7 +2694,7 @@
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="7993.60" y="89.00" width="130.07" height="27.95" />
+          <y:Geometry x="7991.45" y="89.00" width="130.07" height="27.95" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">GammaPlugin.va…</y:NodeLabel>
@@ -2717,7 +2717,7 @@
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="8147.67" y="89.00" width="199.65" height="42.90" />
+          <y:Geometry x="8145.52" y="89.00" width="199.65" height="42.90" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">GammaPlugin.ex…</y:NodeLabel>
@@ -2740,7 +2740,7 @@
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="8371.32" y="89.00" width="124.02" height="26.65" />
+          <y:Geometry x="8369.17" y="89.00" width="124.02" height="26.65" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">GammaPlugin.cl…</y:NodeLabel>
@@ -2761,7 +2761,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="8519.35" y="89.00" width="109.28" height="30.55" />
+          <y:Geometry x="8517.20" y="89.00" width="109.28" height="30.55" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">registry.py</y:NodeLabel>
@@ -2783,7 +2783,7 @@
       <data key="d15" />
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="8652.62" y="89.00" width="136.12" height="29.25" />
+          <y:Geometry x="8650.47" y="89.00" width="136.12" height="29.25" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">register_plugin</y:NodeLabel>
@@ -2805,7 +2805,7 @@
       <data key="d15" />
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="8812.75" y="89.00" width="124.02" height="26.65" />
+          <y:Geometry x="8810.60" y="89.00" width="124.02" height="26.65" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">register_plugi…</y:NodeLabel>
@@ -2827,7 +2827,7 @@
       <data key="d15" />
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="8960.77" y="89.00" width="139.15" height="29.90" />
+          <y:Geometry x="8958.62" y="89.00" width="139.15" height="29.90" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">get_plugin_ins…</y:NodeLabel>
@@ -2848,7 +2848,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9123.92" y="89.00" width="130.07" height="27.95" />
+          <y:Geometry x="9121.77" y="89.00" width="130.07" height="27.95" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">test_dynamic_d…</y:NodeLabel>
@@ -2863,7 +2863,7 @@
       <data key="d3">benchmarks/corpus/dynamic_patterns/tests</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9278.00" y="89.00" width="63.00" height="27.30" />
+          <y:Geometry x="9275.85" y="89.00" width="63.00" height="27.30" />
           <y:Fill color="#D9C8AE" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">tests</y:NodeLabel>
@@ -2886,7 +2886,7 @@
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9365.00" y="89.00" width="154.27" height="33.15" />
+          <y:Geometry x="9362.85" y="89.00" width="154.27" height="33.15" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">test_dynamic_s…</y:NodeLabel>
@@ -2907,7 +2907,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9543.27" y="89.00" width="102.50" height="26.65" />
+          <y:Geometry x="9541.12" y="89.00" width="102.50" height="26.65" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">package.json</y:NodeLabel>
@@ -2922,7 +2922,7 @@
       <data key="d3">benchmarks/corpus/frontend_app</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9669.77" y="89.00" width="107.50" height="27.95" />
+          <y:Geometry x="9667.62" y="89.00" width="107.50" height="27.95" />
           <y:Fill color="#D9C8AE" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">frontend_app</y:NodeLabel>
@@ -2943,7 +2943,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9801.27" y="89.00" width="130.07" height="27.95" />
+          <y:Geometry x="9799.12" y="89.00" width="130.07" height="27.95" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">MetricCard.tes…</y:NodeLabel>
@@ -2958,7 +2958,7 @@
       <data key="d3">benchmarks/corpus/frontend_app/src</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9955.35" y="89.00" width="72.00" height="31.20" />
+          <y:Geometry x="9953.20" y="89.00" width="72.00" height="31.20" />
           <y:Fill color="#D9C8AE" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">src</y:NodeLabel>
@@ -2973,7 +2973,7 @@
       <data key="d3">benchmarks/corpus/frontend_app/src/__tests__</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="10051.35" y="89.00" width="82.95" height="27.30" />
+          <y:Geometry x="10049.20" y="89.00" width="82.95" height="27.30" />
           <y:Fill color="#D9C8AE" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">__tests__</y:NodeLabel>
@@ -2994,7 +2994,7 @@
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="10158.30" y="89.00" width="117.70" height="28.60" />
+          <y:Geometry x="10156.15" y="89.00" width="117.70" height="28.60" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">DataTable.tsx</y:NodeLabel>
@@ -3009,7 +3009,7 @@
       <data key="d3">benchmarks/corpus/frontend_app/src/components</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="10300.00" y="89.00" width="96.75" height="29.25" />
+          <y:Geometry x="10297.85" y="89.00" width="96.75" height="29.25" />
           <y:Fill color="#D9C8AE" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">components</y:NodeLabel>
@@ -14284,7 +14284,7 @@ def describe(shape):
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="1364.40" y="685.95" width="195.30" height="54.60" />
+          <y:Geometry x="1364.40" y="685.95" width="197.62" height="55.25" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">__init__.py</y:NodeLabel>
@@ -14299,7 +14299,7 @@ def describe(shape):
       <data key="d3">repo2graph</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="1583.70" y="685.95" width="176.30" height="53.30" />
+          <y:Geometry x="1586.02" y="685.95" width="176.30" height="53.30" />
           <y:Fill color="#D9C8AE" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">repo2graph</y:NodeLabel>
@@ -14322,7 +14322,7 @@ def describe(shape):
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="1784.00" y="685.95" width="104.62" height="29.25" />
+          <y:Geometry x="1786.32" y="685.95" width="104.62" height="29.25" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">__getattr__</y:NodeLabel>
@@ -14345,7 +14345,7 @@ def describe(shape):
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="1912.62" y="685.95" width="69.88" height="27.95" />
+          <y:Geometry x="1914.95" y="685.95" width="69.88" height="27.95" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">__dir__</y:NodeLabel>
@@ -14376,7 +14376,7 @@ def describe(shape):
     source checkout.</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="2006.50" y="685.95" width="104.62" height="29.25" />
+          <y:Geometry x="2008.82" y="685.95" width="104.62" height="29.25" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">_parse_toml</y:NodeLabel>
@@ -14401,7 +14401,7 @@ def describe(shape):
     tests/test_version_surfaces.py do.</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="2135.12" y="685.95" width="160.32" height="34.45" />
+          <y:Geometry x="2137.45" y="685.95" width="160.32" height="34.45" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">_pyproject_ver…</y:NodeLabel>
@@ -14426,7 +14426,7 @@ def describe(shape):
     import cost. Anything but exactly one plain version is left to it.</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="2319.45" y="685.95" width="175.45" height="37.70" />
+          <y:Geometry x="2321.77" y="685.95" width="175.45" height="37.70" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">_sibling_dist_…</y:NodeLabel>
@@ -14457,7 +14457,7 @@ def describe(shape):
     project, that pyproject.tom</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="2518.90" y="685.95" width="157.30" height="33.80" />
+          <y:Geometry x="2521.22" y="685.95" width="157.30" height="33.80" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">_resolve_versi…</y:NodeLabel>
@@ -14472,7 +14472,7 @@ def describe(shape):
       <data key="d17">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="2700.20" y="685.95" width="154.27" height="33.15" />
+          <y:Geometry x="2702.52" y="685.95" width="154.27" height="33.15" />
           <y:Fill color="#8DCC93" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">typing.TYPE_CH…</y:NodeLabel>
@@ -14487,7 +14487,7 @@ def describe(shape):
       <data key="d17">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="2878.47" y="685.95" width="199.95" height="60.45" />
+          <y:Geometry x="2880.80" y="685.95" width="199.95" height="60.45" />
           <y:Fill color="#8DCC93" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">typing.Any</y:NodeLabel>
@@ -14502,7 +14502,7 @@ def describe(shape):
       <data key="d17">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="3102.42" y="685.95" width="81.25" height="32.50" />
+          <y:Geometry x="3104.75" y="685.95" width="81.25" height="32.50" />
           <y:Fill color="#8DCC93" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">tomllib</y:NodeLabel>
@@ -14517,7 +14517,7 @@ def describe(shape):
       <data key="d17">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="3207.67" y="685.95" width="130.07" height="27.95" />
+          <y:Geometry x="3210.00" y="685.95" width="130.07" height="27.95" />
           <y:Fill color="#8DCC93" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">importlib.meta…</y:NodeLabel>
@@ -14538,7 +14538,7 @@ def describe(shape):
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="3361.75" y="685.95" width="99.97" height="27.95" />
+          <y:Geometry x="3364.07" y="685.95" width="99.97" height="27.95" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">__main__.py</y:NodeLabel>
@@ -14559,7 +14559,7 @@ def describe(shape):
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="3485.72" y="685.95" width="150.50" height="45.50" />
+          <y:Geometry x="3488.05" y="685.95" width="150.50" height="45.50" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">_native.py</y:NodeLabel>
@@ -14581,7 +14581,7 @@ def describe(shape):
       <data key="d15">Typed surface of the compiled `repo2graph._rust` PyO3 module.</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="3660.22" y="685.95" width="86.40" height="31.20" />
+          <y:Geometry x="3662.55" y="685.95" width="86.40" height="31.20" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">RustCore</y:NodeLabel>
@@ -14610,7 +14610,7 @@ def describe(shape):
         `read_max_bytes` has only its header read: no lines, digest or bytes.</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="3770.62" y="685.95" width="154.27" height="33.15" />
+          <y:Geometry x="3772.95" y="685.95" width="154.27" height="33.15" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">RustCore.inspe…</y:NodeLabel>
@@ -14632,7 +14632,7 @@ def describe(shape):
       <data key="d15" />
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="3948.90" y="685.95" width="139.15" height="29.90" />
+          <y:Geometry x="3951.22" y="685.95" width="139.15" height="29.90" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">RustCore.hash_…</y:NodeLabel>
@@ -14654,7 +14654,7 @@ def describe(shape):
       <data key="d15" />
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="4112.05" y="685.95" width="148.23" height="31.85" />
+          <y:Geometry x="4114.37" y="685.95" width="148.23" height="31.85" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">RustCore.read_…</y:NodeLabel>
@@ -14676,7 +14676,7 @@ def describe(shape):
       <data key="d15" />
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="4284.27" y="685.95" width="136.12" height="29.25" />
+          <y:Geometry x="4286.60" y="685.95" width="136.12" height="29.25" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">RustCore.walk_…</y:NodeLabel>
@@ -14698,7 +14698,7 @@ def describe(shape):
       <data key="d15" />
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="4444.40" y="685.95" width="160.32" height="34.45" />
+          <y:Geometry x="4446.72" y="685.95" width="160.32" height="34.45" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">RustCore.token…</y:NodeLabel>
@@ -14726,7 +14726,7 @@ def describe(shape):
       <data key="d15" />
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="4628.72" y="685.95" width="139.15" height="29.90" />
+          <y:Geometry x="4631.05" y="685.95" width="139.15" height="29.90" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">RustCore.build…</y:NodeLabel>
@@ -14748,7 +14748,7 @@ def describe(shape):
       <data key="d15" />
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="4791.87" y="685.95" width="139.15" height="29.90" />
+          <y:Geometry x="4794.20" y="685.95" width="139.15" height="29.90" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">RustCore.count…</y:NodeLabel>
@@ -14771,7 +14771,7 @@ def describe(shape):
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="4955.02" y="685.95" width="98.90" height="29.90" />
+          <y:Geometry x="4957.35" y="685.95" width="98.90" height="29.90" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">_load_rust</y:NodeLabel>
@@ -14793,7 +14793,7 @@ def describe(shape):
       <data key="d15">Return the active Rust extension module, or None if unavailable/disabled.</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="5077.92" y="685.95" width="267.50" height="65.00" />
+          <y:Geometry x="5080.25" y="685.95" width="267.50" height="65.00" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">get_rust_core</y:NodeLabel>
@@ -14815,7 +14815,7 @@ def describe(shape):
       <data key="d15" />
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="5369.42" y="685.95" width="97.50" height="39.00" />
+          <y:Geometry x="5371.75" y="685.95" width="97.50" height="39.00" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">_native</y:NodeLabel>
@@ -14837,7 +14837,7 @@ def describe(shape):
       <data key="d15">Write already-encoded text to a text handle, after anything pending in it.</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="5490.92" y="685.95" width="111.00" height="48.10" />
+          <y:Geometry x="5493.25" y="685.95" width="111.00" height="48.10" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">emit</y:NodeLabel>
@@ -14865,7 +14865,7 @@ def describe(shape):
     one-at-a-time fallback does.</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="5625.92" y="685.95" width="223.85" height="48.10" />
+          <y:Geometry x="5628.25" y="685.95" width="223.85" height="48.10" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">write_jsonl_ro…</y:NodeLabel>
@@ -14887,7 +14887,7 @@ def describe(shape):
       <data key="d15">All of graph.cypher.</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="5873.77" y="685.95" width="90.00" height="39.00" />
+          <y:Geometry x="5876.10" y="685.95" width="90.00" height="39.00" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">cypher</y:NodeLabel>
@@ -14917,7 +14917,7 @@ def describe(shape):
       <data key="d15">graph.graphml's (`&lt;key&gt;` declarations, contents of `&lt;graph&gt;`).</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="5987.77" y="685.95" width="104.00" height="41.60" />
+          <y:Geometry x="5990.10" y="685.95" width="104.00" height="41.60" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">graphml</y:NodeLabel>
@@ -14939,7 +14939,7 @@ def describe(shape):
       <data key="d15">(document lengths, all of bm25.jsonl) for `chunks`.</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="6115.77" y="685.95" width="79.50" height="34.45" />
+          <y:Geometry x="6118.10" y="685.95" width="79.50" height="34.45" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">bm25</y:NodeLabel>
@@ -14954,7 +14954,7 @@ def describe(shape):
       <data key="d17">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="6219.27" y="685.95" width="193.60" height="41.60" />
+          <y:Geometry x="6221.60" y="685.95" width="193.60" height="41.60" />
           <y:Fill color="#8DCC93" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">collections.ab…</y:NodeLabel>
@@ -14969,7 +14969,7 @@ def describe(shape):
       <data key="d17">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="6436.87" y="685.95" width="163.35" height="35.10" />
+          <y:Geometry x="6439.20" y="685.95" width="163.35" height="35.10" />
           <y:Fill color="#8DCC93" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">collections.ab…</y:NodeLabel>
@@ -14984,7 +14984,7 @@ def describe(shape):
       <data key="d17">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="6624.22" y="685.95" width="145.20" height="31.20" />
+          <y:Geometry x="6626.55" y="685.95" width="145.20" height="31.20" />
           <y:Fill color="#8DCC93" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">collections.ab…</y:NodeLabel>
@@ -14999,7 +14999,7 @@ def describe(shape):
       <data key="d17">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="6793.42" y="685.95" width="124.02" height="26.65" />
+          <y:Geometry x="6795.75" y="685.95" width="124.02" height="26.65" />
           <y:Fill color="#8DCC93" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">itertools.isli…</y:NodeLabel>
@@ -15014,7 +15014,7 @@ def describe(shape):
       <data key="d17">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="6941.45" y="685.95" width="88.88" height="29.25" />
+          <y:Geometry x="6943.77" y="685.95" width="88.88" height="29.25" />
           <y:Fill color="#8DCC93" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">typing.IO</y:NodeLabel>
@@ -15029,7 +15029,7 @@ def describe(shape):
       <data key="d17">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="7054.32" y="685.95" width="136.12" height="29.25" />
+          <y:Geometry x="7056.65" y="685.95" width="136.12" height="29.25" />
           <y:Fill color="#8DCC93" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">typing.Protocol</y:NodeLabel>
@@ -15044,7 +15044,7 @@ def describe(shape):
       <data key="d17">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="7214.45" y="685.95" width="104.62" height="29.25" />
+          <y:Geometry x="7216.77" y="685.95" width="104.62" height="29.25" />
           <y:Fill color="#8DCC93" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">typing.cast</y:NodeLabel>
@@ -15065,7 +15065,7 @@ def describe(shape):
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="7343.07" y="685.95" width="197.50" height="65.00" />
+          <y:Geometry x="7345.40" y="685.95" width="197.50" height="65.00" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">answer.py</y:NodeLabel>
@@ -15087,7 +15087,7 @@ def describe(shape):
       <data key="d15">Wraps an exception from the stdout writer to isolate it from network errors.</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="7564.57" y="685.95" width="157.50" height="40.95" />
+          <y:Geometry x="7566.90" y="685.95" width="157.50" height="40.95" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">_WriterError</y:NodeLabel>
@@ -15110,7 +15110,7 @@ def describe(shape):
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="7746.07" y="685.95" width="133.10" height="28.60" />
+          <y:Geometry x="7748.40" y="685.95" width="133.10" height="28.60" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">_WriterError._…</y:NodeLabel>
@@ -15138,7 +15138,7 @@ def describe(shape):
     or more providers configured and none requested, this refuses to choose.</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="7903.17" y="685.95" width="219.35" height="53.30" />
+          <y:Geometry x="7905.50" y="685.95" width="219.35" height="53.30" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">pick_provider</y:NodeLabel>
@@ -15163,7 +15163,7 @@ def describe(shape):
     get a fresh random one per call.</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="8146.52" y="685.95" width="207.50" height="53.95" />
+          <y:Geometry x="8148.85" y="685.95" width="207.50" height="53.95" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">build_prompt</y:NodeLabel>
@@ -15187,7 +15187,7 @@ def describe(shape):
       <data key="d15">(url, headers, payload) for the chosen provider's streaming endpoint.</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="8378.02" y="685.95" width="144.00" height="52.00" />
+          <y:Geometry x="8380.35" y="685.95" width="144.00" height="52.00" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">_request</y:NodeLabel>
@@ -15212,7 +15212,7 @@ def describe(shape):
     defaults to http; anything not http(s) (e.g. `file://`) is refused.</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="8546.02" y="685.95" width="170.00" height="44.20" />
+          <y:Geometry x="8548.35" y="685.95" width="170.00" height="44.20" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">_ollama_base</y:NodeLabel>
@@ -15239,7 +15239,7 @@ def describe(shape):
     inherits none of the v4 address's classifications.</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="8740.02" y="685.95" width="130.07" height="27.95" />
+          <y:Geometry x="8742.35" y="685.95" width="130.07" height="27.95" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">_blocked_ip_re…</y:NodeLabel>
@@ -15267,7 +15267,7 @@ def describe(shape):
     re-resolves at connect time, which urllib cannot pin.</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="8894.10" y="685.95" width="160.32" height="34.45" />
+          <y:Geometry x="8896.43" y="685.95" width="160.32" height="34.45" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">_is_blocked_ss…</y:NodeLabel>
@@ -15289,7 +15289,7 @@ def describe(shape):
       <data key="d15" />
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9078.43" y="685.95" width="125.00" height="32.50" />
+          <y:Geometry x="9080.75" y="685.95" width="125.00" height="32.50" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">_is_loopback</y:NodeLabel>
@@ -15311,7 +15311,7 @@ def describe(shape):
       <data key="d15">One streamed line -&gt; the text it carries, or '' if it carries none.</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9227.43" y="685.95" width="109.50" height="47.45" />
+          <y:Geometry x="9229.75" y="685.95" width="109.50" height="47.45" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">_delta</y:NodeLabel>
@@ -15337,7 +15337,7 @@ def describe(shape):
     byte ceiling still applies to what it yields.</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9360.93" y="685.95" width="73.12" height="29.25" />
+          <y:Geometry x="9363.25" y="685.95" width="73.12" height="29.25" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">_blocks</y:NodeLabel>
@@ -15363,7 +15363,7 @@ def describe(shape):
     bound fired, so the caller can say the answer is incomplete.</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9458.05" y="685.95" width="173.88" height="42.25" />
+          <y:Geometry x="9460.38" y="685.95" width="173.88" height="42.25" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">_BoundedLines</y:NodeLabel>
@@ -15386,7 +15386,7 @@ def describe(shape):
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9655.93" y="685.95" width="124.02" height="26.65" />
+          <y:Geometry x="9658.25" y="685.95" width="124.02" height="26.65" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">_BoundedLines.…</y:NodeLabel>
@@ -15409,7 +15409,7 @@ def describe(shape):
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9803.95" y="685.95" width="136.12" height="29.25" />
+          <y:Geometry x="9806.28" y="685.95" width="136.12" height="29.25" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">_BoundedLines.…</y:NodeLabel>
@@ -15431,7 +15431,7 @@ def describe(shape):
       <data key="d15">Say on stderr (stdout is the pipeable answer) that the byte ceiling cut it off.</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9964.08" y="685.95" width="193.60" height="41.60" />
+          <y:Geometry x="9966.40" y="685.95" width="193.60" height="41.60" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">_note_truncated</y:NodeLabel>
@@ -15455,7 +15455,7 @@ def describe(shape):
     Worded apart from `_note_truncated`: "too slow" and "too much" differ in cause.</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="10181.68" y="685.95" width="193.60" height="41.60" />
+          <y:Geometry x="10184.00" y="685.95" width="193.60" height="41.60" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">_note_timed_out</y:NodeLabel>
@@ -15481,7 +15481,7 @@ def describe(shape):
     chunk is first folded to what the stream's encoding can represent.</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="10399.28" y="685.95" width="112.12" height="44.85" />
+          <y:Geometry x="10401.60" y="685.95" width="112.12" height="44.85" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">_writer</y:NodeLabel>
@@ -94887,13 +94887,13 @@ def describe(shape):
       <data key="d3">tests/test_mcp_golden.py</data>
       <data key="d4">python</data>
       <data key="d5">code</data>
-      <data key="d6">3084</data>
-      <data key="d7">94</data>
+      <data key="d6">3262</data>
+      <data key="d7">98</data>
       <data key="d8">0</data>
       <data key="d9">false</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9545.63" y="5571.10" width="187.55" height="40.30" />
+          <y:Geometry x="9545.63" y="5571.10" width="190.57" height="40.95" />
           <y:Fill color="#F79767" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">test_mcp_golde…</y:NodeLabel>
@@ -94916,7 +94916,7 @@ def describe(shape):
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9757.18" y="5571.10" width="67.50" height="29.25" />
+          <y:Geometry x="9760.20" y="5571.10" width="67.50" height="29.25" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">sample</y:NodeLabel>
@@ -94938,7 +94938,7 @@ def describe(shape):
       <data key="d15" />
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9848.68" y="5571.10" width="64.50" height="27.95" />
+          <y:Geometry x="9851.70" y="5571.10" width="64.50" height="27.95" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">_check</y:NodeLabel>
@@ -94961,7 +94961,7 @@ def describe(shape):
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="9937.18" y="5571.10" width="127.05" height="27.30" />
+          <y:Geometry x="9940.20" y="5571.10" width="127.05" height="27.30" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">test_every_too…</y:NodeLabel>
@@ -94984,7 +94984,7 @@ def describe(shape):
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="10088.23" y="5571.10" width="148.23" height="31.85" />
+          <y:Geometry x="10091.25" y="5571.10" width="148.23" height="31.85" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">test_direct_ca…</y:NodeLabel>
@@ -95001,13 +95001,13 @@ def describe(shape):
       <data key="d3">tests/test_mcp_golden.py</data>
       <data key="d4">python</data>
       <data key="d12">52</data>
-      <data key="d13">54</data>
+      <data key="d13">58</data>
       <data key="d14">def test_stdio_server_answers_the_golden_prompts():</data>
       <data key="d15" />
       <data key="d16">true</data>
       <data key="d_nodegraphics">
         <y:ShapeNode>
-          <y:Geometry x="10260.45" y="5571.10" width="142.18" height="30.55" />
+          <y:Geometry x="10263.48" y="5571.10" width="142.18" height="30.55" />
           <y:Fill color="#57C7E3" transparent="false" />
           <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true">test_stdio_ser…</y:NodeLabel>
@@ -95023,8 +95023,8 @@ def describe(shape):
       <data key="d11">function</data>
       <data key="d3">tests/test_mcp_golden.py</data>
       <data key="d4">python</data>
-      <data key="d12">57</data>
-      <data key="d13">93</data>
+      <data key="d12">61</data>
+      <data key="d13">97</data>
       <data key="d14">def test_sse_server_answers_the_golden_prompts(sample):</data>
       <data key="d15" />
       <data key="d16">true</data>
@@ -95046,8 +95046,8 @@ def describe(shape):
       <data key="d11">function</data>
       <data key="d3">tests/test_mcp_golden.py</data>
       <data key="d4">python</data>
-      <data key="d12">66</data>
-      <data key="d13">73</data>
+      <data key="d12">70</data>
+      <data key="d13">77</data>
       <data key="d14">async def ask() -&gt; None:</data>
       <data key="d15" />
       <data key="d_nodegraphics">
@@ -227891,7 +227891,7 @@ def describe(shape):
       <data key="d19">DEFINES</data>
       <data key="d20">tree-sitter/python</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 57}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 61}</data>
       <data key="d_edgegraphics">
         <y:PolyLineEdge>
           <y:LineStyle color="#a5adba" type="line" width="1.0" />
@@ -227904,7 +227904,7 @@ def describe(shape):
       <data key="d19">DEFINES</data>
       <data key="d20">tree-sitter/python</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 66}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 70}</data>
       <data key="d_edgegraphics">
         <y:PolyLineEdge>
           <y:LineStyle color="#a5adba" type="line" width="1.0" />
@@ -228108,11 +228108,26 @@ def describe(shape):
         </y:PolyLineEdge>
       </data>
     </edge>
+    <edge source="file:tests/test_mcp_golden.py" target="file:repo2graph/__init__.py">
+      <data key="d19">IMPORTS</data>
+      <data key="d20">name-resolver</data>
+      <data key="d21">1.0</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 54}</data>
+      <data key="d23">true</data>
+      <data key="d24">repo2graph.__version__</data>
+      <data key="d_edgegraphics">
+        <y:PolyLineEdge>
+          <y:LineStyle color="#a5adba" type="line" width="1.0" />
+          <y:Arrows source="none" target="standard" />
+          <y:BendStyle smoothed="false" />
+        </y:PolyLineEdge>
+      </data>
+    </edge>
     <edge source="file:tests/test_mcp_golden.py" target="module:mcp.ClientSession">
       <data key="d19">IMPORTS</data>
       <data key="d20">tree-sitter/python</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 59}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 63}</data>
       <data key="d23">false</data>
       <data key="d24">mcp.ClientSession</data>
       <data key="d_edgegraphics">
@@ -228127,7 +228142,7 @@ def describe(shape):
       <data key="d19">IMPORTS</data>
       <data key="d20">tree-sitter/python</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 60}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 64}</data>
       <data key="d23">false</data>
       <data key="d24">mcp.client.sse.sse_client</data>
       <data key="d_edgegraphics">
@@ -568163,7 +568178,7 @@ def describe(shape):
       <data key="d19">CALLS</data>
       <data key="d20">name-resolver</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 54}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 58}</data>
       <data key="d25">static</data>
       <data key="d26">24</data>
       <data key="d27">1</data>
@@ -568181,7 +568196,7 @@ def describe(shape):
       <data key="d19">CALLS_EXTERNAL</data>
       <data key="d20">name-resolver</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 58}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 62}</data>
       <data key="d25">static</data>
       <data key="d26">0</data>
       <data key="d27">1</data>
@@ -568198,7 +568213,7 @@ def describe(shape):
       <data key="d19">CALLS_EXTERNAL</data>
       <data key="d20">name-resolver</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 62}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 66}</data>
       <data key="d25">static</data>
       <data key="d26">0</data>
       <data key="d27">1</data>
@@ -568215,7 +568230,7 @@ def describe(shape):
       <data key="d19">CALLS</data>
       <data key="d20">name-resolver</data>
       <data key="d21">0.2</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 63}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 67}</data>
       <data key="d29">true</data>
       <data key="d25">static</data>
       <data key="d26">1</data>
@@ -568235,7 +568250,7 @@ def describe(shape):
       <data key="d19">CALLS_EXTERNAL</data>
       <data key="d20">name-resolver</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 64}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 68}</data>
       <data key="d25">static</data>
       <data key="d26">0</data>
       <data key="d27">1</data>
@@ -568252,7 +568267,7 @@ def describe(shape):
       <data key="d19">CALLS_EXTERNAL</data>
       <data key="d20">name-resolver</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 75}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 79}</data>
       <data key="d25">static</data>
       <data key="d26">0</data>
       <data key="d27">1</data>
@@ -568269,7 +568284,7 @@ def describe(shape):
       <data key="d19">CALLS_EXTERNAL</data>
       <data key="d20">name-resolver</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 76}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 80}</data>
       <data key="d25">static</data>
       <data key="d26">0</data>
       <data key="d27">1</data>
@@ -568286,7 +568301,7 @@ def describe(shape):
       <data key="d19">CALLS_EXTERNAL</data>
       <data key="d20">name-resolver</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 81}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 85}</data>
       <data key="d25">static</data>
       <data key="d26">0</data>
       <data key="d27">2</data>
@@ -568303,7 +568318,7 @@ def describe(shape):
       <data key="d19">CALLS</data>
       <data key="d20">name-resolver</data>
       <data key="d21">0.2</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 84}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 88}</data>
       <data key="d29">true</data>
       <data key="d25">static</data>
       <data key="d26">11</data>
@@ -568323,7 +568338,7 @@ def describe(shape):
       <data key="d19">CALLS_EXTERNAL</data>
       <data key="d20">name-resolver</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 84}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 88}</data>
       <data key="d25">static</data>
       <data key="d26">0</data>
       <data key="d27">1</data>
@@ -568340,7 +568355,7 @@ def describe(shape):
       <data key="d19">CALLS_EXTERNAL</data>
       <data key="d20">name-resolver</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 87}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 91}</data>
       <data key="d25">static</data>
       <data key="d26">0</data>
       <data key="d27">1</data>
@@ -568357,7 +568372,7 @@ def describe(shape):
       <data key="d19">CALLS_EXTERNAL</data>
       <data key="d20">name-resolver</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 89}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 93}</data>
       <data key="d25">static</data>
       <data key="d26">0</data>
       <data key="d27">1</data>
@@ -568374,7 +568389,7 @@ def describe(shape):
       <data key="d19">CALLS_EXTERNAL</data>
       <data key="d20">name-resolver</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 90}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 94}</data>
       <data key="d25">static</data>
       <data key="d26">0</data>
       <data key="d27">1</data>
@@ -568391,7 +568406,7 @@ def describe(shape):
       <data key="d19">CALLS_EXTERNAL</data>
       <data key="d20">name-resolver</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 90}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 94}</data>
       <data key="d25">static</data>
       <data key="d26">0</data>
       <data key="d27">1</data>
@@ -568408,7 +568423,7 @@ def describe(shape):
       <data key="d19">CALLS</data>
       <data key="d20">name-resolver</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 90}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 94}</data>
       <data key="d25">static</data>
       <data key="d26">3</data>
       <data key="d27">1</data>
@@ -568426,7 +568441,7 @@ def describe(shape):
       <data key="d19">CALLS_EXTERNAL</data>
       <data key="d20">name-resolver</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 92}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 96}</data>
       <data key="d25">static</data>
       <data key="d26">0</data>
       <data key="d27">1</data>
@@ -568443,7 +568458,7 @@ def describe(shape):
       <data key="d19">CALLS_EXTERNAL</data>
       <data key="d20">name-resolver</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 93}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 97}</data>
       <data key="d25">static</data>
       <data key="d26">0</data>
       <data key="d27">1</data>
@@ -568460,7 +568475,7 @@ def describe(shape):
       <data key="d19">CALLS_EXTERNAL</data>
       <data key="d20">name-resolver</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 68}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 72}</data>
       <data key="d25">static</data>
       <data key="d26">0</data>
       <data key="d27">1</data>
@@ -568477,7 +568492,7 @@ def describe(shape):
       <data key="d19">CALLS_EXTERNAL</data>
       <data key="d20">name-resolver</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 69}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 73}</data>
       <data key="d25">static</data>
       <data key="d26">0</data>
       <data key="d27">1</data>
@@ -568494,7 +568509,7 @@ def describe(shape):
       <data key="d19">CALLS</data>
       <data key="d20">name-resolver</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 70}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 74}</data>
       <data key="d25">static</data>
       <data key="d26">1</data>
       <data key="d27">1</data>
@@ -568512,7 +568527,7 @@ def describe(shape):
       <data key="d19">CALLS_EXTERNAL</data>
       <data key="d20">name-resolver</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 72}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 76}</data>
       <data key="d25">static</data>
       <data key="d26">0</data>
       <data key="d27">1</data>
@@ -568529,7 +568544,7 @@ def describe(shape):
       <data key="d19">CALLS</data>
       <data key="d20">name-resolver</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 73}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 77}</data>
       <data key="d25">static</data>
       <data key="d26">2</data>
       <data key="d27">1</data>
@@ -568547,7 +568562,7 @@ def describe(shape):
       <data key="d19">CALLS_EXTERNAL</data>
       <data key="d20">name-resolver</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 73}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 77}</data>
       <data key="d25">static</data>
       <data key="d26">0</data>
       <data key="d27">1</data>
@@ -702566,9 +702581,9 @@ def describe(shape):
     <edge source="file:.github/workflows/ci.yml" target="file:README.md">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.016</data>
-      <data key="d36">8</data>
-      <data key="d27">8</data>
+      <data key="d21">0.014</data>
+      <data key="d36">7</data>
+      <data key="d27">7</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -704726,9 +704741,9 @@ def describe(shape):
     <edge source="file:README.md" target="file:pyproject.toml">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.038</data>
-      <data key="d36">19</data>
-      <data key="d27">19</data>
+      <data key="d21">0.036</data>
+      <data key="d36">18</data>
+      <data key="d27">18</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -708598,9 +708613,9 @@ def describe(shape):
     <edge source="file:action.yml" target="file:pyproject.toml">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.012</data>
-      <data key="d36">6</data>
-      <data key="d27">6</data>
+      <data key="d21">0.01</data>
+      <data key="d36">5</data>
+      <data key="d27">5</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -709702,9 +709717,9 @@ def describe(shape):
     <edge source="file:.github/workflows/ci.yml" target="file:pyproject.toml">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.012</data>
-      <data key="d36">6</data>
-      <data key="d27">6</data>
+      <data key="d21">0.01</data>
+      <data key="d36">5</data>
+      <data key="d27">5</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -710505,22 +710520,6 @@ def describe(shape):
       <data key="d21">0.008</data>
       <data key="d36">4</data>
       <data key="d27">4</data>
-      <data key="d37">3</data>
-      <data key="d38">500</data>
-      <data key="d_edgegraphics">
-        <y:PolyLineEdge>
-          <y:LineStyle color="#a5adba" type="line" width="1.0" />
-          <y:Arrows source="none" target="standard" />
-          <y:BendStyle smoothed="false" />
-        </y:PolyLineEdge>
-      </data>
-    </edge>
-    <edge source="file:.github/workflows/ci.yml" target="file:action.yml">
-      <data key="d19">CO_CHANGE</data>
-      <data key="d20">git-log</data>
-      <data key="d21">0.006</data>
-      <data key="d36">3</data>
-      <data key="d27">3</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -715254,9 +715253,9 @@ def describe(shape):
     <edge source="file:README.md" target="file:action.yml">
       <data key="d19">CO_CHANGE</data>
       <data key="d20">git-log</data>
-      <data key="d21">0.012</data>
-      <data key="d36">6</data>
-      <data key="d27">6</data>
+      <data key="d21">0.01</data>
+      <data key="d36">5</data>
+      <data key="d27">5</data>
       <data key="d37">3</data>
       <data key="d38">500</data>
       <data key="d_edgegraphics">
@@ -850555,7 +850554,7 @@ def describe(shape):
       <data key="d19">TESTS</data>
       <data key="d20">call-graph</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 90}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 94}</data>
       <data key="d39">2</data>
       <data key="d_edgegraphics">
         <y:PolyLineEdge>
@@ -850569,7 +850568,7 @@ def describe(shape):
       <data key="d19">TESTS</data>
       <data key="d20">call-graph</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 70}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 74}</data>
       <data key="d39">1</data>
       <data key="d_edgegraphics">
         <y:PolyLineEdge>
@@ -850583,7 +850582,7 @@ def describe(shape):
       <data key="d19">TESTS</data>
       <data key="d20">call-graph</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 70}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 74}</data>
       <data key="d39">2</data>
       <data key="d_edgegraphics">
         <y:PolyLineEdge>
@@ -850597,7 +850596,7 @@ def describe(shape):
       <data key="d19">TESTS</data>
       <data key="d20">call-graph</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 70}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 74}</data>
       <data key="d39">2</data>
       <data key="d_edgegraphics">
         <y:PolyLineEdge>
@@ -850611,7 +850610,7 @@ def describe(shape):
       <data key="d19">TESTS</data>
       <data key="d20">call-graph</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 54}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 58}</data>
       <data key="d39">2</data>
       <data key="d_edgegraphics">
         <y:PolyLineEdge>
@@ -850625,7 +850624,7 @@ def describe(shape):
       <data key="d19">TESTS</data>
       <data key="d20">call-graph</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 54}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 58}</data>
       <data key="d39">2</data>
       <data key="d_edgegraphics">
         <y:PolyLineEdge>
@@ -850639,7 +850638,7 @@ def describe(shape):
       <data key="d19">TESTS</data>
       <data key="d20">call-graph</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 54}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 58}</data>
       <data key="d39">1</data>
       <data key="d_edgegraphics">
         <y:PolyLineEdge>
@@ -850653,7 +850652,7 @@ def describe(shape):
       <data key="d19">TESTS</data>
       <data key="d20">call-graph</data>
       <data key="d21">1.0</data>
-      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 54}</data>
+      <data key="d22">{"path": "tests/test_mcp_golden.py", "line": 58}</data>
       <data key="d39">2</data>
       <data key="d_edgegraphics">
         <y:PolyLineEdge>
