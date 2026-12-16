@@ -258,7 +258,9 @@ METHODS = (
 )
 
 
-def _chunk_rr10_and_recall10(evidence: list[dict], pack: dict[str, Any] | None) -> tuple[float, float]:
+def _chunk_rr10_and_recall10(
+    evidence: list[dict], pack: dict[str, Any] | None
+) -> tuple[float, float]:
     """Compute Reciprocal Rank@10 and Evidence Recall@10 over packed chunks."""
     if not pack or not evidence:
         return 0.0, 0.0
@@ -297,7 +299,11 @@ def summarize(rows: list[dict[str, Any]], budgets: list[int]) -> list[dict[str, 
                 continue
             latencies = sorted(r["latency_ms"] for r in sel if "latency_ms" in r)
             p50 = round(latencies[len(latencies) // 2], 2) if latencies else 0.0
-            p95 = round(latencies[min(len(latencies) - 1, int(0.95 * len(latencies)))], 2) if latencies else 0.0
+            p95 = (
+                round(latencies[min(len(latencies) - 1, int(0.95 * len(latencies)))], 2)
+                if latencies
+                else 0.0
+            )
             entry: dict[str, Any] = {
                 "budget": budget,
                 "method": method,
@@ -499,7 +505,12 @@ def main(argv: list[str] | None = None) -> int:
                     ),
                     *(
                         [
-                            ("repo2graph-vec", covered_lines_r2g(vec, root), vec["tokens_used"], vec),
+                            (
+                                "repo2graph-vec",
+                                covered_lines_r2g(vec, root),
+                                vec["tokens_used"],
+                                vec,
+                            ),
                             (
                                 "repo2graph-vec-bm25",
                                 covered_lines_r2g(vec_bm25, root),
@@ -550,9 +561,7 @@ def main(argv: list[str] | None = None) -> int:
                         "rr10": rr10,
                         "recall10": rec10,
                         "missed": [
-                            ev["symbol"]
-                            for ev, h in zip(t["evidence"], hit, strict=False)
-                            if not h
+                            ev["symbol"] for ev, h in zip(t["evidence"], hit, strict=False) if not h
                         ],
                     }
                     if pack_obj and isinstance(pack_obj.get("timings"), dict):

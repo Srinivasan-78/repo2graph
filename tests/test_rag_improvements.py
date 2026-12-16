@@ -97,7 +97,9 @@ def test_pack_context_filters_order_and_timings(tmp_path: Path) -> None:
     ]
     idx = _make_index(tmp_path, chunks, nodes)
 
-    pack_ts = idx.pack_context("token_auth", path_prefix="src/", lang="typescript", include_timings=True)
+    pack_ts = idx.pack_context(
+        "token_auth", path_prefix="src/", lang="typescript", include_timings=True
+    )
     assert len(pack_ts["chunks"]) == 1
     assert pack_ts["chunks"][0]["path"] == "src/a.ts"
     assert "timings" in pack_ts

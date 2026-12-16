@@ -1,3 +1,5 @@
+<p align="center"><img src="https://raw.githubusercontent.com/Srinivasan-78/repo2graph/main/.github/banner.png" alt="repo2graph. A map of linked code, with an answer that cites the file and lines it came from." width="100%" /></p>
+
 <h1 align="center">repo2graph</h1>
 <p align="center"><b>Cited, token-bounded answers about a codebase, for coding agents and CI.</b></p>
 <p align="center"><img src="https://raw.githubusercontent.com/Srinivasan-78/repo2graph/main/docs/images/demo.gif" alt="repo2graph building a map of a repository, then answering a question about it, in a terminal" width="800" /></p>
@@ -201,7 +203,7 @@ a drop-in replacement — there is no interactive desktop UI — and
     commit-branch: graph     # optional: publish graph.html to a browsable branch
 ```
 
-`@v5` follows every 5.x release; pin an exact tag (`@v5.1.0`) to upgrade by hand. The Action never
+`@v5` follows every 5.x release; pin an exact tag (`@v5.2.0`) to upgrade by hand. The Action never
 calls an LLM. Inputs and outputs: [docs/cli.md](docs/cli.md).
 
 ## Commands

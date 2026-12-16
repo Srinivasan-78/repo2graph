@@ -13,6 +13,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ## [Unreleased]
 
+## [5.2.0] — 2026-12-14
+
 ### Added
 
 - **`repo2graph setup`** indexes a project and connects Claude Code, Cursor and VS Code to it.
@@ -3136,7 +3138,8 @@ A whole-repository audit landed as one batch:
 - First release: tree-sitter parsing into a code graph, JSONL/GraphML/Cypher
   exports, an interactive HTML map, retrieval chunks, and a GitHub Action.
 
-[Unreleased]: https://github.com/Srinivasan-78/repo2graph/compare/v5.1.0...HEAD
+[Unreleased]: https://github.com/Srinivasan-78/repo2graph/compare/v5.2.0...HEAD
+[5.2.0]: https://github.com/Srinivasan-78/repo2graph/compare/v5.1.0...v5.2.0
 [5.1.0]: https://github.com/Srinivasan-78/repo2graph/compare/v5.0.0...v5.1.0
 [5.0.0]: https://github.com/Srinivasan-78/repo2graph/compare/v4.1.0...v5.0.0
 [4.1.0]: https://github.com/Srinivasan-78/repo2graph/compare/v4.0.0...v4.1.0
