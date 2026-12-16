@@ -62,7 +62,7 @@
 {"id": "file:.github/zizmor.yml", "type": "file", "name": "zizmor.yml", "path": ".github/zizmor.yml", "lang": "yml", "file_type": "config", "size": 753, "lines": 17, "parse_errors": 0, "chunked": false}
 {"id": "file:.gitignore", "type": "file", "name": ".gitignore", "path": ".gitignore", "lang": "", "file_type": "other", "size": 1053, "lines": 46, "parse_errors": 0, "chunked": false}
 {"id": "file:.pre-commit-config.yaml", "type": "file", "name": ".pre-commit-config.yaml", "path": ".pre-commit-config.yaml", "lang": "yaml", "file_type": "config", "size": 2058, "lines": 54, "parse_errors": 0, "chunked": false}
-{"id": "file:CHANGELOG.md", "type": "file", "name": "CHANGELOG.md", "path": "CHANGELOG.md", "lang": "md", "file_type": "doc", "size": 244717, "lines": 3211, "parse_errors": 0, "chunked": false}
+{"id": "file:CHANGELOG.md", "type": "file", "name": "CHANGELOG.md", "path": "CHANGELOG.md", "lang": "md", "file_type": "doc", "size": 244821, "lines": 3214, "parse_errors": 0, "chunked": false}
 {"id": "file:CITATION.cff", "type": "file", "name": "CITATION.cff", "path": "CITATION.cff", "lang": "cff", "file_type": "other", "size": 1355, "lines": 31, "parse_errors": 0, "chunked": false}
 {"id": "file:CODE_OF_CONDUCT.md", "type": "file", "name": "CODE_OF_CONDUCT.md", "path": "CODE_OF_CONDUCT.md", "lang": "md", "file_type": "doc", "size": 5961, "lines": 146, "parse_errors": 0, "chunked": false}
 {"id": "file:Dockerfile", "type": "file", "name": "Dockerfile", "path": "Dockerfile", "lang": "", "file_type": "other", "size": 1736, "lines": 52, "parse_errors": 0, "chunked": false}
