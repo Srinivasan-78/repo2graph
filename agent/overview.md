@@ -1,7 +1,7 @@
 # Repo map: repo2graph
 
-files: 423  nodes: 6898  edges: 55600
-languages: python=238, md=49, json=46, typescript=25, yml=24, tsx=8, toml=4, rust=4, yaml=3, txt=3, lock=2
+files: 426  nodes: 6930  edges: 55794
+languages: python=239, md=49, json=47, yml=25, typescript=25, tsx=8, toml=4, rust=4, yaml=3, txt=3, lock=2
 
 ## Most depended-on files
 - repo2graph/query.py (in=74)
@@ -13,12 +13,12 @@ languages: python=238, md=49, json=46, typescript=25, yml=24, tsx=8, toml=4, rus
 - repo2graph/integrity.py (in=29)
 - repo2graph/security.py (in=27)
 - repo2graph/events.py (in=23)
-- repo2graph/mcp/__init__.py (in=19)
+- repo2graph/mcp/__init__.py (in=20)
 - repo2graph/edgemeta.py (in=18)
 - repo2graph/discovery.py (in=17)
+- repo2graph/mcp/server.py (in=16)
 - repo2graph/fetch.py (in=15)
 - repo2graph/mcp/common.py (in=15)
-- repo2graph/mcp/server.py (in=15)
 - repo2graph/status.py (in=15)
 - repo2graph/config.py (in=14)
 - repo2graph/mcp/schemas.py (in=14)

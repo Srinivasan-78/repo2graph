@@ -3,15 +3,15 @@
   "skipped_gitignore": 4,
   "skipped_dotfile": 2,
   "skipped_binary": 7,
-  "files": 423,
-  "edge:CONTAINS": 509,
-  "parsed": 276,
+  "files": 426,
+  "edge:CONTAINS": 512,
+  "parsed": 277,
   "parse_errors": 0,
-  "symbol:function": 4775,
-  "edge:DEFINES": 5169,
-  "edge:IMPORTS": 2383,
-  "imports_unresolved": 1547,
-  "imports_resolved": 1970,
+  "symbol:function": 4795,
+  "edge:DEFINES": 5189,
+  "edge:IMPORTS": 2402,
+  "imports_unresolved": 1564,
+  "imports_resolved": 1975,
   "symbol:class": 273,
   "symbol:method": 80,
   "symbol:interface": 25,
@@ -21,37 +21,37 @@
   "symbol:module": 4,
   "symbol:impl": 2,
   "symbol:enum": 2,
-  "edge:CALLS_EXTERNAL": 12391,
-  "calls_external": 12391,
-  "edge:CALLS": 12107,
-  "calls_ambiguous": 1988,
-  "ambiguous_calls": 1988,
-  "calls_untyped_receiver": 1772,
-  "calls_scoped": 7223,
+  "edge:CALLS_EXTERNAL": 12473,
+  "calls_external": 12473,
+  "edge:CALLS": 12132,
+  "calls_ambiguous": 1995,
+  "ambiguous_calls": 1995,
+  "calls_untyped_receiver": 1779,
+  "calls_scoped": 7240,
   "edge:INHERITS": 22,
   "unresolved_bases": 81,
-  "calls_unique_global": 184,
+  "calls_unique_global": 185,
   "calls_shadowed_builtin": 1,
   "cochange_requested_commits": 500,
   "cochange_sampled_commits": 500,
   "cochange_min_pairs": 3,
   "cochange_commits_skipped": 19,
-  "edge:CO_CHANGE": 840,
-  "edge:TESTS": 22179,
-  "testable_symbols": 1646,
-  "tested_symbols": 843,
-  "entrypoints": 2862,
-  "nodes": 6898,
-  "edges": 55600,
+  "edge:CO_CHANGE": 863,
+  "edge:TESTS": 22201,
+  "testable_symbols": 1650,
+  "tested_symbols": 848,
+  "entrypoints": 2872,
+  "nodes": 6930,
+  "edges": 55794,
   "parse_errors_summary": "Files with parse errors: 0  (0 C/C++ files used cpp fallback)",
   "redacted_secret_chunks": 250,
   "hidden_unicode_chars": 16,
-  "total_symbols": 5169,
+  "total_symbols": 5189,
   "top_hub_nodes": [
     {
       "node_id": "sym:repo2graph/answer.py::_writer.write_text",
       "label": "_writer.write_text",
-      "in_degree": 535
+      "in_degree": 539
     },
     {
       "node_id": "sym:repo2graph/query.py::SqliteByNode.get",
@@ -100,11 +100,11 @@
     }
   ],
   "languages": {
-    "python": 238,
+    "python": 239,
     "md": 49,
-    "json": 46,
+    "json": 47,
+    "yml": 25,
     "typescript": 25,
-    "yml": 24,
     "tsx": 8,
     "toml": 4,
     "rust": 4,
@@ -119,23 +119,18 @@
   "has_vectors": false,
   "index_schema_version": "2",
   "limits_hit": {},
-  "tested_symbol_fraction": 0.512,
-  "built_at_commit": "c300006",
+  "tested_symbol_fraction": 0.514,
+  "built_at_commit": "83efa88",
   "co_change_hotspots": [
     {
       "file_a": "CHANGELOG.md",
       "file_b": "README.md",
-      "weight": 29
+      "weight": 30
     },
     {
       "file_a": "repo2graph/export.py",
       "file_b": "repo2graph/graph.py",
-      "weight": 28
-    },
-    {
-      "file_a": "repo2graph/graph.py",
-      "file_b": "tests/test_repo2graph.py",
-      "weight": 26
+      "weight": 27
     },
     {
       "file_a": "README.md",
@@ -146,6 +141,11 @@
       "file_a": "pyproject.toml",
       "file_b": "uv.lock",
       "weight": 26
+    },
+    {
+      "file_a": "repo2graph/graph.py",
+      "file_b": "tests/test_repo2graph.py",
+      "weight": 25
     }
   ]
 }
