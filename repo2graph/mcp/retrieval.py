@@ -93,6 +93,8 @@ def tool_repo_search(
     cursor: Any = None,
     repo_map: Any = None,
     detail: Any = None,
+    path_prefix: Any = None,
+    lang: Any = None,
 ) -> str:
     """Cited markdown for `query`, bounded by budget_tokens.
 
@@ -107,6 +109,13 @@ def tool_repo_search(
             "repo_search needs a non-empty `query`: a question, search terms or a "
             "symbol name (e.g. 'pack_context' or 'how does export work')."
         )
+    scope: dict[str, Any] = {}
+    if isinstance(path_prefix, str) and path_prefix.strip():
+        if len(path_prefix) > 1024:  # cutting it would widen the search
+            return ToolError("`path_prefix` is longer than 1024 characters.")
+        scope["path_prefix"] = path_prefix.strip()
+    if isinstance(lang, str) and lang.strip():
+        scope["lang"] = _str(lang, 32).strip()
     if detail == "outline":
         if cursor is not None or budget_tokens is not None:
             return ToolError(
@@ -117,6 +126,7 @@ def tool_repo_search(
             query,
             extra_secret_keywords=SECRET_RULES["keywords"] or None,
             extra_secret_dirs=SECRET_RULES["dirs"] or None,
+            **scope,
         )
         return "\n".join(lines) or "No matches. Try other words."
     paged = cursor is not None
@@ -124,7 +134,7 @@ def tool_repo_search(
     digest = identity = ""
     if paged:
         digest = args_digest(
-            "repo_search", {"query": query, "hops": _clamp(hops, 1, 0, MCP_MAX_HOPS)}
+            "repo_search", {"query": query, "hops": _clamp(hops, 1, 0, MCP_MAX_HOPS), **scope}
         )
         identity = index_identity(index)
         try:
@@ -154,7 +164,7 @@ def tool_repo_search(
         else None
     )
     # Passed only when asked for, so the plain call stays exactly as it was.
-    asked: dict[str, Any] = {"seed_offset": offset} if paged else {}
+    asked: dict[str, Any] = {"seed_offset": offset, **scope} if paged else {**scope}
     if isinstance(repo_map, bool):
         asked["repo_map"] = repo_map
     pack = index.pack_context(

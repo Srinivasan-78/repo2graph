@@ -10,6 +10,7 @@ import os
 import re
 import sys
 import time
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol, cast
 
@@ -388,24 +389,31 @@ def build_mcp_server(
         except ValueError as exc:
             raise SystemExit(f"error: {exc}") from None
 
+    import anyio
     from mcp.server import Server
     from mcp.types import TextContent
 
     server_cls: Any = Server
+    one_call = anyio.CapacityLimiter(1)
 
     async def _list_tools_2x(ctx: Any, params: Any) -> Any:
         return mcp.types.ListToolsResult(tools=get_tools(mcp.types, auto_build=repo is not None))
 
     async def _call_tool_2x(ctx: Any, params: Any) -> Any:
-        text = run_tool(
-            index_dir,
-            repo,
-            params.name,
-            params.arguments,
-            cache=cache,
-            tasks=tasks,
-            audit=audit,
-            allow_foreign_index=allow_foreign_index,
+        # Off the event loop, so a long build does not stall health probes; one at a time.
+        text = await anyio.to_thread.run_sync(
+            partial(
+                run_tool,
+                index_dir,
+                repo,
+                params.name,
+                params.arguments,
+                cache=cache,
+                tasks=tasks,
+                audit=audit,
+                allow_foreign_index=allow_foreign_index,
+            ),
+            limiter=one_call,
         )
         content = [TextContent(type="text", text=text)]
         is_error = isinstance(text, ToolError)
@@ -430,8 +438,16 @@ def build_mcp_server(
 
     async def _read_resource(ctx: Any, params: Any) -> Any:
         uri = str(params.uri)
-        text, mime = run_resource_read(
-            index_dir, uri, audit=audit, cache=cache, allow_foreign_index=allow_foreign_index
+        text, mime = await anyio.to_thread.run_sync(
+            partial(
+                run_resource_read,
+                index_dir,
+                uri,
+                audit=audit,
+                cache=cache,
+                allow_foreign_index=allow_foreign_index,
+            ),
+            limiter=one_call,
         )
         return mcp.types.ReadResourceResult(
             contents=[mcp.types.TextResourceContents(uri=uri, mime_type=mime, text=text)]
@@ -529,8 +545,8 @@ def create_sse_app(
 ) -> Any:
     """Create a Starlette ASGI application serving MCP over Server-Sent Events (SSE).
 
-    `bind_host` only decides whether an absent `auth_token` warns: loopback is
-    silent, and an unknown bind is assumed public.
+    Without an `auth_token`, a loopback `bind_host` limits requests to local
+    hostnames, and any other (or unknown) one warns.
     """
     import importlib
 
@@ -546,7 +562,20 @@ def create_sse_app(
     Mount = starlette_routing.Mount
     Route = starlette_routing.Route
 
-    sse = SseServerTransport("/messages")
+    security = None
+    if bind_host is not None and not auth_token and not _binds_beyond_loopback(bind_host):
+        # A web page can point its own hostname at 127.0.0.1 (DNS rebinding); its
+        # requests still carry that name. With a token it could not get in anyway.
+        names = ["127.0.0.1", "localhost", "[::1]", bind_host]
+        if ":" in bind_host:
+            names += [f"[{bind_host}]", f"[{ipaddress.ip_address(bind_host).compressed}]"]
+        security = importlib.import_module(
+            "mcp.server.transport_security"
+        ).TransportSecuritySettings(
+            allowed_hosts=[h for n in names for h in (n, f"{n}:*")],
+            allowed_origins=[o for n in names for o in (f"http://{n}", f"http://{n}:*")],
+        )
+    sse = SseServerTransport("/messages", security_settings=security)
 
     async def handle_sse(request: Any) -> _ASGIResponse:
         async with sse.connect_sse(request.scope, request.receive, request._send) as streams:

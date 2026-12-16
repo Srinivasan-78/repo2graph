@@ -13,6 +13,46 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ## [Unreleased]
 
+### Security
+
+- **Parse workers no longer import modules from the current directory.** Indexing from inside a
+  repository that held a `multiprocessing/` folder ran its code. The Action's own Python steps are
+  isolated the same way, and on Windows a `git.exe` in the repository is no longer run in place of git.
+- **A secret in a Markdown heading is redacted** in every section that repeats the heading, and
+  `--secret-policy exclude-file` now drops such a file.
+- **Quoted passwords with symbols** (`DB_PASSWORD = "hunter2!x"`) are redacted.
+- **Secrets in signatures, docstrings and imports** are redacted before the text is shortened, and in
+  `parse.cache.json`, which kept them in clear. Rebuild an index you have shared.
+- The SSE server on a loopback address, when it has no token, refuses requests for any other hostname
+  (DNS rebinding).
+- `doctor` refuses a network path in a downloaded manifest without contacting that host.
+
+### Added
+
+- `rag --answer` takes `--hyde` (search with a hypothetical snippet) and `--verify-answer` (check the
+  answer against the code); each is one extra request to your provider.
+- `embed` takes `--embed-view compact`, `--quantize int8` and `--dim`.
+- The `rag-ann` extra adds a nearest-neighbour index for repositories over 50,000 chunks.
+- `repo_search` takes `path_prefix` and `lang`.
+
+### Changed
+
+- With vectors, code that shares no word with the question can now be found, and questions about
+  callers, callees, tests and traces lean more on word matches.
+- Long Markdown files are split at their headings.
+- `rag --answer` gives the model the best matches first.
+- Machine-written files rank lower.
+- **`build` refuses to replace an index folder that holds files of yours, or that is not an
+  index, without `--force`**; a folder that contains the repository is always refused.
+- A reused `--keep-clone` folder that belongs to another repository or host is an error.
+
+### Fixed
+
+- `doctor` reported every index as corrupt once `embed` had run on it.
+- A reused clone stayed on the commit it was first cloned at when given a branch.
+- A long tool call no longer stalls the SSE server's health probes.
+- Deeply nested JSON in a downloaded index is reported as corrupt instead of crashing.
+
 ## [5.2.0] — 2026-12-14
 
 ### Added

@@ -428,8 +428,9 @@ DB_URL_RE = re.compile(
 
 # Credential assignments: api_key = "...", DB_PASSWORD = "hunter2..."
 ASSIGNMENT_RE = re.compile(
-    r"""(?i)(?:^|(?<=[^A-Za-z0-9_]))([A-Za-z0-9_.-]{0,40}?(?:pass(?:word|wd)|secret|token|api[-_]?key|auth[-_]?key|access[-_]?token)[A-Za-z0-9_.-]{0,40}?\s*[:=]\s*["'])([A-Za-z0-9_\-\.\+\/=]{6,})(["'])"""
+    r"""(?i)(?:^|(?<=[^A-Za-z0-9_]))([A-Za-z0-9_.-]{0,40}?(?:pass(?:word|wd)|secret|token|api[-_]?key|auth[-_]?key|access[-_]?token)(?P<suffix>[A-Za-z0-9_.-]{0,40}?)\s*[:=]\s*(?P<vq>["']))(?P<value>[A-Za-z0-9_\-\.\+\/=]{6,}|(?:(?!(?P=vq))[^\\\s]|\\[^\r\n]){6,1024})(?P=vq)"""
 )
+_PLAIN_VALUE_RE = re.compile(r"[A-Za-z0-9_\-.+/=]+")
 
 # Quoted-key credential pairs (`"password": "..."`, `'password': '...'`) and
 # YAML `db_password: "..."` at line start, which ASSIGNMENT_RE (quote right
@@ -466,6 +467,14 @@ UNQUOTED_SECRET_RE = re.compile(
 #: (`tokenUrl`, `secretName`, `token_type`, `password_policy`), not the credential.
 _NON_SECRET_SUFFIX_RE = re.compile(
     r"(?i)^[_.-]?(?:url|uri|endpoint|name|field|header|izer|type|id|length|policy)"
+)
+
+#: More of the same, for the wide quoted rule: what the key names (`tokenColor`,
+#: `PASSWORD_REGEX`), or a value that is a URL, a colour or a shell/Ruby reference.
+_NON_SECRET_QUOTED_RE = re.compile(
+    r"""(?i:(?:regexp?|pattern|colou?r|bg|background|selector|file|path)\s*[:=]\s*["'])"""
+    r"""|["'](?:\#[0-9a-fA-F]{3,8}|\$[A-Z_][A-Z0-9_]*|\$\(.*\)|\$env:\w+|%\w+%|\#\{.*\})["']$"""
+    r"""|://"""
 )
 
 #: Values that are placeholders rather than credentials: `${DB_PASSWORD}`,
@@ -769,11 +778,17 @@ def scan_content_secrets(text: str) -> list[tuple[str, int, int]]:
 
     windows = _keyword_windows(text)
     for m in _keyword_matches(ASSIGNMENT_RE, text, windows):
-        secret = m.group(2)
+        secret = m.group("value")
+        plain = _PLAIN_VALUE_RE.fullmatch(secret) is not None
+        if not plain and (
+            _NON_SECRET_SUFFIX_RE.match(m.group("suffix"))
+            or _NON_SECRET_QUOTED_RE.search(m.group())
+        ):
+            continue  # `token_url = "https://..."`
         if _json_secret_value_ok(secret):
-            findings.append(("CREDENTIAL_ASSIGNMENT", m.start(2), m.end(2)))
-        elif not _LOWER_IDENT_RE.fullmatch(secret) and _has_digit_and_letter(secret):
-            findings.append(("CREDENTIAL_ASSIGNMENT", m.start(2), m.end(2)))
+            findings.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
+        elif plain and not _LOWER_IDENT_RE.fullmatch(secret) and _has_digit_and_letter(secret):
+            findings.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
 
     findings.extend(
         ("CREDENTIAL_JSON", start, end) for start, end in _json_secret_spans(text, windows)

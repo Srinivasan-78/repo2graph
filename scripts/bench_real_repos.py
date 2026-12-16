@@ -36,6 +36,7 @@ import subprocess
 import sys
 import tempfile
 from collections import defaultdict
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -258,6 +259,36 @@ METHODS = (
 )
 
 
+def _chunk_rr10_and_recall10(
+    evidence: list[dict], pack: dict[str, Any] | None, root: Path
+) -> tuple[float, float]:
+    """Compute Reciprocal Rank@10 and Evidence Recall@10 over packed chunks."""
+    if not pack or not evidence:
+        return 0.0, 0.0
+    chunks = pack.get("chunks") or []
+    top10 = chunks[:10]
+    covered = [covered_lines_r2g({"chunks": [c]}, root) for c in top10]
+    first_rank: int | None = None
+    found_ev = 0
+    for ev in evidence:
+        ev_path = ev.get("path", "")
+        s, e = ev.get("lines", [0, 0])
+        lines = set(range(s, e + 1))
+        matched = False
+        for rank in range(1, len(top10) + 1):
+            # By returned text: a file residual spans lines whose symbols were cut out.
+            if covered[rank - 1].get(ev_path, set()) & lines:
+                matched = True
+                if first_rank is None or rank < first_rank:
+                    first_rank = rank
+                break
+        if matched:
+            found_ev += 1
+    mrr = (1.0 / first_rank) if first_rank is not None else 0.0
+    rec = found_ev / len(evidence)
+    return mrr, rec
+
+
 def summarize(rows: list[dict[str, Any]], budgets: list[int]) -> list[dict[str, Any]]:
     """Per (budget, method) aggregates. Methods with no rows (the dense and
     rerank rows without their flags) are skipped, not divided by zero."""
@@ -267,19 +298,30 @@ def summarize(rows: list[dict[str, Any]], budgets: list[int]) -> list[dict[str, 
             sel = [r for r in rows if r["budget"] == budget and r["method"] == method]
             if not sel:
                 continue
-            out.append(
-                {
-                    "budget": budget,
-                    "method": method,
-                    "evidence_recall": round(
-                        sum(r["found"] for r in sel) / sum(r["evidence"] for r in sel), 3
-                    ),
-                    "tasks_fully_answered": sum(r["found"] == r["evidence"] for r in sel),
-                    "tasks_any_evidence": sum(r["found"] > 0 for r in sel),
-                    "tasks": len(sel),
-                    "mean_tokens_used": round(sum(r["tokens_used"] for r in sel) / len(sel)),
-                }
+            latencies = sorted(r["latency_ms"] for r in sel if "latency_ms" in r)
+            p50 = round(latencies[len(latencies) // 2], 2) if latencies else 0.0
+            p95 = (
+                round(latencies[min(len(latencies) - 1, int(0.95 * len(latencies)))], 2)
+                if latencies
+                else 0.0
             )
+            entry: dict[str, Any] = {
+                "budget": budget,
+                "method": method,
+                "evidence_recall": round(
+                    sum(r["found"] for r in sel) / sum(r["evidence"] for r in sel), 3
+                ),
+                "tasks_fully_answered": sum(r["found"] == r["evidence"] for r in sel),
+                "tasks_any_evidence": sum(r["found"] > 0 for r in sel),
+                "tasks": len(sel),
+                "mean_tokens_used": round(sum(r["tokens_used"] for r in sel) / len(sel)),
+                "mrr_at_10": round(sum(r.get("rr10", 0.0) for r in sel) / len(sel), 4),
+                "recall_at_10": round(sum(r.get("recall10", 0.0) for r in sel) / len(sel), 4),
+            }
+            if latencies:
+                entry["p50_ms"] = p50
+                entry["p95_ms"] = p95
+            out.append(entry)
     return out
 
 
@@ -382,8 +424,10 @@ def main(argv: list[str] | None = None) -> int:
         for t in task_list:
             repo, idx, root = repos[t["repo"]], indexes[t["repo"]], roots[t["repo"]]
             for budget in budgets:
-                full = idx.pack_context(t["query"], budget_tokens=budget, exclude_secrets=True)
-                cite = idx.pack_context(
+                # Relevance order, because MRR is read off the pack; recall ignores order.
+                pack = partial(idx.pack_context, order="relevance", include_timings=True)
+                full = pack(t["query"], budget_tokens=budget, exclude_secrets=True)
+                cite = pack(
                     t["query"],
                     budget_tokens=budget,
                     exclude_secrets=True,
@@ -392,16 +436,16 @@ def main(argv: list[str] | None = None) -> int:
                     max_neighbours=2,
                     precision_first=True,
                 )
-                bm25 = idx.pack_context(
+                bm25 = pack(
                     t["query"], budget_tokens=budget, exclude_secrets=True, expand_graph=False
                 )
-                cond = idx.pack_context(
+                cond = pack(
                     t["query"],
                     budget_tokens=budget,
                     exclude_secrets=True,
                     conditional_expansion=True,
                 )
-                cond_cite = idx.pack_context(
+                cond_cite = pack(
                     t["query"],
                     budget_tokens=budget,
                     exclude_secrets=True,
@@ -413,71 +457,85 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 vec = vec_bm25 = vec_cite = vec_cond = None
                 if embedder is not None:
-                    vec = idx.pack_context(
-                        t["query"], budget_tokens=budget, exclude_secrets=True, embedder=embedder
-                    )
-                    vec_bm25 = idx.pack_context(
+                    vec = pack(
                         t["query"],
                         budget_tokens=budget,
                         exclude_secrets=True,
                         embedder=embedder,
+                        vectors=idx.vectors,
+                    )
+                    vec_bm25 = pack(
+                        t["query"],
+                        budget_tokens=budget,
+                        exclude_secrets=True,
+                        embedder=embedder,
+                        vectors=idx.vectors,
                         expand_graph=False,
                     )
                     # Both knobs were only ever measured without vectors, so neither
                     # verdict transferred to the dense configuration. Removing a
                     # public flag on evidence from one configuration would be a guess.
-                    vec_cite = idx.pack_context(
+                    vec_cite = pack(
                         t["query"],
                         budget_tokens=budget,
                         exclude_secrets=True,
                         embedder=embedder,
+                        vectors=idx.vectors,
                         k=10,
                         neighbours="cite",
                         max_neighbours=2,
                         precision_first=True,
                     )
-                    vec_cond = idx.pack_context(
+                    vec_cond = pack(
                         t["query"],
                         budget_tokens=budget,
                         exclude_secrets=True,
                         embedder=embedder,
+                        vectors=idx.vectors,
                         conditional_expansion=True,
                     )
                 reranked = (
-                    idx.pack_context(
-                        t["query"], budget_tokens=budget, exclude_secrets=True, rerank=reranker
-                    )
+                    pack(t["query"], budget_tokens=budget, exclude_secrets=True, rerank=reranker)
                     if reranker is not None
                     else None
                 )
                 rg_text, rg_lines = ripgrep(rg, root, t["query"], repo["language"], budget)
-                for method, lines, used in (
-                    ("repo2graph", covered_lines_r2g(full, root), full["tokens_used"]),
-                    ("repo2graph-cite", covered_lines_r2g(cite, root), cite["tokens_used"]),
-                    ("repo2graph-bm25", covered_lines_r2g(bm25, root), bm25["tokens_used"]),
-                    ("repo2graph-cond", covered_lines_r2g(cond, root), cond["tokens_used"]),
+                for method, lines, used, pack_obj in (
+                    ("repo2graph", covered_lines_r2g(full, root), full["tokens_used"], full),
+                    ("repo2graph-cite", covered_lines_r2g(cite, root), cite["tokens_used"], cite),
+                    ("repo2graph-bm25", covered_lines_r2g(bm25, root), bm25["tokens_used"], bm25),
+                    ("repo2graph-cond", covered_lines_r2g(cond, root), cond["tokens_used"], cond),
                     (
                         "repo2graph-cond-cite",
                         covered_lines_r2g(cond_cite, root),
                         cond_cite["tokens_used"],
+                        cond_cite,
                     ),
                     *(
                         [
-                            ("repo2graph-vec", covered_lines_r2g(vec, root), vec["tokens_used"]),
+                            (
+                                "repo2graph-vec",
+                                covered_lines_r2g(vec, root),
+                                vec["tokens_used"],
+                                vec,
+                            ),
                             (
                                 "repo2graph-vec-bm25",
                                 covered_lines_r2g(vec_bm25, root),
                                 vec_bm25["tokens_used"],
+                                vec_bm25,
                             ),
                             (
                                 "repo2graph-vec-cite",
                                 covered_lines_r2g(vec_cite, root),
                                 vec_cite["tokens_used"],
+                                vec_cite,
                             ),
                             (
                                 "repo2graph-vec-cond",
                                 covered_lines_r2g(vec_cond, root),
                                 vec_cond["tokens_used"],
+                                vec_cond,
                             ),
                         ]
                         if vec is not None and vec_bm25 is not None
@@ -489,31 +547,34 @@ def main(argv: list[str] | None = None) -> int:
                                 "repo2graph-rerank",
                                 covered_lines_r2g(reranked, root),
                                 reranked["tokens_used"],
+                                reranked,
                             )
                         ]
                         if reranked is not None
                         else []
                     ),
-                    ("ripgrep", rg_lines, count_tokens(rg_text)),
+                    ("ripgrep", rg_lines, count_tokens(rg_text), None),
                 ):
                     hit = found(t["evidence"], lines)
-                    out_rows.append(
-                        {
-                            "task": t["id"],
-                            "repo": t["repo"],
-                            "kind": t["kind"],
-                            "budget": budget,
-                            "method": method,
-                            "tokens_used": used,
-                            "found": sum(hit),
-                            "evidence": len(hit),
-                            "missed": [
-                                ev["symbol"]
-                                for ev, h in zip(t["evidence"], hit, strict=False)
-                                if not h
-                            ],
-                        }
-                    )
+                    rr10, rec10 = _chunk_rr10_and_recall10(t["evidence"], pack_obj, root)
+                    row_entry: dict[str, Any] = {
+                        "task": t["id"],
+                        "repo": t["repo"],
+                        "kind": t["kind"],
+                        "budget": budget,
+                        "method": method,
+                        "tokens_used": used,
+                        "found": sum(hit),
+                        "evidence": len(hit),
+                        "rr10": rr10,
+                        "recall10": rec10,
+                        "missed": [
+                            ev["symbol"] for ev, h in zip(t["evidence"], hit, strict=False) if not h
+                        ],
+                    }
+                    if pack_obj and isinstance(pack_obj.get("timings"), dict):
+                        row_entry["latency_ms"] = pack_obj["timings"].get("total_ms", 0.0)
+                    out_rows.append(row_entry)
         return out_rows
 
     rows = score(tasks)

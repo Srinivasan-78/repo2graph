@@ -307,7 +307,7 @@ def dispatch(
             hops=args.get("hops", 1),
             budget_tokens=args.get("budget_tokens"),
             **paging,
-            **{k: args[k] for k in ("repo_map", "detail") if k in args},
+            **{k: args[k] for k in ("repo_map", "detail", "path_prefix", "lang") if k in args},
             # `neighbours` / `max_neighbours` are deliberately not forwarded nor
             # advertised: citation mode measured worse than the default.
         )

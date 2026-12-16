@@ -202,20 +202,19 @@ def _checkout_existing(target: Path, ref: str, token: str | None) -> None:
     try:
         # "--" makes an option-shaped ref a refspec error even if GIT_REF is
         # ever loosened. `checkout` gets none: there it would mean "pathspec".
-        fetch_ok = _git(["-C", str(target), "fetch", "--depth", "1", "origin", "--", ref], token)
+        # A depth would cut a full clone's history down to it.
+        depth = ["--depth", "1"] if (target / ".git" / "shallow").exists() else []
+        fetch_ok = _git(["-C", str(target), "fetch", *depth, "origin", "--", ref], token)
         fetched = fetch_ok.returncode == 0
     except subprocess.TimeoutExpired:
         raise RuntimeError("git fetch timed out") from None
     except (OSError, subprocess.SubprocessError) as e:
         raise RuntimeError(f"git fetch failed: {e}") from None
     try:
-        proc = _git(["-C", str(target), "checkout", ref], token)
-        if proc.returncode != 0 and fetched:
-            # A shallow fetch leaves the commit in FETCH_HEAD only. Used only
-            # after a fetch that just succeeded, so it cannot be stale.
-            detached = _git(["-C", str(target), "checkout", "--detach", "FETCH_HEAD"], token)
-            if detached.returncode == 0:
-                proc = detached
+        # What was just fetched, not `ref`: the clone's own branch of that name
+        # still points at the commit it was cloned at.
+        what = ["--detach", "FETCH_HEAD"] if fetched else [ref]
+        proc = _git(["-C", str(target), "checkout", *what], token)
     except subprocess.TimeoutExpired:
         raise RuntimeError("git checkout timed out") from None
     except (OSError, subprocess.SubprocessError) as e:
@@ -225,6 +224,25 @@ def _checkout_existing(target: Path, ref: str, token: str | None) -> None:
         raise RuntimeError(
             f"git checkout {ref!r} in existing clone failed: "
             f"{_redact((proc.stderr or '').strip(), token)}"
+        )
+
+
+def _require_origin(target: Path, owner: str, repo: str, host: str | None) -> None:
+    """Refuse to reuse a clone of some other repository of the same name."""
+    try:
+        config = (target / ".git" / "config").read_text(encoding="utf8", errors="replace")
+    except OSError:
+        return
+    url = re.search(r'(?mi)^\s*\[remote "origin"\][^\[]*?^\s*url\s*=\s*"?([^\s"]+)', config)
+    if url is None:
+        return
+    found = "/".join(re.split(r"[/:]", url.group(1).rstrip("/"))[-2:]).removesuffix(".git")
+    parsed = urllib.parse.urlsplit(url.group(1))
+    if parsed.scheme in ("http", "https") and parsed.hostname != host:  # ssh hosts can be aliases
+        found = f"{parsed.hostname}/{found}"
+    if found.lower() != f"{owner}/{repo}".lower():
+        raise RuntimeError(
+            f"'{target}' is a clone of {found}, not {owner}/{repo}; use another --keep-clone folder"
         )
 
 
@@ -242,6 +260,7 @@ def clone(
     target = Path(dest) / repo
 
     if target.is_dir() and (target / ".git").exists():
+        _require_origin(target, owner, repo, urllib.parse.urlsplit(server_url).hostname)
         if ref:
             _checkout_existing(target, ref, token)
         return target

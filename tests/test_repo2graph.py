@@ -3627,6 +3627,7 @@ def test_clone_fetches_ref_on_existing_clone(tmp_path, monkeypatch):
 
     target = tmp_path / "repo"
     (target / ".git").mkdir(parents=True)
+    (target / ".git" / "shallow").touch()
 
     recorded_cmds = []
 
@@ -3646,10 +3647,12 @@ def test_clone_fetches_ref_on_existing_clone(tmp_path, monkeypatch):
     # Assert fetch origin feature-x was called before checkout
     cmds = [c[0] for c in recorded_cmds]
     assert any("fetch" in cmd and "feature-x" in cmd and "--depth" in cmd for cmd in cmds)
-    assert any("checkout" in cmd and "feature-x" in cmd for cmd in cmds)
+    assert any("checkout" in cmd and "FETCH_HEAD" in cmd for cmd in cmds)
 
     fetch_idx = next(i for i, cmd in enumerate(cmds) if "fetch" in cmd and "feature-x" in cmd)
-    checkout_idx = next(i for i, cmd in enumerate(cmds) if "checkout" in cmd and "feature-x" in cmd)
+    checkout_idx = next(
+        i for i, cmd in enumerate(cmds) if "checkout" in cmd and "FETCH_HEAD" in cmd
+    )
     assert fetch_idx < checkout_idx
 
     # All commands must pass stdin=subprocess.DEVNULL

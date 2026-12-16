@@ -69,14 +69,16 @@ dev = [
     "pre-commit>=3.5",
     "pyyaml>=6.0",
 ]
-# Optional: without these, retrieval falls back to BM25. numpy is never imported
-# (embed.py writes vectors.npy with `struct`); it is declared so the NPY output is
-# loadable with `numpy.load`. Do not remove it as unused.
+# Optional: without these, retrieval falls back to BM25. numpy only speeds
+# up scoring (query.py `_dense_top_k` falls back to the standard library); reading
+# and writing vectors.npy never needs it.
 rag = ["sentence-transformers>=6.3.0", "numpy>=1.24"]
 # Torch-free dense retrieval with a different (256-dim) model, so benchmark results
 # for `rag` do not transfer. <1.0 because the major version owns the vector width
 # recorded in vectors.meta.json.
 rag-static = ["model2vec>=0.10,<1.0", "numpy>=1.24"]
+# Optional HNSW ANN index for >50k-chunk repositories.
+rag-ann = ["usearch>=2.12", "numpy>=1.24"]
 # Only `repo2graph-mcp` needs this. 1.x hangs on the parallel path (#407); 3.x is
 # untested. Keep in sync with `SDK_SPEC` in repo2graph/mcp/server.py.
 mcp = ["mcp>=2.3.0,<3.0"]

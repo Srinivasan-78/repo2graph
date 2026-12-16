@@ -166,6 +166,14 @@ TOOL_SCHEMAS = {
                     "With outline, omit cursor and budget_tokens."
                 ),
             },
+            "path_prefix": {
+                "type": "string",
+                "description": "Only return code whose path starts with this (e.g. 'src/auth/').",
+            },
+            "lang": {
+                "type": "string",
+                "description": "Only return code in this language (e.g. 'python', 'typescript').",
+            },
             # `neighbours` / `max_neighbours` are not advertised: citation mode measured
             # worse than the default, and an agent picks its arguments from here.
         },

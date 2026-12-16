@@ -561,6 +561,7 @@ def _chunk_and_parse(
                     filepath=None,
                     refs=config.reference_edges,
                     frameworks=config.framework_edges,
+                    redact=config.secret_policy in REDACTING_POLICIES,
                 )
                 if lang
                 else None
@@ -681,6 +682,10 @@ def _safe_open(path: Path, mode: str = "rb") -> IO[bytes]:
     return open(path, mode)
 
 
+#: `--secret-policy` values under which no secret may be stored.
+REDACTING_POLICIES = ("redact-match", "exclude-file")
+
+
 def _redact_metadata(text: str, g: Graph) -> str:
     """Redact secrets in a signature or docstring before it enters the graph.
 
@@ -690,11 +695,13 @@ def _redact_metadata(text: str, g: Graph) -> str:
     if not text or g.clean_texts.knows("metadata", text):
         return text
     policy = getattr(getattr(g, "config", None), "secret_policy", "redact-match")
-    if policy not in ("redact-match", "exclude-file"):
+    if policy not in REDACTING_POLICIES:
         return text
     from .security import redact_content
 
-    redacted, n = redact_content(text, policy="redact-match")
+    redacted = redact_content(text, policy="redact-match")[0]
+    # Counted from the text: the parser, or an earlier build, already redacted some.
+    n = redacted.count("[REDACTED:")
     if n:
         g.stats["redacted_secret_metadata"] += n
     else:
@@ -734,6 +741,7 @@ def _read_and_parse(item: tuple[str, Path, str | None, BuildConfig | None]) -> R
                 filepath=abspath,
                 refs=config.reference_edges,
                 frameworks=config.framework_edges,
+                redact=config.secret_policy in REDACTING_POLICIES,
             )
             if lang
             else None

@@ -89,6 +89,7 @@ def _existing_checkout(tmp_path):
     """dest/<repo>/.git, so clone() takes the reuse checkout 'reuse the checkout' branch."""
     target = tmp_path / "repo"
     (target / ".git").mkdir(parents=True)
+    (target / ".git" / "shallow").touch()
     return target
 
 
@@ -196,7 +197,7 @@ def test_clone_still_reaches_git_for_ordinary_refs(ref, tmp_path, monkeypatch, n
             "--",
             ref,
         ],
-        ["git", *fetch.GIT_HARDENING_ARGS, "-C", str(target), "checkout", ref],
+        ["git", *fetch.GIT_HARDENING_ARGS, "-C", str(target), "checkout", "--detach", "FETCH_HEAD"],
     ]
 
 
@@ -209,7 +210,7 @@ def test_no_ref_is_unaffected(tmp_path, monkeypatch, no_token):
 
 
 def test_fetch_gets_double_dash_and_checkout_does_not(tmp_path, monkeypatch, no_token):
-    """`git fetch ... -- <ref>` is safe; `git checkout -- <ref>` means a pathspec.
+    """`git fetch ... -- <ref>` is safe; `git checkout -- <rev>` means a pathspec.
 
     Pinned separately from the parametrized argv check because the asymmetry is
     the non-obvious half of the fix and would otherwise look like an oversight.
@@ -222,22 +223,18 @@ def test_fetch_gets_double_dash_and_checkout_does_not(tmp_path, monkeypatch, no_
     checkout_cmd = calls[1]
     assert fetch_cmd[-2:] == ["--", "feature/foo-bar"]
     assert "--" not in checkout_cmd
-    assert checkout_cmd[-1] == "feature/foo-bar"
+    assert checkout_cmd[-1] == "FETCH_HEAD"
 
 
-def test_fetch_head_retry_argv_unchanged(tmp_path, monkeypatch, no_token):
-    """The shallow-clone FETCH_HEAD fallback must survive the added `--`."""
+def test_ref_is_checked_out_by_name_when_the_fetch_fails(tmp_path, monkeypatch, no_token):
+    """Offline, a ref the clone already has still works; FETCH_HEAD would be stale."""
     target = _existing_checkout(tmp_path)
     calls: list[list[str]] = []
 
     def recorder(cmd, *args, **kwargs):
         cmd = list(cmd)
         calls.append(cmd)
-        if "fetch" in cmd:
-            return _FakeProc(0)
-        if "FETCH_HEAD" in cmd:
-            return _FakeProc(0)
-        return _FakeProc(1, stderr="error: pathspec 'main' did not match")
+        return _FakeProc(1 if "fetch" in cmd else 0)
 
     monkeypatch.setattr(fetch.subprocess, "run", recorder)
     assert fetch.clone("owner/repo", tmp_path, ref="main") == target
@@ -255,7 +252,6 @@ def test_fetch_head_retry_argv_unchanged(tmp_path, monkeypatch, no_token):
             "main",
         ],
         ["git", *fetch.GIT_HARDENING_ARGS, "-C", str(target), "checkout", "main"],
-        ["git", *fetch.GIT_HARDENING_ARGS, "-C", str(target), "checkout", "--detach", "FETCH_HEAD"],
     ]
 
 

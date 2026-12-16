@@ -271,6 +271,22 @@ def _federated(args: argparse.Namespace) -> list[tuple[str, Index]] | None:
     return open_indexes(dirs)
 
 
+def _token_margin(args: argparse.Namespace) -> float:
+    """`--token-margin`, or when it was not given, headroom for an estimated `--answer` pack."""
+    margin: float | None = getattr(args, "token_margin", None)
+    if margin is not None:
+        return margin
+    if (
+        getattr(args, "answer", False)
+        and getattr(args, "budget_tokens", None) is not None
+        and getattr(args, "tokenizer", None) in (None, "heuristic")
+    ):
+        from .answer import TOKEN_ESTIMATE_MARGIN
+
+        return TOKEN_ESTIMATE_MARGIN
+    return 0.0
+
+
 @_retry_without_cache
 def cmd_rag(args: argparse.Namespace) -> int:
     """Pack an agent-ready, citation-carrying context for one question."""
@@ -289,13 +305,14 @@ def cmd_rag(args: argparse.Namespace) -> int:
                 budget_chars=args.budget,
                 budget_tokens=getattr(args, "budget_tokens", None),
                 count_tokens=_token_counter(getattr(args, "tokenizer", None)),
-                token_margin=getattr(args, "token_margin", 0.0) or 0.0,
+                token_margin=_token_margin(args),
                 min_confidence=args.min_conf,
                 expand_graph=not args.no_expand,
                 exclude_secrets=not getattr(args, "include_secrets", False),
                 extra_secret_keywords=getattr(args, "extra_secret_keywords", None) or None,
                 extra_secret_dirs=getattr(args, "extra_secret_dirs", None) or None,
                 rerank=_resolve_reranker(args),
+                order="relevance" if getattr(args, "answer", False) else "reading",
             ),
         )
 
@@ -304,6 +321,16 @@ def cmd_rag(args: argparse.Namespace) -> int:
     idx = _open_index(out, args)
     vectors, embedder = _resolve_vectors(idx, args, out)
     _warn_exclude_secrets_deprecated(args)
+    pack_vectors: dict[Any, Any] | None = vectors
+    if getattr(args, "hyde", False) and getattr(args, "answer", False) and embedder is not None:
+        from .answer import hyde_query
+
+        hypo = hyde_query(args.query, model=args.model, provider=args.provider)
+        if hypo and hypo != args.query:
+            qvec = idx._encode_query(hypo, embedder)
+            if qvec is not None:
+                pack_vectors = dict(vectors) if vectors is not None else {}
+                pack_vectors["query"] = qvec
     pack = idx.pack_context(
         args.query,
         k=args.k,
@@ -313,7 +340,7 @@ def cmd_rag(args: argparse.Namespace) -> int:
         expand_graph=not args.no_expand,
         # Opt-in at query time only, --answer or not (see cmd_query).
         exclude_secrets=not getattr(args, "include_secrets", False),
-        vectors=vectors,
+        vectors=pack_vectors,
         embedder=embedder,
         budget_tokens=getattr(args, "budget_tokens", None),
         extra_secret_keywords=getattr(args, "extra_secret_keywords", None) or None,
@@ -321,17 +348,24 @@ def cmd_rag(args: argparse.Namespace) -> int:
         expansion=getattr(args, "expansion", None),
         edge_types=getattr(args, "edge_types", None) or None,
         count_tokens=_token_counter(getattr(args, "tokenizer", None)),
-        token_margin=getattr(args, "token_margin", 0.0) or 0.0,
+        token_margin=_token_margin(args),
         rerank=_resolve_reranker(args),
+        order="relevance" if getattr(args, "answer", False) else "reading",
     )
     return _rag_output(args, pack)
 
 
 def _rag_output(args: argparse.Namespace, pack: dict[str, Any]) -> int:
     if args.answer:
-        from .answer import stream_answer
+        from .answer import stream_answer, verify_grounding
 
         text = stream_answer(pack, model=args.model, provider=args.provider)
+        if getattr(args, "verify_answer", False) and text:
+            audit = verify_grounding(text, pack, model=args.model, provider=args.provider)
+            if audit:
+                _emit(f"\n{audit}")
+            else:
+                diagnostic("warning: --verify-answer got no reply; the answer was not checked")
         # 3: an answer was printed but a size or time bound cut it short.
         return 0 if getattr(text, "complete", True) else 3
     if args.format == "json":
@@ -355,6 +389,7 @@ def cmd_embed(args: argparse.Namespace) -> int | None:
         make_embedder,
         model_id_of,
         text_hash,
+        write_ann_index,
         write_vectors,
     )
     from .export import register_written
@@ -362,6 +397,9 @@ def cmd_embed(args: argparse.Namespace) -> int | None:
 
     out = Path(args.out)
     chunks = read_jsonl(_require_index(out, "chunks.jsonl"))
+    view = getattr(args, "embed_view", "full") or "full"
+    quantize = getattr(args, "quantize", "float32") or "float32"
+    dim_truncate = int(getattr(args, "dim", 0) or 0)
     try:
         embedder = make_embedder(args.model, getattr(args, "embed_backend", None))
     except (RuntimeError, ValueError) as exc:
@@ -370,17 +408,30 @@ def cmd_embed(args: argparse.Namespace) -> int | None:
 
     npy = make_path(out, "vectors.npy")
     chunk_ids = [c["id"] for c in chunks if c.get("id")]
-    hashes = {c["id"]: text_hash(c) for c in chunks if c.get("id")}
+    hashes = {c["id"]: text_hash(c, view=view) for c in chunks if c.get("id")}
     reuse = {}
     if not args.force:
-        reuse = _reusable_vectors(npy, model_id, hashes)
-    vectors = build_vectors(chunks, embedder, batch=args.batch, reuse=reuse)
+        reuse = _reusable_vectors(npy, model_id, hashes, quantize, dim_truncate)
+    vectors = build_vectors(
+        chunks,
+        embedder,
+        batch=args.batch,
+        reuse=reuse,
+        view=view,
+        dim_truncate=dim_truncate,
+    )
     widths = {len(v) for v in vectors.values()}
     if len(widths) > 1:
         # Same model id, different width: the stored vectors cannot be trusted
         # alongside the new ones, so drop every one of them and re-embed.
         reuse = {}
-        vectors = build_vectors(chunks, embedder, batch=args.batch)
+        vectors = build_vectors(
+            chunks,
+            embedder,
+            batch=args.batch,
+            view=view,
+            dim_truncate=dim_truncate,
+        )
         widths = {len(v) for v in vectors.values()}
     dim = widths.pop() if widths else 0
 
@@ -403,8 +454,13 @@ def cmd_embed(args: argparse.Namespace) -> int | None:
         chunk_ids,
         [hashes[cid] for cid in chunk_ids],
         build_id=build_id,
+        quantization=quantize,
+        embed_view=view,
+        dim_truncate=dim_truncate,
     )
     register_written(out, [artifact_rel("vectors.npy"), artifact_rel("vectors.meta.json")])
+    # Not in the manifest: optional, and write_vectors drops it whenever the vectors change.
+    write_ann_index(npy, vectors, chunk_ids, dim)
     reused = len(set(reuse) & set(vectors))
     _emit(
         json.dumps(
@@ -422,10 +478,17 @@ def cmd_embed(args: argparse.Namespace) -> int | None:
     return None
 
 
-def _reusable_vectors(npy: Path, model_id: str, hashes: dict[str, Any]) -> dict[str, Any]:
+def _reusable_vectors(
+    npy: Path,
+    model_id: str,
+    hashes: dict[str, Any],
+    quantize: str = "float32",
+    dim_truncate: int = 0,
+) -> dict[str, Any]:
     """Stored vectors whose chunk id *and* chunk text are both unchanged.
 
-    Correct by construction: a chunk's vector depends on its own text only.
+    Vectors stored with less precision or width than now asked for are not
+    reused: what quantizing or truncating dropped cannot be restored.
     """
     from .embed import load_vectors
 
@@ -436,6 +499,10 @@ def _reusable_vectors(npy: Path, model_id: str, hashes: dict[str, Any]) -> dict[
     except (OSError, ValueError, KeyError, ImportError):
         return {}
     if not previous or meta.get("model_id") != model_id:
+        return {}
+    if meta.get("quantization") == "int8" and quantize != "int8":
+        return {}
+    if meta.get("dim_truncate", 0) not in (0, dim_truncate):
         return {}
     # Parallel lists read off disk: a length mismatch means corrupt metadata, and
     # pairing them anyway would reuse a vector against another chunk's hash.

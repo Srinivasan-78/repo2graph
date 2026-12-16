@@ -352,7 +352,7 @@ repo2graph rag psf/requests "how are redirects followed"    # download, index, a
 | `--budget` | `24000` | Character budget for the **whole** pack. `0` means no budget. |
 | `--budget-tokens` | unset | Token budget for the **whole** pack. When given it replaces `--budget` as the unit. |
 | `--tokenizer` | `heuristic` | How `--budget-tokens` counts: `heuristic` (4 characters per token), `conservative` (3 per token, over-counts most text) or `tiktoken[:ENCODING]` (exact for that BPE encoding, default `o200k_base`; needs `pip install tiktoken`, which downloads the encoding on first use). The pack's `token_count_method` names the one used. |
-| `--token-margin` | `0` | Fill the pack to `--budget-tokens / (1 + FRACTION)`, headroom for a counter that under-counts a model's real tokenizer. Reported as `token_safety_margin`. |
+| `--token-margin` | `0`, or `0.25` with `--answer` and the heuristic counter | Fill the pack to `--budget-tokens / (1 + FRACTION)`, headroom for a counter that under-counts a model's real tokenizer. Reported as `token_safety_margin`. |
 | `--context-budget-chars` | — | Alias of `--budget`: rendered context, in characters. |
 | `--context-budget-tokens` | — | Alias of `--budget-tokens`: rendered context, in estimated tokens. |
 | `--min-conf`, `--min-confidence` | `1.0` | Drop `CALLS` arrows the parser was less than this sure about. |
@@ -369,6 +369,8 @@ repo2graph rag psf/requests "how are redirects followed"    # download, index, a
 | `--answer` | off | Send the pack to an LLM and stream the answer. [See the warning](#answer-sends-your-code-elsewhere). |
 | `--model` | provider default | Override the best-effort default model, only with `--answer`. |
 | `--provider` | auto | `gemini`, `openai`, `anthropic` or `ollama`, only with `--answer`. |
+| `--hyde` | off | With `--answer` and vectors, have the model write a hypothetical snippet first and use it for dense retrieval. One extra request, carrying your question only. |
+| `--verify-answer` | off | With `--answer`, have the model check its answer against the retrieved code. One extra request, carrying the question, the answer and the retrieved code. |
 | `--include-secrets` | off | Include secret-looking files in the pack (and, for a source-folder target, index them). See below. |
 | `--exclude-secrets` | — | Deprecated no-op kept for old scripts; exclusion is the default. |
 | `--neighbours`, `--neighbors` | `full` | **Retired no-op.** Measured worse than the default on 40 held-out lexical and 40 held-out structural questions; still parses so existing commands do not break, and emits a `retired_flag_ignored` warning when set. See [benchmarks/real/README.md](../benchmarks/real/README.md). |
@@ -415,6 +417,7 @@ Word matching misses a piece of code that says the same thing in different words
 ```bash
 pip install "repo2graph[rag]"         # sentence-transformers + numpy
 pip install "repo2graph[rag-static]"  # model2vec, no torch
+pip install "repo2graph[rag-ann]"     # optional, beside either: faster search over 50,000 chunks
 repo2graph embed -o .r2g          # writes agent/vectors.npy + vectors.meta.json
 repo2graph rag "how is a request routed" -o .r2g --vectors
 ```
@@ -424,6 +427,9 @@ repo2graph rag "how is a request routed" -o .r2g --vectors
 | `-o`, `--out` | `.r2g` | Index folder to embed. |
 | `--model`, `--embed-model` | `sentence-transformers/all-MiniLM-L6-v2` | Which model to use. Two spellings for one flag; the Action uses the long one. Append `@<commit>` to pin the Hugging Face revision; the pin is part of the model id stored with the vectors, so the query side names it the same way. |
 | `--embed-backend` | `sentence-transformers` | Which embedder to use. `static` is a model2vec distillation — a token → vector table plus mean pooling — needing `repo2graph[rag-static]` instead of `[rag]`: no torch, ~91 MB all in against several GB on Linux. It is a *different model* (256-dim against MiniLM's 384), not a cheaper way to run the same one, so retrieval quality must be re-measured rather than assumed; the dense result in [benchmarks/real/README.md](../benchmarks/real/README.md) is MiniLM's and does not transfer. |
+| `--embed-view` | `full` | Text view to embed: `full` (entire chunk) or `compact` (header + opening 20 body lines). |
+| `--quantize` | `float32` | Vector storage precision in `vectors.npy` (`float32` or `int8`). |
+| `--dim` | `0` | Truncate Matryoshka vectors to this width and L2-normalize (`0` = keep model width). |
 | `--batch` | `64` | Texts handed to the model per call. |
 | `--force` | off | Re-embed everything instead of reusing unchanged chunks' vectors. |
 | `--verify-rag` | off | Check the index's vectors, model, dimensions, and chunk coverage to verify that dense retrieval can engage. Reports failures and exits non-zero if the dense path is broken. `rag_extra_installed` is always `true`/`false`, even for an index with no vectors. |

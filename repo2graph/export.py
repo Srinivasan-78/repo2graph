@@ -1032,7 +1032,7 @@ FILE_NOTES = {
     "index.json": "repo slug and indexed commit; written by `repo2graph github` only",
     "index.state.json": "per-file sha256 of the bytes that were indexed, for change detection between builds",
     "parse.cache.json": "per-file symbols, imports and content hash, so `repo2graph build --incremental` can skip re-parsing files that did not change",
-    "vectors.npy": "chunk embeddings as a plain NPY v1.0 array (C-order, <f4, one row per chunk id in vectors.meta.json); written by `repo2graph embed` only",
+    "vectors.npy": "chunk embeddings as a plain NPY v1.0 array (C-order, <f4, or |i1 with per-row `scales` in vectors.meta.json after `embed --quantize int8`; one row per chunk id there); written by `repo2graph embed` only",
     "vectors.meta.json": "the embedding model id, vector width and the chunk ids and text hashes each vectors.npy row belongs to",
     "bm25.jsonl": "lexical inverted index: term postings with term counts",
     "bm25.meta.json": "BM25 index metadata: build_id, avgdl, chunk lengths",
@@ -1344,19 +1344,20 @@ def _stats_extra(g: Graph, sha: str | None = None) -> dict[str, Any]:
     return extra
 
 
-def _mark_has_vectors(outdir: Path | str) -> None:
+def _mark_has_vectors(outdir: Path | str) -> bool:
     """Flip stats.json's has_vectors to True after `embed`. Best-effort, like register_written."""
     target = path(outdir, "stats.json")
     try:
         with open(target, encoding="utf8", newline="\n") as fh:
             stats = json.load(fh)
     except (OSError, UnicodeDecodeError, ValueError):
-        return
+        return False
     if not isinstance(stats, dict):
-        return
+        return False
     stats["has_vectors"] = True
     with atomic_write(target, "w", encoding="utf8", newline="\n") as fh:
         fh.write(json.dumps(stats, indent=2) + "\n")
+    return True
 
 
 def register_written(outdir: Path | str, names: Iterable[str]) -> bool:
@@ -1366,6 +1367,8 @@ def register_written(outdir: Path | str, names: Iterable[str]) -> bool:
     manifest key is left as it was. False when there is no readable manifest.
     """
     name_list = list(names)
+    if rel("vectors.npy") in name_list and _mark_has_vectors(outdir):
+        name_list.append(rel("stats.json"))  # rewritten, so its checksum is too
     target = path(outdir, "manifest.json")
     try:
         with open(target, encoding="utf8", newline="\n") as fh:
@@ -1396,8 +1399,6 @@ def register_written(outdir: Path | str, names: Iterable[str]) -> bool:
     manifest["checksums"] = checksums
     with atomic_write(target, "w", encoding="utf8", newline="\n") as fh:
         fh.write(json.dumps(manifest, indent=2) + "\n")
-    if any(name.split("/", 1)[-1] == "vectors.npy" for name in name_list):
-        _mark_has_vectors(outdir)
     return True
 
 
@@ -1866,17 +1867,63 @@ _KNOWN_INDEX_ENTRIES = frozenset(
 )
 
 
-def _check_target_for_foreign_files(target: Path, staging_dir: Path | None = None) -> None:
+#: Written into `agent/` besides SECTIONS: the ANN sidecar, and the Action's pack.
+_SECTION_EXTRAS = ("vectors.usearch", "pack.md", "pack.json")
+
+
+def _is_own_index(target: Path) -> bool:
+    """Whether `target` holds an index any release wrote, even one since damaged."""
+    if (target / AGENT_DIR / "nodes.jsonl").is_file():
+        return True
+    for manifest in (target / AGENT_DIR / "manifest.json", target / "manifest.json"):
+        with suppress(OSError), open(manifest, "rb") as fh:
+            if b'"format": "repo2graph/' in fh.read(4096):
+                return True
+    return False
+
+
+def check_no_foreign_files(target: Path, staging_dir: Path | None = None) -> None:
     """Refuse replacement when `target` contains non-index entries."""
     if not target.is_dir():
         return
-    for entry in target.iterdir():
+    known = set(_KNOWN_INDEX_ENTRIES)
+    if not _is_own_index(target):
+        known -= {AGENT_DIR, HUMAN_DIR, "manifest.json", "index.json"}  # someone else's
+    elif not (target / AGENT_DIR).is_dir():
+        known.update(SECTIONS)  # the old flat layout: every artifact at the root
+    entries = list(target.iterdir())
+    for section in (target / AGENT_DIR, target / HUMAN_DIR):
+        if AGENT_DIR in known and section.is_dir():
+            entries += section.iterdir()
+    for entry in entries:
         if staging_dir is not None and entry == staging_dir:
             continue
-        if entry.name in _KNOWN_INDEX_ENTRIES or entry.name.startswith("."):
+        name = entry.name
+        # Our own leftovers (a crashed write, a lock), and what a file browser drops.
+        files = {*SECTIONS, *_SECTION_EXTRAS} if entry.parent != target else known
+        if entry.is_dir():
+            ours = (entry.parent == target and name in known & {AGENT_DIR, HUMAN_DIR}) or (
+                name.startswith(".") and (".staging." in name or ".old." in name)
+            )
+        else:
+            ours = (
+                name in files
+                or name in (".DS_Store", "Thumbs.db")
+                or name.startswith("graph.sqlite.tmp.")
+                or name in ("graph.sqlite-journal", "graph.sqlite-wal", "graph.sqlite-shm")
+                or (
+                    name.startswith(".")
+                    and (
+                        name.endswith((".tmp", ".r2glock"))
+                        or ".staging." in name
+                        or ".old." in name
+                    )
+                )
+            )
+        if ours:
             continue
         raise ValueError(
-            f"Output directory exists and contains non-repo2graph files: {target}. "
+            f"Output directory exists and contains non-repo2graph files: {target} ({entry.relative_to(target)}). "
             "Pass --force to allow overwriting an existing foreign directory."
         )
 
@@ -1889,7 +1936,7 @@ def dump_all(
     viz_nodes: int | None = MAX_NODES,
     *,
     auto_built: bool = False,
-    force: bool | None = None,
+    force: bool = False,
 ) -> tuple[list[str], int]:
     """Write all requested index artifacts to the output directory.
 
@@ -1904,6 +1951,7 @@ def dump_all(
         formats: Set of format strings to write ('jsonl', 'graphml', 'cypher', 'overview', 'html').
         viz_nodes: Maximum number of nodes to include in HTML visualization (None: all).
         auto_built: Whether the tool, not the user, asked for this index.
+        force: Replace `outdir` even when it holds files that are not an index's.
 
     Returns:
         Tuple of (list of written artifact relative paths, count of chunks written).
@@ -1941,8 +1989,8 @@ def dump_all(
         )
         write_local(g, staging_dir, auto_built)
         _restrict_if_unredacted(g, staging_dir)
-        if force is False:
-            _check_target_for_foreign_files(outdir, staging_dir)
+        if not force:
+            check_no_foreign_files(outdir, staging_dir)
         if in_target_staging:
             _merge_staging_into(staging_dir, outdir)
         else:
