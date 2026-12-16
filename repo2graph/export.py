@@ -1867,6 +1867,10 @@ _KNOWN_INDEX_ENTRIES = frozenset(
 )
 
 
+#: Written into `agent/` besides SECTIONS: the ANN sidecar, and the Action's pack.
+_SECTION_EXTRAS = ("vectors.usearch", "pack.md", "pack.json")
+
+
 def _is_own_index(target: Path) -> bool:
     """Whether `target` holds an index any release wrote, even one since damaged."""
     if (target / AGENT_DIR / "nodes.jsonl").is_file():
@@ -1887,10 +1891,16 @@ def check_no_foreign_files(target: Path, staging_dir: Path | None = None) -> Non
         known -= {AGENT_DIR, HUMAN_DIR, "manifest.json", "index.json"}  # someone else's
     elif not (target / AGENT_DIR).is_dir():
         known.update(SECTIONS)  # the old flat layout: every artifact at the root
-    for entry in target.iterdir():
+    entries = list(target.iterdir())
+    for section in (target / AGENT_DIR, target / HUMAN_DIR):
+        if AGENT_DIR in known and section.is_dir():
+            entries += section.iterdir()
+    for entry in entries:
         if staging_dir is not None and entry == staging_dir:
             continue
         name = entry.name
+        if entry.parent != target and (name in SECTIONS or name in _SECTION_EXTRAS):
+            continue
         # Our own leftovers (a crashed write, a lock), and what a file browser drops.
         leftover = name.startswith("graph.sqlite") or (
             name.startswith(".")
@@ -1899,7 +1909,7 @@ def check_no_foreign_files(target: Path, staging_dir: Path | None = None) -> Non
         if name in known or leftover or name in (".DS_Store", "Thumbs.db"):
             continue
         raise ValueError(
-            f"Output directory exists and contains non-repo2graph files: {target} ({name}). "
+            f"Output directory exists and contains non-repo2graph files: {target} ({entry.relative_to(target)}). "
             "Pass --force to allow overwriting an existing foreign directory."
         )
 

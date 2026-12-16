@@ -42,9 +42,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 - Long Markdown files are split at their headings.
 - `rag --answer` gives the model the best matches first.
 - Machine-written files rank lower.
-- **`build` refuses to replace an index folder with your files beside the index, or a folder
-  that is not an index, without `--force`**; a folder that contains the repository is always refused.
-  Files you add inside `agent/` or `human/` are still replaced.
+- **`build` refuses to replace an index folder that holds files of yours, or that is not an
+  index, without `--force`**; a folder that contains the repository is always refused.
 - A reused `--keep-clone` folder that belongs to another repository or host is an error.
 
 ### Fixed

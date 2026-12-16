@@ -75,7 +75,7 @@ def test_mcp_auto_build_skips_output_dir(tmp_path):
     repo = _make_repo(tmp_path, git=True)
     out = repo / ".repo2graph"
     _build_index(repo, out)
-    (out / "agent" / "stray.py").write_text(SRC, encoding="utf8")  # even without a manifest match
+    (out / "agent" / "pack.md").write_text(SRC, encoding="utf8")  # even without a manifest match
     _build_index(repo, out)
     paths = [n.get("path") or "" for n in _nodes(out)]
     assert not [p for p in paths if p.startswith(".repo2graph")], paths

@@ -997,9 +997,18 @@ def _hcl_reference(src: bytes, node: Node) -> str | None:
     return ".".join([head, *attrs[:need]]) if len(attrs) >= need else None
 
 
+_LONG_WORD_RE = re.compile(r"\w{16,}")
+
+
 def _clip(text: str, limit: int, redact: bool) -> str:
     """`text` cut to `limit`, redacted first: a cut can drop the quote that marks a secret."""
     return (redact_content(text)[0] if redact else text)[:limit]
+
+
+def _safe_name(name: str, redact: bool) -> str:
+    """`name`, redacted when it is itself shaped like a token (`ghp_...`)."""
+    # Plain words only: a qualified `token::parser` would read as `key: value`.
+    return redact_content(name)[0] if redact and _LONG_WORD_RE.fullmatch(name) else name
 
 
 def _docstring(src: bytes, node: Node, lang: str, redact: bool = False) -> str:
@@ -1792,11 +1801,18 @@ def _import_statement(
 
 
 def _record_call(
-    src: bytes, node: Node, owner: Symbol, lang: str, self_names: frozenset[str], binds: Bindings
+    src: bytes,
+    node: Node,
+    owner: Symbol,
+    lang: str,
+    self_names: frozenset[str],
+    binds: Bindings,
+    redact: bool = False,
 ) -> None:
     callee = _callee_name(src, node)
     if not callee:
         return
+    callee = _safe_name(callee, redact)
     call_kind = "static"
     if node.type in ("macro_invocation", "macro_call"):
         call_kind = "possible"
@@ -2036,7 +2052,9 @@ def parse_source(
             )
         if ntype in call_types and owner is not None:
             # File-scope calls produce no edge, so are not recorded.
-            _record_call(source, node, owner, lang, go_self.get(id(owner), frozenset()), binds)
+            _record_call(
+                source, node, owner, lang, go_self.get(id(owner), frozenset()), binds, redact
+            )
         binds.visit(ntype, node, owner)
         if rs is not None and owner is not None:
             ref_of(source, node, owner, rs)
@@ -2054,7 +2072,7 @@ def parse_source(
                     node,
                     lang,
                     kind,
-                    clean_identifier(name),
+                    _safe_name(clean_identifier(name), redact),
                     scope,
                     owner,
                     used_keys,

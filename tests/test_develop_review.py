@@ -171,7 +171,7 @@ def test_ordinary_quoted_values_are_kept(line: str) -> None:
 
 
 def test_build_refuses_to_delete_files_beside_an_index(mini_repo, mini_index, capsys) -> None:
-    for name in ("notes.txt", ".env"):
+    for name in ("notes.txt", ".env", "human/mynotes.md", "agent/manifest.json.bak"):
         mine = mini_index / name
         mine.write_text("mine", encoding="utf8")
         with pytest.raises(SystemExit, match=r"error: .*non-repo2graph files"):
@@ -284,7 +284,14 @@ def test_a_kept_clone_moves_to_the_branchs_new_commit(tmp_path: Path) -> None:
 
 
 def test_our_own_leftovers_do_not_block_a_rebuild(mini_repo, mini_index, capsys) -> None:
-    for name in ("graph.sqlite.tmp.1.ab", ".agent.old.1.ab", ".x.staging.1.ab", ".r2glock"):
+    for name in (
+        "agent/pack.md",
+        "agent/vectors.usearch",
+        "graph.sqlite.tmp.1.ab",
+        ".agent.old.1.ab",
+        ".x.staging.1.ab",
+        ".r2glock",
+    ):
         (mini_index / name).write_text("", encoding="utf8")
     assert main(["build", str(mini_repo), "-o", str(mini_index)]) == 0
 
@@ -384,3 +391,17 @@ def test_a_secret_in_a_shell_source_line_is_redacted(tmp_path: Path) -> None:
     (tmp_path / "a.sh").write_text("source ./env.sh --password=Hunter2xyz9Q\n", encoding="utf8")
     g = build(tmp_path, jobs=1)
     assert "Hunter2xyz9Q" not in json.dumps([g.parse_cache, g.edges, list(g.nodes.values())])
+
+
+def test_a_symbol_named_like_a_token_is_redacted(tmp_path: Path) -> None:
+    token = "ghp_" + "a1B2c3D4e5F6" * 3
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.py").write_text(
+        f"def {token}():\n    return 1\n\ndef caller():\n    return {token}()\n", encoding="utf8"
+    )
+    out = tmp_path / "out"
+    _build(tmp_path / "src", out)
+    leaks = [p.name for p in out.rglob("*") if p.is_file() and token.encode() in p.read_bytes()]
+    assert leaks == []
+    edges = artifact_path(out, "edges.jsonl").read_text(encoding="utf8")
+    assert '"CALLS"' in edges
