@@ -22,6 +22,7 @@ on:
 concurrency:
   group: docker-image
   cancel-in-progress: false
+  queue: max  # by default a third run cancels the one waiting, perhaps a release
 
 permissions:
   contents: read
