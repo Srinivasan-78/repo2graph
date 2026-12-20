@@ -106,8 +106,12 @@ def _walk_files(
         for dirpath, dirnames, filenames in os.walk(root, onerror=unlisted.append):
             dirpath_p = Path(dirpath)
             # Exclude skip_dirs and submodules (.git inside subdirectories) so walk matches git discovery (W14).
+            # os.path.exists, not Path.exists: before 3.14 the latter raises on a directory
+            # that cannot be searched, where the walk should count it via `onerror` instead.
             dirnames[:] = [
-                d for d in dirnames if d not in skip_set and not (dirpath_p / d / ".git").exists()
+                d
+                for d in dirnames
+                if d not in skip_set and not os.path.exists(os.path.join(dirpath, d, ".git"))
             ]
             for fn in filenames:
                 files.append(dirpath_p / fn)
