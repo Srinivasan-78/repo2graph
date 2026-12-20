@@ -73,6 +73,10 @@ def confidence_report(pack: dict[str, Any] | None) -> dict[str, Any]:
 
     budget = pack.get("budget_chars") or 0
     used = pack.get("used_chars") or 0
+    # A token budget, when given, is the one that governed the pack.
+    tokens = bool(pack.get("tokens_budget"))
+    limit = (pack.get("tokens_budget") or 0) if tokens else budget
+    spent = (pack.get("tokens_used") or 0) if tokens else used
     return {
         "blocks": len(chunks),
         "files": len(files),
@@ -82,7 +86,11 @@ def confidence_report(pack: dict[str, Any] | None) -> dict[str, Any]:
         "truncated": bool(pack.get("truncated")),
         "used_chars": used,
         "budget_chars": budget,
-        "budget_used_pct": round(100 * used / budget) if budget else None,
+        "omitted_chunk_count": pack.get("omitted_chunk_count") or 0,
+        "budget_unit": "tokens" if tokens else "characters",
+        "budget_used": spent,
+        "budget_limit": limit,
+        "budget_used_pct": round(100 * spent / limit) if limit else None,
         "cited_files": files,
         "limits": list(STANDING_LIMITS),
     }
@@ -130,15 +138,22 @@ def render(pack: dict[str, Any] | None, *, heading: str = "Confidence and limita
 
     if r["truncated"]:
         lines.append(
-            f"- **The context was truncated** at {r['used_chars']} of {r['budget_chars']} "
-            "characters. Relevant code may have been cut before the model saw it, so an "
+            f"- **The context was truncated** at {r['budget_used']} of {r['budget_limit']} "
+            f"{r['budget_unit']}. Relevant code may have been cut before the model saw it, so an "
             "absence in this answer is not evidence of absence in the repository. "
             "Re-run with a larger `--budget` to check."
+        )
+    elif r["omitted_chunk_count"]:
+        lines.append(
+            f"- **{r['omitted_chunk_count']} lower-ranked candidate chunk(s) were left out** "
+            f"for space ({r['budget_used']} of {r['budget_limit']} {r['budget_unit']} used). "
+            "The direct matches all fit, but related code may be missing; re-run with a "
+            "larger `--budget` to include it."
         )
     elif r["budget_used_pct"] is not None:
         lines.append(
             f"- The context fit within budget ({r['budget_used_pct']}% of "
-            f"{r['budget_chars']} characters), so nothing was cut for space."
+            f"{r['budget_limit']} {r['budget_unit']}), so nothing was cut for space."
         )
 
     for limit in r["limits"]:

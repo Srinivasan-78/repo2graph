@@ -6,6 +6,7 @@ import functools
 import json
 import math
 import re
+import sys
 import time
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -1641,7 +1642,9 @@ class Index:
             query: Search terms or question string.
             k: Number of initial seed chunks.
             hops: Traversal depth around seeds.
-            budget_chars: Maximum character budget across returned chunk bodies.
+            budget_chars: Maximum character budget across returned chunk bodies;
+                0 means unlimited. The first chunk is always returned, and is
+                marked `over_budget: True` when it alone exceeds the budget.
             min_confidence: Minimum confidence threshold for CALLS traversal.
             vectors: Optional precomputed vector mapping.
             embedder: Optional Embedder for hybrid search.
@@ -1675,6 +1678,8 @@ class Index:
         if rerank is not None:
             ranked = self.rerank(query, ranked, rerank)
         scored = ranked[: k * 3]
+        # 0 means unlimited, as for every other budget (docs/cli.md Conventions).
+        budget_chars = budget_chars if budget_chars > 0 else sys.maxsize
         picked: list[Record] = []
         seen_nodes_list: list[str] = []
         seen_nodes_set: set[str] = set()
@@ -1692,7 +1697,11 @@ class Index:
                 break
             seen_nodes_set.add(nid)
             seen_nodes_list.append(nid)
-            picked.append({**c, "score": round(s, 3), "why": "lexical"})
+            rec = {**c, "score": round(s, 3), "why": "lexical"}
+            if chunk_len > budget_chars:
+                # The first chunk is always returned, so say when it alone overruns.
+                rec["over_budget"] = True
+            picked.append(rec)
             used += chunk_len
             if len(picked) >= k or used >= budget_chars:
                 break
@@ -2191,6 +2200,11 @@ class Index:
             "total_ms": round(total_ms, 3),
         }
         self.last_timings = timings
+        # Per selected part, not per node: two parts of one file are two
+        # candidates, and a whole symbol rendered covers each of its parts.
+        omitted = rejected_fill + sum(
+            1 for c in (*seeds, *graph_neighbours) if not _covered(c, picked)
+        )
         result: dict[str, Any] = {
             **paging,
             "markdown": markdown,
@@ -2206,11 +2220,9 @@ class Index:
             # What retrieval selected versus what was rendered (#282).
             "source_text_chars": sum(len(text) for _, text in picked),
             "rendered_context_chars": len(markdown),
-            "budget_exhausted": truncated,
-            # Per selected part, not per node: two parts of one file are two
-            # candidates, and a whole symbol rendered covers each of its parts.
-            "omitted_chunk_count": rejected_fill
-            + sum(1 for c in (*seeds, *graph_neighbours) if not _covered(c, picked)),
+            # Unlike `truncated`, which a dropped optional filler leaves False.
+            "budget_exhausted": truncated or omitted > 0,
+            "omitted_chunk_count": omitted,
             "token_count_method": getattr(measure_tokens, "token_count_method", "caller-supplied"),
             "token_safety_margin": token_margin if use_tokens else 0.0,
         }
