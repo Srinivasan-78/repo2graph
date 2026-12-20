@@ -455,6 +455,7 @@ def pack_context(
     as `Index.pack_context` does, with the same `ContextPack` keys (#482).
     """
     per = []
+    member_cut, member_omitted = False, 0
     for repo, idx in indexes:
         pack = idx.pack_context(
             query,
@@ -467,6 +468,9 @@ def pack_context(
             **{"fill": False, **kw},
         )
         per.append((repo, pack["chunks"]))
+        # What a repository cut on its own never reaches `merged`: count it here.
+        member_cut = member_cut or pack["truncated"]
+        member_omitted += pack["omitted_chunk_count"]
     merged = merge_by_rank(per)
 
     def block(r: Record) -> str:
@@ -493,7 +497,8 @@ def pack_context(
         room = max(0, budget - len(head))
         picked = _fit(merged, lambda r: len(block(r)), room)
     markdown = head + "".join(block(r) for r in picked)
-    truncated = len(picked) < len(merged)
+    omitted = member_omitted + len(merged) - len(picked)
+    truncated = member_cut or len(picked) < len(merged)
     return {
         "markdown": markdown,
         "chunks": picked,
@@ -508,8 +513,8 @@ def pack_context(
         "tokens_budget": budget_tokens or 0,
         "source_text_chars": sum(len(c.get("text") or "") for c in picked),
         "rendered_context_chars": len(markdown),
-        "budget_exhausted": truncated,
-        "omitted_chunk_count": len(merged) - len(picked),
+        "budget_exhausted": truncated or omitted > 0,
+        "omitted_chunk_count": omitted,
         "token_count_method": getattr(count_tokens, "token_count_method", "caller-supplied"),
         "token_safety_margin": token_margin if use_tokens else 0.0,
     }
