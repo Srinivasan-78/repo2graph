@@ -48,7 +48,7 @@ def _git(repo: Path, *args: str) -> None:
         "GIT_COMMITTER_NAME": "t",
         "GIT_COMMITTER_EMAIL": "t@e",
     }
-    proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, env=env)
+    proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, env=env, timeout=60)
     if proc.returncode != 0:
         pytest.skip(f"git unavailable: {proc.stderr.decode('utf8', 'replace')[:120]}")
 
@@ -283,3 +283,25 @@ def test_the_output_dir_takes_no_slot_under_max_files(tmp_path: Path) -> None:
     )
     fresh = _fresh(out, repo)
     assert fresh["status"] == "current" and not fresh.get("removed"), fresh
+
+
+def test_a_path_re_created_after_a_rename_is_still_compared(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(repo / "a.py", "A = 1\n")
+    _write(repo / ".gitignore", ".r2g/\n")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "init")
+    before = (repo / "a.py").stat().st_mtime
+    out = repo / ".r2g"
+    assert (
+        main(["build", str(repo), "-o", str(out), "--formats", "jsonl", "--include", "a.py"]) == 0
+    )
+    _git(repo, "mv", "a.py", "z.py")
+    _write(repo / "a.py", "A = 2\n")
+    _git(repo, "add", "a.py")
+    _git(repo, "commit", "-qm", "rename and re-create")
+    os.utime(repo / "a.py", (before, before))  # an mtime from before the build
+
+    fresh = _fresh(out, repo)
+    assert fresh["status"] == "stale", fresh

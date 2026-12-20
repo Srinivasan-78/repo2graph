@@ -27,14 +27,18 @@ makes keeping it current a release-blocking step rather than a good intention.
 ### Fixed
 
 - `affected-tests` on an index of a subdirectory reports a change outside it as incomplete even
-  when a file inside has the same relative path (`pkg/a.py` beside `svc/pkg/a.py`).
+  when a file inside has the same relative path (`pkg/a.py` beside `svc/pkg/a.py`), or the
+  directory's name differs only by a leading or trailing space.
+- `affected-tests` treats deleted lines as module-level code unless one symbol holds both sides of
+  the gap: an indented module line deleted right before a `def` no longer seeds only that `def`.
 - Only a bare `require('...')` is a CommonJS import, not an application method such as
   `registry.require(...)`; cached parses are invalidated so incremental builds pick it up.
-- A federated pack counts a split symbol packed whole as itself, not as a second dropped result.
+- A federated pack counts a split symbol packed whole as itself, not as a second dropped result,
+  and counts a lower-ranked copy the pack skipped when the merge drops the copy it kept.
 - A private-key END marker with no key body above it no longer redacts the code before it.
 - A build no longer fails after publishing when a leftover staging directory names an impossible
   process id.
-- `status` keeps a leading space in a changed path's name, and excludes the output directory
+- `status` keeps a leading space in a changed path's name, lists both ends of a rename, and excludes the output directory
   before reapplying `--max-files` / `--max-bytes`, so a capped index of a plain tree reads current.
 
 - `scripts/bench_real_repos.py` reads git status without taking optional locks, so a timed-out

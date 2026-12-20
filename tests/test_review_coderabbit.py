@@ -662,9 +662,7 @@ def test_cited_neighbours_suppress_an_identical_copy():
 
     from repo2graph.query import _fit_pack
 
-    picked, _fitted, _cut, _rej = _fit_pack(
-        "", [[seed]], [[twin(1)], [twin(2)]], [], True, 0, len, False
-    )
+    picked, _fitted, _cut = _fit_pack("", [[seed]], [[twin(1)], [twin(2)]], [], True, 0, len, False)
     assert [p["id"] for p, _t in picked] == ["s", "n1"]
 
 
@@ -836,7 +834,7 @@ def test_a_reindented_copy_is_still_a_copy():
             "why": "CALLS",
         }
 
-    picked, _f, _c, _r = _fit_pack(
+    picked, _f, _c = _fit_pack(
         "", [[seed]], [[twin(1, "    ")], [twin(2, "        ")]], [], False, 0, len, False
     )
     assert [p["id"] for p, _t in picked] == ["s", "n1"]

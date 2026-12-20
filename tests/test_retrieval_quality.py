@@ -196,3 +196,22 @@ def test_long_queries_limit_infix_matching_but_keep_exact_matches(tmp_path):
     assert matches("keep") == {"net.py"}
     assert matches(longer_terms + " keep") == set()
     assert matches(longer_terms + " keepalive") == {"net.py"}
+
+
+def test_a_filler_is_credited_with_the_copy_it_suppressed(tmp_path):
+    copy = (
+        "def ledger_round(amount, places):\n    scaled = amount * (10 ** places)\n"
+        "    return int(scaled + 0.5) / (10 ** places)\n"
+    )
+    files = {
+        "main.py": "def ledger_balance(ledger):\n    return sum(ledger)  # ledger balance\n",
+        "a/fmt.py": copy,
+        "b/fmt.py": copy,
+    }
+    idx = _index(tmp_path, files)
+    credit: list[int] = []
+    out = idx.pack_context("ledger balance", budget_chars=4000, k=1, fill=True, credit=credit)
+    ids = [c["id"] for c in out["chunks"]]
+    assert sum("fmt.py" in i for i in ids) == 1, ids
+    # A merge that drops the packed copy must count the suppressed one too.
+    assert credit[next(n for n, i in enumerate(ids) if "fmt.py" in i)] == 1, credit

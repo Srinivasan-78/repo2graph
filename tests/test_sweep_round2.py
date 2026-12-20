@@ -156,6 +156,17 @@ def test_an_index_of_a_subdirectory_selects_from_git_paths(tmp_path):
     assert res["affected_tests"] == ["tests/test_lib.py"] and not res["truncated"]
 
 
+def test_a_prefix_with_a_leading_space_is_not_its_trimmed_sibling(tmp_path):
+    base = {
+        " svc/pkg/__init__.py": "",
+        " svc/pkg/lib.py": "def f():\n    return 1\n",
+        " svc/tests/test_lib.py": "from pkg.lib import f\n\n\ndef test_f():\n    assert f() == 1\n",
+        "svc/pkg/lib.py": "def f():\n    return 1\n",
+    }
+    res = _affected(tmp_path, base, {"svc/pkg/lib.py": "def f():\n    return 2\n"}, sub=" svc")
+    assert res["truncated"], res
+
+
 def test_an_outside_change_does_not_hide_behind_its_inside_twin(tmp_path):
     base = {
         "pkg/lib.py": "def f():\n    return 1\n",
@@ -375,7 +386,7 @@ def test_a_new_test_file_the_index_lacks_is_still_selected(tmp_path):
     assert res["affected_tests"] == ["tests/test_new.py"]
 
 
-def test_deleting_a_functions_last_lines_selects_only_its_tests(tmp_path):
+def test_deleting_a_functions_last_lines_selects_its_tests(tmp_path):
     base = {
         "pkg/__init__.py": "",
         "pkg/m.py": "def f():\n    x = 1\n    y = 2\n    return x\n\n\ndef g():\n    return 2\n",
@@ -383,10 +394,25 @@ def test_deleting_a_functions_last_lines_selects_only_its_tests(tmp_path):
         "tests/test_f.py": "from pkg.m import f\n\n\ndef test_f():\n    assert f() == 1\n",
         "tests/test_use.py": "from pkg.user import use\n\n\ndef test_u():\n    assert use() == 2\n",
     }
-    # The function's last line: the gap's far edge is the blank line after it.
+    # The function's last line: without columns the gap may be module code, so
+    # this over-selects; it must never miss f's own tests.
     new = {"pkg/m.py": base["pkg/m.py"].replace("    return x\n", "")}
     res = _affected(tmp_path, base, new)
-    assert res["affected_tests"] == ["tests/test_f.py"] and not res["truncated"]
+    assert "tests/test_f.py" in res["affected_tests"]
+
+
+def test_an_indented_module_line_deleted_before_a_def_is_module_level(tmp_path):
+    base = {
+        "pkg/__init__.py": "",
+        "pkg/m.py": (
+            # No blank lines: the gap's far edge is g's def line.
+            "X = 0\ndef f():\n    return X\nif True:\n    pass\n    X = 2\ndef g():\n    return 0\n"
+        ),
+        "pkg/user.py": "from pkg.m import f\n\n\ndef use():\n    return f()\n",
+        "tests/test_use.py": "from pkg.user import use\n\n\ndef test_u():\n    assert use() == 2\n",
+    }
+    new = {"pkg/m.py": base["pkg/m.py"].replace("    X = 2\n", "")}
+    assert "tests/test_use.py" in _affected(tmp_path, base, new)["affected_tests"]
 
 
 def test_deleting_a_column_zero_line_after_a_function_stays_module_level(tmp_path):

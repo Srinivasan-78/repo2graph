@@ -190,7 +190,17 @@ def _check_head(fresh: Freshness, repo: Path, idx_dir: Path) -> list[str] | None
     # subdirectory of the checkout; the index's own paths are relative to it too.
     diff_out = run_git(
         repo,
-        ["diff", "--name-only", "--relative", "-z", fresh.indexed_commit, fresh.head_commit],
+        # --no-renames: a rename lists both ends, so a path re-created after a
+        # `git mv` is still compared.
+        [
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--relative",
+            "-z",
+            fresh.indexed_commit,
+            fresh.head_commit,
+        ],
         timeout=5,
         allow_empty=True,
         strip=False,

@@ -357,15 +357,11 @@ class DiffSpans(dict[str, list[tuple[int, int]]]):
     deleted: set[str]
     #: Why these spans may miss a change; each makes a test selection incomplete.
     incomplete: list[str]
-    #: path -> pure-deletion spans whose removed lines were all indented or
-    #: blank: text from inside a body, so the symbol at either edge holds it.
-    body_deletions: dict[str, set[tuple[int, int]]]
 
     def __init__(self) -> None:
         super().__init__()
         self.deleted = set()
         self.incomplete = []
-        self.body_deletions = {}
 
 
 def parse_git_diff_ranges(diff_text: str) -> DiffSpans:
@@ -376,25 +372,14 @@ def parse_git_diff_ranges(diff_text: str) -> DiffSpans:
     """
     spans = DiffSpans()
     current: list[tuple[int, int]] | None = None
-    current_path: str | None = None
     header: list[str] = []
     live: set[str] = set()
-    # The pure deletion whose `-` lines are being read, and whether all were indented.
-    deletion: tuple[int, int] | None = None
-    indented = True
-
-    def end_deletion() -> None:
-        nonlocal deletion
-        if deletion is not None and indented and current_path is not None:
-            spans.body_deletions.setdefault(current_path, set()).add(deletion)
-        deletion = None
 
     def end_header() -> None:
-        nonlocal current, current_path
+        nonlocal current
         if header:
             path = _header_path(header)
             norm_path = None if path is None else path.replace("\\", "/")
-            current_path = norm_path
             current = None if norm_path is None else spans.setdefault(norm_path, [])
             is_deleted = norm_path is not None and any(
                 line.startswith("deleted file mode") or line == "+++ /dev/null" for line in header
@@ -420,11 +405,9 @@ def parse_git_diff_ranges(diff_text: str) -> DiffSpans:
     for raw in diff_text.split("\n"):
         line = raw.rstrip("\r")
         if line.startswith("diff --git "):
-            end_deletion()
             end_header()
             header.append(line)
         elif line.startswith("@@ "):
-            end_deletion()
             end_header()
             m = _HUNK_RE.match(line)
             if m and current is not None:
@@ -434,16 +417,10 @@ def parse_git_diff_ranges(diff_text: str) -> DiffSpans:
                     # A pure deletion: `start` is the line before the gap, so the
                     # line after it (a decorator's function) changed too.
                     current.append((start, start + 1))
-                    deletion, indented = (start, start + 1), True
                 else:
                     current.append((start, start + max(1, count) - 1))
         elif header:
             header.append(line)
-        elif deletion is not None and line.startswith("-"):
-            removed = line[1:]
-            if removed.strip() and not removed[:1].isspace():
-                indented = False  # column 0: maybe module-level code
-    end_deletion()
     end_header()
     return spans
 
@@ -505,7 +482,9 @@ def get_git_diff_spans(base_commit: str, repo_path: str | Path = ".") -> DiffSpa
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ValueError(f"failed to locate {repo_path} in its repository: {exc}") from exc
-    prefix = shown.stdout.decode("utf8", "surrogateescape").strip() if shown.returncode == 0 else ""
+    # Only git's newline: a directory may start or end with a space (` svc` beside `svc`).
+    out = shown.stdout.decode("utf8", "surrogateescape").removesuffix("\n")
+    prefix = out if shown.returncode == 0 else ""
     return _under_prefix(spans, prefix) if prefix else spans
 
 
@@ -526,7 +505,6 @@ def _under_prefix(spans: DiffSpans, prefix: str) -> DiffSpans:
         out[rel(path)] = line_spans
     out.deleted = {rel(p) for p in spans.deleted}
     out.incomplete = list(spans.incomplete)
-    out.body_deletions = {rel(p): s for p, s in spans.body_deletions.items()}
     return out
 
 
@@ -632,15 +610,12 @@ def _index_pair_spans(index: Any, old_index_dir: str | Path) -> DiffSpans:
     return out
 
 
-def _outside_symbols(
-    line_spans: list[tuple[int, int]],
-    sym_nodes: list[Record],
-    body_deletions: set[tuple[int, int]] | None = None,
-) -> bool:
+def _outside_symbols(line_spans: list[tuple[int, int]], sym_nodes: list[Record]) -> bool:
     """Whether a changed line lies outside every symbol: module-level code changed.
 
-    A body deletion (`DiffSpans.body_deletions`) is inside when a symbol holds
-    either edge of its gap: the deleted text was a body's last or first lines.
+    A pure deletion's gap is inside only when a symbol holds both its edges: an
+    index without columns cannot tell a body's last lines from indented module
+    code after it, so that case over-selects rather than missing tests.
     """
     ranges = sorted(
         (s["start_line"], s["end_line"])
@@ -653,15 +628,7 @@ def _outside_symbols(
             merged[-1][1] = max(merged[-1][1], hi)
         else:
             merged.append([lo, hi])
-
-    def inside(a: int, b: int) -> bool:
-        return any(lo <= a and b <= hi for lo, hi in merged)
-
-    lenient = body_deletions or set()
-    return any(
-        not (inside(a, a) or inside(b, b)) if (a, b) in lenient else not inside(a, b)
-        for a, b in line_spans
-    )
+    return any(not any(lo <= a and b <= hi for lo, hi in merged) for a, b in line_spans)
 
 
 def _is_code_file(index: Any, path: str) -> bool:
@@ -691,11 +658,10 @@ def _modified_symbols(
             by_path[(n.get("path") or "").replace("\\", "/")].append(n)
     ids: set[str] = set()
     module_level: set[str] = set()
-    body_deletions: dict[str, set[tuple[int, int]]] = getattr(spans, "body_deletions", {})
     for rel_path, line_spans in spans.items():
         rel = rel_path.replace("\\", "/")
         sym_nodes = by_path.get(rel, [])
-        if not line_spans or _outside_symbols(line_spans, sym_nodes, body_deletions.get(rel)):
+        if not line_spans or _outside_symbols(line_spans, sym_nodes):
             module_level.add(rel)
             ids.update(s["id"] for s in sym_nodes)
             continue

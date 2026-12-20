@@ -2271,7 +2271,7 @@ class Index:
         def forms(c: Record) -> list[Record]:
             return self._pack_forms(c, redact=secret is not None)
 
-        picked, fitted_seeds, cut, rejected_fill = _fit_pack(
+        picked, fitted_seeds, cut = _fit_pack(
             head if repo_map else "",
             [forms(c) for c in seeds],
             [forms(c) for c in graph_neighbours],
@@ -2319,8 +2319,11 @@ class Index:
         # no budget would bring it back (`_fit_pack`'s `shown`).
         # A deferred seed opens the next page: it is not left out.
         shown_seeds = seeds[: fitted_seeds + paging["skipped_seeds"]] if paged else seeds
-        missing, stands_for = _omission_tally((*shown_seeds, *graph_neighbours), forms, picked)
-        omitted = rejected_fill + missing + containers_dropped
+        # Fillers too: one the budget cut is missing, and one skipped as a copy
+        # of an admitted filler is credited to it, for a merge that drops it.
+        tallied = (*shown_seeds, *graph_neighbours, *more)
+        missing, stands_for = _omission_tally(tallied, forms, picked)
+        omitted = missing + containers_dropped
         if credit is not None:
             credit[:] = stands_for
         result: dict[str, Any] = {
@@ -2454,9 +2457,8 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
     budget: int,
     measure: Callable[[str], int],
     paged: bool,
-) -> tuple[list[tuple[Record, str]], int, bool, int]:
-    """(picked (record, text) pairs, seeds fitted, truncated, fillers the budget
-    rejected) under `budget`.
+) -> tuple[list[tuple[Record, str]], int, bool]:
+    """(picked (record, text) pairs, seeds fitted, truncated) under `budget`.
 
     Each candidate is a list of forms, the first that fits being taken. Seeds
     are spent first, then their neighbours, then `more`. A budget <= 0 is
@@ -2469,7 +2471,6 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
     bodies: set[str] = set()  # the code admitted so far, for copy suppression
     body = ""
     truncated = False
-    rejected_fill = 0
 
     picked_ids: set[Any] = set()
     picked_symbols_by_path: dict[str, list[tuple[int, int]]] = {}
@@ -2537,15 +2538,15 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
                 bodies.add(" ".join((c.get("text") or "").split()))
             else:
                 truncated = True
-        return picked, fitted_seeds, truncated, 0
+        return picked, fitted_seeds, truncated
     ahead = FILL_NEIGHBOURS if more else len(graph_neighbours)
     missed: list[Record] = []
     for forms in graph_neighbours[:ahead]:
         if not any(shown(c) for c in forms) and not take_any(forms):
             missed.append(forms[-1])
     for forms in more:
-        if not any(shown(c) for c in forms) and not take_any(forms):
-            rejected_fill += 1  # selected, distinct, and cut by the budget: omitted
+        if not any(shown(c) for c in forms):
+            take_any(forms)  # cut by the budget: `_omission_tally` counts it omitted
     for forms in graph_neighbours[ahead:]:
         if not any(shown(c) for c in forms) and not take_any(forms):
             missed.append(forms[-1])
@@ -2558,7 +2559,7 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
         rec = {**_excerpt_record(c, text, short), "text": short}
         if not shown(rec):  # two identical neighbours compress to one block, not two
             take(rec, short)
-    return picked, fitted_seeds, truncated, rejected_fill
+    return picked, fitted_seeds, truncated
 
 
 def _first(seq: Iterable[_T]) -> _T | None:
