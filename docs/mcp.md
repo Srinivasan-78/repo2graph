@@ -233,7 +233,7 @@ For cloud agents, remote devboxes, or centralized index servers, connect over HT
 | Tool | Arguments | What comes back |
 |---|---|---|
 | `repo_map` | none | Languages, hub files and top entry points, prefixed with a staleness note (#383) if the working tree has changed since the index was built. Stable across calls, so it caches. |
-| `repo_search` | `query`, optional `k`, `hops`, `budget_tokens`, `cursor`, `repo_map`, `detail`, `path_prefix`, `lang` | Seed chunks plus their graph neighbours, each block headed `[cite: path:start-end]`. `detail: "outline"` instead lists up to 20 matches, best first, one `path:start-end name: first line` each: a few hundred tokens, for an agent that will read selectively. `path_prefix` (`src/auth/`) and `lang` (`python`) keep out code from elsewhere, linked code included. Pass `cursor` to page through further seeds ([Pagination](#pagination-389)). |
+| `repo_search` | `query`, optional `k`, `hops`, `budget_tokens`, `cursor`, `repo_map`, `detail`, `path_prefix`, `lang` | Seed chunks plus their graph neighbours, each block headed `[cite: path:start-end]`. `detail: "outline"` instead lists up to 20 matches, best first, one `path:start-end name: first line` each: a few hundred tokens, for an agent that will read selectively. `path_prefix` (`src/auth/`) and `lang` (`python`) keep out code from elsewhere, linked code included. Pass `cursor` to page through further seeds ([Pagination](#pagination-389)). An unpaged reply cut to fit `budget_tokens` opens with `_note: results were cut to fit budget_tokens=N (max 12000); raise it or page with cursor="" to see the rest._` |
 | `repo_neighbours` | `node_id`, optional `hops`, `limit`, `min_confidence`, `cursor`, `format` | A node's callers, callees, base classes, imports, tests (`TESTS`) and definitions, with edge direction, the surest links first. `min_confidence` drops `CALLS`/`TESTS` edges below it; `1.0` keeps only unambiguous ones. Pass `cursor` to page past `limit` ([Pagination](#pagination-389)). `format: "json"` returns the same rows as JSON ([below](#repo_neighbours-json-output-400)). |
 | `repo_find_symbol` | `name`, or `path` and `line`; optional `kind`, `path_prefix`, `limit` | Name -> `node_id`(s), or the symbols enclosing a file position: JSON array of `{node_id, name, qualname, kind, path, start_line, end_line, lang}`. |
 | `repo_read` | `path`, optional `start_line`, `end_line`, `context` | A widened `[cite: path:start-end]` citation window, read from the index rather than the filesystem. |
@@ -261,8 +261,10 @@ the one answer guaranteed to be out of date.
 
 ### Notes lead a reply, in every format
 
-Two kinds of `_note: ..._` paragraph can come before a reply's body: one for
+Three kinds of `_note: ..._` paragraph can come before a reply's body: one for
 an argument the server coerced or defaulted ([Argument bounds](#argument-bounds)),
+one saying a result was cut by a limit (unpaged `repo_search` cut to fit
+`budget_tokens`; `repo_find_symbol` stopping at `limit` with more matches left),
 and one warning that the index is stale relative to the working tree. The
 stale-index note is added to `repo_search`, `repo_neighbours`,
 `repo_find_symbol`, `repo_read`, `repo_path_between` and `repo_blast_radius`;
@@ -439,6 +441,9 @@ returns `[]`, not an error, led by a `_note:` with the closest names when there 
 Secret-excluded paths never appear.
 
 **Output:** JSON array of `{node_id, name, qualname, kind, path, start_line, end_line, lang}`.
+When more matches exist than `limit` returned, the array is led by
+`_note: more matches exist than the N shown. Raise limit (max 50) or narrow with
+kind, path_prefix or path._`; the array itself keeps the same shape.
 
 ### `repo_neighbours` JSON output (#400)
 
@@ -450,8 +455,9 @@ jump to each neighbour rather than read about it:
 |---|---|
 | `node` | The node asked about: `{node_id, type, name, qualname, kind, path, start_line, end_line, lang}`. |
 | `neighbours` | One object per row: `edge` (`CALLS`, `DEFINES`, ...), `direction` (`in`/`out`), the neighbour's own fields as in `node`, `via` (the node the edge was followed from), `at` (where the edge is written, `path:line`, or `null`), `confidence`, `candidate_count` and `count` (each `null` when the edge has none). |
-| `cochange` | Files historically edited with the node's file, `{node_id, path, count}`, most frequent first, at most `limit`. A symbol has no `CO_CHANGE` edge of its own -- history is per file -- so this is how a symbol's caller gets it in the same call. |
-| `truncated` | `true` when there are more neighbours than rows. |
+| `cochange` | Files historically edited with the node's file, `{node_id, path, count}`, most frequent first, at most `limit`. A symbol has no `CO_CHANGE` edge of its own -- history is per file -- so this is how a symbol's caller gets it in the same call. Paged calls repeat the same list on every page. |
+| `cochange_truncated` | `true` when the node's file has more co-changed files than `cochange` lists (more than `limit`). Paging does not reach them; raise `limit` (max 50). |
+| `truncated` | Unpaged: `true` when there are more neighbours than rows. Paged: `true` on every page when the walk was cut at the 1 000-row paging ceiling, so a client knows from the first page that paging will not reach every neighbour. Rows on later pages are reached through `next_cursor`, not this flag. It never covers `cochange`, which has its own flag. |
 | `hops` | The hop count the walk used, after clamping: `hops=99` reports `4`. |
 | `counts` | Unpaged calls only: how many direct neighbours there are of each kind, e.g. `{"CALLS in": 146}`. |
 | `next_cursor` | Paged calls only: the token for the next page, or `null` on the last. It is a field rather than the trailing `next_cursor:` line, which would stop the reply parsing as JSON; `_meta.nextCursor` carries it too. |
@@ -559,7 +565,7 @@ reverse *closure*, by hop distance.
 |---|---|---|
 | `node_id` | string (required) | Graph node id to analyze (e.g. from `repo_find_symbol` or a `repo_search` citation). |
 | `max_hops` | integer (optional) | Reverse-closure depth (default 3, clamped 1-6). |
-| `include_cochange` | boolean (optional) | Include historically co-edited files (default `true`). |
+| `include_cochange` | boolean (optional) | Include historically co-edited files (default `true`). The strings `"true"` and `"false"` (any case) are read as booleans; anything else uses the default and says so in a leading `_note:`. |
 | `limit` | integer (optional) | Maximum rows per section (default 40, clamped 1-50). |
 
 **Output fields:**

@@ -76,6 +76,12 @@ from .common import (
 )
 from .schemas import ToolError
 
+#: Leads an unpaged repo_search reply whose results were cut to fit the budget.
+SEARCH_CUT = (
+    "_note: results were cut to fit budget_tokens={budget} (max {ceiling}); raise it "
+    'or page with cursor="" to see the rest._\n\n'
+)
+
 
 def tool_repo_map(index: Index) -> str:
     """The repo map, plus a staleness note when the working tree has moved."""
@@ -180,8 +186,17 @@ def tool_repo_search(
         **asked,
     )
     text: str = str(pack.get("markdown") or "")
+    cut = bool(pack.get("truncated"))
     if count_tokens(text) > room:
         text = _fit_lines(text, room, count_tokens)
+        cut = True
+    if cut and not paged:
+        cut_note = SEARCH_CUT.format(budget=budget, ceiling=MCP_MAX_BUDGET_TOKENS)
+        note += cut_note
+        # The note is paid for out of the same budget as the text it warns about.
+        fit = max(1, room - (len(cut_note) + 3) // 4)
+        if count_tokens(text) > fit:
+            text = _fit_lines(text, fit, count_tokens)
     if not text.strip():
         text = EMPTY_RESULT.format(budget=budget, ceiling=MCP_MAX_BUDGET_TOKENS)
     if not paged:
@@ -255,19 +270,21 @@ def _neighbour_record(index: Index, row: tuple[str, str, str, str]) -> dict[str,
     }
 
 
-def _cochange_records(index: Index, node_id: str, limit: int) -> list[dict[str, Any]]:
-    """Files co-edited with `node_id`'s file (history is recorded per file)."""
+def _cochange_records(index: Index, node_id: str, limit: int) -> tuple[list[dict[str, Any]], bool]:
+    """Files co-edited with `node_id`'s file (history is recorded per file), and
+    whether more than `limit` of them exist."""
     file_id = _containing_file(index, node_id)
     if file_id is None:
-        return []
+        return [], False
+    pairs = _cochange_pairs(index, file_id)
     return [
         {
             "node_id": dst,
             "path": (index.store.node(dst) or {}).get("path") or dst,
             "count": edge.get("count") or 0,
         }
-        for dst, edge in _cochange_pairs(index, file_id)[:limit]
-    ]
+        for dst, edge in pairs[:limit]
+    ], len(pairs) > limit
 
 
 def _neighbours_json(
@@ -279,13 +296,15 @@ def _neighbours_json(
     hops: int,
     **extra: Any,
 ) -> str:
+    cochange, cochange_truncated = _cochange_records(index, node_id, limit)
     return json.dumps(
         {
             "node": _node_fields(index, node_id),
             "hops": hops,
             "neighbours": [_neighbour_record(index, row) for row in rows],
-            "cochange": _cochange_records(index, node_id, limit),
+            "cochange": cochange,
             "truncated": truncated,
+            "cochange_truncated": cochange_truncated,
             **extra,
         },
         separators=JSON_COMPACT,
@@ -565,7 +584,7 @@ def _paged_neighbours(
                 node_id,
                 rows[offset:end],
                 limit,
-                capped and end >= len(rows),
+                capped,  # every page, so a client can stop paging before the ceiling
                 hops,
                 next_cursor=next_cursor,
             )
@@ -836,7 +855,8 @@ def tool_repo_find_symbol(
             continue
         matched.append((node_id, node))
         # A position lookup is sorted before it is cut, so it cannot stop early.
-        if at_line is None and len(matched) >= lim:
+        # One past `lim` is enough to say that more exist.
+        if at_line is None and len(matched) > lim:
             break
     if at_line is not None:
         matched.sort(key=lambda m: _innermost_first(m[1]))
@@ -854,6 +874,11 @@ def tool_repo_find_symbol(
         }
         for node_id, node in matched[:lim]
     ]
+    if len(matched) > lim:
+        note += (
+            f"_note: more matches exist than the {lim} shown. Raise limit "
+            f"(max {MCP_MAX_FIND_LIMIT}) or narrow with kind, path_prefix or path._\n\n"
+        )
     if not candidates and name.strip() and (close := _similar(index, name.strip())):
         note += (
             f"_note: nothing is called {name.strip()[:80]!r}; close names: {', '.join(close)}._\n\n"
@@ -1192,6 +1217,15 @@ def _reverse_closure(
     return dist, truncated
 
 
+def _bool_arg(value: Any) -> bool | None:
+    """A real boolean, or "true"/"false" in any case; None for anything else."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().lower() in ("true", "false"):
+        return value.strip().lower() == "true"
+    return None
+
+
 def tool_repo_blast_radius(
     index: Index,
     node_id: str,
@@ -1207,14 +1241,18 @@ def tool_repo_blast_radius(
     if isinstance(node_id, ToolError):
         return node_id
     if _path_secret(index, node_id):
-        return ToolError("repo_neighbours refuses a secret-excluded node id.")
-    if _path_secret(index, node_id):
         return ToolError("repo_blast_radius refuses a secret-excluded node id.")
 
     note = _defaulted_notes(max_hops=(max_hops, MCP_IMPACT_HOPS), limit=(limit, MCP_IMPACT_LIMIT))
     hops = _clamp(max_hops, MCP_IMPACT_HOPS, 1, MCP_MAX_IMPACT_HOPS)
     lim = _clamp(limit, MCP_IMPACT_LIMIT, 1, MCP_MAX_NEIGHBOURS)
-    want_cochange = include_cochange if isinstance(include_cochange, bool) else True
+    want_cochange = True if include_cochange is None else _bool_arg(include_cochange)
+    if want_cochange is None:
+        note += (
+            f"_note: include_cochange={repr(include_cochange)[:40]} is not a boolean; "
+            f"used the default true._\n\n"
+        )
+        want_cochange = True
 
     def _rows(dist: dict[str, int]) -> list[dict[str, Any]]:
         rows = []
