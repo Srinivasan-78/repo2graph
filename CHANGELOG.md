@@ -61,7 +61,8 @@ while reporting nothing:
 - `query --budget 0` means unlimited, as documented. Before, it returned one chunk. A top match larger
   than `--budget` is still returned, but is marked `"over_budget": true` and noted on stderr.
 - `budget_exhausted` is true whenever `omitted_chunk_count > 0`, and `omitted_chunk_count` no longer
-  counts a candidate already shown, as a copy of packed code or as a method of a packed class. Packs report which budget governed
+  counts a candidate already shown, as a copy of packed code or as a method of a packed class
+  (a class cited by its signature alone does not cover its methods). Packs report which budget governed
   in a new `budget_unit` field, so `budget_tokens=0` reads as an unlimited token budget. The `--answer` limitations block
   names the token budget when one governed, and no longer says "nothing was cut" when chunks were left
   out.

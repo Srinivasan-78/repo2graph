@@ -370,6 +370,7 @@ def _shown_already(
         path, start, end = c.get("path"), c.get("start_line") or 0, c.get("end_line") or 0
         if any(
             p.get("type") == "symbol"
+            and not p.get("citation_only")  # a cited class shows its signature, not its methods
             and p.get("path") == path
             and (p.get("start_line") or 0) <= start
             and end <= (p.get("end_line") or 0)
