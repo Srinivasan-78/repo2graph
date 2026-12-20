@@ -531,13 +531,15 @@ along each returned path, in the same order -- a chain resting on a
 Two ids that exist but share no path within `max_hops` return `paths: []` and
 a `message` explaining that, distinctly from an id that is not in the graph at
 all (an `isError` result naming which one). `truncated: true` means the
-answer is incomplete, for one of two reasons; the flag alone does not say which:
+answer is incomplete; the flag alone does not say why:
 
 - **`paths` is empty:** the bidirectional search gave up after visiting 4 000
   nodes across both frontiers before finding a meeting point -- distinct from
   simply running out of hops, which is the ordinary "no path" case.
-- **`paths` is not empty:** the paths returned are usable, but more shortest
-  paths existed than `max_paths` kept. Raise `max_paths` (up to 10) to see more.
+- **`paths` is not empty:** the paths returned are usable, but there may be
+  more of the same length. Either more existed than `max_paths` kept (raise it,
+  up to 10), or the 4 000-node limit was reached in the same step that found
+  them, so that step was only partly explored (raising `max_paths` won't help).
 
 ### `repo_blast_radius`
 
