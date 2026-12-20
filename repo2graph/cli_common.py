@@ -170,6 +170,11 @@ def _add_out_flag(parser: argparse.ArgumentParser, **kw: Any) -> None:
     parser.add_argument("-o", "--out", default=".r2g", **kw)
 
 
+def _add_index_positional(parser: argparse.ArgumentParser) -> None:
+    """`INDEX`, the same as -o: `index-status .r2g` is what people type (`doctor PATH` takes one)."""
+    parser.add_argument("out_pos", nargs="?", metavar="INDEX", help="same as -o")
+
+
 def _add_index_flag(parser: argparse.ArgumentParser) -> None:
     """`--index DIR`, repeatable: federated search for `query` and `rag`."""
     parser.add_argument(

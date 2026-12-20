@@ -866,8 +866,10 @@ def scan_content_secrets(text: str) -> list[tuple[str, int, int]]:
     for m in _keyword_matches(UNQUOTED_SECRET_RE, text, windows):
         if _NON_SECRET_SUFFIX_RE.match(m.group("suffix") or ""):
             continue
-        value = m.group("value")
-        if _JSON_PLACEHOLDER_RE.match(value):
+        # A list or object separator is not part of the value (`KEY: token,`).
+        value = m.group("value").rstrip(",")
+        # `<token with read access>`: the value class stops at the first space.
+        if not value or _JSON_PLACEHOLDER_RE.match(value) or value.startswith("<"):
             continue
         # Code, not a credential (`token = self._refresh_token`). This test must
         # stand alone: and-ed with `_json_secret_value_ok` it never fired for a
@@ -879,7 +881,7 @@ def scan_content_secrets(text: str) -> list[tuple[str, int, int]]:
         # admit a dotted high-entropy value such as a bare JWT.
         if text[m.end("value") : m.end("value") + 1] == "(":
             continue
-        findings.append(("CREDENTIAL_UNQUOTED", m.start("value"), m.end("value")))
+        findings.append(("CREDENTIAL_UNQUOTED", m.start("value"), m.start("value") + len(value)))
 
     findings.sort(key=lambda x: x[1])
     return findings

@@ -471,7 +471,10 @@ class Graph:
             if self.max_files > 0:
                 msg += f" (max_files={self.max_files})."
             else:
-                msg += " with no size limit set; pass max_files= to build() to bound memory use."
+                msg += (
+                    " with no size limit set; pass --max-files (CLI) or max_files= (build())"
+                    " to bound memory use."
+                )
             diagnostic(msg)
 
 

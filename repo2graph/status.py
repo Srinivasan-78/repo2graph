@@ -12,6 +12,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import sys
 from collections import Counter
 from collections.abc import Sequence
@@ -777,9 +778,21 @@ def format_status(report: dict[str, Any]) -> str:
             "Refresh it (only re-parses what changed): re-run the command that built it,",
             "with --incremental added. Keep all its flags (filters, limits, --formats):",
             "dropping one silently widens or reshapes the index.",
-            f"  repo2graph build {src['path']} -o {idx['path']} ... --incremental",
+            f"  repo2graph build {_shell_arg(src['path'])} -o {_shell_arg(idx['path'])}"
+            " ... --incremental",
         ]
     return "\n".join(lines)
+
+
+def _shell_arg(path: str) -> str:
+    """`path` quoted for pasting into this platform's shell, when it needs it."""
+    if re.fullmatch(r"[\w./\\:+@-]+", path):
+        return path
+    if os.name == "nt":  # cmd and PowerShell both take a double-quoted path
+        return f'"{path}"'
+    import shlex
+
+    return shlex.quote(path)
 
 
 # --- Whether `build --incremental` would write the index that is already there.

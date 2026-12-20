@@ -6,6 +6,7 @@ import importlib
 import os
 import sys
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from types import ModuleType
 from typing import Any, TypeAlias
 
@@ -17,6 +18,7 @@ from .cli_common import (
     _add_embed_backend_flag,
     _add_exclude_secrets_flag,
     _add_index_flag,
+    _add_index_positional,
     _add_min_conf_flags,
     _add_no_chunks_and_candidates_flags,
     _add_out_flag,
@@ -194,6 +196,19 @@ def _explicit_dests(
         for a, d in saved:
             a.default = d
     return set(vars(ns))
+
+
+# Commands that only read an index: run from a subdirectory, they find the
+# repo's `.r2g` the way git finds `.git`. `build` still writes where it is told.
+_READS_INDEX = frozenset({"query", "rag", "embed", "map", "stats", "index-status", "explain"})
+
+
+def _nearest_index(start: Path) -> str | None:
+    """The closest `.r2g` holding an index, from `start` up; None when none does."""
+    for d in (start, *start.parents):
+        if (d / ".r2g" / "agent" / "manifest.json").is_file():
+            return str(d / ".r2g")
+    return None
 
 
 def _utf8_stdio() -> None:
@@ -672,6 +687,7 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
 def _add_index_commands(sub: _Subparsers) -> None:
     e = sub.add_parser("embed", help="embed an index's chunks for dense retrieval")
     _add_out_flag(e)
+    _add_index_positional(e)
     # action.yml spells it --embed-model: there `--model` would read as rag's LLM.
     e.add_argument(
         "--model",
@@ -719,6 +735,7 @@ def _add_index_commands(sub: _Subparsers) -> None:
 
     m = sub.add_parser("map", help="redraw the HTML graph map from a built index")
     _add_out_flag(m)
+    _add_index_positional(m)
     m.add_argument(
         "--viz-nodes",
         type=_viz_nodes,
@@ -732,6 +749,7 @@ def _add_index_commands(sub: _Subparsers) -> None:
 
     s = sub.add_parser("stats", help="print index stats and quality summary")
     s.add_argument("-o", "--out", default=".r2g")
+    _add_index_positional(s)
     s.add_argument("--json", action="store_true", help="output stats as JSON")
     s.add_argument(
         "--format",
@@ -885,6 +903,7 @@ def _add_diagnostic_commands(sub: _Subparsers) -> None:
         help="report index provenance, contents, exclusions and freshness",
     )
     _add_out_flag(ist, help="index directory (default: .r2g)")
+    _add_index_positional(ist)
     ist.add_argument(
         "-r",
         "--repo",
@@ -1069,6 +1088,17 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         args = p.parse_args(argv)
+        out_pos = getattr(args, "out_pos", None)
+        if out_pos is not None:
+            if args.out not in (".r2g", out_pos):
+                p.error(f"the index is given twice: {out_pos} and -o {args.out}")
+            args.out = out_pos
+        elif getattr(args, "cmd", None) in _READS_INDEX and args.out == ".r2g":
+            typed = list(sys.argv[1:] if argv is None else argv)
+            if not Path(".r2g").exists() and not any(
+                a in ("-o", "--out") or a.startswith("--out=") for a in typed
+            ):
+                args.out = _nearest_index(Path.cwd().parent) or args.out
         # Commands that read the repo's config file need to know which flags
         # were typed, so a file value never overrides one (#391).
         if getattr(args, "cmd", None) in config_aware:

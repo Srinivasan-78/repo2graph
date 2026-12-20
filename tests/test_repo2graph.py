@@ -2841,7 +2841,10 @@ def test_graph_warns_once_past_the_large_graph_threshold(monkeypatch, capsys):
         g.add_node(f"file:{i}", type="file")
     err = capsys.readouterr().err
     assert err.count("warning: graph has grown past") == 1
-    assert "with no size limit set; pass max_files= to build() to bound memory use." in err
+    assert (
+        "with no size limit set; pass --max-files (CLI) or max_files= (build()) to bound memory use."
+        in err
+    )
 
 
 def test_graph_warns_with_max_files_context(monkeypatch, capsys):

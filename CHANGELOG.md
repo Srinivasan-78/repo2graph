@@ -26,6 +26,26 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- `affected-tests` follows TypeScript/JavaScript `paths` aliases from the root `tsconfig.json`
+  or `jsconfig.json` (`import { f } from "@/lib/f"`). A test that imported its code only
+  through an alias was missed while the selection claimed to be complete: every Next.js or Vite
+  project with the default `@/*` alias was affected. The index's import edges follow them too.
+- A TS/JS `export` statement names a module only with `from "..."`: string literals inside
+  `export default function` or `export const` were recorded as imports of modules such as
+  `module:failed` or `module:/api/x`.
+- An untracked index directory (`.r2g/` after `build . -o .r2g`) no longer marks the source tree
+  dirty in the index's provenance.
+- The unquoted credential check keeps `GITHUB_TOKEN: token,` (a variable) and
+  `GH_TOKEN=<token with read access>` (a placeholder) instead of redacting them; a real value
+  before a `,` is still redacted, and the separator is kept.
+- `index-status`, `stats`, `map` and `embed` take the index as a positional (`index-status .r2g`)
+  as well as `-o`, and every command that only reads an index finds the repo's `.r2g` from a
+  subdirectory, the way git finds `.git`. An explicit `-o` is never redirected.
+- `index-status` quotes a path with spaces in its refresh command, so it pastes into a shell.
+- The large-graph warning names the CLI flag `--max-files`, not only the `build()` argument.
+- `repo_neighbours` with no `node_id` points to a symbol name, a path or `repo_find_symbol`:
+  it said `repo_search` results cite ids, which they do not.
+
 - `affected-tests` on an index of a subdirectory reports a change outside it as incomplete even
   when a file inside has the same relative path (`pkg/a.py` beside `svc/pkg/a.py`), or the
   directory's name differs only by a leading or trailing space.
