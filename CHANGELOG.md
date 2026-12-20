@@ -13,6 +13,17 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ## [Unreleased]
 
+### Added
+
+- `repo_neighbours` JSON output, paged and unpaged, includes `hops`: the hop count used after
+  clamping, so `hops=99` reports `4`.
+
+### Fixed
+
+- `repo_path_between` sets `truncated: true` when it drops shortest paths beyond `max_paths`.
+  Before, the flag was set only when the search hit its 4000-node visit limit, so a client reading
+  `truncated: false` could assume it had every shortest path.
+
 ## [5.3.0] — 2026-12-16
 
 ### Security
