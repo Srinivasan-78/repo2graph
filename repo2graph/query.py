@@ -360,6 +360,28 @@ def rrf_weights_for(shape: str) -> tuple[float, float]:
 # (.github/CONTRIBUTING.md, "Two budget models coexist").
 OUTLINE_LINES = 20
 MIN_COPY_CHARS = 80
+
+
+def _shown_already(
+    c: Record, forms: list[Record], picked: list[tuple[Record, str]], admitted: set[str]
+) -> bool:
+    """True when the pack already shows *c*: inside a packed symbol of its file, or a copy of packed code."""
+    if c.get("type") == "symbol":
+        path, start, end = c.get("path"), c.get("start_line") or 0, c.get("end_line") or 0
+        if any(
+            p.get("type") == "symbol"
+            and p.get("path") == path
+            and (p.get("start_line") or 0) <= start
+            and end <= (p.get("end_line") or 0)
+            for p, _text in picked
+        ):
+            return True
+    return any(
+        len(code) >= MIN_COPY_CHARS and code in admitted
+        for code in (" ".join((f.get("text") or "").split()) for f in forms)
+    )
+
+
 MAX_CONTAINER_CHARS = 1200  # of a class or file shown only because it holds a match
 RETRIEVE_BUDGET_CHARS = 24000
 
@@ -2205,18 +2227,10 @@ class Index:
         # A candidate skipped as a copy of admitted code is shown, not omitted:
         # no budget would bring it back (`_fit_pack`'s `shown`).
         admitted = {" ".join(text.split()) for _, text in picked}
-
-        def copy_of_admitted(c: Record) -> bool:
-            for f in forms(c):
-                code = " ".join((f.get("text") or "").split())
-                if len(code) >= MIN_COPY_CHARS and code in admitted:
-                    return True
-            return False
-
         omitted = rejected_fill + sum(
             1
             for c in (*seeds, *graph_neighbours)
-            if not _covered(c, picked) and not copy_of_admitted(c)
+            if not _covered(c, picked) and not _shown_already(c, forms(c), picked, admitted)
         )
         result: dict[str, Any] = {
             **paging,

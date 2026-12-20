@@ -1081,8 +1081,9 @@ def _reason_text(reason: Any) -> str:
 
 
 def _reason_md(reason: Any) -> str:
-    """`_reason_text`, with the characters that make inline markdown or HTML escaped."""
-    return re.sub(r"([\\`*_\[\]<>|])", r"\\\1", _reason_text(reason))
+    """`_reason_text`, with the characters that make inline markdown or HTML escaped,
+    and `.`, `@` and `:` too, so a filename such as `www.evil.example` is not autolinked."""
+    return re.sub(r"([\\`*_\[\]<>|.@:])", r"\\\1", _reason_text(reason))
 
 
 def _escape_md(text: Any) -> str:

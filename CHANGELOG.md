@@ -61,7 +61,7 @@ while reporting nothing:
 - `query --budget 0` means unlimited, as documented. Before, it returned one chunk. A top match larger
   than `--budget` is still returned, but is marked `"over_budget": true` and noted on stderr.
 - `budget_exhausted` is true whenever `omitted_chunk_count > 0`, and `omitted_chunk_count` no longer
-  counts a neighbour skipped as a copy of code already in the pack. Packs report which budget governed
+  counts a candidate already shown, as a copy of packed code or as a method of a packed class. Packs report which budget governed
   in a new `budget_unit` field, so `budget_tokens=0` reads as an unlimited token budget. The `--answer` limitations block
   names the token budget when one governed, and no longer says "nothing was cut" when chunks were left
   out.
@@ -72,8 +72,9 @@ while reporting nothing:
   (`skipped_outside`), and the new skip counters, instead of saying "skipped nothing".
   `skipped_total` no longer counts secret-directory files twice.
 
-- `diff --affected-tests` spells out control characters and escapes Markdown in the filenames it
-  quotes in the step summary, so a crafted filename cannot add headings or HTML to the report.
+- `diff --affected-tests` spells out control characters in the filenames it quotes, in the step
+  summary and in the stderr warning CI reads, and escapes Markdown in the summary, so a crafted
+  filename cannot add log lines, headings, HTML or links to either.
 - In a directory walk outside git, a directory that cannot be searched no longer crashes discovery on
   Python 3.11–3.13; it is counted as `skipped_unreadable_dir`.
 

@@ -227,3 +227,21 @@ def test_a_filename_cannot_forge_markdown_in_the_step_summary(tmp_path):
     assert "\\<img" in md and not re.search(r"(?<!\\)<img", md)  # escaped, never raw HTML
     text = render_pr_summary_text(res)
     assert "\n## forged" not in text and "\\u000a" in text.lower()
+
+
+def test_a_filename_cannot_forge_log_lines_or_links(tmp_path, capsys, monkeypatch):
+    """The CI path (`--format text`) warns on stderr; the summary must not autolink."""
+    import repo2graph.graphdiff as gd
+
+    idx = _build(tmp_path, "v1", CALC)
+    forged = "x\n::error::forged www.evil.example"
+    res = find_affected_tests(Index(idx), modified_files=[forged])
+    md = gd.render_pr_summary_markdown(res)
+    assert "www.evil.example" not in md and "www\\.evil\\.example" in md
+
+    monkeypatch.setattr(gd, "find_affected_tests", lambda *a, **k: res)
+    capsys.readouterr()
+    main(["diff", "--affected-tests", "--out", str(idx), "--format", "text"])
+    err = capsys.readouterr().err
+    assert "incomplete" in err and "forged" in err
+    assert "\n::error::" not in err

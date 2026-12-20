@@ -204,3 +204,27 @@ def test_a_zero_token_budget_is_reported_as_unlimited_tokens(ledger):
     report = confidence_report(pack)
     assert report["budget_unit"] == "tokens"
     assert report["budget_limit"] == 0 and report["budget_used_pct"] is None
+
+
+def test_a_method_inside_a_packed_class_is_not_counted_as_omitted(tmp_path, capsys):
+    """The whole class is in the pack, so its method is shown, not "left out"."""
+    out = _index(
+        tmp_path,
+        "cls",
+        {
+            "pkg/__init__.py": "",
+            "pkg/svc.py": (
+                "class Ledger:\n    def post_entry(self, item):\n        return item.amount + 1\n"
+                "\n    def other(self):\n        return 2\n"
+            ),
+            "pkg/a.py": (
+                "from pkg.svc import Ledger\n\n\n"
+                "def ledger_entry(item):\n    book = Ledger()\n    return book.post_entry(item)\n"
+            ),
+        },
+    )
+    capsys.readouterr()
+    pack = Index(out).pack_context("ledger_entry book item", budget_chars=0, k=1, hops=2)
+    assert any(c["path"] == "pkg/svc.py" for c in pack["chunks"])
+    assert pack["omitted_chunk_count"] == 0
+    assert pack["budget_exhausted"] is False

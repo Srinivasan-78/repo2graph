@@ -381,8 +381,8 @@ repo2graph rag psf/requests "how are redirects followed"    # download, index, a
 | `--secret-dir` | none | Custom directory name for secret directory matching (repeatable). |
 
 `--format json` gives you `markdown` plus `chunks`, `seeds`, `neighbors`,
-`truncated`, `budget_chars`, `used_chars`, `tokens_budget`, `tokens_used` and
-`query`, so a program can see what got left out (a compressed neighbour is
+`truncated`, `budget_chars`, `used_chars`, `tokens_budget`, `tokens_used`,
+`budget_unit` and `query`, so a program can see what got left out (a compressed neighbour is
 described under the examples below):
 
 ```bash
@@ -521,7 +521,8 @@ be inferred from flag names:
 | `token_count_method` | `heuristic` (4 characters per token) unless you passed your own `count_tokens`. An estimate: dense code and CJK run higher. |
 | `truncated` | A seed, a graph neighbour or a map you asked for was cut or compressed to fit. Lower-ranked filler left out does not set it. |
 | `budget_exhausted` | Something was cut to fit: `truncated`, or any candidate left out (`omitted_chunk_count > 0`). |
-| `omitted_chunk_count` | Candidate chunks left out entirely, filler included. With several `--index`, also what each repository left out on its own. |
+| `omitted_chunk_count` | Candidate chunks left out entirely, filler included. With several `--index`, also what each repository left out on its own. A candidate already shown, as a copy of packed code or inside a packed class, is not counted. |
+| `budget_unit` | `tokens` when a token budget governed the pack (`budget_tokens`; 0 is unlimited), otherwise `characters`. |
 
 ## Conventions
 
