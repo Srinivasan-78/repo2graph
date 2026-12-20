@@ -26,7 +26,7 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
-- `scripts/bench_real_repos.py` reads git status with `--no-optional-locks`, so a timed-out
+- `scripts/bench_real_repos.py` reads git status without taking optional locks, so a timed-out
   provenance check no longer leaves a stale `.git/index.lock` behind.
 
 - An MCP reply from an index refreshed while the call ran stays within `budget_tokens`: the call
