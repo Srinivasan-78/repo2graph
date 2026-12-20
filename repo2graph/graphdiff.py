@@ -613,22 +613,17 @@ def _index_pair_spans(index: Any, old_index_dir: str | Path) -> DiffSpans:
 def _outside_symbols(line_spans: list[tuple[int, int]], sym_nodes: list[Record]) -> bool:
     """Whether a changed line lies outside every symbol: module-level code changed.
 
-    A pure deletion's gap is inside only when a symbol holds both its edges: an
-    index without columns cannot tell a body's last lines from indented module
-    code after it, so that case over-selects rather than missing tests.
+    A span is inside only when one symbol holds all of it. Not adjacent symbols
+    merged: a deletion gap between `f`'s last line and `g`'s first held module
+    code. An index without columns cannot tell a body's last lines from indented
+    module code after it either, so those cases over-select rather than miss tests.
     """
-    ranges = sorted(
+    ranges = [
         (s["start_line"], s["end_line"])
         for s in sym_nodes
         if isinstance(s.get("start_line"), int) and isinstance(s.get("end_line"), int)
-    )
-    merged: list[list[int]] = []
-    for lo, hi in ranges:
-        if merged and lo <= merged[-1][1] + 1:
-            merged[-1][1] = max(merged[-1][1], hi)
-        else:
-            merged.append([lo, hi])
-    return any(not any(lo <= a and b <= hi for lo, hi in merged) for a, b in line_spans)
+    ]
+    return any(not any(lo <= a and b <= hi for lo, hi in ranges) for a, b in line_spans)
 
 
 def _is_code_file(index: Any, path: str) -> bool:

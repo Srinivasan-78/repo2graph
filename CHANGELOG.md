@@ -29,8 +29,9 @@ makes keeping it current a release-blocking step rather than a good intention.
 - `affected-tests` on an index of a subdirectory reports a change outside it as incomplete even
   when a file inside has the same relative path (`pkg/a.py` beside `svc/pkg/a.py`), or the
   directory's name differs only by a leading or trailing space.
-- `affected-tests` treats deleted lines as module-level code unless one symbol holds both sides of
-  the gap: an indented module line deleted right before a `def` no longer seeds only that `def`.
+- `affected-tests` treats a change as module-level unless one symbol holds all of it: a module
+  line deleted between two adjacent `def`s, or indented right before one, no longer seeds only
+  the functions around it.
 - Only a bare `require('...')` is a CommonJS import, not an application method such as
   `registry.require(...)`; cached parses are invalidated so incremental builds pick it up.
 - A federated pack counts a split symbol packed whole as itself, not as a second dropped result,

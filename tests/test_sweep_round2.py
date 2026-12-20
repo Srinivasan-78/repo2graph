@@ -401,6 +401,17 @@ def test_deleting_a_functions_last_lines_selects_its_tests(tmp_path):
     assert "tests/test_f.py" in res["affected_tests"]
 
 
+def test_a_module_line_deleted_between_adjacent_defs_is_module_level(tmp_path):
+    base = {
+        "pkg/__init__.py": "",
+        "pkg/m.py": "X = 0\ndef f():\n    return 0\nX = 2\ndef g():\n    return 0\n",
+        "pkg/user.py": "from pkg.m import X\n\n\ndef use():\n    return X\n",
+        "tests/test_use.py": "from pkg.user import use\n\n\ndef test_u():\n    assert use() == 2\n",
+    }
+    new = {"pkg/m.py": base["pkg/m.py"].replace("X = 2\n", "")}
+    assert "tests/test_use.py" in _affected(tmp_path, base, new)["affected_tests"]
+
+
 def test_an_indented_module_line_deleted_before_a_def_is_module_level(tmp_path):
     base = {
         "pkg/__init__.py": "",
