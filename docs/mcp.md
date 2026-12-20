@@ -261,15 +261,19 @@ the one answer guaranteed to be out of date.
 
 ### Notes lead a reply, in every format
 
-Two kinds of `_note: ..._` paragraph can come before a reply's body: one for
+Three kinds of `_note: ..._` paragraph can come before a reply's body: one for
 an argument the server coerced or defaulted ([Argument bounds](#argument-bounds)),
-and one warning that the index is stale relative to the working tree. The
+one warning that the index is stale relative to the working tree, and one
+warning that it is incomplete. The
 stale-index note is added to `repo_search`, `repo_neighbours`,
 `repo_find_symbol`, `repo_read`, `repo_path_between` and `repo_blast_radius`;
-`repo_map` carries its own.
+`repo_map` carries its own. Those tools and `repo_map` lead with
+`_note: this index is incomplete: ..._` when the build hit a node, edge or file
+limit or kept files without symbols because their parse timed out or crashed:
+an empty answer from such an index may be a gap rather than absence.
 
 They precede the body in the JSON formats exactly as they do in markdown, so a
-client that calls `JSON.parse` on a whole reply fails the first time either
+client that calls `JSON.parse` on a whole reply fails the first time any
 note appears. Parse the JSON that follows the last `_note:` paragraph instead.
 The bundled VS Code extension does this in `toolText.splitNotes`.
 

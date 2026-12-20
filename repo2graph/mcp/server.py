@@ -260,11 +260,15 @@ def _dispatch_tool(
                 refreshing = False
             if refreshing:
                 note = REFRESHING_NOTE
-    if not note or isinstance(text, ToolError):
+    if isinstance(text, ToolError):
         return text
-    if name == "repo_map":  # already leads with the stale note; swap it, never stack
+    if note and name == "repo_map":  # already leads with the stale note; swap it, never stack
         head, sep, rest = text.partition("._\n\n")
-        return note + (rest if sep and head.startswith("_note: index may be stale") else text)
+        text = note + (rest if sep and head.startswith("_note: index may be stale") else text)
+        note = ""
+    note = _incomplete_note(index) + note
+    if not note:
+        return text
     # `note + text` is a plain str; keep a page's cursor for _meta.nextCursor.
     cursor = getattr(text, "next_cursor", None)
     text = note + text
@@ -272,6 +276,33 @@ def _dispatch_tool(
         text = PagedText(text)
         text.next_cursor = cursor
     return text
+
+
+def _incomplete_note(index: Any) -> str:
+    """The warning for an index whose build left part of the repo out, or ""."""
+    from ..status import build_gaps
+
+    try:
+        manifest = index.manifest
+    except (OSError, ValueError, AttributeError):
+        return ""
+    if not isinstance(manifest, dict):
+        return ""
+    counts = manifest.get("counts")
+    gaps = build_gaps(manifest, counts if isinstance(counts, dict) else {})
+    bits = []
+    if gaps["incomplete"]:
+        limits = ", ".join(sorted(gaps["limits_hit"])) or "unrecorded"
+        bits.append(f"the build hit a limit ({limits}), so files, nodes or edges are missing")
+    bare = gaps["files_parse_timeout"] + gaps["files_parse_crash"]
+    if bare:
+        bits.append(f"{bare} file(s) have no symbols because their parse timed out or crashed")
+    if not bits:
+        return ""
+    return (
+        f"_note: this index is incomplete: {'; '.join(bits)}. An empty or short answer may "
+        "be a gap, not absence; see `repo2graph index-status`._\n\n"
+    )
 
 
 def _generation_moved(index: Any, index_dir: str | Path) -> bool:
