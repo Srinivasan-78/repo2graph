@@ -521,7 +521,7 @@ be inferred from flag names:
 | `token_count_method` | `heuristic` (4 characters per token) unless you passed your own `count_tokens`. An estimate: dense code and CJK run higher. |
 | `truncated` | A seed, a graph neighbour or a map you asked for was cut or compressed to fit. Lower-ranked filler left out does not set it. |
 | `budget_exhausted` | Something was cut to fit: `truncated`, or any candidate left out (`omitted_chunk_count > 0`). |
-| `omitted_chunk_count` | Candidate chunks left out entirely, filler included. With several `--index`, also what each repository left out on its own. A candidate already shown, as a copy of packed code or inside a packed class, is not counted. |
+| `omitted_chunk_count` | Candidate chunks left out entirely, filler included. With several `--index`, also what each repository left out on its own, and what a dropped chunk was showing for its repository. A candidate already shown, as a copy of packed code or inside a packed class, is not counted. |
 | `budget_unit` | `tokens` when a token budget governed the pack (`budget_tokens`; 0 is unlimited), otherwise `characters`. |
 
 ## Conventions

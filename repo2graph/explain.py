@@ -386,6 +386,9 @@ def open_indexes(dirs: list[str | Path]) -> list[tuple[str, Index]]:
     return opened
 
 
+_STANDS_FOR = "\x00stands_for"  # internal to the merge; never in a returned chunk
+
+
 def merge_by_rank(per_index: list[tuple[str, list[Record]]]) -> list[Record]:
     """Interleave each index's ranked list by reciprocal rank, tagging the repo."""
     scored = []
@@ -472,6 +475,7 @@ def pack_context(
     per = []
     member_cut, member_omitted = False, 0
     for repo, idx in indexes:
+        credit: list[int] = []
         pack = idx.pack_context(
             query,
             budget_chars=budget_chars,
@@ -481,8 +485,12 @@ def pack_context(
             # Merged by rank below: filler from one index must not outrank
             # another's seeds.
             **{"fill": False, **kw},
+            credit=credit,
         )
-        per.append((repo, pack["chunks"]))
+        # Each chunk carries what it shows besides itself, for the merge to count if it drops it.
+        per.append(
+            (repo, [{**c, _STANDS_FOR: n} for c, n in zip(pack["chunks"], credit, strict=True)])
+        )
         # What a repository cut on its own never reaches `merged`: count it here.
         member_cut = member_cut or pack["truncated"]
         member_omitted += pack["omitted_chunk_count"]
@@ -511,9 +519,11 @@ def pack_context(
         # The header is paid for out of the budget; what is left may be 0.
         room = max(0, budget - len(head))
         picked = _fit(merged, lambda r: len(block(r)), room)
-    markdown = head + "".join(block(r) for r in picked)
-    omitted = member_omitted + len(merged) - len(picked)
+    kept = {id(r) for r in picked}
+    omitted = member_omitted + sum(1 + r[_STANDS_FOR] for r in merged if id(r) not in kept)
     truncated = member_cut or len(picked) < len(merged)
+    picked = [{k: v for k, v in r.items() if k != _STANDS_FOR} for r in picked]
+    markdown = head + "".join(block(r) for r in picked)
     return {
         "markdown": markdown,
         "chunks": picked,

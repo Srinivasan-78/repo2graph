@@ -315,6 +315,35 @@ def test_mcp_notes_on_an_incomplete_index_stay_within_budget_tokens(tmp_path: Pa
             assert count_tokens(reply) <= budget, (budget, paging)
 
 
+def test_a_reply_from_a_moved_index_stays_within_budget_tokens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib
+
+    from repo2graph.query import count_tokens
+
+    server = importlib.import_module("repo2graph.mcp.server")  # the package exports a wrapper
+    src = tmp_path / "src"
+    (src / "pkg").mkdir(parents=True)
+    (src / "pkg" / "m.py").write_text(
+        "".join(
+            f"def ledger_total_{i}(x):\n    '''ledger total {i}'''\n"
+            + "    y = x + 1\n" * 12
+            + f"    return ledger_total_{(i + 1) % 200}(y)\n\n\n"
+            for i in range(200)
+        )
+    )
+    out = tmp_path / "idx"
+    assert main(["build", str(src), "-o", str(out)]) == 0
+    monkeypatch.setattr(server, "_generation_moved", lambda *a: True)
+    for budget in (300, 600, 2000):
+        for paging in ({}, {"cursor": ""}):
+            args = {"query": "ledger total", "budget_tokens": budget, **paging}
+            reply = run_tool(out, None, "repo_search", args)
+            assert reply.startswith(server.MOVED_NOTE)
+            assert count_tokens(reply) <= budget, (budget, paging)
+
+
 def test_an_extension_without_walk_files_counted_falls_back_to_python(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

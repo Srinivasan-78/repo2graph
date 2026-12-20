@@ -35,28 +35,34 @@ pub fn is_lfs_pointer(header: &[u8]) -> bool {
     header.starts_with(LFS_LF) || header.starts_with(LFS_CRLF)
 }
 
+/// Reads one code unit in a chosen byte order.
+type ReadU16 = fn([u8; 2]) -> u16;
+type ReadU32 = fn([u8; 4]) -> u32;
+
 /// `bytes.decode("utf-16")` succeeds: a BOM picks the byte order, else it is native.
 fn decodes_as_utf16(bytes: &[u8]) -> bool {
-    let (rest, read): (&[u8], fn([u8; 2]) -> u16) = match bytes {
+    let (rest, read): (&[u8], ReadU16) = match bytes {
         [0xff, 0xfe, rest @ ..] => (rest, u16::from_le_bytes),
         [0xfe, 0xff, rest @ ..] => (rest, u16::from_be_bytes),
         _ => (bytes, u16::from_ne_bytes),
     };
-    let units = rest.chunks_exact(2).map(|c| read([c[0], c[1]]));
+    let units = rest.as_chunks::<2>().0.iter().map(|c| read(*c));
     rest.len() % 2 == 0 && char::decode_utf16(units).all(|c| c.is_ok())
 }
 
 /// `bytes.decode("utf-32")` succeeds, with the same byte-order rule.
 fn decodes_as_utf32(bytes: &[u8]) -> bool {
-    let (rest, read): (&[u8], fn([u8; 4]) -> u32) = match bytes {
+    let (rest, read): (&[u8], ReadU32) = match bytes {
         [0xff, 0xfe, 0, 0, rest @ ..] => (rest, u32::from_le_bytes),
         [0, 0, 0xfe, 0xff, rest @ ..] => (rest, u32::from_be_bytes),
         _ => (bytes, u32::from_ne_bytes),
     };
     rest.len() % 4 == 0
         && rest
-            .chunks_exact(4)
-            .all(|c| char::from_u32(read([c[0], c[1], c[2], c[3]])).is_some())
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|c| char::from_u32(read(*c)).is_some())
 }
 
 /// `discovery._header_is_binary`: after any BOM, every Unicode encoding is tried.

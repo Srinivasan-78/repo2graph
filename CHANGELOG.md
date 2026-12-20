@@ -26,6 +26,12 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- An MCP reply from an index refreshed while the call ran stays within `budget_tokens`: the call
+  is run again with room for the note saying so.
+- With several `--index`, `omitted_chunk_count` counts what a dropped chunk was showing for its
+  repository (a copy, or a method of a packed class), not only the chunk itself.
+- The Rust core passes `cargo fmt --check` and `cargo clippy -D warnings`, and CI now runs both.
+
 **A result that was cut no longer reads as complete.** Each case below used to drop part of a result
 while reporting nothing:
 

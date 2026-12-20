@@ -362,25 +362,63 @@ OUTLINE_LINES = 20
 MIN_COPY_CHARS = 80
 
 
-def _shown_already(
-    c: Record, forms: list[Record], picked: list[tuple[Record, str]], admitted: set[str]
-) -> bool:
-    """True when the pack already shows *c*: inside a packed symbol of its file, or a copy of packed code."""
-    if c.get("type") == "symbol":
-        path, start, end = c.get("path"), c.get("start_line") or 0, c.get("end_line") or 0
-        if any(
-            p.get("type") == "symbol"
-            and not p.get("citation_only")  # a cited class shows its signature, not its methods
-            and p.get("path") == path
+def _shown_by(
+    c: Record,
+    forms: Callable[[Record], list[Record]],
+    picked: list[tuple[Record, str]],
+    admitted: dict[str, int],
+) -> int | None:
+    """Which packed chunk shows candidate *c*, or None when none does.
+
+    Itself, a whole symbol holding it, a packed class of its file holding it,
+    or a copy of its code (`admitted` maps packed code to its chunk).
+    """
+    start, end = c.get("start_line") or 0, c.get("end_line") or 0
+    for i, (p, _text) in enumerate(picked):
+        if p.get("id") == c.get("id") or (  # a compressed excerpt of it included
+            p.get("node_id") == c.get("node_id")
             and (p.get("start_line") or 0) <= start
             and end <= (p.get("end_line") or 0)
-            for p, _text in picked
         ):
-            return True
-    return any(
-        len(code) >= MIN_COPY_CHARS and code in admitted
-        for code in (" ".join((f.get("text") or "").split()) for f in forms)
-    )
+            return i
+    if c.get("type") == "symbol":
+        for i, (p, _text) in enumerate(picked):
+            if (
+                p.get("type") == "symbol"
+                and not p.get("citation_only")  # a cited class shows its signature, not its methods
+                and p.get("path") == c.get("path")
+                and (p.get("start_line") or 0) <= start
+                and end <= (p.get("end_line") or 0)
+            ):
+                return i
+    for f in forms(c):
+        code = " ".join((f.get("text") or "").split())
+        if len(code) >= MIN_COPY_CHARS and code in admitted:
+            return admitted[code]
+    return None
+
+
+def _omission_tally(
+    candidates: Iterable[Record],
+    forms: Callable[[Record], list[Record]],
+    picked: list[tuple[Record, str]],
+) -> tuple[int, list[int]]:
+    """(candidates no packed chunk shows, per packed chunk the others it shows).
+
+    The second is what dropping that chunk later would leave unshown, so a
+    merge that drops it can count them (`explain.pack_context`).
+    """
+    admitted: dict[str, int] = {}
+    for n, (_c, text) in enumerate(picked):
+        admitted.setdefault(" ".join(text.split()), n)
+    missing, stands_for = 0, [0] * len(picked)
+    for c in candidates:
+        i = _shown_by(c, forms, picked, admitted)
+        if i is None:
+            missing += 1
+        elif picked[i][0].get("id") != c.get("id"):
+            stands_for[i] += 1
+    return missing, stands_for
 
 
 MAX_CONTAINER_CHARS = 1200  # of a class or file shown only because it holds a match
@@ -2014,6 +2052,7 @@ class Index:
         path_prefix: str | None = None,
         lang: str | None = None,
         include_timings: bool = False,
+        credit: list[int] | None = None,
     ) -> dict[str, Any]:
         """Assemble an agent-ready markdown context pack within budget.
 
@@ -2069,6 +2108,9 @@ class Index:
             fill: Spend budget left after the seeds and their neighbours on
                 further ranked definitions. None (the default) does so when `k`
                 is the default, so an explicit `k` stays exact.
+            credit: When given, filled with one count per returned chunk: the
+                other candidates that chunk shows, which a caller dropping it
+                must count as omitted.
 
         Returns:
             Dictionary containing 'markdown', 'chunks', 'used_chars', 'budget_chars',
@@ -2227,12 +2269,10 @@ class Index:
         # candidates, and a whole symbol rendered covers each of its parts.
         # A candidate skipped as a copy of admitted code is shown, not omitted:
         # no budget would bring it back (`_fit_pack`'s `shown`).
-        admitted = {" ".join(text.split()) for _, text in picked}
-        omitted = rejected_fill + sum(
-            1
-            for c in (*seeds, *graph_neighbours)
-            if not _covered(c, picked) and not _shown_already(c, forms(c), picked, admitted)
-        )
+        missing, stands_for = _omission_tally((*seeds, *graph_neighbours), forms, picked)
+        omitted = rejected_fill + missing
+        if credit is not None:
+            credit[:] = stands_for
         result: dict[str, Any] = {
             **paging,
             "markdown": markdown,
@@ -2314,19 +2354,6 @@ def _expansion_policy(
         # A named type with no direction rule here is followed both ways.
         dirs = {t: dirs.get(t, ("out", "in")) for t in types}
     return types, dirs, min_confidence
-
-
-def _covered(c: Record, picked: list[tuple[Record, str]]) -> bool:
-    """Whether a rendered form shows candidate `c`: itself, or a whole symbol holding it."""
-    return any(
-        p.get("id") == c.get("id")  # itself, a compressed excerpt of it included
-        or (
-            p.get("node_id") == c.get("node_id")
-            and (p.get("start_line") or 0) <= (c.get("start_line") or 0)
-            and (c.get("end_line") or 0) <= (p.get("end_line") or 0)
-        )
-        for p, _text in picked
-    )
 
 
 def _pack_order(picked: list[tuple[Record, str]]) -> list[tuple[Record, str]]:

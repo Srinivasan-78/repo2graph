@@ -234,3 +234,30 @@ def test_a_method_inside_a_packed_class_is_not_counted_as_omitted(tmp_path, caps
     )
     assert any(c.get("citation_only") for c in cited["chunks"])
     assert cited["omitted_chunk_count"] >= 1
+
+
+def test_a_merge_that_drops_a_class_counts_the_method_it_stood_for(tmp_path, capsys):
+    """Each repository counts its class's method as shown; dropping the class must count both."""
+    from repo2graph import explain
+
+    files = {
+        "pkg/__init__.py": "",
+        "pkg/svc.py": (
+            "class Ledger:\n    def post_entry(self, item):\n        return item.amount + 1\n"
+            "\n    def other(self):\n        return 2\n"
+        ),
+        "pkg/a.py": (
+            "from pkg.svc import Ledger\n\n\n"
+            "def ledger_entry(item):\n    book = Ledger()\n    return book.post_entry(item)\n"
+        ),
+    }
+    one, two = Index(_index(tmp_path, "one", files)), Index(_index(tmp_path, "two", files))
+    capsys.readouterr()
+    # Each repository's pack (about 410 characters) fits alone; together they do not.
+    pack = explain.pack_context(
+        [("one", one), ("two", two)], "ledger_entry book item", budget_chars=600, k=1, hops=2
+    )
+    shown = {(r["repo"], r.get("name")) for r in pack["chunks"]}
+    assert ("one", "Ledger") in shown and ("two", "Ledger") not in shown
+    assert pack["omitted_chunk_count"] == 2  # the class and the method it showed
+    assert not any(k.startswith("\x00") for r in pack["chunks"] for k in r)

@@ -277,9 +277,10 @@ an empty answer from such an index may be a gap rather than absence.
 Notes count against the reply's budget: `repo_search` and paged
 `repo_neighbours` hold back room for the incomplete-index and stale-index
 notes, so a reply carrying them still fits `budget_tokens` (or a page's
-ceiling). Two exceptions: a budget too small for any result gets the
-"no content fit" message instead, which can be longer than the budget; and the
-rare note saying the index was refreshed while the call ran is not reserved for.
+ceiling). When the index is refreshed while the call runs, the call is run
+again with room for the note saying so. One exception: a budget too small for
+any result gets the "no content fit" message instead, which can be longer than
+the budget.
 
 They precede the body in the JSON formats exactly as they do in markdown, so a
 client that calls `JSON.parse` on a whole reply fails the first time any
