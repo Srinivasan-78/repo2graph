@@ -5,11 +5,11 @@
 | Metric | Value |
 | --- | --- |
 | Files indexed | 426 |
-| Functions | 4795 |
+| Functions | 4796 |
 | Classes | 273 |
-| Total edges | 55794 |
+| Total edges | 55861 |
 | Languages | python=239, md=49, json=47, yml=25, typescript=25, tsx=8, toml=4, rust=4, yaml=3, txt=3, lock=2 |
-| Built at | 8cee2ef |
+| Built at | 2cd9612 |
 
 ## Top 10 most-connected files (by in-degree)
 
@@ -42,10 +42,10 @@ These files are frequently edited together — treat as implicit dependencies ev
 
 | Edge type | Count | % of total |
 | --- | --- | --- |
-| TESTS | 22201 | 39.8% |
-| CALLS_EXTERNAL | 12473 | 22.4% |
-| CALLS | 12132 | 21.7% |
-| DEFINES | 5189 | 9.3% |
+| TESTS | 22258 | 39.8% |
+| CALLS_EXTERNAL | 12478 | 22.3% |
+| CALLS | 12136 | 21.7% |
+| DEFINES | 5190 | 9.3% |
 | IMPORTS | 2403 | 4.3% |
 | CO_CHANGE | 862 | 1.5% |
 | CONTAINS | 512 | 0.9% |

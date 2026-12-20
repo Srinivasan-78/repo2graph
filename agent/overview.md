@@ -1,6 +1,6 @@
 # Repo map: repo2graph
 
-files: 426  nodes: 6930  edges: 55794
+files: 426  nodes: 6932  edges: 55861
 languages: python=239, md=49, json=47, yml=25, typescript=25, tsx=8, toml=4, rust=4, yaml=3, txt=3, lock=2
 
 ## Most depended-on files
@@ -33,12 +33,12 @@ languages: python=239, md=49, json=47, yml=25, typescript=25, tsx=8, toml=4, rus
 ## Most called symbols
 - repo2graph/cli.py::main (function, in=343)
 - repo2graph/query.py::Index (class, in=296)
-- repo2graph/graph.py::build (function, in=204)
+- repo2graph/graph.py::build (function, in=205)
 - repo2graph/export.py::path (function, in=138)
 - repo2graph/mcp/tools.py::dispatch (function, in=69)
 - repo2graph/query.py::Index.pack_context (function, in=67)
 - repo2graph/parse.py::BuildConfig (class, in=62)
-- repo2graph/parse.py::parse_source (function, in=55)
+- repo2graph/parse.py::parse_source (function, in=56)
 - repo2graph/bindings.py::_text (function, in=50)
 - repo2graph/chunks.py::iter_chunks (function, in=45)
 - repo2graph/security.py::redact_content (function, in=42)

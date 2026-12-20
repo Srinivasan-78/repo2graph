@@ -7,11 +7,11 @@
   "edge:CONTAINS": 512,
   "parsed": 277,
   "parse_errors": 0,
-  "symbol:function": 4795,
-  "edge:DEFINES": 5189,
+  "symbol:function": 4796,
+  "edge:DEFINES": 5190,
   "edge:IMPORTS": 2403,
   "imports_unresolved": 1564,
-  "imports_resolved": 1976,
+  "imports_resolved": 1978,
   "symbol:class": 273,
   "symbol:method": 80,
   "symbol:interface": 25,
@@ -21,13 +21,13 @@
   "symbol:module": 4,
   "symbol:impl": 2,
   "symbol:enum": 2,
-  "edge:CALLS_EXTERNAL": 12473,
-  "calls_external": 12473,
-  "edge:CALLS": 12132,
-  "calls_ambiguous": 1995,
-  "ambiguous_calls": 1995,
-  "calls_untyped_receiver": 1779,
-  "calls_scoped": 7240,
+  "edge:CALLS_EXTERNAL": 12478,
+  "calls_external": 12478,
+  "edge:CALLS": 12136,
+  "calls_ambiguous": 1996,
+  "ambiguous_calls": 1996,
+  "calls_untyped_receiver": 1780,
+  "calls_scoped": 7243,
   "edge:INHERITS": 22,
   "unresolved_bases": 81,
   "calls_unique_global": 185,
@@ -37,21 +37,21 @@
   "cochange_min_pairs": 3,
   "cochange_commits_skipped": 19,
   "edge:CO_CHANGE": 862,
-  "edge:TESTS": 22201,
+  "edge:TESTS": 22258,
   "testable_symbols": 1650,
   "tested_symbols": 848,
-  "entrypoints": 2872,
-  "nodes": 6930,
-  "edges": 55794,
+  "entrypoints": 2873,
+  "nodes": 6932,
+  "edges": 55861,
   "parse_errors_summary": "Files with parse errors: 0  (0 C/C++ files used cpp fallback)",
   "redacted_secret_chunks": 250,
   "hidden_unicode_chars": 16,
-  "total_symbols": 5189,
+  "total_symbols": 5190,
   "top_hub_nodes": [
     {
       "node_id": "sym:repo2graph/answer.py::_writer.write_text",
       "label": "_writer.write_text",
-      "in_degree": 539
+      "in_degree": 540
     },
     {
       "node_id": "sym:repo2graph/query.py::SqliteByNode.get",
@@ -91,7 +91,7 @@
     {
       "node_id": "sym:repo2graph/graph.py::build",
       "label": "build",
-      "in_degree": 206
+      "in_degree": 207
     },
     {
       "node_id": "sym:repo2graph/export.py::path",
@@ -120,7 +120,7 @@
   "index_schema_version": "2",
   "limits_hit": {},
   "tested_symbol_fraction": 0.514,
-  "built_at_commit": "8cee2ef",
+  "built_at_commit": "2cd9612",
   "co_change_hotspots": [
     {
       "file_a": "CHANGELOG.md",
