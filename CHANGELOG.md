@@ -45,8 +45,8 @@ while reporting nothing:
   fit says so.
 - `repo_find_symbol` says when more matches exist than `limit` returned, suggesting only what can
   still help: no "raise limit" at the maximum, and no filter that is already set.
-- MCP notes (stale index, incomplete index) count against `budget_tokens`. `repo_search` replies with
-  a note used to overrun the budget by the note's length.
+- MCP notes for a stale or incomplete index count against `budget_tokens`. `repo_search` replies
+  carrying one used to overrun the budget by the note's length.
 - Paged `repo_neighbours` JSON sets `truncated` on every page when the 1,000-row ceiling cuts the walk,
   not only on the last page.
 - `repo_blast_radius` reads `include_cochange: "false"` as false. Other non-boolean values used to mean

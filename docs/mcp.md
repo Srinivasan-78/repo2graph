@@ -275,8 +275,11 @@ limit or kept files without symbols because their parse timed out or crashed:
 an empty answer from such an index may be a gap rather than absence.
 
 Notes count against the reply's budget: `repo_search` and paged
-`repo_neighbours` hold back room for them, so a reply with notes still fits
-`budget_tokens` (or a page's ceiling).
+`repo_neighbours` hold back room for the incomplete-index and stale-index
+notes, so a reply carrying them still fits `budget_tokens` (or a page's
+ceiling). Two exceptions: a budget too small for any result gets the
+"no content fit" message instead, which can be longer than the budget; and the
+rare note saying the index was refreshed while the call ran is not reserved for.
 
 They precede the body in the JSON formats exactly as they do in markdown, so a
 client that calls `JSON.parse` on a whole reply fails the first time any

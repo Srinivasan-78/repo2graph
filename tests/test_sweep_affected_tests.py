@@ -196,3 +196,15 @@ def test_edit_below_a_candidate_dropped_by_max_call_candidates_selects_the_calle
     i = dropped[0].removeprefix("C")
     res = find_affected_tests(index, modified_files=[f"pkg/h{i}.py"])
     assert "tests/test_run.py" in res["affected_tests"]
+
+
+def test_capped_calls_are_crossed_once_not_once_per_same_named_node(tmp_path):
+    """Every node is expanded once, so no edge can be counted as pruned twice."""
+    import re
+
+    index = Index(_build(tmp_path, "v1", CAPPED))
+    calls = sum(1 for e in index.edges if e.get("type") == "CALLS")
+    res = find_affected_tests(index, modified_files=["pkg/impls.py"], min_confidence=0.5)
+    found = re.search(r"(\d+) ambiguous CALLS edge\(s\) were pruned", res["incomplete_reason"])
+    assert found, res["incomplete_reason"]
+    assert int(found.group(1)) <= calls

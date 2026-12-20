@@ -244,12 +244,15 @@ def _dispatch_tool(
     stale_note: str | None = None  # checked once: it re-scans the working tree
     if index is not None and name in _TOKEN_BUDGETED_TOOLS:
         # The notes added below come out of the tool's own budget: hold back
-        # the incomplete note plus the longest stale note it could get.
+        # what is known to be coming, the incomplete note and a stale note (or
+        # the refreshing note that replaces it, whichever is longer).
+        # shortcut: MOVED_NOTE (a refresh racing this call) is not reserved, so
+        # that rare reply can overrun by its length; reserve it if that matters.
         from ..query import count_tokens
 
         stale_note = _staleness_note(index)
-        stale = (MOVED_NOTE, REFRESHING_NOTE, stale_note)
-        reserve = count_tokens(_incomplete_note(index)) + max(count_tokens(n) for n in stale)
+        stale = max(count_tokens(stale_note), count_tokens(REFRESHING_NOTE)) if stale_note else 0
+        reserve = count_tokens(_incomplete_note(index)) + stale
     text = dispatch(index, name, args, cache=cache, tasks=tasks, reserve_tokens=reserve)
     # repo_map already leads with this note; every tool citing lines or edges
     # is as wrong on a stale index, so it carries the same warning. A failure

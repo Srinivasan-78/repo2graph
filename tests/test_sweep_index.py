@@ -324,3 +324,21 @@ def test_an_extension_without_walk_files_counted_falls_back_to_python(
     files = _walk_files(tmp_path / "missing", stats=stats)
     assert files == [] and stats.get("skipped_unreadable_dir") == 1
     assert [p.name for p in _walk_files(tmp_path, stats={})] == ["a.py"]
+
+
+def test_a_complete_fresh_index_reserves_nothing_from_the_budget(
+    built: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No note is coming, so the tool gets the whole budget and is called as before."""
+    import repo2graph.mcp as pkg
+
+    _, out = built
+    seen: list[dict[str, Any]] = []
+
+    def spy(index: Any, query: str, **kw: Any) -> str:  # no reserve_tokens parameter
+        seen.append(kw)
+        return "ok"
+
+    monkeypatch.setattr(pkg, "tool_repo_search", spy)
+    assert run_tool(out, None, "repo_search", {"query": "a", "budget_tokens": 120}) == "ok"
+    assert seen and "reserve_tokens" not in seen[0]

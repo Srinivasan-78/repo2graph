@@ -313,7 +313,8 @@ def dispatch(
             hops=args.get("hops", 1),
             budget_tokens=args.get("budget_tokens"),
             **paging,
-            # Passed only when set, so a patched handler need not accept it.
+            # Passed only when the server has notes to pay for (an incomplete or
+            # stale index), so a patched handler is called as before otherwise.
             **({"reserve_tokens": reserve_tokens} if reserve_tokens else {}),
             **{k: args[k] for k in ("repo_map", "detail", "path_prefix", "lang") if k in args},
             # `neighbours` / `max_neighbours` are deliberately not forwarded nor

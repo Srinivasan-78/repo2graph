@@ -607,6 +607,12 @@ class _TestWalk:
         # A call with more candidates than `max_call_candidates` keeps edges to
         # only some; one of the same method name it dropped is reached through it.
         self.capped_by_name: dict[str, list[Record]] = defaultdict(list)
+        # A name's capped calls are crossed once: their callers do not depend on
+        # which same-named node reached them.
+        self.capped_names_done: set[str] = set()
+        # Each edge is weighed once, whichever way it was reached, so the
+        # pruned and skipped counts count edges, not visits.
+        self.edges_seen: set[int] = set()
         for e in index.edges:
             self.reverse_edges[e["dst"]].append(e)
             if e.get("capped_candidates") and e.get("type") == "CALLS":
@@ -703,8 +709,16 @@ class _TestWalk:
             hop += 1
             self.next_frontier = []
             for u in frontier:
-                capped = self.capped_by_name.get(self._name(u), []) if self.capped_by_name else []
+                capped: list[Record] = []
+                if self.capped_by_name:
+                    name = self._name(u)
+                    if name not in self.capped_names_done:
+                        self.capped_names_done.add(name)
+                        capped = self.capped_by_name.get(name, [])
                 for e in [*self.reverse_edges.get(u, []), *capped]:
+                    if id(e) in self.edges_seen:
+                        continue
+                    self.edges_seen.add(id(e))
                     src = e.get("src")
                     if not src or not self.follows(e):
                         continue
