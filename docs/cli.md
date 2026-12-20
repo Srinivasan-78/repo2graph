@@ -786,6 +786,14 @@ Freshness is `current`, `stale`, or `unknown` — the last meaning nothing
 could be checked (no `index.state.json`, not a git checkout, or past the
 50,000-file scan bound), which is deliberately not reported as staleness.
 
+A build that hit a limit (`--max-nodes`, `--max-edges`, `--max-files` and the
+like) is marked `[INCOMPLETE]` in the header, with the limits on a `complete`
+line; `--json` has them as `index.incomplete` and `index.limits_hit`. Files
+whose parse timed out or crashed keep their file node but no symbols; they are
+counted under Parsing (`parsing.files_parse_timeout`,
+`parsing.files_parse_crash`). Neither changes `--check`, which gates freshness
+only.
+
 Related: `stats` reports retrieval *quality* (call-resolution tiers,
 unresolved imports); `doctor` reports whether anything is *broken*. Full
 detail, including the determinism guarantees: **[docs/architecture.md](architecture.md)**.
@@ -945,7 +953,10 @@ Two of the step-1 rules are the checks `discover` counts during a build:
 a path `explain-path` reports as `undecodable_path` is counted as
 `skipped_undecodable_path` in `stats.json`, and `unsafe_path` as
 `skipped_unsafe_path`. `not_found` has no counter — a path that does not exist
-is never walked in the first place.
+is never walked in the first place. A `non_regular_file` that discovery lists
+(a tracked symlink, or a submodule's entry) is counted as `skipped_not_regular`,
+and in a directory walk outside git each directory that cannot be listed is
+counted as `skipped_unreadable_dir`.
 
 
 ## `explain` — graph and retrieval inspection
