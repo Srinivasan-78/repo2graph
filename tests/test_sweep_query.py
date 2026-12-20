@@ -136,3 +136,25 @@ def test_limitations_block_unchanged_when_nothing_was_cut():
         }
     )
     assert "(0% of 24000 characters), so nothing was cut for space" in text
+
+
+def test_federated_query_says_when_a_top_match_is_too_big_to_fit(big_and_small, capsys):
+    """The merged set holds the budget strictly (test_federated.py); a top
+    match too big for it used to vanish with no word on stderr."""
+    from repo2graph.explain import retrieve
+
+    a, b = big_and_small
+    alone = Index(a).retrieve("charge invoice", budget_chars=50)
+    assert alone and alone[0].get("over_budget") is True
+    capsys.readouterr()
+    merged = retrieve(open_indexes([str(a), str(b)]), "charge invoice", 50)
+    assert all(len(r.get("text") or "") <= 50 for r in merged)
+    assert "larger than --budget 50 were left out" in capsys.readouterr().err
+
+
+def test_federated_query_within_budget_says_nothing(big_and_small, capsys):
+    from repo2graph.explain import retrieve
+
+    capsys.readouterr()
+    retrieve(open_indexes([str(d) for d in big_and_small]), "charge invoice", 0)
+    assert "left out" not in capsys.readouterr().err

@@ -419,7 +419,18 @@ def retrieve(
     """`Index.retrieve` on each index, merged, under one character budget."""
     per = [(repo, idx.retrieve(query, budget_chars=budget_chars, **kw)) for repo, idx in indexes]
     room = None if budget_chars <= 0 else budget_chars
-    return _fit(merge_by_rank(per), lambda r: len(r.get("text") or ""), room)
+    merged = merge_by_rank(per)
+    kept = _fit(merged, lambda r: len(r.get("text") or ""), room)
+    # The merged set holds the budget strictly, unlike one index alone, which
+    # returns its top match whole: say when that drops a match too big to fit.
+    dropped = [r for r in merged if r.get("over_budget") and r not in kept]
+    if dropped:
+        repos = ", ".join(dict.fromkeys(str(r.get("repo") or "?") for r in dropped))
+        diagnostic(
+            f"note: {len(dropped)} top match(es) larger than --budget {budget_chars} "
+            f"were left out ({repos}); raise --budget to see them"
+        )
+    return kept
 
 
 def _head(names: list[str], measure: Callable[[str], int], budget: int | None) -> str:

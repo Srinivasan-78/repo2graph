@@ -233,7 +233,7 @@ For cloud agents, remote devboxes, or centralized index servers, connect over HT
 | Tool | Arguments | What comes back |
 |---|---|---|
 | `repo_map` | none | Languages, hub files and top entry points, prefixed with a staleness note (#383) if the working tree has changed since the index was built. Stable across calls, so it caches. |
-| `repo_search` | `query`, optional `k`, `hops`, `budget_tokens`, `cursor`, `repo_map`, `detail`, `path_prefix`, `lang` | Seed chunks plus their graph neighbours, each block headed `[cite: path:start-end]`. `detail: "outline"` instead lists up to 20 matches, best first, one `path:start-end name: first line` each: a few hundred tokens, for an agent that will read selectively. `path_prefix` (`src/auth/`) and `lang` (`python`) keep out code from elsewhere, linked code included. Pass `cursor` to page through further seeds ([Pagination](#pagination-389)). An unpaged reply cut to fit `budget_tokens` opens with `_note: results were cut to fit budget_tokens=N (max 12000); raise it or page with cursor="" to see the rest._` |
+| `repo_search` | `query`, optional `k`, `hops`, `budget_tokens`, `cursor`, `repo_map`, `detail`, `path_prefix`, `lang` | Seed chunks plus their graph neighbours, each block headed `[cite: path:start-end]`. `detail: "outline"` instead lists up to 20 matches, best first, one `path:start-end name: first line` each: a few hundred tokens, for an agent that will read selectively. `path_prefix` (`src/auth/`) and `lang` (`python`) keep out code from elsewhere, linked code included. Pass `cursor` to page through further seeds ([Pagination](#pagination-389)). An unpaged reply cut to fit `budget_tokens` opens with `_note: results were cut to fit budget_tokens=N (max 12000); raise it or page with cursor="" to see the rest._` (at the maximum it names paging only). A page trimmed to fit opens with `_note: this page was cut to fit budget_tokens=N; ..._`. |
 | `repo_neighbours` | `node_id`, optional `hops`, `limit`, `min_confidence`, `cursor`, `format` | A node's callers, callees, base classes, imports, tests (`TESTS`) and definitions, with edge direction, the surest links first. `min_confidence` drops `CALLS`/`TESTS` edges below it; `1.0` keeps only unambiguous ones. Pass `cursor` to page past `limit` ([Pagination](#pagination-389)). `format: "json"` returns the same rows as JSON ([below](#repo_neighbours-json-output-400)). |
 | `repo_find_symbol` | `name`, or `path` and `line`; optional `kind`, `path_prefix`, `limit` | Name -> `node_id`(s), or the symbols enclosing a file position: JSON array of `{node_id, name, qualname, kind, path, start_line, end_line, lang}`. |
 | `repo_read` | `path`, optional `start_line`, `end_line`, `context` | A widened `[cite: path:start-end]` citation window, read from the index rather than the filesystem. |
@@ -365,8 +365,10 @@ used to mean "error".
 ### Pagination (#389)
 
 `repo_search` and `repo_neighbours` take an optional string `cursor`. Paging is
-**opt-in**: a call without `cursor` (or with `cursor: null`) returns exactly
-what it always has, byte for byte, and never a continuation.
+**opt-in**: a call without `cursor` (or with `cursor: null`) returns the
+unpaged answer and never a continuation. An unpaged `repo_search` cut to fit
+its budget leads with a note saying so, and that note names paging as the way
+to see the rest.
 
 - **Start** with `cursor: ""`. That is the first page.
 - **Continue** while the reply's last line is `next_cursor: <token>` — a blank

@@ -46,6 +46,30 @@ def test_unpaged_search_says_when_results_were_cut(big_index):
     assert count_tokens(out) <= 400
 
 
+def test_search_cut_at_the_ceiling_does_not_say_raise_it(big_index, monkeypatch):
+    import repo2graph.mcp.retrieval as retrieval
+
+    monkeypatch.setattr(retrieval, "MCP_MAX_BUDGET_TOKENS", 400)
+    out = mcp.tool_repo_search(Index(big_index), MINI_QUERY, k=20, budget_tokens=400)
+    first = out.split("\n\n")[0]
+    assert first.startswith("_note: results were cut to fit budget_tokens=400, the maximum")
+    assert "raise" not in first and 'cursor=""' in first
+
+
+def test_paged_search_says_when_its_page_was_trimmed(mini_index):
+    idx = Index(mini_index)
+    big = "".join(f"- line {i} of an oversized page\n" for i in range(4000))
+    idx.pack_context = lambda *a, **k: {  # type: ignore[method-assign]
+        "markdown": big,
+        "truncated": False,
+        "next_seed_offset": None,
+    }
+    out = mcp.tool_repo_search(idx, MINI_QUERY, budget_tokens=300, cursor="")
+    assert "_note: this page was cut to fit budget_tokens=300" in out
+    whole = mcp.tool_repo_search(idx, MINI_QUERY, budget_tokens=12000, cursor="")
+    assert "this page was cut" in whole  # 4000 lines overflow even the maximum
+
+
 def test_unpaged_search_that_fits_has_no_cut_note(mini_index):
     out = mcp.tool_repo_search(Index(mini_index), MINI_QUERY, budget_tokens=12000)
     assert "results were cut" not in out

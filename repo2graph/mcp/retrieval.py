@@ -81,6 +81,16 @@ SEARCH_CUT = (
     "_note: results were cut to fit budget_tokens={budget} (max {ceiling}); raise it "
     'or page with cursor="" to see the rest._\n\n'
 )
+#: The same cut at the ceiling, where raising the budget is no longer an option.
+SEARCH_CUT_AT_CEILING = (
+    '_note: results were cut to fit budget_tokens={budget}, the maximum; page with cursor="" '
+    "to see the rest._\n\n"
+)
+#: A page whose rendered text was trimmed to fit: paging does not bring that part back.
+SEARCH_PAGE_CUT = (
+    "_note: this page was cut to fit budget_tokens={budget}; raise it (max {ceiling}) "
+    "to see the whole page._\n\n"
+)
 
 
 def tool_repo_map(index: Index) -> str:
@@ -187,11 +197,13 @@ def tool_repo_search(
     )
     text: str = str(pack.get("markdown") or "")
     cut = bool(pack.get("truncated"))
+    lines_cut = False
     if count_tokens(text) > room:
         text = _fit_lines(text, room, count_tokens)
-        cut = True
+        cut = lines_cut = True
     if cut and not paged:
-        cut_note = SEARCH_CUT.format(budget=budget, ceiling=MCP_MAX_BUDGET_TOKENS)
+        template = SEARCH_CUT if budget < MCP_MAX_BUDGET_TOKENS else SEARCH_CUT_AT_CEILING
+        cut_note = template.format(budget=budget, ceiling=MCP_MAX_BUDGET_TOKENS)
         note += cut_note
         # The note is paid for out of the same budget as the text it warns about.
         fit = max(1, room - (len(cut_note) + 3) // 4)
@@ -201,6 +213,8 @@ def tool_repo_search(
         text = EMPTY_RESULT.format(budget=budget, ceiling=MCP_MAX_BUDGET_TOKENS)
     if not paged:
         return note + text
+    if lines_cut:
+        note += SEARCH_PAGE_CUT.format(budget=budget, ceiling=MCP_MAX_BUDGET_TOKENS)
     if pack.get("skipped_seeds"):
         note += (
             "_note: a result larger than this page's budget was skipped; "
