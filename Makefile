@@ -1,7 +1,8 @@
 .PHONY: install build-rust lint format format-check typecheck test test-serial test-cov clean review review-deep
 
+# The locked versions CI tests. Add `--extra rag` only for embedding work: it pulls torch.
 install:
-	pip install -e ".[dev,rag,mcp]"
+	uv sync --frozen --extra dev --extra mcp
 
 build-rust:
 	cargo build --manifest-path rust-scanner/Cargo.toml --release --lib

@@ -253,7 +253,8 @@ def test_read_a_span_not_covered_by_any_chunk_says_not_indexed(mini_index):
     idx = Index(mini_index)
     out = mcp.tool_repo_read(idx, "pkg/gateway.py", start_line=10000, end_line=10001)
     assert isinstance(out, mcp.ToolError)
-    assert "not indexed" in out
+    # The file is indexed, so the error names the lines it does hold (#26).
+    assert "hold no indexed source" in out and "It has lines 5-13." in out
 
 
 def test_read_unknown_path_says_not_indexed(mini_index):
@@ -805,6 +806,7 @@ def test_retired_retrieval_parameters_are_neither_advertised_nor_forwarded(mini_
     finally:
         mcp_mod.tool_repo_search = orig
 
-    assert out == "ok"
+    # Ignored, and since #45 said so in a note rather than silently.
+    assert out.endswith("ok") and "ignored unknown argument(s) neighbours, max_neighbours" in out
     assert "neighbours" not in seen, seen
     assert "max_neighbours" not in seen, seen

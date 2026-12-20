@@ -336,16 +336,16 @@ def _symbol_chunks(
     policy: str,
 ) -> Iterator[dict[str, Any]]:
     """The chunks of one symbol: its body, split by size, under a graph-context header."""
+    from .security import clean_identifier
+
     body = "\n".join(lines[n["start_line"] - 1 : n["end_line"]])
     call_out = [e for e in out_edges[nid] if e["type"] == "CALLS"][:MAX_CALLEES]
     call_in = [e for e in in_edges[nid] if e["type"] == "CALLS"][:MAX_CALLERS]
     callees = [_node_label(g, e["dst"]) for e in call_out]
     callers = [_node_label(g, e["src"]) for e in call_in]
-    ext = [
-        g.nodes.get(e["dst"], {}).get("name", e["dst"])
-        for e in out_edges[nid]
-        if e["type"] == "CALLS_EXTERNAL"
-    ][:MAX_EXT_CALLS]
+    ext_out = [e for e in out_edges[nid] if e["type"] == "CALLS_EXTERNAL"][:MAX_EXT_CALLS]
+    # Header labels are one line each: a stray newline would read as body text.
+    ext = [clean_identifier(g.nodes.get(e["dst"], {}).get("name", e["dst"])) for e in ext_out]
     base_out = [e for e in out_edges[nid] if e["type"] == "INHERITS"][:MAX_BASES]
     bases = [_node_label(g, e["dst"]) for e in base_out]
     # An overloaded name fans out to every candidate at 1/n confidence; say so,
@@ -376,10 +376,17 @@ def _symbol_chunks(
         header.append(f"# inherits: {', '.join(bases)}")
     if in_conf:
         header.append(f"# called by: {', '.join(in_conf)}")
-    if out_conf:
-        header.append(f"# calls: {', '.join(out_conf)}")
-    if ext:
-        header.append(f"# calls (outside the repo): {', '.join(ext)}")
+    # A decorator is applied to the symbol, not called by its body: own line.
+    labelled = [*zip(out_conf, call_out, strict=True), *zip(ext, ext_out, strict=True)]
+    decorated = [t for t, e in labelled if e.get("call_kind") == "decorator"]
+    body_calls = [t for t, e in labelled[: len(call_out)] if e.get("call_kind") != "decorator"]
+    body_ext = [t for t, e in labelled[len(call_out) :] if e.get("call_kind") != "decorator"]
+    if decorated:
+        header.append(f"# decorated by: {', '.join(decorated)}")
+    if body_calls:
+        header.append(f"# calls: {', '.join(body_calls)}")
+    if body_ext:
+        header.append(f"# calls (outside the repo): {', '.join(body_ext)}")
     if n.get("docstring"):
         # Already redacted at graph-build time (`graph._redact_metadata`).
         header.append("# doc: " + n["docstring"].replace("\n", " ")[:300])

@@ -18,7 +18,7 @@ from .. import __version__
 from ..audit import timer as audit_timer
 from ..cache import DEFAULT_MAX_SIZE, DEFAULT_TTL, ResultCache
 from ..events import diagnostic
-from .common import INDEX_DIRNAME, PagedText
+from .common import INDEX_DIRNAME, _has_index, prepend_note
 from .tools import (
     SERVER_INSTRUCTIONS,
     TOOL_DESCRIPTIONS,
@@ -219,7 +219,10 @@ def run_tool(
         except Exception as exc:
             _audit(audit, name, args, elapsed, error=exc)  # the record survives a failing tool
             raise
-    _audit(audit, name, args, elapsed, text=text)
+    # A refused call (bad path, unknown node) is an error to the audit log too.
+    _audit(
+        audit, name, args, elapsed, text=text, error=text if isinstance(text, ToolError) else None
+    )
     return text
 
 
@@ -233,7 +236,7 @@ def _dispatch_tool(
     *,
     allow_foreign_index: bool = False,
 ) -> str:
-    if name == "repo_build_status" or name not in TOOL_DESCRIPTIONS:
+    if name in _INDEX_FREE_TOOLS or name not in TOOL_DESCRIPTIONS:
         return dispatch(None, name, args, cache=cache, tasks=tasks)
     index, pending = open_index_or_task(
         index_dir, repo, cache, tasks, allow_foreign_index=allow_foreign_index
@@ -262,7 +265,9 @@ def _dispatch_tool(
     # cannot find may be one the working tree just gained.
     if index is None or name not in _STALENESS_NOTED_TOOLS or not isinstance(text, str):
         return text
-    if _generation_moved(index, index_dir):
+    if not _has_index(Path(index_dir)):
+        note = GONE_NOTE  # answered from memory; a stale-check against nothing says nothing
+    elif _generation_moved(index, index_dir):
         note = MOVED_NOTE  # the answer came from an index a refresh has since replaced
         moved_room = _ceil_tokens(MOVED_NOTE) - stale
         if name in _TOKEN_BUDGETED_TOOLS and moved_room > 0 and not isinstance(text, ToolError):
@@ -289,15 +294,7 @@ def _dispatch_tool(
         text = note + (rest if sep and head.startswith("_note: index may be stale") else text)
         note = ""
     note = _incomplete_note(index) + note
-    if not note:
-        return text
-    # `note + text` is a plain str; keep a page's cursor for _meta.nextCursor.
-    cursor = getattr(text, "next_cursor", None)
-    text = note + text
-    if cursor:
-        text = PagedText(text)
-        text.next_cursor = cursor
-    return text
+    return prepend_note(note, text) if note else text
 
 
 def _ceil_tokens(note: str) -> int:
@@ -344,6 +341,14 @@ def _generation_moved(index: Any, index_dir: str | Path) -> bool:
         return False
     return bool(on_disk) and isinstance(held, dict) and on_disk != held.get("build_id")
 
+
+# Need no index: answering them must not start a build.
+_INDEX_FREE_TOOLS = frozenset({"repo_build_status", "repo_cache_stats"})
+
+GONE_NOTE = (
+    "_note: the index directory is gone from disk; this answer comes from the copy "
+    "this server loaded earlier. Rebuild with `repo2graph build` and restart the server._\n\n"
+)
 
 MOVED_NOTE = (
     "_note: the index was refreshed while this call ran, so these line numbers come from "
@@ -458,7 +463,12 @@ def build_mcp_server(
     one_call = anyio.CapacityLimiter(1)
 
     async def _list_tools_2x(ctx: Any, params: Any) -> Any:
-        return mcp.types.ListToolsResult(tools=get_tools(mcp.types, auto_build=repo is not None))
+        # A call writes when there is no index yet, or when the index is one this
+        # server may refresh in the background (it built it); a user's index never.
+        from ..tasks import _is_auto_built
+
+        building = repo is not None and (not _has_index(index_dir) or _is_auto_built(index_dir))
+        return mcp.types.ListToolsResult(tools=get_tools(mcp.types, auto_build=building))
 
     async def _call_tool_2x(ctx: Any, params: Any) -> Any:
         # Off the event loop, so a long build does not stall health probes; one at a time.
@@ -499,17 +509,20 @@ def build_mcp_server(
 
     async def _read_resource(ctx: Any, params: Any) -> Any:
         uri = str(params.uri)
-        text, mime = await anyio.to_thread.run_sync(
-            partial(
-                run_resource_read,
-                index_dir,
-                uri,
-                audit=audit,
-                cache=cache,
-                allow_foreign_index=allow_foreign_index,
-            ),
-            limiter=one_call,
-        )
+        try:
+            text, mime = await anyio.to_thread.run_sync(
+                partial(
+                    run_resource_read,
+                    index_dir,
+                    uri,
+                    audit=audit,
+                    cache=cache,
+                    allow_foreign_index=allow_foreign_index,
+                ),
+                limiter=one_call,
+            )
+        except ValueError as exc:
+            raise _invalid_params(mcp, exc) from None
         return mcp.types.ReadResourceResult(
             contents=[mcp.types.TextResourceContents(uri=uri, mime_type=mime, text=text)]
         )
@@ -527,7 +540,10 @@ def build_mcp_server(
         )
 
     async def _get_prompt(ctx: Any, params: Any) -> Any:
-        description, message = get_prompt(params.name, params.arguments)
+        try:
+            description, message = get_prompt(params.name, params.arguments)
+        except ValueError as exc:
+            raise _invalid_params(mcp, exc) from None
         return mcp.types.GetPromptResult(
             description=description,
             messages=[
@@ -558,6 +574,17 @@ def build_mcp_server(
     else:
         mcp_server = server_cls(server.name, version=server.version)
     return mcp_server
+
+
+def _invalid_params(mcp: Any, exc: Exception) -> Exception:
+    """A caller's bad URI or prompt as JSON-RPC -32602 with its message, not a bare -32603."""
+    error_cls = getattr(mcp, "MCPError", None) or getattr(mcp, "McpError", None)
+    if error_cls is None:  # pragma: no cover - every supported SDK has one
+        return exc
+    try:
+        return cast(Exception, error_cls(code=-32602, message=str(exc)))
+    except TypeError:  # pragma: no cover - an SDK taking ErrorData instead
+        return exc
 
 
 def _binds_beyond_loopback(host: str) -> bool:
@@ -867,6 +894,22 @@ def _staleness_ttl(text: str) -> float:
     return value
 
 
+def _bounded(kind: Any, low: float, high: float | None = None) -> Any:
+    """argparse type: a `kind` number in [low, high]."""
+
+    def parse(text: str) -> Any:
+        try:
+            value = kind(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
+        if not (low <= value <= (high if high is not None else value)):
+            limit = f"between {low:g} and {high:g}" if high is not None else f"at least {low:g}"
+            raise argparse.ArgumentTypeError(f"must be {limit}, got {text!r}")
+        return value
+
+    return parse
+
+
 def main(argv: list[str] | None = None) -> int:
     """Main CLI entrypoint for repo2graph-mcp."""
     p = argparse.ArgumentParser(
@@ -880,6 +923,7 @@ def main(argv: list[str] | None = None) -> int:
         "tool call if one does not exist yet "
         "(default: the directory holding --out)",
     )
+    p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     p.add_argument("-o", "--out", default=None, help="index directory (default: <repo>/.r2g)")
     p.add_argument(
         "--no-auto-build",
@@ -901,7 +945,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument(
         "--cache-size",
-        type=int,
+        type=_bounded(int, 0),
         default=DEFAULT_MAX_SIZE,
         metavar="N",
         help=f"cached tool results before the least recently used "
@@ -910,7 +954,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument(
         "--cache-ttl",
-        type=float,
+        type=_bounded(float, 0),
         default=DEFAULT_TTL,
         metavar="SECONDS",
         help=f"seconds a cached result is served before it is "
@@ -974,7 +1018,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     net.add_argument(
         "--port",
-        type=int,
+        type=_bounded(int, 1, 65535),
         default=8080,
         help="port to bind the SSE HTTP server to (default: 8080)",
     )

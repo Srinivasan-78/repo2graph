@@ -78,6 +78,11 @@ Postings = dict[str, list[tuple[int, int]]]
 TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]+")
 # IDENT_RE permits single-character identifiers (e.g. generic type params).
 IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# An HTTP route named in a question ("GET /users/{uid}"), matched against the
+# `route:<METHOD> <path>` nodes `--framework-edges` writes (derived.py).
+_ROUTE_RE = re.compile(r"(?:\b([A-Za-z]+)\s+)?(/[^\s?#'\"`]*)")
+# bindings.HTTP_METHODS' values, plus Django's `ANY`; "" is a method-less route.
+_ROUTE_METHODS = (*"GET POST PUT PATCH DELETE HEAD OPTIONS TRACE WS ANY".split(), "")
 QUALNAME_SEP_RE = re.compile(r"::|\.")
 SUBTOKEN_RE = re.compile(r"_|(?<=[a-z0-9])(?=[A-Z])")
 
@@ -339,7 +344,8 @@ def edge_dirs_for(shape: str) -> dict[str, tuple[str, ...]] | None:
     """The traversal filter a question shape implies, or None to keep the default."""
     if shape == "callers":
         return CALLER_EDGE_DIRS
-    if shape == "callees":
+    # A trace follows a request forward: callers would crowd out the next hop.
+    if shape in ("callees", "trace"):
         return CALLEE_EDGE_DIRS
     return None
 
@@ -1176,9 +1182,56 @@ class Index:
                     * (cnt / (cnt + BM25_K1 * ((1.0 - BM25_B) + BM25_B * length / self.avgdl)))
                 )
         self._boost_identifiers(query, acc)
+        handlers = self.route_handlers(query)
+        if handlers:
+            # A route has no text of its own: its handler is the answer, ranked first.
+            top = max(acc.values(), default=0.0) or 1.0
+            ids = {c.get("id") for nid in handlers for c in self.by_node.get(nid, [])[:1]}
+            for i in self._positions(ids):
+                acc[i] = top * IDENT_BOOST
         scored = [(s, i) for i, s in acc.items() if s]
         scored.sort(reverse=True)
         return scored
+
+    def route_handlers(self, query: str) -> dict[str, str]:
+        """{handler node id: route name} for each indexed HTTP route the query names.
+
+        Empty unless the index was built with `--framework-edges`. A path with
+        no method ("/users/{uid}") matches the route under every method.
+        """
+        out: dict[str, str] = {}
+        if "/" not in query:
+            return out
+        for method, path in _ROUTE_RE.findall(query):
+            path = path.rstrip(".,;:)!") or "/"
+            m = method.upper()
+            # "" is a method-less route, never a named one: no method given means all.
+            for verb in (m,) if m and m in _ROUTE_METHODS else _ROUTE_METHODS:
+                rid = f"route:{verb} {path}"
+                if not self.store.has(rid):
+                    continue
+                for dst, etype, direction, _edge in self.store.neighbours(rid):
+                    if etype == "ROUTES_TO" and direction == "out":
+                        out.setdefault(dst, rid[len("route:") :])
+        return out
+
+    def _mark_routes(self, query: str, seeds: list[Record]) -> None:
+        """Name, on each seed that handles a route the query names, that route."""
+        routes = self.route_handlers(query)
+        for s in seeds:
+            if s["node_id"] in routes:
+                s["route"] = routes[s["node_id"]]
+
+    def _positions(self, ids: set[Any]) -> list[int]:
+        """Chunk positions of the chunks with these ids."""
+        if isinstance(self.chunks, SqliteChunkList):
+            pos = self.chunks.store.chunk_positions()
+            return [pos[i] for i in ids if i in pos]
+        return [i for i, c in enumerate(self.chunks) if c.get("id") in ids]
+
+    def _without_tests(self, ranked: list[tuple[float, int]]) -> list[tuple[float, int]]:
+        """`ranked` without its test-file chunks."""
+        return [si for si in ranked if not is_test_path(self.chunks[si[1]].get("path") or "")]
 
     def _demote_test_seeds(self, ranked: list[tuple[float, int]]) -> list[tuple[float, int]]:
         """Re-rank a seed window so test and machine-written files lose near-ties to real source.
@@ -1305,16 +1358,26 @@ class Index:
         if not idents:
             return
         lowered = {t.lower() for t in idents}
+        # A plain English word ("built") naming a test fixture is not the
+        # question naming it; `snake_case`, `camelCase` and the like still are.
+        plain = {t for t in idents if t.isalpha() and t.islower()}
+        code = self._chunks_named(lowered - plain, acc)
+        tests_ok = asks_about_tests(query)
+        for i in code | self._chunks_named(plain, acc):
+            if i in code or tests_ok or not is_test_path(self.chunks[i].get("path") or ""):
+                acc[i] *= IDENT_BOOST
+
+    def _chunks_named(self, names: set[str], acc: dict[int, float]) -> set[int]:
+        """Positions in `acc` of chunks declaring one of `names` (lowercase)."""
+        if not names:
+            return set()
         if isinstance(self.chunks, SqliteChunkList):
-            named = self.chunks.store.chunks_named(lowered) & acc.keys()
-        else:
-            named = {
-                i
-                for i in acc
-                if not lowered.isdisjoint(n.lower() for n in declared_names(self.chunks[i]))
-            }
-        for i in named:
-            acc[i] *= IDENT_BOOST
+            return self.chunks.store.chunks_named(names) & acc.keys()
+        return {
+            i
+            for i in acc
+            if not names.isdisjoint(n.lower() for n in declared_names(self.chunks[i]))
+        }
 
     def _lexical_for_weakness(
         self,
@@ -2210,6 +2273,7 @@ class Index:
             secret,
             by_part=fill,
         )
+        self._mark_routes(query, seeds)
 
         # Validated even when nothing is expanded, so a bad preset always raises.
         expand_types, shape_dirs, min_confidence = _expansion_policy(
@@ -2265,7 +2329,9 @@ class Index:
         if fill:
             window = ranked[:FILL_WINDOW]
             if not asks_tests:
-                window = self._demote_test_seeds(window)
+                # The fill is a bonus spent on further source; tests crowded it
+                # out (half of "how are secrets redacted" was test bodies).
+                window = self._without_tests(window)
             more = self._pick_seeds(window, FILL_SEEDS, None, secret, seen_nodes, by_part=True)[0]
 
         def forms(c: Record) -> list[Record]:
@@ -2410,11 +2476,19 @@ def _expansion_policy(
 
 
 def _pack_order(picked: list[tuple[Record, str]]) -> list[tuple[Record, str]]:
-    """A pack's chunks in reading order: by path, then line."""
+    """A pack's chunks grouped by file, files in the order their best chunk was
+    picked (seeds first), lines in reading order within a file.
+
+    Not plain path order: that led answers with whichever file sorted first,
+    a CHANGELOG or an unrelated module header, ahead of the top seed.
+    """
+    rank: dict[str, int] = {}
+    for c, _text in picked:
+        rank.setdefault(c.get("path") or "", len(rank))
     return sorted(
         picked,
         key=lambda p: (
-            p[0].get("path") or "",
+            rank[p[0].get("path") or ""],
             p[0].get("start_line") or 0,
             p[0].get("id") or "",
         ),
@@ -2723,6 +2797,8 @@ def _cite_block(chunk: Record, text: str) -> str:
         )
     nid = chunk.get("node_id") or chunk.get("id") or ""
     nid_tag = f" [{nid}]" if chunk.get("citation_only") and nid else ""
+    if chunk.get("route"):
+        nid_tag += f" [handles {chunk['route']}]"
     head = (
         f"### [cite: {chunk.get('path') or ''}:{start}-{end}] `{qual}`{nid_tag}{mark} "
         f"({chunk.get('why') or ''})"

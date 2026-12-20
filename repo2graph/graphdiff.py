@@ -25,11 +25,12 @@ import re
 import subprocess
 from collections import defaultdict
 from collections.abc import Iterable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from .edgemeta import counts_as_call
-from .export import atomic_write, make_path
+from .export import AGENT_DIR, atomic_write, make_path
 from .export import path as artifact_path
 from .graph import Graph
 from .query import read_jsonl
@@ -46,6 +47,8 @@ def body_hashes(chunks: Iterable[Record]) -> dict[str, str]:
     The chunk header names the file, so it is cut off: the last
     `end_line - start_line + 1` lines are the body. A symbol split across
     several chunks gets no hash and is never paired as an exact rename.
+    The symbol's own name is masked, so a plain rename (def line and any
+    recursive call changed, nothing else) still hashes the same.
     """
     out: dict[str, str] = {}
     for c in chunks:
@@ -55,8 +58,21 @@ def body_hashes(chunks: Iterable[Record]) -> dict[str, str]:
             continue
         lines = (c.get("text") or "").split("\n")
         body = "\n".join(lines[-(end - start + 1) :]) if end >= start else ""
+        name = str(nid).rpartition("::")[2].rpartition(".")[2]
+        if name:
+            # Identifiers only: `return "red"` vs `return "blue"` is a real change.
+            body = _string_or_name_re(name).sub(partial(_mask_name, name), body)
         out[nid] = hashlib.sha256(body.encode("utf8", "surrogateescape")).hexdigest()
     return out
+
+
+def _mask_name(name: str, m: re.Match[str]) -> str:
+    return "\0" if m.group(0) == name else m.group(0)
+
+
+def _string_or_name_re(name: str) -> re.Pattern[str]:
+    """A string literal (left as is) or a whole-word `name` (masked)."""
+    return re.compile(rf"""("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\b{re.escape(name)}\b)""")
 
 
 def _edge_key(e: Record) -> tuple[Any, Any, Any]:
@@ -610,6 +626,39 @@ def _index_pair_spans(index: Any, old_index_dir: str | Path) -> DiffSpans:
     return out
 
 
+def _drop_index_output(
+    spans: dict[str, list[tuple[int, int]]], index_dir: Path, repo_path: str | Path | None
+) -> dict[str, list[tuple[int, int]]]:
+    """`spans` minus files of a repo2graph index: a committed `.r2g` is build output, not code.
+
+    An index is the one in use, or any directory holding `agent/manifest.json`.
+    """
+    from .discovery import _is_index_dir
+
+    root = Path(repo_path or ".").resolve()
+    own = index_dir.resolve()
+    if own.name == AGENT_DIR:
+        own = own.parent
+    seen: dict[str, bool] = {}
+
+    def is_index(d: str) -> bool:
+        if d not in seen:
+            full = root / d
+            # Discovery's own test, so a planted `agent/manifest.json` hides nothing.
+            seen[d] = full.resolve() == own or _is_index_dir(full)
+        return seen[d]
+
+    def output(p: str) -> bool:
+        parts = p.split("/")
+        return any(is_index("/".join(parts[:i])) for i in range(1, len(parts)))
+
+    out = DiffSpans()
+    out.update({p: v for p, v in spans.items() if not output(p)})
+    out.deleted = {p for p in getattr(spans, "deleted", ()) if not output(p)}
+    out.incomplete = list(getattr(spans, "incomplete", ()))
+    return out
+
+
 def _outside_symbols(line_spans: list[tuple[int, int]], sym_nodes: list[Record]) -> bool:
     """Whether a changed line lies outside every symbol: module-level code changed.
 
@@ -940,6 +989,7 @@ def find_affected_tests(
     spans = _spans_to_check(
         index, base_commit, repo_path, modified_files, modified_spans, old_index_dir
     )
+    spans = _drop_index_output(spans, index.dir, repo_path)
 
     walk = _TestWalk(index, min_confidence, follow_shadowed_builtins)
     for rel_path in spans:

@@ -18,31 +18,27 @@ Thanks for helping out.
 ```bash
 git clone https://github.com/Srinivasan-78/repo2graph
 cd repo2graph
-python3 -m venv .venv
-.venv/bin/pip install -e ".[dev]"
+uv sync --frozen --extra dev --extra mcp    # or: make install
 ```
 
-`.[dev]` pulls in `pytest`, `ruff`, `mypy`, and `pre-commit`; it does not pull in the `rag` or
-`mcp` extras, which are separate for a reason (see [docs/mcp.md](../docs/mcp.md) and the
-"Hosted builds" section below). Install those too if your change touches embeddings or the MCP
-server:
-
-```bash
-.venv/bin/pip install -e ".[dev,rag,mcp]"
-```
+This installs the exact versions CI tests, from `uv.lock`, into `.venv`. `dev` is `pytest`, `ruff`,
+`mypy` and `pre-commit`; `mcp` is the SDK the MCP-server tests need (without it they skip). The
+`rag` extra is left out because it pulls in torch; add `--extra rag` if your change touches
+embeddings. Without uv, `pip install -e ".[dev,mcp]"` in a venv works, but resolves newer
+versions than CI tests.
 
 ## Running tests
 
 ```bash
-.venv/bin/python -m pytest
+uv run pytest
 ```
 
 Before opening a PR, run **all three** gates CI runs:
 
 ```bash
-.venv/bin/ruff check .           # lint
-.venv/bin/ruff format --check .  # formatting — a SEPARATE gate from the line above
-.venv/bin/mypy repo2graph
+uv run ruff check .           # lint
+uv run ruff format --check .  # formatting — a SEPARATE gate from the line above
+uv run mypy repo2graph
 ```
 
 `ruff format --check` is the one people miss. `ruff check` passing says nothing about it: a
@@ -52,7 +48,7 @@ red CI run on an otherwise-finished PR.
 The Makefile has one target per gate, so the full set is:
 
 ```bash
-make lint format-check typecheck test
+uv run make lint format-check typecheck test
 ```
 
 Note that `make lint` alone is only `ruff check .` — it does **not** include the format check.

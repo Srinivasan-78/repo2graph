@@ -156,6 +156,7 @@ resident, `SqliteGraphStore` (standard-library `sqlite3`, opened read-only) answ
 calls in the same order from disk:
 
 ```python
+from repo2graph.query import Index
 from repo2graph.store import SqliteGraphStore
 
 store = SqliteGraphStore.from_index(".r2g", "graph.sqlite")  # streams the JSONL in once

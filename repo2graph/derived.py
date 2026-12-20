@@ -92,10 +92,11 @@ SCORED_ENTRYPOINTS = 200  # exact reach is a BFS each, so only rank the busiest
 def mark_entrypoints(g: Graph) -> None:
     """Flag the call-graph roots: symbols nothing else in the repo calls.
 
-    Those are the doors into a codebase — CLI commands, request handlers, test
-    bodies, public API — and they are where a reader tracing a flow has to
-    start. A symbol nested inside a function is skipped: an uncalled closure is
-    dead weight, not a door. `reach` (how many symbols the root can reach
+    Those are the doors into a codebase — CLI commands, request handlers,
+    public API — and they are where a reader tracing a flow has to start. A
+    symbol nested inside a function is skipped: an uncalled closure is dead
+    weight, not a door. Test code is skipped too: the runner calls every test
+    and fixture, so all of them would be "roots" and drown the real doors. `reach` (how many symbols the root can reach
     through CALLS) is filled in for the busiest roots only, so ranking them
     stays cheap on a big repo.
     """
@@ -127,6 +128,7 @@ def mark_entrypoints(g: Graph) -> None:
         and n.get("kind") in ENTRY_KINDS
         and nid not in called
         and nid not in nested
+        and not is_test_path(n.get("path", ""))
     ]
     for nid in roots:
         g.nodes[nid]["entrypoint"] = True
@@ -429,6 +431,9 @@ def _add_route(
         route_path=full,
         framework_decorator=fact["decorator"],
         path=rel,
+        # The declaring line (decorator or urlpattern entry), so the route cites.
+        start_line=fact.get("line"),
+        end_line=fact.get("line"),
     )
     g.add_edge(
         rid,

@@ -9,7 +9,7 @@
 Every answer cites file and line, and the benchmark against grep shows where grep wins.
 
 - **Cited:** every block of source it returns is headed `[cite: path:start-end]`.
-- **Bounded:** replies fit a token ceiling the tool enforces, at most 12,000 tokens over MCP.
+- **Bounded:** replies are sized by an estimate of characters / 4 and filled only to the budget / 1.2, a 20% margin under the ceiling (at most 12,000 tokens over MCP).
 - **Follows the code:** who calls whom, who imports what, and which files keep changing together in git.
 - **Where you already work:** the CLI, an MCP server for Claude Code and Cursor, or a GitHub Action.
 - **Measured against grep:** [where repo2graph wins, and where grep does](#is-it-better-than-grep).
@@ -22,6 +22,8 @@ uvx repo2graph demo                                   # bundled example repo, fi
 uvx repo2graph build . -o .r2g                        # index your own code
 uvx repo2graph rag "how does routing work" -o .r2g    # a cited, budget-bounded context pack
 ```
+
+The index holds full source text. Add `/.r2g/` to `.gitignore` unless you mean to commit it; `repo2graph setup` ignores the index it builds automatically.
 
 No `uvx`? It comes with [uv](https://docs.astral.sh/uv/getting-started/installation/). Or
 `pip install "repo2graph[mcp]"` and leave `uvx` off these commands.
@@ -168,9 +170,11 @@ What it does do that grep doesn't:
 
 - **Relationships in one hop.** `repo_neighbours` returns a symbol's callers, callees, base
   classes and defining file, each with a line number. Every edge carries a `confidence`: a name
-  that could mean several definitions is marked `ambiguous` and priced at `1/n`, not guessed.
-- **A hard ceiling.** The pack is measured, clamped and re-measured before it's returned
-  (12k tokens max over MCP), so an agent can't flood its own context through this tool.
+  that could mean several definitions is marked `ambiguous` and priced at `1/n`; a builtin-looking
+  method on a receiver of unknown type (`x.get()`, `self.store.insert()`) is kept as a guess at `0.2/n`.
+- **A bounded reply.** The pack is measured with a characters / 4 estimate and filled only to
+  the budget / 1.2, a 20% margin for tokenizers that count higher (12k tokens max over MCP), so an
+  agent can't flood its own context through this tool.
 - **Reverse closures from the graph.** `repo_blast_radius` walks what depends on a symbol,
   bounded by hop count and visit cap, with a citation per edge.
 
@@ -194,7 +198,7 @@ a drop-in replacement — there is no interactive desktop UI — and
 ## GitHub Action
 
 ```yaml
-- uses: actions/checkout@v4
+- uses: actions/checkout@v7
   with: { fetch-depth: 0 }   # full history, so CO_CHANGE edges are meaningful
 
 - uses: Srinivasan-78/repo2graph@v5
@@ -291,9 +295,11 @@ Run `repo2graph doctor` to diagnose environment and platform support.
 
 ```bash
 git clone https://github.com/Srinivasan-78/repo2graph && cd repo2graph
-python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
-make lint format-check typecheck test
+uv sync --frozen --extra dev --extra mcp     # the exact versions CI tests, from uv.lock
+uv run make lint format-check typecheck test
 ```
+
+No `make` (Windows): `uv run ruff check . && uv run ruff format --check . && uv run mypy repo2graph && uv run pytest`.
 
 Branch from `develop`. Start with [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md) and
 [docs/architecture.md](docs/architecture.md). The most useful contribution right now is new

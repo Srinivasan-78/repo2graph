@@ -172,6 +172,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     # Before the lock: `--exclude-group help` exits without touching -o.
     exclude_globs = _effective_exclude(args)
     outdir = _validated_outdir(args, repo_root=repo_path)
+    first_build = _check_previous_index(args, repo_path, outdir)
     config = _build_config(args, output_dir=str(outdir), scip_index=scip_index)
     # Before the build, so an edit made while it runs is a change the watch sees.
     baseline = (
@@ -267,9 +268,58 @@ def cmd_build(args: argparse.Namespace) -> int:
         report["incremental"] = g.incremental
     report["performance"] = performance
     records = {"nodes.jsonl": g.nodes.values(), "edges.jsonl": g.edges, "chunks.jsonl": chunk_list}
+    if first_build:
+        _hint_uncommitted_index(repo_path, outdir)
     return _finish_build(
         args, report, repo_path, outdir, config, (g.build_id, records), baseline=baseline
     )
+
+
+def _check_previous_index(args: argparse.Namespace, repo_path: Path, outdir: Path) -> bool:
+    """Refuse to replace another tree's index (#2); warn when CO_CHANGE edges will go (#10).
+
+    Returns whether this is the first build into `outdir`.
+    """
+    from .export import AGENT_DIR
+    from .status import _read_json, stored_source_root
+
+    if not artifact_path(outdir, "manifest.json").is_file():
+        return True
+    built_from = stored_source_root(outdir / AGENT_DIR)
+    if built_from is not None and not getattr(args, "force", False):
+        try:
+            same = os.path.samefile(built_from, repo_path)
+        except OSError:
+            same = False
+        if not same:
+            raise SystemExit(
+                f"error: {outdir} holds the index of {built_from}, not of {repo_path.resolve()}; "
+                "pick another -o, or pass --force to replace it"
+            )
+    cochange = _read_json(artifact_path(outdir, "stats.json")).get("edge:CO_CHANGE", 0)
+    if cochange and not args.git_history:
+        diagnostic(
+            f"warning: the previous build of {outdir} had {cochange} CO_CHANGE edges from "
+            "--git-history; this build has none. Pass --git-history N (or set git-history "
+            "in the repo's config file) to keep them"
+        )
+    return False
+
+
+def _hint_uncommitted_index(repo_path: Path, outdir: Path) -> None:
+    """Say once, on the first build, that `git add -A` would commit the index (#17)."""
+    from .discovery import _git_ignores
+    from .export import AGENT_DIR
+
+    root = repo_path.resolve()
+    if not outdir.is_relative_to(root) or _git_ignores(root, outdir / AGENT_DIR / "nodes.jsonl"):
+        return
+    if (root / ".git").exists():
+        rel = outdir.relative_to(root).as_posix()
+        diagnostic(
+            f"note: {rel}/ is inside this git work tree and not ignored, so `git add -A` "
+            f"would commit the index; add /{rel}/ to .gitignore unless you mean to commit it"
+        )
 
 
 def _finish_build(
@@ -285,6 +335,18 @@ def _finish_build(
     if getattr(args, "neo4j_uri", None):
         report["neo4j"] = _push_neo4j(args, outdir)
     _emit(json.dumps(report, indent=2))
+    stats = report.get("stats") or {}
+    if built and not stats.get("files"):
+        diagnostic(
+            f"warning: no source files were found under {repo_path}, so the index is empty; "
+            "check the path, --include/--exclude, or ask `repo2graph explain-path FILE`"
+        )
+    elif built and sys.stderr.isatty():
+        # stdout stays the JSON report scripts and the Action parse; this line is for people.
+        diagnostic(
+            f"built {outdir}: {stats.get('files', 0)} files, {stats.get('nodes', 0)} nodes, "
+            f"{stats.get('edges', 0)} edges, {report.get('chunks', 0)} chunks"
+        )
     _save_query_cache(outdir, *built)
     if built:
         built[1]["chunks.jsonl"].clear()
@@ -482,25 +544,45 @@ SETUP_CLIENTS = {
 }
 
 
+def _runs_from_source() -> bool:
+    """An editable, local-directory or VCS install: PyPI's copy is not this code."""
+    from importlib.metadata import PackageNotFoundError, distribution
+
+    try:
+        return distribution("repo2graph").read_text("direct_url.json") is not None
+    except PackageNotFoundError:
+        return True  # imported from a checkout, never installed
+
+
 def _mcp_launcher() -> tuple[str, list[str]] | None:
-    """A command this machine has that starts the MCP server, or None."""
+    """A command this machine has that starts the MCP server, or None.
+
+    Pinned to this version, so the server an agent starts is the one `setup`
+    ran; a source install runs this interpreter, since PyPI's would differ.
+    """
     from importlib.util import find_spec
 
-    if shutil.which("uvx"):
-        return "uvx", ["--from", "repo2graph[mcp]", "repo2graph-mcp"]
-    if shutil.which("pipx"):
-        return "pipx", ["run", "--spec", "repo2graph[mcp]", "repo2graph-mcp"]
+    from . import __version__
+
+    local = None
     if find_spec("mcp"):
         from importlib.metadata import PackageNotFoundError, version
 
         try:
             installed = version("mcp")
         except (PackageNotFoundError, OSError, ValueError):
-            return None
+            installed = ""
         major = installed.split(".", 1)[0].strip()
         if major.isdigit() and int(major) >= 2:
-            return sys.executable, ["-m", "repo2graph.mcp"]
-    return None
+            local = (sys.executable, ["-m", "repo2graph.mcp"])
+    if local and _runs_from_source():
+        return local
+    spec = f"repo2graph[mcp]=={__version__}"
+    if shutil.which("uvx"):
+        return "uvx", ["--from", spec, "repo2graph-mcp"]
+    if shutil.which("pipx"):
+        return "pipx", ["run", "--spec", spec, "repo2graph-mcp"]
+    return local
 
 
 def _add_mcp_server(file: Path, key: str, folder: str, launcher: tuple[str, list[str]]) -> str:
@@ -530,7 +612,9 @@ def _add_mcp_server(file: Path, key: str, folder: str, launcher: tuple[str, list
 
 def cmd_setup(args: argparse.Namespace) -> int:
     """Index a project and connect the coding agents used in it."""
-    from .tasks import build_index
+    from .export import AGENT_DIR
+    from .status import compute_freshness
+    from .tasks import _is_auto_built, build_index
 
     root = Path(args.path)
     if not root.is_dir():
@@ -552,13 +636,26 @@ def cmd_setup(args: argparse.Namespace) -> int:
         file, key, folder = SETUP_CLIENTS[name]
         _emit(f"{name:7} {file}: {_add_mcp_server(root / file, key, folder, launcher)}")
     out = root / ".r2g"
+    verdict = "built"
     if artifact_path(out, "manifest.json").is_file():
-        _emit(f"index   {out}: already there")
-    else:
+        fresh = compute_freshness(root, out, out / AGENT_DIR)
+        if fresh.status != "stale":
+            verdict = "already there, up to date" if fresh.is_current else "already there"
+        elif _is_auto_built(out):
+            verdict = "rebuilt"
+        else:
+            # Built by hand: only its owner knows the flags a rebuild must keep.
+            verdict = (
+                f"stale ({', '.join(fresh.reasons)}); refresh it with "
+                f"`repo2graph build {root} -o {out} --incremental` and your usual flags"
+            )
+    if verdict in ("built", "rebuilt"):
         try:
-            build_index(root, out)
+            done = build_index(root, out, replace_auto=verdict == "rebuilt")
         except ValueError as exc:
             raise SystemExit(f"error: {exc}") from None
-        _emit(f"index   {out}: built")
+        if not done:
+            verdict = "left alone: another build replaced it meanwhile"
+    _emit(f"index   {out}: {verdict}")
     _emit("\nRestart your agent, then ask it about this code.")
     return 0

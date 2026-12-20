@@ -11,11 +11,13 @@ from __future__ import annotations
 import hashlib
 import json
 import locale
+import os
 import platform
 import re
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -352,12 +354,56 @@ def check_mcp_server() -> CheckResult:
             ),
         )
 
+    broken = _foreign_launcher_error(launcher) if launcher else None
+    if broken:
+        return CheckResult(
+            name,
+            "warn",
+            f"mcp {installed} is fine, but the `repo2graph-mcp` on PATH is another install "
+            f"that does not start: {broken}",
+            details=details,
+            remediation=(
+                f"Remove or upgrade the stale install at {launcher}, or put "
+                f"{sysconfig.get_path('scripts')} first on PATH."
+            ),
+        )
+
     return CheckResult(
         name,
         "ok",
         f"mcp {installed} satisfies {SDK_SPEC}",
         details=details,
     )
+
+
+def _foreign_launcher_error(launcher: str) -> str | None:
+    """Why a `repo2graph-mcp` from outside this install fails `--help`, or None.
+
+    One beside this interpreter is this install and is not run (its import
+    cost is seconds); another one may be a stale global install whose entry
+    point no longer imports.
+    """
+    here = {
+        os.path.normcase(str(Path(d).resolve()))
+        for d in (sysconfig.get_path("scripts"), Path(sys.executable).parent)
+    }
+    if os.path.normcase(str(Path(launcher).resolve().parent)) in here:
+        return None
+    try:
+        proc = subprocess.run(
+            [launcher, "--help"],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        return None  # slow is not broken
+    except OSError as exc:
+        return str(exc)
+    if proc.returncode == 0:
+        return None
+    lines = proc.stderr.decode("utf8", "replace").strip().splitlines()
+    return lines[-1] if lines else f"exit code {proc.returncode}"
 
 
 def check_permissions(path: Path | str) -> CheckResult:

@@ -91,7 +91,9 @@ def _resolve_vectors(
 
     try:
         embedder = make_embedder(
-            getattr(args, "embed_model", None), getattr(args, "embed_backend", None)
+            getattr(args, "embed_model", None),
+            getattr(args, "embed_backend", None),
+            (idx.vector_meta or {}).get("model_id"),
         )
     except (RuntimeError, ValueError) as exc:
         raise SystemExit(str(exc)) from None
@@ -361,6 +363,11 @@ def cmd_rag(args: argparse.Namespace) -> int:
 
 
 def _rag_output(args: argparse.Namespace, pack: dict[str, Any]) -> int:
+    if not pack.get("chunks"):
+        diagnostic(
+            "note: no indexed code matched this question; the pack holds only the repo map "
+            "(rephrase with names from the code, or check `repo2graph stats` for an empty index)"
+        )
     if args.answer:
         from .answer import stream_answer, verify_grounding
 
@@ -572,6 +579,9 @@ def verify_rag(
     meta = idx.vector_meta or {}
     report["model_id"] = meta.get("model_id")
     report["dim"] = meta.get("dim")
+    from .embed import backend_for
+
+    report["embed_backend"] = backend_for(embed_backend, meta.get("model_id"))
 
     # fuse_ok cannot see missing chunk vectors, which silently disable fusion.
     missing = cast(int, report["unvectorised_chunks"])
@@ -579,7 +589,7 @@ def verify_rag(
     from .embed import make_embedder
 
     try:
-        embedder = make_embedder(embed_model, embed_backend)
+        embedder = make_embedder(embed_model, embed_backend, meta.get("model_id"))
         report["backend_available"] = True
     except (RuntimeError, ValueError) as exc:
         report["backend_available"] = False
@@ -687,7 +697,9 @@ def format_stats_summary(data: dict[str, Any]) -> str:
         "Exclusions:",
         f"  Dotfiles/Dirs:         {data.get('skipped_dotfile', 0)}",
         f"  Vendor Dirs:           {data.get('skipped_vendor', 0)}",
-        f"  Secrets:               {data.get('skipped_secret', 0)}",
+        f"  Secret Files:          {data.get('skipped_secret', 0)}",
+        f"  Secret Chunks:         {data.get('redacted_secret_chunks', 0)} redacted, "
+        f"{data.get('skipped_secret_chunks', 0)} dropped",
         f"  Binary Files:          {data.get('skipped_binary', 0)}",
         f"  Too Large:             {data.get('skipped_too_large', 0)}",
         f"  Gitignored:            {data.get('skipped_gitignore', 0)}",
@@ -881,6 +893,12 @@ def cmd_explain_path(args: argparse.Namespace) -> int | None:
         _emit(json.dumps(res, indent=2))
     else:
         status_str = "INCLUDED" if res["included"] else "EXCLUDED"
+        if res.get("would_include"):
+            status_str = "NOT ON DISK (would be INCLUDED)"
+        elif res.get("directory"):
+            status_str = "DIRECTORY (not excluded; its files are judged one by one)"
+        elif res.get("exists") is False:
+            status_str = "NOT ON DISK (would be EXCLUDED)"
         lines = [
             f"Path:            {res['path']}",
             f"Relative Path:   {res['relative_path']}",
@@ -978,15 +996,23 @@ _COMPLETION_SETUP = {
     "bash": 'eval "$(register-python-argcomplete repo2graph)"\n',
     "zsh": 'autoload -U bashcompinit && bashcompinit\neval "$(register-python-argcomplete repo2graph)"\n',
     "fish": "register-python-argcomplete --shell fish repo2graph | source\n",
+    # argcomplete 3.3+ writes PowerShell; add the line to $PROFILE to keep it.
+    "powershell": "register-python-argcomplete --shell powershell repo2graph | Out-String | Invoke-Expression\n",
 }
 
 
 def cmd_completion(args: argparse.Namespace) -> int:
     """Print shell completion script or setup instructions."""
+    import importlib.util
+
     shell = getattr(args, "shell", "bash")
+    if importlib.util.find_spec("argcomplete") is None:
+        diagnostic(
+            'warning: argcomplete is not installed, so this script will not work yet; run: pip install "repo2graph[completion]"'
+        )
     if shell in _COMPLETION_SETUP:
         _emit(
-            f"# {shell.capitalize()} completion for repo2graph\n"
+            f"# {'PowerShell' if shell == 'powershell' else shell.capitalize()} completion for repo2graph\n"
             '# Prerequisite: pip install "repo2graph[completion]"\n' + _COMPLETION_SETUP[shell]
         )
     return 0

@@ -69,7 +69,7 @@ def test_typescript_class_field_functions_are_indexed(field: str) -> None:
     """Arrow functions, function expressions, generics and `#private` alike."""
     syms = _qualnames(TS_SOURCE, "typescript")
     assert field in syms, f"{field} missing; got {sorted(syms)}"
-    assert syms[field] == "function"
+    assert syms[field] == "method"  # a function defined in a class is a method
 
 
 @pytest.mark.parametrize("field", ["Ctx.json", "Ctx.text"])
@@ -77,7 +77,7 @@ def test_javascript_class_field_functions_are_indexed(field: str) -> None:
     """`field_definition` is the JavaScript grammar's name for the same thing."""
     syms = _qualnames(JS_SOURCE, "javascript")
     assert field in syms, f"{field} missing; got {sorted(syms)}"
-    assert syms[field] == "function"
+    assert syms[field] == "method"
 
 
 @pytest.mark.parametrize("lang,source", [("typescript", TS_SOURCE), ("javascript", JS_SOURCE)])

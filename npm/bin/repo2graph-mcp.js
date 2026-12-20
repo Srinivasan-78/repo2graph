@@ -18,7 +18,8 @@ const { spawn, spawnSync } = require("node:child_process");
 const path = require("node:path");
 const fs = require("node:fs");
 
-const PACKAGE_SPEC = "repo2graph[mcp]";
+// Pinned to this package's own version; scripts/version_surfaces.py bumps it.
+const PACKAGE_SPEC = "repo2graph[mcp]==5.3.0";
 const CONSOLE_SCRIPT = "repo2graph-mcp";
 
 // npx, pnpm, bunx and `npm install -g` put this launcher on PATH under the

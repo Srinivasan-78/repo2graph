@@ -63,7 +63,7 @@ are listed in [the README](../README.md#five-questions-to-start-with).
 repo2graph setup [path] [--client claude|cursor|vscode]
 ```
 
-Indexes the project into `.r2g` (unless an index is already there) and adds repo2graph to the
+Indexes the project into `.r2g` and adds repo2graph to the
 agents' own config files, keeping whatever else is in them:
 
 | Client | File | Added by default |
@@ -75,7 +75,15 @@ agents' own config files, keeping whatever else is in them:
 `--client` picks clients explicitly and can be repeated. Running it again changes nothing. A
 config file that is a symlink, or not plain JSON, is left alone and reported. The added entries
 start the server with `uvx`, or `pipx` without it, or this Python when the `mcp` extra is installed
-(`pip install "repo2graph[mcp]"`). With none of them, `setup` stops and says what to install.
+(`pip install "repo2graph[mcp]"`). `uvx` and `pipx` are pinned to the running version
+(`repo2graph[mcp]==X.Y.Z`), so the server an agent starts is the one `setup` ran; an editable,
+local-directory or git install uses this Python instead, since PyPI's copy is different code.
+With none of them, `setup` stops and says what to install.
+
+An index already in `.r2g` is checked for freshness: one `setup` built is rebuilt when stale,
+and one you built by hand is left alone with the `build --incremental` command that refreshes it
+(only you know the flags it was built with). A new index gets a `.gitignore` of `*`, so
+`git add -A` never commits its full source text.
 
 ## `build` — make the map
 
@@ -91,7 +99,7 @@ repo2graph build /path/to/project -o .r2g --git-history 200
 | `--exclude` | none | Glob(s) to skip, e.g. `'**/test/**'`. Patterns are globs, not gitignore rules: a trailing slash is stripped and a pattern with no `/` left matches a *file name* at any depth, so `--exclude tests/` matches only a file literally named `tests` and still indexes the directory. Spell a directory as `dir/**` (or use `--exclude-dir NAME`). |
 | `--parse-policy` | `best-effort` | AST error handling policy: `best-effort` (log and continue), `warn` (emit stderr warnings), `strict` (fail build on syntax error). |
 | `--parse-timeout` | `10` | Wall-clock budget, in seconds, for one file's parse. A file over it keeps its file node but gets no symbols, is counted as `skipped_parse_timeout` in `stats.json`, and is named in a stderr warning (`--parse-policy strict` fails the build instead). Enforced by killing the parse worker, so it holds even though tree-sitter cannot be interrupted; Linux workers also have their address space capped, and a file that exhausts it or crashes the parser is counted as `skipped_parse_crash`. `0` turns the budget off, and with it a serial build's worker: every file then parses in-process. Deliberately not a `.repo2graph.toml` key: the repository being indexed must not be able to lift it. |
-| `--git-history` | `0` | Commits to read for `CO_CHANGE` arrows. Capped at 5000. |
+| `--git-history` | `0` | Commits to read for `CO_CHANGE` arrows. Capped at 5000. Not remembered between builds: rebuilding an index that had `CO_CHANGE` edges without it (`--incremental` included) drops them, and says so on stderr. Set `git-history` in the [config file](#config-file) to make it stick. The MCP server's auto-built index reads 200 commits unless the config file says otherwise. |
 | `--git-authors` | off | With `--git-history`, record on each file node who changed it in those commits: `authors: [{"name", "commits"}]`, at most five, most commits first. Display names after `.mailmap`, never email addresses. Off by default because the index is often committed or uploaded, and names are personal data. |
 | `--reference-edges` | off | Also record `READS`/`WRITES` of module-level variables and class fields and `REFERENCES` to types named in annotations, for Python and JS/TS. Module- and class-level assignments become `variable`/`constant`/`field` symbols. Precision limits: docs/architecture.md, *Reference edges*. Also `reference-edges = true` in `.repo2graph.toml`. |
 | `--framework-edges` | off | Also record `ROUTES_TO` from each decorator-declared HTTP route to its handler, `INJECTS` for FastAPI `Depends`/`Security`, and `MODELS` between ORM models, for Python and JS/TS, and `USES_FIXTURE` from a pytest test or fixture to the fixtures it receives. Adds a `route` node per endpoint, named `<METHOD> <path>` with the controller's mount prefix joined on. Decorator-declared routing only (FastAPI, Flask, Starlette, Sanic, NestJS) -- a route registered by a call, like Express `app.get("/x", handler)` or Django `urlpatterns`, gets no edge. Limits: docs/architecture.md, *Framework edges*. Also `framework-edges = true` in `.repo2graph.toml`. |
@@ -124,9 +132,16 @@ repo2graph build /path/to/project -o .r2g --git-history 200
 | `--secret-keyword` | none | Custom substring keyword for secret file matching (repeatable). |
 | `--secret-dir` | none | Custom directory name for secret directory matching (repeatable). |
 | `--allow-symlink-out` | off | Allow `-o` to point through a symbolic link. Off by default to prevent accidental writes outside the repo tree. |
-| `--force` | off | Allow overwriting an existing directory that was not created by repo2graph. Without this flag, build refuses to write into any non-empty directory that does not contain a recognised index. |
+| `--force` | off | Allow overwriting an existing directory that was not created by repo2graph, or an index built from a different source tree. Without this flag, build refuses to write into any non-empty directory that does not contain a recognised index, and refuses `-o` pointing at another project's index (its recorded source root still exists and is not this one). |
 | `--lock-timeout` | `60` | Seconds to wait for the per-output-directory build lock before failing. Increase this when several CI jobs share the same network-mounted output path. A lock file that cannot be created at all fails immediately instead of waiting out the timeout — a read-only mount, a full disk or a missing parent directory does not clear by itself. The exception is Windows, where a permission error is also what a transient sharing violation raises while OneDrive, an antivirus scanner or the search indexer holds a new index's files open; there it keeps retrying for the full timeout and reports the permission error only once that is spent. |
 | `--debug` | off | Enable debug mode: re-raise unexpected internal errors instead of swallowing them (also controlled via `REPO2GRAPH_DEBUG=1`). |
+
+`build` prints its JSON report on stdout (the Action and scripts parse it); people get a one-line
+summary on stderr when it is a terminal. An empty result is a warning, not silence. The first
+build into a directory inside a git work tree that `.gitignore` does not cover says so once:
+`.r2g/.gitignore` keeps only machine-local files out, so `git add -A` would commit the rest.
+Add `/.r2g/` to `.gitignore` unless you mean to commit the index. A file git lists under a
+`build/` directory is still skipped as build output, with a note naming how many.
 
 **Examples:**
 ```bash
@@ -474,7 +489,7 @@ was cut for size. The page is still deterministic: the same graph writes the sam
 bytes.
 
 `stats` prints `agent/stats.json` verbatim by default — that has always been the
-default, and `--json` is just an explicit way to ask for it. Pass `--format text`
+default, and `--json` is just an explicit way to ask for it (same as `--format json`). Pass `--format text`
 for a formatted summary of the same counts, covering:
 - **Calls resolution breakdown**: `calls_scoped` (resolved within class/file/imports), `calls_unique_global`, `calls_ambiguous`, `calls_untyped_receiver` (the subset of ambiguous calls that are builtin method names on an untyped receiver), and `calls_external`.
 - **Inheritance metrics**: `unresolved_bases` counting base classes that could not be mapped to an indexed class node.
@@ -977,6 +992,13 @@ Reason:          Path component '.git' is in excluded dot-directory filter (DEFA
 `--json` returns the same facts as data: `path`, `relative_path`, `included`,
 `rule`, `reason`, `precedence_step`.
 
+A path that does not exist yet is still judged by every rule that reads only its
+name — skip directories, `.gitignore`, secrets, `--include`/`--exclude` — so
+"would `.env` be excluded?" has an answer: the rule that would exclude it, with
+`exists: false`, or `not_found` with `would_include: true` when none would. A
+directory is reported as `non_regular_file` with `directory: true` once no
+skip-directory or `.gitignore` rule excludes it; its files are judged one by one.
+
 ### Precedence order
 
 `explain_path` (`repo2graph/discovery.py`, still importable from
@@ -985,7 +1007,7 @@ Reason:          Path component '.git' is in excluded dot-directory filter (DEFA
 | Step | Rule | What it means |
 | --- | --- | --- |
 | 0 | `outside_root` | The path resolves outside `-r`/`--repo`. |
-| 1 | `not_found` | The path does not exist on disk. |
+| 1 | `not_found` | The path does not exist on disk, and no name-based rule below would exclude it. |
 | 1 | `undecodable_path` | The relative path is not encodable as UTF-8, so no JSONL, overview or HTML writer downstream can emit it. |
 | 1 | `unsafe_path` | The relative path holds a control, line-separator or hidden character, which would forge structure wherever the path is printed — a newline starts a fake `[cite: ...]` header in a pack. |
 | 2 | `skip_dir` | A path component is a dot-directory, or is in `DEFAULT_SKIP_DIRS` / `--exclude-dir` (`vendor/` only counts here when `--include-vendor` is off). |
@@ -1043,7 +1065,9 @@ counts how many were hidden. `--include-secrets` opts back in;
 
 ## `completion` — shell tab completion
 
-Prints shell completion configuration for `bash`, `zsh`, or `fish`.
+Prints shell completion configuration for `bash`, `zsh`, `fish` or `powershell`
+(PowerShell needs argcomplete 3.3 or newer). It warns on stderr when `argcomplete`
+is not installed, since the script then does nothing.
 Tab completion relies on `argcomplete`, available via the `completion` extra:
 
 ```bash
@@ -1069,13 +1093,18 @@ eval "$(repo2graph completion zsh)"
 repo2graph completion fish | source
 ```
 
+**PowerShell** (add the line to `$PROFILE` to keep it):
+```powershell
+repo2graph completion powershell | Out-String | Invoke-Expression
+```
+
 ## In CI: the GitHub Action
 
 repo2graph is published on the GitHub Marketplace, so it is one step in any
 workflow.
 
 ```yaml
-- uses: actions/checkout@v4
+- uses: actions/checkout@v7
   with: { fetch-depth: 0 }   # full history, so CO_CHANGE edges are meaningful
 - uses: Srinivasan-78/repo2graph@v5
   with:
@@ -1225,7 +1254,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: Srinivasan-78/repo2graph@v5
         with:
           commit-branch: graph  # DANGEROUS: untrusted code can trigger branch push
@@ -1244,7 +1273,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: Srinivasan-78/repo2graph@v5
         with:
           artifact-name: pr-graph
@@ -1310,7 +1339,7 @@ jobs:
   index:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - uses: Srinivasan-78/repo2graph@v5

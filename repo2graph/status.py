@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import hmac
+import io
 import json
 import os
 import re
@@ -19,7 +20,7 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from .export import LOCAL_FILE, SECTIONS, atomic_write
 from .export import path as artifact_path
@@ -1083,4 +1084,5 @@ def _sha256(path: Path) -> str:
     from .graph import _safe_open
 
     with _safe_open(path) as fh:
-        return hashlib.file_digest(fh, "sha256").hexdigest()  # type: ignore[arg-type]
+        # cast: typeshed's overloads moved between mypy 2.4 and 2.5; the handle is a buffered reader.
+        return hashlib.file_digest(cast("io.BufferedReader", fh), "sha256").hexdigest()

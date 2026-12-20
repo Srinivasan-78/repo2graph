@@ -1311,7 +1311,7 @@ def _cap_file_count(
     if limit_policy == "fail":
         raise GraphLimitExceeded(
             f"Graph file limit exceeded: found {len(files)} files (max_files={max_files}). "
-            "Use --max-files to increase the limit or filter with --include/--exclude."
+            "Rebuild with `repo2graph build --max-files N` to raise the limit or filter with --include/--exclude."
         )
     g.limits_hit["files_dropped_over_max_files"] = len(files) - max_files
     g._note_limit(
@@ -2169,7 +2169,19 @@ class _CallResolver:
             )
             if inherited:
                 return inherited, "base_class", 0, uncertain
-        if tier2 := [c for c in self.by_name_path.get((callee, rel), ()) if c in pool]:
+        tier2 = [c for c in self.by_name_path.get((callee, rel), ()) if c in pool]
+        # A bare call of a name a function binds itself (assignment, parameter,
+        # loop or `with` target, nested `def`) calls that value, never a
+        # same-named definition elsewhere: only a function nested in the caller
+        # or one of its enclosing scopes qualifies, else it stays unresolved.
+        if sites and all(cd.get("receiver") == "none" and cd.get("local") for cd in sites):
+            parts = sym.qualname.split(".")
+            scopes = {".".join(parts[:i]) for i in range(1, len(parts) + 1)}
+            tier2 = [
+                c for c in tier2 if self.g.nodes[c].get("qualname", "").rpartition(".")[0] in scopes
+            ]
+            return (tier2, "same_file", 1, False) if tier2 else ([], "", 0, False)
+        if tier2:
             return tier2, "same_file", 1, False
         # A call through a local binding (a parameter shadowing the import) is
         # not a call of the import, so the imported file's symbols are no tier.

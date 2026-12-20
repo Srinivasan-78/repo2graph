@@ -112,7 +112,7 @@ def test_parse_extracts_symbols_calls_and_imports():
     pf = parse_source(PKG_MAIN.encode(), "python")
     kinds = {s.qualname: s.kind for s in pf.symbols}
     assert kinds["Runner"] == "class"
-    assert kinds["Runner.run"] == "function"
+    assert kinds["Runner.run"] == "method"
     assert kinds["entry"] == "function"
     run = next(s for s in pf.symbols if s.qualname == "Runner.run")
     assert "helper" in run.calls
@@ -2547,7 +2547,7 @@ protocol Named {
     assert pf.symbols, "swift grammar produced no symbols"
     kinds = {s.qualname: s.kind for s in pf.symbols}
     assert kinds["Greeter"] == "class"
-    assert kinds["Greeter.greet"] == "function"
+    assert kinds["Greeter.greet"] == "method"
     assert kinds["Named"] == "protocol"
     greet = next(s for s in pf.symbols if s.qualname == "Greeter.greet")
     assert "print" in greet.calls and "helper" in greet.calls

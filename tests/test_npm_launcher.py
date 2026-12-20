@@ -177,7 +177,7 @@ def test_launcher_explains_itself_when_no_python_launcher_is_installed(tmp_path)
     assert "no working Python launcher found" in stderr
     # The install routes it points at, and nothing that silently installs one.
     assert "uv" in stderr and "pipx" in stderr
-    assert 'pip install "repo2graph[mcp]"' in stderr
+    assert 'pip install "repo2graph[mcp]==' in stderr  # pinned to this launcher's release
     # Diagnostics go to stderr only: stdout is the MCP JSON-RPC stream.
     assert proc.stdout == b"", f"launcher wrote to stdout: {proc.stdout!r}"
 

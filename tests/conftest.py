@@ -190,6 +190,28 @@ def write_big_repo(root: Path) -> Path:
     return repo
 
 
+def _checkout_index_state() -> dict[str, int]:
+    return {
+        str(p.relative_to(REPO_ROOT)): p.stat().st_mtime_ns
+        for p in (REPO_ROOT / ".r2g").rglob("*")
+        if p.is_file()
+    }
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _checkout_index_untouched():
+    """Fail the run if any test wrote into the checkout's own `.r2g`.
+
+    A cwd-relative `-o .r2g` without `monkeypatch.chdir(tmp_path)` silently
+    replaced the developer's real index with a one-file fixture.
+    """
+    before = _checkout_index_state()
+    yield
+    assert _checkout_index_state() == before, (
+        "a test wrote into the checkout's .r2g; chdir to tmp_path first"
+    )
+
+
 @pytest.fixture(scope="session")
 def big_index(tmp_path_factory):
     """Read-only: session scoped so the twenty-module build runs once."""

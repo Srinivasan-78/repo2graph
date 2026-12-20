@@ -883,6 +883,7 @@ def write_overview_human(g: Graph, path: Path, top: int = 25, *, sha: str | None
     out += ["## At a glance", "", "| Metric | Value |", "| --- | --- |"]
     out.append(f"| Files indexed | {len(files)} |")
     out.append(f"| Functions | {g.stats.get('symbol:function', 0)} |")
+    out.append(f"| Methods | {g.stats.get('symbol:method', 0)} |")
     out.append(f"| Classes | {g.stats.get('symbol:class', 0)} |")
     out.append(f"| Total edges | {g.stats.get('edges', len(g.edges))} |")
     lang_str = ", ".join(f"{k}={v}" for k, v in langs.most_common(12) if k) or "none detected"
@@ -1261,12 +1262,11 @@ def write_manifest(
                 "kind": n["kind"],
                 "reach": n.get("reach"),
             }
-            # Tests are entry points too, but not what a reader is looking for.
-            for n in sorted(entry, key=lambda n: is_test_path(n["path"]))[:25]
+            for n in entry[:25]
         ],
         "entrypoint_rule": (
             "a function or method that no CALLS edge points at and that is "
-            "not nested inside another function"
+            "not nested inside another function, and that is not test code"
         ),
         # As a number, for consumers calibrating a confidence filter; in no other artifact.
         "max_call_candidates": mcc,
@@ -1295,7 +1295,8 @@ def _stats_extra(g: Graph, sha: str | None = None) -> dict[str, Any]:
     """Additive stats.json fields, computed from the in-memory graph at write time."""
     indeg: Counter[str] = Counter()
     for e in g.edges:
-        if e["type"] in ("IMPORTS", "CALLS"):
+        # Ambiguous CALLS are guesses (every `dict.get` "calls" each `.get` method), not hubs.
+        if e["type"] == "IMPORTS" or (e["type"] == "CALLS" and not e.get("ambiguous")):
             indeg[e["dst"]] += 1
     testable = g.stats.get("testable_symbols", 0)
     hubs = sorted(

@@ -6,6 +6,9 @@ import time
 from typing import Any
 
 import pytest
+
+pytest.importorskip("mcp")  # the SSE transport and starlette come with repo2graph[mcp]
+
 from starlette.testclient import TestClient
 
 from repo2graph.mcp.server import (

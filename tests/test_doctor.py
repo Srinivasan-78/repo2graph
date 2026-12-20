@@ -62,9 +62,13 @@ def test_doctor_mcp_server_ok_in_this_environment():
     the day the floor moves, which is exactly when it should instead be proving
     that doctor moved with it.
     """
+    pytest.importorskip("mcp")
     from repo2graph.mcp.server import SDK_SPEC
 
-    res = check_mcp_server()
+    # The SDK verdict alone: a stale `repo2graph-mcp` elsewhere on this machine's
+    # PATH is a separate warning (tests/test_firstuser_diag.py).
+    with patch("repo2graph.doctor.shutil.which", return_value=None):
+        res = check_mcp_server()
     assert res.status == "ok", res.summary
     assert SDK_SPEC in res.summary
     assert any("installed SDK" in d for d in res.details)
@@ -85,6 +89,7 @@ def test_doctor_rejects_the_sdk_major_the_server_rejects():
     on it; doctor has to say so too, or it certifies a setup that cannot work."""
     import importlib
 
+    pytest.importorskip("mcp")
     mcp_server = importlib.import_module("repo2graph.mcp.server")
     with patch.object(mcp_server, "_sdk_version", return_value="1.30.0"):
         res = check_mcp_server()

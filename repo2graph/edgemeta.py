@@ -211,10 +211,15 @@ def describe(edge: dict[str, Any]) -> str:
     method = str(edge.get("method") or "unknown")
     bits = []
     if isinstance(conf, (int, float)):
-        if conf >= 1.0:
+        n = edge.get("candidate_count")
+        if conf >= 1.0 and isinstance(n, int) and n > 1:
+            # Scope picked one of several same-named definitions: certain only
+            # as far as that scope rule is, so never call it unambiguous.
+            how = edge.get("resolution_kind") or "scope"
+            bits.append(f"confidence 1.0 (picked by {how} from {n} same-named definitions)")
+        elif conf >= 1.0:
             bits.append("confidence 1.0 (unambiguous)")
         else:
-            n = edge.get("candidate_count")
             bits.append(
                 f"confidence {conf} (1 of {n} candidate targets)"
                 if n
