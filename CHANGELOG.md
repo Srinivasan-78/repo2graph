@@ -31,6 +31,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Added
 
+- Added grammar mappings for `.phtml`, `.ksh`, `.ino`, `.inl`, `.ipp`, `.tpp` and `.tfvars` (#621). Terraform variable files remain excluded by default for security.
+
 - `rag --answer` takes `--hyde` (search with a hypothetical snippet) and `--verify-answer` (check the
   answer against the code); each is one extra request to your provider.
 - `embed` takes `--embed-view compact`, `--quantize int8` and `--dim`.
