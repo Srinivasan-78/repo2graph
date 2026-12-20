@@ -24,9 +24,9 @@ inputs:
     required: false
     default: ".r2g"
   formats:
-    description: "Comma list: jsonl,graphml,cypher,overview,html"
+    description: "Comma list of jsonl,graphml,cypher,overview,html (graphml and cypher are opt-in exports)"
     required: false
-    default: "jsonl,graphml,cypher,overview,html"
+    default: "jsonl,overview,html"
   git-history:
     description: "Commits to scan for CO_CHANGE edges (0 = skip)"
     required: false

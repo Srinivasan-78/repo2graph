@@ -381,8 +381,8 @@ def tool_repo_neighbours(
     node_id = _str(node_id, MCP_MAX_NODE_ID_CHARS)
     if not node_id.strip():
         return ToolError(
-            "repo_neighbours needs a `node_id`. Ids look like file:<path>, "
-            "sym:<path>::<qualname> or dir:<path>; repo_search results cite them."
+            "repo_neighbours needs a `node_id`: a symbol name, a file path, or an id "
+            "(file:<path>, sym:<path>::<qualname>, dir:<path>) from repo_find_symbol."
         )
     node_id = resolve_node(index, node_id)
     if isinstance(node_id, ToolError):

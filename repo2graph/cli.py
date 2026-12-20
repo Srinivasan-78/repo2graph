@@ -6,17 +6,21 @@ import importlib
 import os
 import sys
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from types import ModuleType
 from typing import Any, TypeAlias
 
 from . import __version__
 from .cli_common import (
+    DEFAULT_INDEX,
     EMBED_DEFAULT_MODEL,
     MAX_NODES,
     PARSE_TIMEOUT_S,
+    DefaultIndex,
     _add_embed_backend_flag,
     _add_exclude_secrets_flag,
     _add_index_flag,
+    _add_index_positional,
     _add_min_conf_flags,
     _add_no_chunks_and_candidates_flags,
     _add_out_flag,
@@ -196,6 +200,19 @@ def _explicit_dests(
     return set(vars(ns))
 
 
+# Commands that only read an index: run from a subdirectory, they find the
+# repo's `.r2g` the way git finds `.git`. `build` still writes where it is told.
+_READS_INDEX = frozenset({"query", "rag", "embed", "map", "stats", "index-status", "explain"})
+
+
+def _nearest_index(start: Path) -> str | None:
+    """The closest `.r2g` holding an index, from `start` up; None when none does."""
+    for d in (start, *start.parents):
+        if (d / ".r2g" / "agent" / "manifest.json").is_file():
+            return str(d / ".r2g")
+    return None
+
+
 def _utf8_stdio() -> None:
     """Make a redirected or piped stdout/stderr UTF-8.
 
@@ -225,8 +242,9 @@ def _common_flags() -> argparse.ArgumentParser:
     common.add_argument("-o", "--out", default=".r2g")
     common.add_argument(
         "--formats",
-        default="jsonl,graphml,cypher,overview,html",
-        help="comma list: jsonl,graphml,cypher,overview,html",
+        default="jsonl,overview,html",
+        help="comma list of jsonl,graphml,cypher,overview,html (default: jsonl,overview,html; "
+        "graphml and cypher are exports for Gephi/yEd and Neo4j, and the largest files)",
     )
     common.add_argument(
         "--viz-nodes",
@@ -672,6 +690,7 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
 def _add_index_commands(sub: _Subparsers) -> None:
     e = sub.add_parser("embed", help="embed an index's chunks for dense retrieval")
     _add_out_flag(e)
+    _add_index_positional(e)
     # action.yml spells it --embed-model: there `--model` would read as rag's LLM.
     e.add_argument(
         "--model",
@@ -719,6 +738,7 @@ def _add_index_commands(sub: _Subparsers) -> None:
 
     m = sub.add_parser("map", help="redraw the HTML graph map from a built index")
     _add_out_flag(m)
+    _add_index_positional(m)
     m.add_argument(
         "--viz-nodes",
         type=_viz_nodes,
@@ -731,7 +751,8 @@ def _add_index_commands(sub: _Subparsers) -> None:
     m.set_defaults(func=_command("cmd_map"))
 
     s = sub.add_parser("stats", help="print index stats and quality summary")
-    s.add_argument("-o", "--out", default=".r2g")
+    s.add_argument("-o", "--out", default=DEFAULT_INDEX)
+    _add_index_positional(s)
     s.add_argument("--json", action="store_true", help="output stats as JSON")
     s.add_argument(
         "--format",
@@ -885,6 +906,7 @@ def _add_diagnostic_commands(sub: _Subparsers) -> None:
         help="report index provenance, contents, exclusions and freshness",
     )
     _add_out_flag(ist, help="index directory (default: .r2g)")
+    _add_index_positional(ist)
     ist.add_argument(
         "-r",
         "--repo",
@@ -1069,6 +1091,20 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         args = p.parse_args(argv)
+        out_pos = getattr(args, "out_pos", None)
+        out_typed = not isinstance(getattr(args, "out", None), DefaultIndex)
+        if out_pos is not None:
+            if out_typed and args.out != out_pos:
+                p.error(f"the index is given twice: {out_pos} and -o {args.out}")
+            args.out = out_pos
+        elif (
+            getattr(args, "cmd", None) in _READS_INDEX
+            and not out_typed
+            # `rag <target>` builds into -o: it must never pick an ancestor's index.
+            and not getattr(args, "target", None)
+            and not Path(".r2g").exists()
+        ):
+            args.out = _nearest_index(Path.cwd().parent) or args.out
         # Commands that read the repo's config file need to know which flags
         # were typed, so a file value never overrides one (#391).
         if getattr(args, "cmd", None) in config_aware:

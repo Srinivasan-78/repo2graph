@@ -264,8 +264,27 @@ def compute_file_checksum(path: Path | str) -> str:
     return f"sha256:{hasher.hexdigest()}"
 
 
-def _is_own_transient(porcelain_line: str) -> bool:
-    """True for repo2graph's own in-flight files in a `git status --porcelain` line.
+# Everything a build leaves at the top of its output directory.
+_INDEX_TOP = frozenset({"agent", "human", "local.json", ".gitignore"})
+
+
+def _is_index_dir(path: Path) -> bool:
+    """An index directory holding nothing else: a source tree that merely
+    contains an index (or its look-alike) is still the user's change."""
+    if not (path / "agent" / "manifest.json").is_file():
+        return False
+    try:
+        names = [p.name for p in path.iterdir()]
+    except OSError:
+        return False
+    return all(n in _INDEX_TOP or n.startswith("graph.sqlite") for n in names)
+
+
+def _is_own_transient(porcelain_line: str, root: Path | None = None) -> bool:
+    """True for repo2graph's own files in a `git status --porcelain` line.
+
+    With `root`, an untracked index directory (`?? .r2g/`) is ours too: the
+    recommended `build . -o .r2g` otherwise marked every rebuild dirty.
 
     The build lock (`..r2g.r2glock`) and the staging directory
     (`..r2g.staging.<pid>.<hex>/`) sit *beside* the output directory, so
@@ -277,7 +296,10 @@ def _is_own_transient(porcelain_line: str) -> bool:
     if status.strip() != "??":
         return False
     # Porcelain may quote the path; untracked directories end in "/".
-    name = rest.strip().strip('"').rstrip("/").rsplit("/", 1)[-1]
+    path = rest.strip().strip('"')
+    if root is not None and path.endswith("/") and _is_index_dir(root / path):
+        return True
+    name = path.rstrip("/").rsplit("/", 1)[-1]
     if not name.startswith("."):
         return False
     return name.endswith(".r2glock") or ".staging." in name
@@ -484,7 +506,9 @@ def get_source_provenance(root: str | Path) -> dict[str, Any]:
         provenance["status_error"] = True
     else:
         dirty_lines = [
-            ln for ln in status_out.split("\n") if ln.strip() and not _is_own_transient(ln)
+            ln
+            for ln in status_out.split("\n")
+            if ln.strip() and not _is_own_transient(ln, root_path)
         ]
         provenance["dirty"] = bool(dirty_lines)
         if dirty_lines and scope.get("filters_disabled"):

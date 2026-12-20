@@ -550,6 +550,9 @@ _NON_SECRET_QUOTED_RE = re.compile(
 #: `{{ secret }}`, `<your-token>`, `%(pw)s`, `********`, `xxxxxxxx`.
 _JSON_PLACEHOLDER_RE = re.compile(r"^(?:\$\{.*|\{\{.*|<.*>|%\(.*|(.)\1*)$")
 
+#: A whole `<...>` placeholder, spaces allowed, on one line.
+_ANGLE_PLACEHOLDER_RE = re.compile(r"<[^<>\n]{1,80}>")
+
 #: A value that is only code: an identifier, a dotted path, or `os.environ[`.
 #: Digits are deliberately absent: every generated credential carries one, so
 #: `hunter2xyz` stays redacted while `process.env.API_KEY` does not.
@@ -867,7 +870,9 @@ def scan_content_secrets(text: str) -> list[tuple[str, int, int]]:
         if _NON_SECRET_SUFFIX_RE.match(m.group("suffix") or ""):
             continue
         value = m.group("value")
-        if _JSON_PLACEHOLDER_RE.match(value):
+        # `<token with read access>`: the value class stops at the first space,
+        # so look for the whole placeholder in the text; `<x9secret` stays a secret.
+        if _JSON_PLACEHOLDER_RE.match(value) or _ANGLE_PLACEHOLDER_RE.match(text, m.start("value")):
             continue
         # Code, not a credential (`token = self._refresh_token`). This test must
         # stand alone: and-ed with `_json_secret_value_ok` it never fired for a
@@ -879,7 +884,11 @@ def scan_content_secrets(text: str) -> list[tuple[str, int, int]]:
         # admit a dotted high-entropy value such as a bare JWT.
         if text[m.end("value") : m.end("value") + 1] == "(":
             continue
-        findings.append(("CREDENTIAL_UNQUOTED", m.start("value"), m.end("value")))
+        # The skips above see the separator (`password: CorrectHorse,` is not code);
+        # only the redacted span leaves it out.
+        end = m.start("value") + len(value.rstrip(","))
+        if end > m.start("value"):
+            findings.append(("CREDENTIAL_UNQUOTED", m.start("value"), end))
 
     findings.sort(key=lambda x: x[1])
     return findings

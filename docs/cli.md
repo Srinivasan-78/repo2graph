@@ -86,7 +86,7 @@ repo2graph build /path/to/project -o .r2g --git-history 200
 | Flag | Default | What it does |
 | --- | --- | --- |
 | `-o`, `--out` | `.r2g` | Where the map is written. |
-| `--formats` | `jsonl,graphml,cypher,overview,html` | Which artifacts to write. Drop what you do not need to save time. |
+| `--formats` | `jsonl,overview,html` | Which artifacts to write. Add `graphml` (Gephi, yEd, NetworkX) or `cypher` (Neo4j, Memgraph) to export the graph; they are the largest files, often half of the index. |
 | `--include` | none | Glob(s) to keep, e.g. `'**/*.py'`. |
 | `--exclude` | none | Glob(s) to skip, e.g. `'**/test/**'`. Patterns are globs, not gitignore rules: a trailing slash is stripped and a pattern with no `/` left matches a *file name* at any depth, so `--exclude tests/` matches only a file literally named `tests` and still indexes the directory. Spell a directory as `dir/**` (or use `--exclude-dir NAME`). |
 | `--parse-policy` | `best-effort` | AST error handling policy: `best-effort` (log and continue), `warn` (emit stderr warnings), `strict` (fail build on syntax error). |
@@ -541,6 +541,10 @@ others do:
 - **Lists are repeatable flags** (`--secret-keyword a --secret-keyword b`), except
   `--formats`, which takes one comma-separated value.
 - **A renamed flag keeps its old name** as an alias, so scripts do not break.
+- **The index is found like `.git`.** A command that only reads an index (`query`, `rag`,
+  `embed`, `map`, `stats`, `index-status`, `explain`) run from a subdirectory uses the nearest
+  `.r2g` above it when `-o` is not given. `index-status`, `stats`, `map` and `embed` also take
+  the index as a positional: `repo2graph index-status .r2g`. `build` writes where it is told.
 
 ## Environment variables
 
@@ -764,7 +768,11 @@ A change outside every symbol (a constant, an import) is a change to the whole
 module: every symbol in the file is treated as changed, and so is every symbol of
 the non-test files that import it (through re-exporting `__init__.py` / `index.js`
 files). JS/TS tests that load code with CommonJS `require('./x')` are linked to
-it like an `import`. An index of a subdirectory of the git repository reads the
+it like an `import`, and so is an import through a `paths` alias (`@/lib/x`) in the
+repository's root `tsconfig.json` or `jsconfig.json`. Only that root file is read: an alias
+defined by `extends` or by a package's own config in a monorepo stays unresolved, and a test
+reaching code only through one is missed without a warning, so gate such a repository on the
+full suite. An index of a subdirectory of the git repository reads the
 diff relative to that subdirectory. A reached `conftest.py` hook or helper (not a
 fixture) sets `truncated`: it can apply to every test under its directory.
 
@@ -796,7 +804,7 @@ treat a non-empty `conftests_reached` with `truncated: true` as "run the full su
 ## `index-status` — is this index current, and what is in it?
 
 ```bash
-repo2graph index-status [-o DIR] [-r REPO] [--json] [--check]
+repo2graph index-status [INDEX | -o DIR] [-r REPO] [--json] [--check]
 ```
 
 Joins `manifest.json`, `stats.json` and the working tree into one report:
@@ -1116,7 +1124,7 @@ the step.
 | `path` | `.` | Folder in the workspace to map, used when `repo` is blank. |
 | `ref` | `""` | Branch or tag to map, used with `repo`. Blank means the default branch. |
 | `out` | `.r2g` | Where the map is written. |
-| `formats` | `jsonl,graphml,cypher,overview,html` | Which files to write. Drop the ones you do not need to save time. |
+| `formats` | `jsonl,overview,html` | Which files to write. Add `graphml` or `cypher` to export the graph to Gephi or Neo4j. |
 | `git-history` | `0` | Commits to read for `CO_CHANGE` arrows. `0` skips it. Needs `fetch-depth: 0`. |
 | `include` | `""` | Space-separated globs to keep, e.g. `"src/**"`. |
 | `exclude` | `""` | Space-separated globs to skip, e.g. `"**/test/** vendor/**"`. |

@@ -194,5 +194,6 @@ cypher-shell -u neo4j -p password -f .r2g/agent/graph.cypher
 The script is idempotent — running it twice is safe. It works against Memgraph
 too.
 
-`human/graph.graphml` opens in yEd and Gephi already laid out (so it does not look
-like a hairball), and reads fine in NetworkX and igraph.
+`human/graph.graphml` (written with `--formats jsonl,graphml`; not in the default set)
+opens in yEd and Gephi already laid out (so it does not look like a hairball), and reads
+fine in NetworkX and igraph.
