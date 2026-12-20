@@ -1785,7 +1785,15 @@ def _cpp_retry_helps(parser: Parser, root: Node, source: bytes, filepath: Path |
 
 
 #: Grammars whose imports are ordinary nodes, told apart by their text.
-_IMPORTS_BY_TEXT = {"ruby": {"call"}, "bash": {"command"}, "hcl": {"attribute"}}
+_IMPORTS_BY_TEXT = {
+    "ruby": {"call"},
+    "bash": {"command"},
+    "hcl": {"attribute"},
+    # CommonJS `require('./x')`: the module system jest and node tests still use.
+    "javascript": {"call_expression"},
+    "typescript": {"call_expression"},
+    "tsx": {"call_expression"},
+}
 
 
 def _import_statement(
@@ -1797,6 +1805,11 @@ def _import_statement(
         return _text(src, node).strip()
     if lang == "ruby" and ntype == "call":
         if _callee_name(src, node) in ("require", "require_relative", "load"):
+            return _text(src, node).strip()
+    elif ntype == "call_expression" and lang in ("javascript", "typescript", "tsx"):
+        args = node.child_by_field_name("arguments")
+        literal = args is not None and [c.type for c in args.named_children] == ["string"]
+        if literal and _callee_name(src, node) == "require":
             return _text(src, node).strip()
     elif lang == "bash" and ntype == "command":
         cmd_name = _callee_name(src, node)

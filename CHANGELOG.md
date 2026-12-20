@@ -30,6 +30,49 @@ makes keeping it current a release-blocking step rather than a good intention.
   is run again with room for the note saying so.
 - With several `--index`, `omitted_chunk_count` counts what a dropped chunk was showing for its
   repository (a copy, or a method of a packed class), not only the chunk itself.
+- No `repo_search` reply is longer than its budget. A positive `budget_tokens` below 256, or below
+  what the reply's own notes and the "no content fit" message need, is raised to that minimum,
+  with a note saying so. Before, a tiny budget got the full message and notes regardless.
+- `diff --affected-tests` no longer returns a short list as complete when:
+  - a module-level line changed (a constant, an import): the file's symbols and its non-test
+    importers' are walked;
+  - a pure deletion sat right above a symbol (a removed decorator): that symbol counts as changed;
+  - a doc, data or config file changed, under `tests/` too: `truncated` is set, and such a file is
+    no longer listed as a test to run;
+  - a reached `conftest.py` hook or helper can affect every test under it: `truncated` is set;
+  - a JS/TS test loads its module with CommonJS `require`: it is now linked like an `import`.
+- `diff --affected-tests` on an index of a subdirectory of the git repository maps the diff's paths
+  to it, instead of reporting every change as outside the index.
+- `--github-step-summary` without `$GITHUB_STEP_SUMMARY` writes the card to stderr when stdout is
+  the parsed file list or JSON.
+- `query` redacts both halves of a private key the chunker split across two chunks (an index built
+  with `--secret-policy off` or `warn-only`).
+- `rag` with no budget (`--budget 0`) packs at least what any budget does: the extra ranked
+  definitions were dropped exactly when the budget was unlimited.
+- A paged pack brings graph neighbours only of the seeds on that page, and does not count seeds the
+  next page shows as omitted.
+- The limitations block names `--budget-tokens` when a token budget governed.
+- The MCP server applies `--secret-dir` / `--secret-keyword` to every tool and to the repo map, not
+  only to `repo_search`: a prebuilt index served `repo_read`, `repo_find_symbol`, neighbours, blast
+  radius, paths and the map from a newly secret directory.
+- A cached `repo_map` no longer keeps a stale-index note after the tree matches the build again.
+- `repo_path_between` reads a single `edge_types` string as one type, and notes names it drops,
+  instead of silently walking the default types.
+- `index-status` (and the MCP stale-index note) no longer reads an out-of-date index as current
+  after `map` or `embed` rewrote its manifest: modified files are those changed after the build
+  started reading sources.
+- An index capped by `--max-files` / `--max-bytes` no longer reads stale forever: the caps are
+  recorded and applied again, and "discovered" counts the files they cut.
+- The `index-status` refresh hint no longer drops the original build's filters; it says to re-run
+  that command with `--incremental`.
+- A HEAD move is staleness only when an indexed path really changed: committing edits the index
+  already holds, or a commit to a sibling of a subdirectory index, no longer reads stale.
+- The Python directory walk (no native core) no longer follows Windows junctions, so a junction
+  loop cannot hang a build.
+- A directory walk counts the vendor and build directories it prunes as `skipped_vendor_dir`, in
+  both the Python and the Rust walker.
+- A tracked file deleted from the working tree is no longer counted as unreadable.
+- A build removes the staging directories that killed builds left beside the index.
 - The Rust core passes `cargo fmt --check` and `cargo clippy -D warnings`, and CI now runs both.
 
 **A result that was cut no longer reads as complete.** Each case below used to drop part of a result

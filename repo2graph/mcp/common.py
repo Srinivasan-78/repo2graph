@@ -19,6 +19,7 @@ from ..cache import ResultCache
 from ..edgemeta import cite as edge_cite
 from ..export import path as artifact_path
 from ..query import Index
+from ..security import _is_secret_path
 from ..tasks import AUTO_BUILD_FORMATS as AUTO_BUILD_FORMATS
 from ..tasks import AUTO_BUILD_GITIGNORE, SECRET_RULES, build_index
 
@@ -32,6 +33,9 @@ INDEX_DIRNAME = ".r2g"
 JSON_COMPACT = (",", ":")
 MCP_BUDGET_TOKENS = 6000
 MCP_MAX_BUDGET_TOKENS = 12000
+# Room for every note a reply can carry plus the "no content fit" message, so
+# no reply is ever longer than the budget it used.
+MCP_MIN_BUDGET_TOKENS = 256
 
 MCP_NEIGHBOUR_LIMIT = 20
 MCP_MAX_NEIGHBOURS = 50
@@ -71,6 +75,10 @@ EMPTY_RESULT = (
     "no content fit in a {budget}-token budget: nothing matched, "
     "or the budget was too small to render a single line. Retry "
     "with a broader query or budget_tokens up to {ceiling}."
+)
+
+BUDGET_RAISED = (
+    "_note: budget_tokens={given} is below the minimum; used {floor} (max {ceiling})._\n\n"
 )
 
 BUDGET_DEFAULTED = (
@@ -253,9 +261,22 @@ STALENESS_TTL: dict[str, float] = {"seconds": 0.0}
 _STALENESS_MEMO: weakref.WeakKeyDictionary[Index, tuple[float, str]] = weakref.WeakKeyDictionary()
 
 
+def secret_path(path: str) -> bool:
+    """A path the server must not show: the built-in rules plus `--secret-*` ones.
+
+    The extra rules are checked here, not only at build time: a prebuilt index
+    (a CI artifact, one built before the flag) was not filtered by them.
+    """
+    return _is_secret_path(
+        path,
+        extra_keywords=SECRET_RULES["keywords"] or None,
+        extra_dirs=SECRET_RULES["dirs"] or None,
+    )
+
+
 def _path_secret(index: Index, node_id: str) -> bool:
     node = index.store.node(node_id) or {}
-    return index._is_secret_path(node.get("path") or "")
+    return secret_path(node.get("path") or "")
 
 
 def _containing_file(index: Index, node_id: str) -> str | None:
@@ -398,6 +419,7 @@ __all__ = [
     "_build_index",
     "open_index",
     "open_index_or_task",
+    "secret_path",
 ]
 
 _INDEXES: dict[str, Index] = {}

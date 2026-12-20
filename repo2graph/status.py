@@ -170,40 +170,82 @@ def _under(rel: str, prefix: str) -> bool:
     return bool(prefix) and (rel == prefix or rel.startswith(prefix + "/"))
 
 
-def _check_head(fresh: Freshness, repo: Path, idx_dir: Path) -> None:
+_HEAD_MOVED = "HEAD moved since the build"
+
+
+def _check_head(fresh: Freshness, repo: Path, idx_dir: Path) -> list[str] | None:
     """Signal 1: the indexed commit against HEAD.
 
     A HEAD that moved only to commit the index's own artifacts is a note, not staleness.
+    Returns the source paths the commits changed, relative to `repo`, when HEAD
+    moved and git could list them; None otherwise.
     """
     fresh.head_commit = _git_head(repo)
     if not fresh.head_commit:
         fresh.notes.append("not a git repository (commit comparison skipped)")
-        return
+        return None
     if not fresh.indexed_commit or fresh.indexed_commit == fresh.head_commit:
-        return
-    source_changed = True
+        return None
+    # --relative: paths relative to (and limited to) `repo`, which may be a
+    # subdirectory of the checkout; the index's own paths are relative to it too.
     diff_out = run_git(
         repo,
-        ["diff", "--name-only", fresh.indexed_commit, fresh.head_commit],
+        ["diff", "--name-only", "--relative", "-z", fresh.indexed_commit, fresh.head_commit],
         timeout=5,
         allow_empty=True,
     )
+    changed = None
     if diff_out is not None:
         prefix = _index_prefix(idx_dir, repo)
-        changed = (line.strip() for line in diff_out.splitlines())
-        source_changed = any(rel and not _under(rel, prefix) for rel in changed)
-    if source_changed:
+        changed = [rel for rel in diff_out.split("\0") if rel and not _under(rel, prefix)]
+    if changed is None or changed:
         fresh.commit_moved = True
-        fresh.reasons.append("HEAD moved since the build")
+        fresh.reasons.append(_HEAD_MOVED)
     else:
         fresh.notes.append(
-            f"HEAD moved ({fresh.indexed_commit[:8]}..{fresh.head_commit[:8]}) only to commit index artifacts"
+            f"HEAD moved ({fresh.indexed_commit[:8]}..{fresh.head_commit[:8]}) "
+            "only to commit index artifacts or files outside the indexed tree"
         )
+    return changed
+
+
+def _settle_head(
+    fresh: Freshness,
+    repo: Path,
+    changed: list[str],
+    recorded: dict[str, str],
+    indexable: set[str],
+) -> None:
+    """Withdraw "HEAD moved" when no path the commits changed differs from the index.
+
+    Committing edits that were already indexed moves HEAD but changes nothing
+    the index holds; a path neither recorded nor discoverable was never in it.
+    """
+
+    def differs(rel: str) -> bool:
+        if rel not in recorded:
+            return rel in indexable
+        if rel not in indexable:
+            return True  # reported as removed
+        try:
+            return _sha256(repo / rel) != recorded[rel]
+        except (OSError, ValueError):
+            return True
+
+    if any(differs(rel) for rel in changed):
+        return
+    fresh.commit_moved = False
+    fresh.reasons.remove(_HEAD_MOVED)
+    fresh.notes.append(
+        f"HEAD moved ({str(fresh.indexed_commit)[:8]}..{str(fresh.head_commit)[:8]}) "
+        "but every file it changed still matches the index"
+    )
 
 
 def _rediscover(repo: Path, filters: dict[str, Any]) -> set[str]:
     """The paths discovery finds now, under the filters the build recorded."""
     from .discovery import discover
+    from .graph import byte_budget_prefix
     from .parse import BuildConfig
 
     size_limit: dict[str, Any] = {}
@@ -219,15 +261,23 @@ def _rediscover(repo: Path, filters: dict[str, Any]) -> set[str]:
         extra_secret_dirs=list(filters.get("extra_secret_dirs") or []),
         **size_limit,
     )
-    return {
-        rel
-        for rel, _abs in discover(
+    found = list(
+        discover(
             repo,
             include_globs=filters.get("include") or None,
             exclude_globs=filters.get("exclude") or None,
             config=config,
         )
-    }
+    )
+    # The build's --max-files / --max-bytes, as it applied them: a file they
+    # cut is not new, and a rebuild would cut it again.
+    max_files = int(filters.get("max_files") or 0)
+    if max_files > 0:
+        found = found[:max_files]
+    max_bytes = int(filters.get("max_bytes") or 0)
+    if max_bytes > 0:
+        found = byte_budget_prefix(found, max_bytes)[0]
+    return {rel for rel, _abs in found}
 
 
 def _modified(repo: Path, recorded: dict[str, str], present: set[str], cutoff: float) -> list[str]:
@@ -250,6 +300,23 @@ def _modified(repo: Path, recorded: dict[str, str], present: set[str], cutoff: f
     return modified
 
 
+def _sources_read_after(agent_dir: Path, state_file: Path) -> float:
+    """When the build began reading sources: an edit after it may not be indexed.
+
+    Not the manifest's mtime: `map`, `embed` and the changelog rewrite it later,
+    which hid every edit made in between. An index without the recorded time
+    (older, or shipped without its machine-local `local.json`) falls back to
+    `index.state.json`, which only a build writes.
+    """
+    started = _read_json(_index_root_of(agent_dir) / LOCAL_FILE).get("sources_read_after")
+    if isinstance(started, (int, float)) and not isinstance(started, bool):
+        return float(started)
+    try:
+        return state_file.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
 def _inconclusive(fresh: Freshness, note: str) -> Freshness:
     """Stop after signal 1: stale if it already said so, else unknown."""
     fresh.notes.append(note)
@@ -265,7 +332,7 @@ def compute_freshness(repo: Path, idx_dir: Path, agent_dir: Path) -> Freshness:
     1. The commit recorded in `manifest.json` against the tree's `HEAD`.
     2. The file set discovery finds now against the one `index.state.json`
        recorded -- a set difference over paths, no file reads.
-    3. A real sha256 for each file whose mtime is newer than `manifest.json`.
+    3. A real sha256 for each file whose mtime is newer than the build's start.
        The mtime only chooses what to hash, so a fresh clone (every mtime
        rewritten) does not read as stale; an edit that preserves the mtime is
        missed, which is why signal 1 exists and `--incremental` re-hashes all.
@@ -279,7 +346,7 @@ def compute_freshness(repo: Path, idx_dir: Path, agent_dir: Path) -> Freshness:
     fresh.indexed_commit = str(revision.get("commit") or "") or None
     fresh.built_dirty = bool(revision.get("dirty"))
 
-    _check_head(fresh, repo, idx_dir)
+    head_changed = _check_head(fresh, repo, idx_dir)
     if revision.get("status_error"):
         fresh.notes.append(
             "git status failed or timed out when the index was built (dirty state unknown)"
@@ -334,11 +401,9 @@ def compute_freshness(repo: Path, idx_dir: Path, agent_dir: Path) -> Freshness:
     fresh.files_checked = len(recorded)
     fresh.added = sorted(current - set(recorded))
     fresh.removed = sorted(set(recorded) - current)
-    try:
-        cutoff = manifest_file.stat().st_mtime
-    except OSError:
-        cutoff = 0.0
-    fresh.modified = _modified(repo, recorded, current, cutoff)
+    fresh.modified = _modified(repo, recorded, current, _sources_read_after(agent_dir, state_file))
+    if head_changed:
+        _settle_head(fresh, repo, head_changed, recorded, current)
 
     for label, items in (
         ("added", fresh.added),
@@ -393,6 +458,7 @@ _SKIP_LABELS: tuple[tuple[str, str], ...] = (
     ("skipped_case_collision", "case collisions"),
     ("skipped_unreadable", "unreadable/inaccessible files"),
     ("skipped_unreadable_dir", "directories that could not be listed (files inside uncounted)"),
+    ("skipped_vendor_dir", "vendor/build directories the walk pruned (files inside uncounted)"),
     ("skipped_not_regular", "symlinks and submodule entries"),
     ("skipped_outside", "reached through a directory link out of the repo"),
     ("skipped_undecodable_path", "non-UTF-8 filenames"),
@@ -400,7 +466,9 @@ _SKIP_LABELS: tuple[tuple[str, str], ...] = (
 )
 # Skip counters that are not a count of files the index lacks: a subset of
 # another row, or directories. Shown, but kept out of `skipped_total`.
-_NOT_IN_SKIPPED_TOTAL = frozenset({"skipped_secret_dir_source", "skipped_unreadable_dir"})
+_NOT_IN_SKIPPED_TOTAL = frozenset(
+    {"skipped_secret_dir_source", "skipped_unreadable_dir", "skipped_vendor_dir"}
+)
 
 
 def build_gaps(manifest: dict[str, Any], counts: dict[str, Any]) -> dict[str, Any]:
@@ -502,7 +570,12 @@ def index_status(out: Path | str, repo: Path | str | None = None) -> dict[str, A
             "remote": remote,
         },
         "contents": {
-            "files_discovered": int(stats.get("files") or 0),
+            # Before --max-files / --max-bytes cut any: those are discovered too.
+            "files_discovered": int(stats.get("files") or 0)
+            + sum(
+                int(gaps["limits_hit"].get(k) or 0)
+                for k in ("files_dropped_over_max_files", "files_dropped_over_max_bytes")
+            ),
             "files_parsed": int(stats.get("parsed") or 0),
             "nodes": int(stats.get("nodes") or 0),
             "edges": int(stats.get("edges") or 0),
@@ -685,8 +758,10 @@ def format_status(report: dict[str, Any]) -> str:
     if fresh["status"] == "stale":
         lines += [
             "",
-            "Refresh it (only re-parses what changed):",
-            f"  repo2graph build {src['path']} -o {idx['path']} --incremental",
+            "Refresh it (only re-parses what changed): re-run the command that built it,",
+            "with --incremental added. Keep all its flags (filters, limits, --formats):",
+            "dropping one silently widens or reshapes the index.",
+            f"  repo2graph build {src['path']} -o {idx['path']} ... --incremental",
         ]
     return "\n".join(lines)
 

@@ -361,6 +361,18 @@ def rrf_weights_for(shape: str) -> tuple[float, float]:
 OUTLINE_LINES = 20
 MIN_COPY_CHARS = 80
 
+# A path-like token in rendered markdown: `dir/file.ext`, maybe `::symbol` after it.
+_PATH_TOKEN_RE = re.compile(r"[\w.\-/]+/[\w.\-]+|[\w\-]+\.[A-Za-z]\w{0,9}")
+
+
+def _drop_secret_lines(text: str, secret: Callable[[str], bool]) -> str:
+    """`text` without the lines that name a path `secret` matches."""
+    return "\n".join(
+        line
+        for line in text.split("\n")
+        if not any(secret(t) for t in _PATH_TOKEN_RE.findall(line))
+    )
+
 
 def _shown_by(
     c: Record,
@@ -1799,11 +1811,16 @@ class Index:
 
     # ---- context packing -------------------------------------------------
 
-    def map_prepend(self) -> str:
-        """Render repository overview and top entry points as markdown."""
+    def map_prepend(self, secret: Callable[[str], bool] | None = None) -> str:
+        """Render repository overview and top entry points as markdown.
+
+        `secret` drops every line naming a path it matches: the overview was
+        written at build time, before rules a reader adds were known.
+        """
         parts = []
         if self.overview.strip():
-            parts.append(self.overview.strip("\n"))
+            overview = self.overview.strip("\n")
+            parts.append(_drop_secret_lines(overview, secret) if secret else overview)
         entry = self.manifest.get("entrypoints")
         if isinstance(entry, list):
             lines = ["## Top entry points"]
@@ -1814,6 +1831,8 @@ class Index:
                     continue
                 qual = e.get("qualname") or e.get("id") or ""
                 where = e.get("path") or ""
+                if secret and secret(where):
+                    continue
                 reach = e.get("reach")
                 tail = f" (reach {reach})" if isinstance(reach, int) else ""
                 lines.append(f"- `{qual}` - {where}{tail}")
@@ -2020,6 +2039,19 @@ class Index:
                     break
         return out
 
+    def _seeds_on_page(
+        self,
+        head: str,
+        seeds: list[Record],
+        budget: int,
+        measure: Callable[[str], int],
+        secret: Callable[[str], bool] | None,
+    ) -> list[Record]:
+        """The seeds a page fits, fitted as `_fit_pack` fits them: first, before anything else."""
+        forms = [self._pack_forms(c, redact=secret is not None) for c in seeds]
+        fitted = _fit_pack(head, forms, [], [], False, budget, measure, True)[1]
+        return seeds[:fitted]
+
     def pack_context(
         self,
         query: str,
@@ -2163,7 +2195,7 @@ class Index:
 
         if fill is None:
             fill = k == DEFAULT_SEEDS
-        fill = fill and budget > 0 and not (paged or precision_first or neighbours == "cite")
+        fill = fill and not (paged or precision_first or neighbours == "cite")
         seed_window = ranked[: PAGED_SEED_WINDOW if paged else (k if precision_first else k * 3)]
         if not asks_tests:
             seed_window = self._demote_test_seeds(seed_window)
@@ -2179,11 +2211,27 @@ class Index:
         expand_types, shape_dirs, min_confidence = _expansion_policy(
             shape, expansion, edge_types, edge_dirs, min_confidence
         )
+        # A later page leaves the map out: page one already paid for it.
+        full_map = "" if (paged and seed_offset) or repo_map is False else self.map_prepend(secret)
+        shown_map = full_map
+        if budget > 0:
+            shown_map = _fit_lines(
+                full_map, int(budget * MAP_BUDGET_FRAC) - measure(PACK_SEPARATOR), measure
+            )
+        head = shown_map.rstrip("\n") + PACK_SEPARATOR if shown_map.strip() else ""
+
         t_expand = time.perf_counter()
         graph_neighbours: list[Record] = []
-        if expand_graph and seeds:
+        # A page is a prefix of the seed order: only the seeds that fit it bring
+        # neighbours, or the page pays for context of seeds a later page shows.
+        on_page = (
+            self._seeds_on_page(head if repo_map else "", seeds, budget, measure, secret)
+            if paged
+            else seeds
+        )
+        if expand_graph and on_page:
             graph_neighbours = self._pack_neighbours(
-                seeds,
+                on_page,
                 seen_nodes,
                 per_seed=precision_first,
                 hops=hops,
@@ -2210,15 +2258,6 @@ class Index:
             if not asks_tests:
                 window = self._demote_test_seeds(window)
             more = self._pick_seeds(window, FILL_SEEDS, None, secret, seen_nodes, by_part=True)[0]
-
-        # A later page leaves the map out: page one already paid for it.
-        full_map = "" if (paged and seed_offset) or repo_map is False else self.map_prepend()
-        shown_map = full_map
-        if budget > 0:
-            shown_map = _fit_lines(
-                full_map, int(budget * MAP_BUDGET_FRAC) - measure(PACK_SEPARATOR), measure
-            )
-        head = shown_map.rstrip("\n") + PACK_SEPARATOR if shown_map.strip() else ""
 
         def forms(c: Record) -> list[Record]:
             return self._pack_forms(c, redact=secret is not None)
@@ -2269,7 +2308,9 @@ class Index:
         # candidates, and a whole symbol rendered covers each of its parts.
         # A candidate skipped as a copy of admitted code is shown, not omitted:
         # no budget would bring it back (`_fit_pack`'s `shown`).
-        missing, stands_for = _omission_tally((*seeds, *graph_neighbours), forms, picked)
+        # A deferred seed opens the next page: it is not left out.
+        shown_seeds = seeds[: fitted_seeds + paging["skipped_seeds"]] if paged else seeds
+        missing, stands_for = _omission_tally((*shown_seeds, *graph_neighbours), forms, picked)
         omitted = rejected_fill + missing
         if credit is not None:
             credit[:] = stands_for

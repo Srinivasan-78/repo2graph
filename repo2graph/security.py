@@ -224,6 +224,33 @@ PUTTY_KEY_RE = re.compile(r"PuTTY-User-Key-File-\d+:")
 # The header is diagnostic; `_ansible_vault_spans` extends it over the hex body.
 _ANSIBLE_VAULT_RE = re.compile(r"\$ANSIBLE_VAULT;1\.[12];AES256")
 _HEX_LINE_RE = re.compile(r"[ \t]*[0-9a-fA-F]{1,512}[ \t]*\r?")
+# A line of PEM body: base64 only, as long as a real key's (64 by convention).
+_B64_LINE_RE = re.compile(r"[ \t]*[A-Za-z0-9+/]{16,512}={0,2}[ \t]*\r?")
+
+
+def _b64_run_after(text: str, end: int) -> int:
+    """`end` moved past the base64 lines that follow it."""
+    pos = text.find("\n", end) + 1
+    while 0 < pos < len(text):
+        eol = text.find("\n", pos)
+        eol = len(text) if eol < 0 else eol
+        if not _B64_LINE_RE.fullmatch(text, pos, eol):
+            break
+        end = eol
+        pos = eol + 1
+    return end
+
+
+def _b64_run_before(text: str, start: int) -> int:
+    """`start` moved back over the base64 lines that precede its line."""
+    bol = text.rfind("\n", 0, start) + 1
+    while bol > 0:
+        prev = text.rfind("\n", 0, bol - 1) + 1
+        if not _B64_LINE_RE.fullmatch(text, prev, bol - 1):
+            break
+        bol = prev
+    return min(start, bol)
+
 
 # Types whose spans come from a dedicated pass; their entry below is still the
 # shape test `_classify_secret_shape` uses.
@@ -397,10 +424,14 @@ def _ansible_vault_spans(text: str) -> list[tuple[int, int]]:
 def _pem_spans(text: str) -> list[tuple[int, int]]:
     """Span of every PEM private-key block, in one linear pass.
 
-    Each BEGIN takes the first END after it; an unterminated BEGIN yields just
-    its header. ENDs are consumed by a forward-only cursor, so this is O(n).
+    Each BEGIN takes the first END after it. A key cut by a chunk boundary
+    leaves halves: an unterminated BEGIN runs on over the base64 lines after
+    it, and an END no BEGIN took runs back over those before it. ENDs are
+    consumed by a forward-only cursor, so this is O(n).
     """
-    ends = [m.end() for m in PEM_END_RE.finditer(text)]
+    end_matches = list(PEM_END_RE.finditer(text))
+    ends = [m.end() for m in end_matches]
+    taken: set[int] = set()
     spans: list[tuple[int, int]] = []
     next_end = 0
     consumed_to = 0  # mirror finditer: never start a match inside an earlier one
@@ -412,11 +443,19 @@ def _pem_spans(text: str) -> list[tuple[int, int]]:
         if next_end < len(ends):
             spans.append((begin.start(), ends[next_end]))
             consumed_to = ends[next_end]
+            taken.add(next_end)
             next_end += 1
         else:
-            spans.append((begin.start(), begin.end()))
-            consumed_to = begin.end()
-    return spans
+            consumed_to = _b64_run_after(text, begin.end())
+            spans.append((begin.start(), consumed_to))
+    paired, j = list(spans), 0  # in order: one forward pointer keeps this linear
+    for i, m in enumerate(end_matches):
+        while j < len(paired) and paired[j][1] <= m.start():
+            j += 1
+        inside = j < len(paired) and paired[j][0] <= m.start()
+        if i not in taken and not inside:
+            spans.append((_b64_run_before(text, m.start()), m.end()))
+    return sorted(spans)
 
 
 DB_URL_RE = re.compile(

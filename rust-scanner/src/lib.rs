@@ -74,7 +74,7 @@ fn walk_files_counted(
     py: Python<'_>,
     root: PathBuf,
     skip_dirs: Vec<OsString>,
-) -> (Vec<OsString>, usize) {
+) -> (Vec<OsString>, usize, usize) {
     py.detach(|| core::walk_files(&root, skip_dirs.into_iter().collect()))
 }
 

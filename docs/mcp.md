@@ -208,8 +208,8 @@ For cloud agents, remote devboxes, or centralized index servers, connect over HT
 | `--cache-size` | `256` | Cached tool results before the least recently used is evicted. `0` disables the cache. |
 | `--cache-ttl` | `60` | Seconds a cached result is served before it is recomputed. |
 | `--staleness-ttl` | `0` | Seconds the working-tree check behind the stale-index note is reused, instead of re-scanning the tree on every tool call (max 300). That scan costs tens of milliseconds per call on a mid-sized repository; an editor that calls on every cursor move (#400) sets this. `0` checks every call. A rebuilt index is checked afresh regardless. |
-| `--secret-keyword` | none | Extra keyword marking a file or path as secret, as `repo2graph build --secret-keyword` takes it. Applied to auto-builds and to every pack. Repeatable. |
-| `--secret-dir` | none | Extra directory name treated as secret. Repeatable. |
+| `--secret-keyword` | none | Extra keyword marking a file or path as secret, as `repo2graph build --secret-keyword` takes it. Applied to auto-builds and, at answer time, to every tool and the repo map, so an index built without it is filtered too. Repeatable. |
+| `--secret-dir` | none | Extra directory name treated as secret, applied the same way. Repeatable. |
 
 **Audit logging**
 
@@ -278,9 +278,9 @@ Notes count against the reply's budget: `repo_search` and paged
 `repo_neighbours` hold back room for the incomplete-index and stale-index
 notes, so a reply carrying them still fits `budget_tokens` (or a page's
 ceiling). When the index is refreshed while the call runs, the call is run
-again with room for the note saying so. One exception: a budget too small for
-any result gets the "no content fit" message instead, which can be longer than
-the budget.
+again with room for the note saying so. A budget too small for any result
+gets the "no content fit" message instead, which fits too: the 256-token
+minimum leaves room for it.
 
 They precede the body in the JSON formats exactly as they do in markdown, so a
 client that calls `JSON.parse` on a whole reply fails the first time any
@@ -324,12 +324,14 @@ non-finite) takes the default **and the reply starts with a one-line
 `_note: k='abc' is not an integer; used the default 8._`** so the substitution is
 visible. `budget_tokens` also treats zero or
 negative as "not a budget anyone means": it takes the **default** with a note.
+A positive budget below 256 is raised to 256, also with a note: that is room
+for every note a reply can carry and the "no content fit" message.
 
 | Argument | Tool | Default | Minimum | Maximum |
 | --- | --- | ---: | ---: | ---: |
 | `k` | `repo_search` | 8 | 1 | 50 |
 | `hops` | `repo_search`, `repo_neighbours` | 1 | 0 | 4 |
-| `budget_tokens` | `repo_search` | 6 000 | 1 (≤ 0 → default) | 12 000 |
+| `budget_tokens` | `repo_search` | 6 000 | 256 (≤ 0 → default) | 12 000 |
 | `limit` | `repo_neighbours` | 20 | 1 | 50 |
 | `limit` | `repo_find_symbol` | 20 | 1 | 50 |
 | `line` | `repo_find_symbol` | — | 1 (below is an error) | — |
@@ -536,7 +538,7 @@ on one.
 | `from_id` | string (required) | Starting graph node id. |
 | `to_id` | string (required) | Target graph node id. |
 | `max_hops` | integer (optional) | Maximum path length in hops (default 6, clamped 1-8). |
-| `edge_types` | array of string (optional) | Edge types to traverse (default `["CALLS", "DEFINES", "IMPORTS"]`). `CO_CHANGE` is a statistical correlation, not a call or definition path, and is only followed when named here explicitly. |
+| `edge_types` | array of string (optional) | Edge types to traverse (default `["CALLS", "DEFINES", "IMPORTS"]`). A single string is one type; a name that is not an edge type is dropped with a note. `CO_CHANGE` is a statistical correlation, not a call or definition path, and is only followed when named here explicitly. |
 | `max_paths` | integer (optional) | Maximum distinct paths returned (default 3, clamped 1-10). |
 
 **Output:** JSON with `from`, `to`, `max_hops`, `edge_types`, `truncated`, and

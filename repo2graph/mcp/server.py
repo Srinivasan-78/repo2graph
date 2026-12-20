@@ -282,7 +282,9 @@ def _dispatch_tool(
                 note = REFRESHING_NOTE
     if isinstance(text, ToolError):
         return text
-    if note and name == "repo_map":  # already leads with the stale note; swap it, never stack
+    if name == "repo_map":
+        # It leads with the stale note it was built with, possibly from the cache:
+        # swap in the current one (or none), never stack them.
         head, sep, rest = text.partition("._\n\n")
         text = note + (rest if sep and head.startswith("_note: index may be stale") else text)
         note = ""

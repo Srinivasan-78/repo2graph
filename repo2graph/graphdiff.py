@@ -413,7 +413,12 @@ def parse_git_diff_ranges(diff_text: str) -> DiffSpans:
             if m and current is not None:
                 start = int(m.group(3))
                 count = int(m.group(4)) if m.group(4) is not None else 1
-                current.append((start, start + max(1, count) - 1))
+                if count == 0 and start > 0:
+                    # A pure deletion: `start` is the line before the gap, so the
+                    # line after it (a decorator's function) changed too.
+                    current.append((start, start + 1))
+                else:
+                    current.append((start, start + max(1, count) - 1))
         elif header:
             header.append(line)
     end_header()
@@ -465,7 +470,38 @@ def get_git_diff_spans(base_commit: str, repo_path: str | Path = ".") -> DiffSpa
     if proc.returncode != 0:
         failed = subprocess.CalledProcessError(proc.returncode, proc.args, proc.stdout, proc.stderr)
         raise ValueError(f"failed to run git diff against '{base_commit}': {failed}") from failed
-    return parse_git_diff_ranges(proc.stdout.decode("utf8", "surrogateescape"))
+    spans = parse_git_diff_ranges(proc.stdout.decode("utf8", "surrogateescape"))
+    prefix = (
+        subprocess.run(
+            ["git", *GIT_HARDENING_ARGS, "rev-parse", "--show-prefix"],
+            cwd=str(repo_path),
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=GIT_DIFF_TIMEOUT,
+            env=env,
+        )
+        .stdout.decode("utf8", "surrogateescape")
+        .strip()
+    )
+    return _under_prefix(spans, prefix) if prefix else spans
+
+
+def _under_prefix(spans: DiffSpans, prefix: str) -> DiffSpans:
+    """Paths from the repository root made relative to an index of the subdirectory `prefix`.
+
+    A path outside it keeps its root-relative form: the index has no such file,
+    so the selection is reported incomplete rather than silently narrowed.
+    """
+
+    def rel(p: str) -> str:
+        return p[len(prefix) :] if p.startswith(prefix) else p
+
+    out = DiffSpans()
+    for path, line_spans in spans.items():
+        out[rel(path)] = line_spans
+    out.deleted = {rel(p) for p in spans.deleted}
+    out.incomplete = list(spans.incomplete)
+    return out
 
 
 #: Edge types a reverse walk follows from a node to the things that depend on it.
@@ -570,27 +606,87 @@ def _index_pair_spans(index: Any, old_index_dir: str | Path) -> DiffSpans:
     return out
 
 
-def _modified_symbols(index: Any, spans: dict[str, list[tuple[int, int]]]) -> set[str]:
-    """Symbols overlapping a changed span; every symbol of a file with no span hit."""
+def _outside_symbols(line_spans: list[tuple[int, int]], sym_nodes: list[Record]) -> bool:
+    """Whether a changed line lies outside every symbol: module-level code changed."""
+    ranges = sorted(
+        (s["start_line"], s["end_line"])
+        for s in sym_nodes
+        if isinstance(s.get("start_line"), int) and isinstance(s.get("end_line"), int)
+    )
+    merged: list[list[int]] = []
+    for lo, hi in ranges:
+        if merged and lo <= merged[-1][1] + 1:
+            merged[-1][1] = max(merged[-1][1], hi)
+        else:
+            merged.append([lo, hi])
+    return any(not any(lo <= a and b <= hi for lo, hi in merged) for a, b in line_spans)
+
+
+def _is_code_file(index: Any, path: str) -> bool:
+    """Whether `path` is indexed as code: a data, config or doc file has no edges to tests."""
+    node = index.nodes.get(f"file:{path}")
+    return node is not None and node.get("file_type", "code") == "code"
+
+
+def _modified_symbols(
+    index: Any, spans: dict[str, list[tuple[int, int]]]
+) -> tuple[set[str], set[str]]:
+    """(symbols overlapping a changed span, files whose module-level code changed).
+
+    A file changed outside its symbols (an import, a constant), or with no line
+    spans at all, has every symbol counted: module code is what they run under.
+    """
     by_path: dict[str, list[Record]] = defaultdict(list)
     for n in index.nodes.values():
         if n.get("type") == "symbol":
             by_path[(n.get("path") or "").replace("\\", "/")].append(n)
     ids: set[str] = set()
+    module_level: set[str] = set()
     for rel_path, line_spans in spans.items():
-        sym_nodes = by_path.get(rel_path.replace("\\", "/"), [])
-        hit = [
-            s
+        rel = rel_path.replace("\\", "/")
+        sym_nodes = by_path.get(rel, [])
+        if not line_spans or _outside_symbols(line_spans, sym_nodes):
+            module_level.add(rel)
+            ids.update(s["id"] for s in sym_nodes)
+            continue
+        ids.update(
+            s["id"]
             for s in sym_nodes
-            if line_spans
-            and isinstance(s.get("start_line"), int)
+            if isinstance(s.get("start_line"), int)
             and isinstance(s.get("end_line"), int)
             and any(
                 not (end < s["start_line"] or start > s["end_line"]) for start, end in line_spans
             )
-        ]
-        ids.update(s["id"] for s in hit or sym_nodes)
-    return ids
+        )
+    return ids, module_level
+
+
+_REEXPORT_FILES = frozenset({"__init__.py", "index.js", "index.ts", "index.mjs", "mod.rs"})
+
+
+def _importer_symbols(index: Any, walk: _TestWalk, paths: set[str]) -> set[str]:
+    """Every symbol of the non-test files importing `paths`, through re-exporting files.
+
+    A module-level name (a constant) is read without a call, so the code that
+    imports it has no edge to the change: all of it is treated as affected.
+    """
+    by_path: dict[str, list[str]] = defaultdict(list)
+    for n in index.nodes.values():
+        if n.get("type") == "symbol":
+            by_path[(n.get("path") or "").replace("\\", "/")].append(n["id"])
+    seen, queue, out = set(paths), list(paths), set()
+    while queue:
+        for e in walk.reverse_edges.get(f"file:{queue.pop()}", []):
+            if e.get("type") != "IMPORTS":
+                continue
+            src = (e.get("src") or "").removeprefix("file:").replace("\\", "/")
+            if not src or src in seen or walk.is_test_path(src):
+                continue
+            seen.add(src)
+            out.update(by_path.get(src, []))
+            if src.rsplit("/", 1)[-1] in _REEXPORT_FILES:
+                queue.append(src)
+    return out
 
 
 class _TestWalk:
@@ -772,6 +868,14 @@ class _TestWalk:
         ]
         if not reachable_fixtures:
             return [f"the walk reached {reached}, but no fixture consumers could be identified"]
+        hooks = sorted(
+            _format_sym(s) for s in set(reachable_conftest_syms) - set(reachable_fixtures)
+        )
+        if hooks:
+            return [
+                f"the walk reached conftest code that is not a fixture ({', '.join(hooks)}): "
+                "a hook or helper there can apply to every test under its directory"
+            ]
         unconsumed = [_format_sym(fix) for fix in reachable_fixtures if not fixture_edges(fix)]
         if unconsumed:
             return [
@@ -829,10 +933,13 @@ def find_affected_tests(
     walk = _TestWalk(index, min_confidence, follow_shadowed_builtins)
     for rel_path in spans:
         rel_norm = rel_path.replace("\\", "/")
-        if walk.is_test_path(rel_norm):
+        # Data under `tests/` is no test to start: it falls to the untraceable files.
+        if walk.is_test_path(rel_norm) and _is_code_file(index, rel_norm):
             walk.record_test_path(rel_norm)
-    modified_sym_ids = _modified_symbols(index, spans)
-    frontier = walk.run(modified_sym_ids, max_hops)
+    modified_sym_ids, module_level = _modified_symbols(index, spans)
+    importers = _importer_symbols(index, walk, module_level) - modified_sym_ids
+    walk.impacted |= importers
+    frontier = walk.run(modified_sym_ids | importers, max_hops)
     for rel_path in spans:
         walk.note_test_importers(rel_path.replace("\\", "/"))
 
@@ -850,7 +957,7 @@ def find_affected_tests(
     unindexed = sorted(
         p
         for p in (k.replace("\\", "/") for k in spans)
-        if f"file:{p}" not in index.nodes
+        if not _is_code_file(index, p)
         and p not in deleted
         and p not in walk.tests
         and p not in walk.conftests
@@ -858,7 +965,7 @@ def find_affected_tests(
     if unindexed:
         shown = ", ".join(unindexed[:10]) + (" ..." if len(unindexed) > 10 else "")
         reasons.append(
-            f"{len(unindexed)} changed file(s) are not in the index ({shown}), so "
+            f"{len(unindexed)} changed file(s) are not indexed code ({shown}), so "
             "the tests that read them cannot be found"
         )
     if frontier:

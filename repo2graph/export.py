@@ -851,6 +851,7 @@ _SKIP_STAT_LABELS = (
     ("skipped_case_collision", "case-colliding files"),
     ("skipped_unreadable", "unreadable files"),
     ("skipped_unreadable_dir", "directories that could not be listed"),
+    ("skipped_vendor_dir", "vendor/build folders the walk pruned"),
     ("skipped_not_regular", "symlinks and submodule entries"),
     ("skipped_outside", "files reached through a link out of the repo"),
     ("skipped_undecodable_path", "non-UTF-8 filenames"),
@@ -1428,6 +1429,9 @@ def write_state(g: Graph, path: Path, n_chunks: int) -> None:
             "extra_secret_dirs": list(getattr(cfg, "extra_secret_dirs", None) or []),
             "max_file_bytes": int(getattr(cfg, "max_file_bytes", 0) or 0),
             "chunk_large_files": bool(getattr(cfg, "chunk_large_files", False)),
+            # The caps too: a capped index re-discovered without them reads stale.
+            "max_files": int(getattr(g, "max_files", 0) or 0),
+            "max_bytes": int(getattr(g, "max_bytes", 0) or 0),
         },
     }
     with atomic_write(path, "w", encoding="utf8", newline="\n") as fh:
@@ -1715,6 +1719,8 @@ def write_local(g: Any, index_root: Path, auto_built: bool = False) -> None:
         "source_root": (
             str(Path(root).resolve()) if root and not getattr(g, "source_remote", None) else None
         ),
+        # Here, not in an artifact: a clock reading would break byte-identical rebuilds.
+        "sources_read_after": getattr(g, "started_at", None),
     }
     if auto_built:
         local["auto_built"] = True
@@ -2006,4 +2012,32 @@ def dump_all(
     finally:
         pool.shutdown()
 
+    _sweep_dead_staging(outdir)
     return written, n_chunks
+
+
+def _sweep_dead_staging(outdir: Path) -> None:
+    """Remove staging directories a killed build left beside or inside `outdir`.
+
+    Only ones named by `_make_staging` whose pid is no longer running: a live
+    pid (or a reused one) may be another build still writing.
+    """
+    from .integrity import _is_link_like
+    from .lock import _is_pid_alive
+
+    tail = r"\.staging\.(\d+)\.[0-9a-f]{8}"
+    beside = re.compile(rf"\.{re.escape(outdir.name)}{tail}")
+    for parent, pattern in ((outdir.parent, beside), (outdir, re.compile(tail))):
+        try:
+            entries = list(parent.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            m = pattern.fullmatch(entry.name)
+            if not m:
+                continue
+            pid = int(m.group(1))
+            if pid == os.getpid() or _is_pid_alive(pid) or _is_link_like(entry):
+                continue
+            if entry.is_dir():
+                shutil.rmtree(entry, ignore_errors=True)

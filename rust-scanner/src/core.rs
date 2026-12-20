@@ -7,6 +7,8 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ScannedFile {
@@ -198,18 +200,26 @@ pub fn read_files_bytes_batch(paths: &[PathBuf]) -> Vec<Option<Vec<u8>>> {
 }
 
 /// What `os.walk` lists as files under `root`, pruned as `discovery._walk_files`
-/// prunes: everything but directories and symlinks to them. The count is the
-/// walk errors, which `os.walk` reports to `onerror`: directories it could not list.
-pub fn walk_files(root: &Path, skip_dirs: HashSet<OsString>) -> (Vec<OsString>, usize) {
+/// prunes: everything but directories and symlinks to them. The counts are the
+/// walk errors, which `os.walk` reports to `onerror` (directories it could not
+/// list), and the non-dot directories pruned by name (`skipped_vendor_dir`).
+pub fn walk_files(root: &Path, skip_dirs: HashSet<OsString>) -> (Vec<OsString>, usize, usize) {
     let is_dir = |e: &ignore::DirEntry| e.file_type().is_some_and(|ft| ft.is_dir());
     let mut errors = 0;
+    let pruned = Arc::new(AtomicUsize::new(0));
+    let pruned_in = Arc::clone(&pruned);
     let files = WalkBuilder::new(root)
         // Off: `.ignore` files, parent rules and hidden-file rules included.
         .standard_filters(false)
         .filter_entry(move |e| {
-            e.depth() == 0
-                || !is_dir(e)
-                || !(skip_dirs.contains(e.file_name()) || e.path().join(".git").exists())
+            if e.depth() == 0 || !is_dir(e) {
+                return true;
+            }
+            let skip = skip_dirs.contains(e.file_name());
+            if skip && !e.file_name().to_string_lossy().starts_with('.') {
+                pruned_in.fetch_add(1, Ordering::Relaxed);
+            }
+            !(skip || e.path().join(".git").exists())
         })
         .build()
         .filter_map(|entry| entry.map_err(|_| errors += 1).ok())
@@ -219,7 +229,7 @@ pub fn walk_files(root: &Path, skip_dirs: HashSet<OsString>) -> (Vec<OsString>, 
         })
         .map(|e| e.into_path().into_os_string())
         .collect();
-    (files, errors)
+    (files, errors, pruned.load(Ordering::Relaxed))
 }
 
 pub fn scan_workspace(root: &Path) -> Vec<ScannedFile> {
@@ -440,7 +450,7 @@ mod tests {
         let dir = fixture("walk");
         fs::write(dir.join(".ignore"), "*.py\n").unwrap();
         fs::write(dir.join("a.py"), "x = 1\n").unwrap();
-        let (files, errors) = walk_files(&dir, HashSet::new());
+        let (files, errors, _) = walk_files(&dir, HashSet::new());
         assert_eq!((files.len(), errors), (2, 0));
         let _ = fs::remove_dir_all(&dir);
     }
@@ -448,7 +458,7 @@ mod tests {
     #[test]
     fn walk_counts_what_it_cannot_list() {
         let dir = fixture("walk_missing");
-        let (files, errors) = walk_files(&dir.join("missing"), HashSet::new());
+        let (files, errors, _) = walk_files(&dir.join("missing"), HashSet::new());
         assert!(files.is_empty());
         assert_eq!(errors, 1);
         let _ = fs::remove_dir_all(&dir);

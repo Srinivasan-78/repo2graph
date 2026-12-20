@@ -83,8 +83,8 @@ def test_spare_budget_goes_to_further_definitions_unless_k_was_chosen(tmp_path):
     for k in (3, 12):
         assert len(idx.pack_context(QUERY, k=k, hops=0)["seeds"]) == k
     assert len(idx.pack_context(QUERY, hops=0, fill=False)["seeds"]) == 8
-    # An unbounded budget has no spare to spend, and a page is exactly k seeds.
-    assert len(idx.pack_context(QUERY, hops=0, budget_chars=0)["seeds"]) == 8
+    # No budget holds at least what any budget does; a page is exactly k seeds.
+    assert len(idx.pack_context(QUERY, hops=0, budget_chars=0)["seeds"]) > 8
     assert len(idx.pack_context(QUERY, hops=0, seed_offset=0)["seeds"]) == 8
     ids = [c["id"] for c in idx.pack_context(QUERY)["chunks"]]
     assert len(ids) == len(set(ids))

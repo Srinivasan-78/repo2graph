@@ -797,6 +797,9 @@ def cmd_diff(args: argparse.Namespace) -> int | None:
             if step_summary_file:
                 with open(step_summary_file, "a", encoding="utf-8") as f:
                     f.write(summary_md + "\n")
+            elif affected_tests or args.format == "json":
+                # stdout is the file list or JSON a CI step parses: keep the card off it.
+                diagnostic(summary_md + "\n")
             else:
                 _emit(summary_md)
 
