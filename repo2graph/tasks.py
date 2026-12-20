@@ -137,6 +137,9 @@ def watch(
 #: `repo_map` reads the overview. Anything else is cost with no reader.
 AUTO_BUILD_FORMATS = {"jsonl", "overview"}
 
+#: Commits of history an auto-built index reads for CO_CHANGE edges, as docs/cli.md's example.
+AUTO_BUILD_GIT_HISTORY = 200
+
 #: Written into an index built on the tool's own initiative.
 AUTO_BUILD_GITIGNORE = (
     "# written by repo2graph-mcp: an auto-built index holds full source text\n*\n"
@@ -231,6 +234,9 @@ def build_index(repo: Path, out: Path, *, refresh: bool = False) -> None:
     # server's --secret-keyword/--secret-dir are its CLI flags: when given they
     # replace the file's lists, as on the command line.
     config_kw, build_kw = build_options(load_repo_config(repo).values)
+    # Co-change is local `git log`, no network; without it every `include_cochange`
+    # answer is empty (#11). The repo's config file still decides, 0 included.
+    build_kw.setdefault("git_history", AUTO_BUILD_GIT_HISTORY)
     if SECRET_RULES["keywords"]:
         config_kw["extra_secret_keywords"] = list(SECRET_RULES["keywords"])
     if SECRET_RULES["dirs"]:
@@ -246,7 +252,10 @@ def build_index(repo: Path, out: Path, *, refresh: bool = False) -> None:
             _redaction_floor(out, config_kw)
         config = BuildConfig(output_dir=str(out), **config_kw)
         # Nobody asked for --incremental, so reuse only what this machine signed.
-        key = build_key(argparse.Namespace(**build_kw), config, repo, out, None)
+        # History only adds CO_CHANGE edges, never changes a parse or a secret scan, so
+        # it stays out of the key: in it, `build_key` gives None and every refresh reparses.
+        keyed = {k: v for k, v in build_kw.items() if k != "git_history"}
+        key = build_key(argparse.Namespace(**keyed), config, repo, out, None)
         cache = load_parse_cache(out, config)
         clean = scan_clean(out, key)
         graph = build(

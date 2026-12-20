@@ -32,8 +32,8 @@ describe("against a real repo2graph-mcp", () => {
     nav = new SymbolNavigator(client);
   });
 
-  after(() => {
-    client?.dispose();
+  after(async () => {
+    await client?.dispose();
     fx?.cleanup();
   });
 

@@ -517,16 +517,26 @@ def static_embedder(name: str | None = None) -> _StaticEmbedder:
     return _StaticEmbedder(model, f"{STATIC_ID_PREFIX}{spec}")
 
 
-def make_embedder(name: str | None = None, backend: str | None = None) -> Embedder:
+def make_embedder(
+    name: str | None = None, backend: str | None = None, recorded: str | None = None
+) -> Embedder:
     """The embedder for `backend`, defaulting to sentence-transformers.
 
     One entry point so the four call sites do not each grow a branch, and so
     adding a backend is a case here rather than an edit at every caller.
 
+    `recorded` is the `model_id` an index's `vectors.meta.json` carries. With
+    no `backend` given it picks the backend only: vectors written by
+    `--embed-backend static` are queried with the static backend, not refused
+    for want of the `rag` extra. Never the model: an index is untrusted input,
+    and the model it names is checked against (fuse_ok), not downloaded.
+
     Raises:
         ValueError: `backend` is not one of `EMBED_BACKENDS`.
         RuntimeError: the chosen backend's extra is not installed.
     """
+    if recorded and backend is None and recorded.startswith(STATIC_ID_PREFIX):
+        backend = "static"
     backend = backend or EMBED_BACKENDS[0]
     if backend not in EMBED_BACKENDS:
         raise ValueError(

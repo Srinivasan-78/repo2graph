@@ -557,6 +557,9 @@ _ANGLE_PLACEHOLDER_RE = re.compile(r"<[^<>\n]{1,80}>")
 #: Digits are deliberately absent: every generated credential carries one, so
 #: `hunter2xyz` stays redacted while `process.env.API_KEY` does not.
 _CODE_SHAPED_VALUE_RE = re.compile(r"[A-Za-z_][A-Za-z_.\[\]]*")
+#: The same up to a comma or `|`: a keyword argument (`budget_tokens=budget,`) or
+#: a type (`Callable[[str],`, `str|None`). Only for those, never `password: Abc,`.
+_CODE_ARG_VALUE_RE = re.compile(r"[A-Za-z_][A-Za-z_.\[\],|]*")
 
 
 def _json_secret_value_ok(value: str) -> bool:
@@ -878,6 +881,9 @@ def scan_content_secrets(text: str) -> list[tuple[str, int, int]]:
         # stand alone: and-ed with `_json_secret_value_ok` it never fired for a
         # mixed-case dotted path, whose dots count as a symbol class.
         if _CODE_SHAPED_VALUE_RE.fullmatch(value):
+            continue
+        sep = text[max(0, m.start("value") - 64) : m.start("value")].rstrip(" \t")[-1:]
+        if (sep == "=" or "[" in value or "|" in value) and _CODE_ARG_VALUE_RE.fullmatch(value):
             continue
         # A value right before `(` is a callee name (`hashlib.sha256(raw)`).
         # Checked here rather than by widening the value class, which would also

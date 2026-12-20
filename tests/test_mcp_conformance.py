@@ -83,8 +83,12 @@ def test_discovery_lists_every_tool_with_its_schema_and_annotations(mini_index):
             assert ann.title == TOOL_TITLES[name]
 
 
-def test_auto_build_annotations_admit_side_effects(mini_repo, mini_index):
-    """With auto-build on, a tool call may write an index; the hints must say so."""
+def test_auto_build_annotations_admit_side_effects(mini_repo, tmp_path):
+    """With auto-build on and no index yet, a tool call writes one; the hints say so.
+
+    Once the index exists nothing writes, and the hints say read-only (#27).
+    """
+    mini_index = tmp_path / "not-built-yet"
 
     async def body(session):
         return (await session.list_tools()).tools

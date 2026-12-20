@@ -1457,9 +1457,9 @@ def test_embed_backend_casing_picks_the_right_extra(tmp_path, backend):
     head, sep, _ = body.partition('repo2graph "${args[@]}"')
     assert sep, body
     script = (
-        head.replace(
-            'pip install -q "model2vec>=0.10,<1.0" "numpy>=1.24"', "echo PIP:model2vec"
-        ).replace('pip install -q "sentence-transformers>=3.0" "numpy>=1.24"', "echo PIP:torch")
+        head.replace('pip install -q "repo2graph[rag-static]==$ver"', "echo PIP:model2vec").replace(
+            'pip install -q "repo2graph[rag]==$ver"', "echo PIP:torch"
+        )
         + 'printf "ARGV:%s\n" "${args[*]}"\n'
     )
     step = tmp_path / "step.sh"

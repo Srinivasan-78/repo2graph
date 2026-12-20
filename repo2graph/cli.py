@@ -554,7 +554,7 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
         dest="budget",
         type=_nonneg,
         default=argparse.SUPPRESS,
-        help="alias of --budget that names its stage and unit",
+        help=argparse.SUPPRESS,
     )
     _add_min_conf_flags(q, None)
     q.add_argument("--format", choices=("text", "json"), default="text")
@@ -595,7 +595,7 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
         dest="budget",
         type=_nonneg,
         default=argparse.SUPPRESS,
-        help="alias of --budget that names its stage and unit",
+        help=argparse.SUPPRESS,
     )
     r.add_argument(
         "--budget-tokens",
@@ -623,7 +623,7 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
         dest="budget_tokens",
         type=_nonneg,
         default=argparse.SUPPRESS,
-        help="alias of --budget-tokens that names its stage and unit",
+        help=argparse.SUPPRESS,
     )
     _add_min_conf_flags(r, 1.0)
     _add_index_flag(r)
@@ -640,8 +640,8 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
         default=[],
         dest="edge_types",
         metavar="TYPE",
-        help="follow only this edge type (CALLS, IMPORTS, INHERITS, DEFINES, CO_CHANGE, TESTS); "
-        "repeatable, overrides the preset's types",
+        help="follow only this edge type (CALLS, IMPORTS, INHERITS, DEFINES, CO_CHANGE, TESTS; "
+        "with framework edges built: ROUTES_TO, INJECTS, MODELS); repeatable, overrides the preset's types",
     )
     r.add_argument("--format", choices=("markdown", "json"), default="markdown")
     r.add_argument(
@@ -753,7 +753,7 @@ def _add_index_commands(sub: _Subparsers) -> None:
     s = sub.add_parser("stats", help="print index stats and quality summary")
     s.add_argument("-o", "--out", default=DEFAULT_INDEX)
     _add_index_positional(s)
-    s.add_argument("--json", action="store_true", help="output stats as JSON")
+    s.add_argument("--json", action="store_true", help="same as --format json, the default")
     s.add_argument(
         "--format",
         choices=("text", "json"),
@@ -973,13 +973,13 @@ def _add_diagnostic_commands(sub: _Subparsers) -> None:
 
     comp = sub.add_parser(
         "completion",
-        help="print shell completion setup script (bash, zsh, fish)",
+        help="print shell completion setup script (bash, zsh, fish, powershell)",
     )
     comp.add_argument(
         "shell",
         nargs="?",
         default="bash",
-        choices=["bash", "zsh", "fish"],
+        choices=["bash", "zsh", "fish", "powershell"],
         help="target shell (default: bash)",
     )
     comp.set_defaults(func=_command("cmd_completion"))
@@ -1028,7 +1028,7 @@ def _add_explain_commands(sub: _Subparsers) -> None:
         dest="min_confidence",
         type=_unit_float,
         default=argparse.SUPPRESS,
-        help="alias of --min-confidence",
+        help=argparse.SUPPRESS,
     )
     exp_ret.add_argument(
         "--include-secrets",

@@ -7,6 +7,7 @@ assert the error message a user without the extra actually sees.
 """
 
 import importlib
+import importlib.util
 import json
 import subprocess
 import sys
@@ -61,6 +62,11 @@ def _has_mcp():
 
 
 HAS_REAL_MCP = _has_mcp()
+
+# serve() runs on anyio even under a stub SDK; anyio arrives with the mcp extra.
+needs_anyio = pytest.mark.skipif(
+    importlib.util.find_spec("anyio") is None, reason="needs repo2graph[mcp] (anyio)"
+)
 
 
 def _has_any_mcp():
@@ -218,6 +224,8 @@ def test_truncation_happens_on_a_line_boundary(big_index):
     assert note.startswith("_note: results were cut to fit"), note[:120]
     body = rest.split("\n")
     for line in body[:-1]:
+        if line.startswith("### [cite: "):
+            continue  # a tighter budget excerpts a chunk, so its cited range differs
         assert line in full_lines, line[:120]
 
 
@@ -1074,7 +1082,8 @@ def test_open_index_missing_directory_raises_clean_systemexit(tmp_path):
         mcp.open_index(missing)
     msg = str(exc.value)
     assert f"error: no repo2graph index found at '{missing}'" in msg
-    assert f"Build one first with: repo2graph build <path> -o {missing}" in msg
+    # A pasteable command: quoted, and no literal `<path>` placeholder (#49).
+    assert f'Build one first with: repo2graph build <repo> -o "{missing}"' in msg
 
 
 def test_open_index_missing_chunks_jsonl_raises_clean_systemexit(tmp_path):
@@ -1179,6 +1188,7 @@ def test_an_existing_index_is_never_rebuilt(mini_index, mini_repo, monkeypatch):
     assert mcp.open_index(mini_index, repo=mini_repo).nodes
 
 
+@needs_anyio
 def test_serve_does_not_build_during_the_handshake(mini_repo, tmp_path, monkeypatch):
     """The build belongs on the first tool call, not before `initialize`.
 
@@ -1572,6 +1582,7 @@ def test_tools_call_over_serve_completes_on_the_parallel_path(wide_repo, tmp_pat
 # ==========================================================================
 
 
+@needs_anyio
 def test_serve_reports_its_own_version_not_the_sdks(mini_index, monkeypatch):
     """`Server(name)` without `version=` makes the SDK report *its* version.
 
@@ -1670,8 +1681,9 @@ def test_an_absurdly_long_task_id_is_clamped_before_it_reaches_the_error():
     mcp = mcp_module()
     huge = "t" * 10_000_000
     out = mcp.dispatch(None, "repo_build_status", {"task_id": huge}, tasks=TaskManager())
-    echoed = out.split("no build task with id ", 1)[1].split("'")[1]
-    assert len(echoed) == mcp.MCP_MAX_TASK_ID_CHARS, len(echoed)
+    # Clamped, then echoed only as a short prefix (#47): it is the caller's own text.
+    assert "t" * 65 not in out
+    assert json.loads(out)["task_id"] == "t" * 61 + "..."
 
 
 def test_sane_string_arguments_are_left_alone(mini_index):

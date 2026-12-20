@@ -7,7 +7,7 @@ import re
 import stat as statmod
 import subprocess
 import sys
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
@@ -581,6 +581,9 @@ def discover(
     root = root.resolve()
     secret_dir_source = 0
     files = _git_files(root)
+    listed_by_git = files is not None
+    # Real source sometimes lives in `build/`; git listing it means nobody ignored it (#40).
+    git_build_skipped = 0
     if files is not None:
         if stats is not None:
             stats["discovery"] = "git"
@@ -631,6 +634,8 @@ def discover(
             secret_dir_source += 1
         if keep:
             candidates.append((rp, abspath))
+        elif listed_by_git and "build" in rel.parts[:-1] and "build" in skip_dirs:
+            git_build_skipped += 1
     candidates = _drop_linked_out(candidates, root, stats)
 
     rust = get_rust_core()
@@ -644,12 +649,28 @@ def discover(
     else:
         yield from _inspect_candidates_python(candidates, config, stats)
 
+    _tell_skipped_source(tell, stats, secret_dir_source, git_build_skipped)
+
+
+def _tell_skipped_source(
+    tell: Callable[[str], None],
+    stats: dict[str, Any] | None,
+    secret_dir_source: int,
+    git_build_skipped: int,
+) -> None:
+    """The notes for source files discovery dropped by directory name."""
+    if git_build_skipped:
+        tell(
+            f"note: skipped {git_build_skipped} file(s) git lists under a build/ directory "
+            "(skipped by default as build output); if they are source, add 'build/**' to "
+            "--include, together with globs for the rest of the tree"
+        )
     if secret_dir_source:
         if stats is not None:
             stats["skipped_secret_dir_source"] = secret_dir_source
         tell(
             f"note: {secret_dir_source} source file(s) under secret-named directories "
-            "were not indexed; pass --include-secrets to index them"
+            "were not indexed; rebuild with `repo2graph build --include-secrets` to index them"
         )
 
 
@@ -772,6 +793,25 @@ def _explain_skip_dir(
     return _verdict(target_path, rel_str, "skip_dir", reason, 2)
 
 
+def _explain_stat(target_path: Path, rel_str: str) -> os.stat_result | dict[str, Any]:
+    """The file's lstat, or the step-5 verdict for anything but a regular file."""
+    try:
+        st = target_path.lstat()
+    except OSError as exc:
+        return _verdict(target_path, rel_str, "stat_error", f"Cannot stat file: {exc}", 5)
+    if statmod.S_ISDIR(st.st_mode):
+        reason = (
+            "Path is a directory, and builds index files: no skip-directory or "
+            ".gitignore rule excludes it, so its files are judged one by one "
+            "(ask about a file inside it)"
+        )
+        return _verdict(target_path, rel_str, "non_regular_file", reason, 5, directory=True)
+    if not statmod.S_ISREG(st.st_mode):
+        reason = "Path is a special file (symlink/device/fifo), not a regular file"
+        return _verdict(target_path, rel_str, "non_regular_file", reason, 5)
+    return st
+
+
 def explain_path(
     root: Path | str,
     target: Path | str,
@@ -793,7 +833,24 @@ def explain_path(
         rule: string identifier of the determining rule
         reason: human-readable explanation
         precedence_step: step number (1-10) where the decision was reached
+        exists / would_include: present only for a path not on disk yet; the
+            name-based rules still decide what a file there would get
     """
+    res = _judge_path(root, target, config, include_globs, exclude_globs, repo_config)
+    if res["rule"] not in ("not_found", "outside_root") and not Path(res["path"]).exists():
+        res["exists"] = False
+        res["reason"] = f"Path does not exist yet, but would be excluded: {res['reason']}"
+    return res
+
+
+def _judge_path(
+    root: Path | str,
+    target: Path | str,
+    config: BuildConfig | None = None,
+    include_globs: Iterable[str] | None = None,
+    exclude_globs: Iterable[str] | None = None,
+    repo_config: RepoConfig | None = None,
+) -> dict[str, Any]:
     config = config or BuildConfig()
     file_values = repo_config.values if repo_config is not None else {}
     root_path = Path(root).resolve()
@@ -811,10 +868,9 @@ def explain_path(
         reason = f"Path '{target_path}' is outside repository root '{root_path}'"
         return _verdict(target_path, str(target_path), "outside_root", reason, 0)
 
-    # Step 1: the path exists, and is one `discover()` can carry at all.
-    if not target_path.exists():
-        reason = f"Path '{target_path}' does not exist on disk"
-        return _verdict(target_path, rel_str, "not_found", reason, 1)
+    # Step 1: the path is one `discover()` can carry at all. A path that does not
+    # exist yet still meets every rule that reads only its name (#39).
+    missing = not target_path.exists()
     if (bad := _explain_path_text(rel_str)) is not None:
         return _verdict(target_path, rel_str, bad[0], bad[1], 1)
 
@@ -835,17 +891,15 @@ def explain_path(
         return _verdict(target_path, rel_str, unlisted[0], unlisted[1], 4)
 
     # Step 5: Regular file check (stat.S_ISREG)
-    try:
-        st = target_path.lstat()
-    except OSError as exc:
-        return _verdict(target_path, rel_str, "stat_error", f"Cannot stat file: {exc}", 5)
-    if not statmod.S_ISREG(st.st_mode):
-        ftype = "directory" if statmod.S_ISDIR(st.st_mode) else "special file (symlink/device/fifo)"
-        reason = f"Path is a {ftype}, not a regular file"
-        return _verdict(target_path, rel_str, "non_regular_file", reason, 5)
+    st = None
+    if not missing:
+        judged = _explain_stat(target_path, rel_str)
+        if isinstance(judged, dict):
+            return judged
+        st = judged
 
     # Step 6: File size check
-    if st.st_size > config.max_file_bytes and not config.chunk_large_files:
+    if st is not None and st.st_size > config.max_file_bytes and not config.chunk_large_files:
         reason = (
             f"File size ({st.st_size} bytes) exceeds limit ({config.max_file_bytes} bytes); "
             "--chunk-large-files is disabled"
@@ -861,9 +915,7 @@ def explain_path(
             extra_keywords=config.extra_secret_keywords,
             extra_dirs=config.extra_secret_dirs,
         ):
-            reason = (
-                "Path matches secret credential file pattern (use --include-secrets to override)"
-            )
+            reason = "Path matches secret credential file pattern (rebuild with `repo2graph build --include-secrets` to override)"
             return _verdict(target_path, rel_str, "secret_file", reason, 7)
 
     # Step 8: Include globs
@@ -887,6 +939,13 @@ def explain_path(
             res["reason"] = f"Path matches exclude glob {matched!r} from {source}"
             res["source"] = source
         return res
+
+    if missing:
+        reason = (
+            f"Path '{target_path}' does not exist yet; no name-based rule excludes it, so "
+            "a regular text file there within the size limit would be indexed"
+        )
+        return _verdict(target_path, rel_str, "not_found", reason, 1, would_include=True)
 
     # Step 10: Binary check
     if is_binary(target_path):

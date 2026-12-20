@@ -254,8 +254,11 @@ or a released package, independent of anything the tool does at runtime:
   `Srinivasan-78/repo2graph@<commit-sha>` rather than `@v5`, the same way this repo's own workflows
   pin their dependencies.
 - **Dependabot** watches `pyproject.toml`/`uv.lock` and the pinned Action SHAs for known
-  vulnerabilities; `uv.lock` is committed, so every install — local, CI, or a hosted MCP build — is
-  reproducible from the exact dependency graph that was reviewed.
+  vulnerabilities. `uv.lock` is committed, and CI, the release jobs, the container image and a
+  contributor's `uv sync --frozen` install from it, hash-checked. Everything else resolves its own
+  versions within the ranges in `pyproject.toml` and does not read the lock: `pip install repo2graph`,
+  `uvx`, the npm launcher, and this repository's GitHub Action (whose `embed` step installs the `rag`
+  or `rag-static` extra at the installed version, the same way).
 - **A dependency-review workflow** runs on every PR that touches dependencies and fails its own
   check when a new package carries a disallowed license or a known advisory. Like the REUSE and
   zizmor audits above, it is *not* in the required-status-check list, so it reddens the run rather
@@ -276,6 +279,9 @@ and that the MCP server answers again from a second container. The container ima
 
 - Runs as UID/GID `10000:10000`, created in the image; nothing in it needs root.
 - `PYTHONDONTWRITEBYTECODE=1`, so a read-only root filesystem does not break the interpreter.
+- Installs every Python dependency from `uv.lock` with `pip install --require-hashes`.
+- `repo2graph demo` needs a scratch directory, which `--read-only` removes: add `--tmpfs /tmp`
+  (`docker run --rm --read-only --tmpfs /tmp ghcr.io/srinivasan-78/repo2graph repo2graph demo`).
 - Ships `git`, because discovery prefers `git ls-files` and falls back to `os.walk`, which does not
   honour `.gitignore` — without git the image would index a different file set than every other way
   of running the same build.

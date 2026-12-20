@@ -59,8 +59,10 @@ def test_repo_search_takes_repo_map(orders):
 
     assert _heading(orders) not in search()
     assert _heading(orders) in search(repo_map=True)
-    # Anything but a real boolean leaves the answer as it was.
-    assert search(repo_map="yes") == search() == search(repo_map=False)
+    # Anything but a real boolean leaves the answer as it was, with a note (#45).
+    assert search() == search(repo_map=False)
+    noted = search(repo_map="yes")
+    assert noted == "_note: repo_map='yes' is not true or false; used the default._\n\n" + search()
 
 
 def test_a_pack_holds_source_lines_not_generated_headers(orders):

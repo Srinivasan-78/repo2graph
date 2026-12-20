@@ -27,7 +27,8 @@ It is a preview, built from source; it is not on the Marketplace.
 
 - repo2graph with the MCP extra: `pip install "repo2graph[mcp]"` (or
   `pip install -e ".[mcp]"` in this repository).
-- VS Code 1.85 or newer, and Node.js 18+ to build the extension.
+- VS Code 1.85 or newer, and Node.js 18+ to build the extension (22+ for `npm test`, whose
+  test-file glob older Node does not expand).
 
 ## Build and run
 

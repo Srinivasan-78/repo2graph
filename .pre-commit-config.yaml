@@ -41,7 +41,7 @@ repos:
         # scripts/version_surfaces.py's paths plus the scripts that read them,
         # including documented surfaces such as README's `@vN` tag.
         files: >-
-          ^(pyproject\.toml|server\.json|uv\.lock|CITATION\.cff|npm/package\.json|repo2graph/__init__\.py|README\.md|\.github/SECURITY\.md|docs/cli\.md|scripts/(version_surfaces|check_version|bump_version)\.py)$
+          ^(pyproject\.toml|server\.json|uv\.lock|CITATION\.cff|npm/package\.json|npm/bin/repo2graph-mcp\.js|repo2graph/__init__\.py|README\.md|\.github/SECURITY\.md|docs/cli\.md|scripts/(version_surfaces|check_version|bump_version)\.py)$
 
       - id: mypy-strict
         # Scope lives in pyproject's [tool.mypy]; this matches the whole package.

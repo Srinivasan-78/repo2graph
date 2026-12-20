@@ -139,8 +139,8 @@ MUST_SURVIVE = (
     # both lines would agree on the new value.
     ("CITATION.cff", "cff-version: 1.2.0"),
     ("docs/cli.md", "repo2graph>=1.4,<2"),
-    ("docs/cli.md", "actions/checkout@v4"),
-    ("README.md", "actions/checkout@v4"),
+    ("docs/cli.md", "actions/checkout@v7"),
+    ("README.md", "actions/checkout@v7"),
 )
 
 # Files that record which version produced an artifact. Not surfaces, and a

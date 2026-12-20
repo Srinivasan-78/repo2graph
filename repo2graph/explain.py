@@ -21,6 +21,7 @@ from .query import (
     Record,
     _cite_block,
     count_tokens,
+    strip_question_frame,
     tokenize,
 )
 
@@ -126,7 +127,8 @@ def explain_retrieval(
     names a secret-looking path the answer would not show.
     """
     idx = Index(outdir)
-    query_terms = tokenize(query)
+    # The terms score() ranks by: the question's frame ("where is") is not one.
+    query_terms = tokenize(strip_question_frame(query))
 
     def _secret_path(path: str) -> bool:
         return exclude_secrets and idx._is_secret_path(

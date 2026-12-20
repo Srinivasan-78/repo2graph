@@ -72,7 +72,7 @@ inputs:
     required: false
     default: ""
   embed:
-    description: "Set to true to embed the chunks for dense retrieval (installs the `rag` extra)"
+    description: "Set to true to embed the chunks for dense retrieval (installs the `rag` extra, or `rag-static` with `embed-backend: static`)"
     required: false
     default: "false"
   embed-model:
@@ -199,10 +199,12 @@ runs:
       run: |
         set -euo pipefail
         VENV_DIR="${RUNNER_TEMP:-/tmp}/r2g-venv"
-        test -d "$VENV_DIR" || python3 -I -m venv "$VENV_DIR" 2>/dev/null || python -I -m venv "$VENV_DIR" 2>/dev/null || true
+        test -d "$VENV_DIR" || python3 -I -m venv "$VENV_DIR" 2>/dev/null || python -I -m venv "$VENV_DIR"
         test -d "$VENV_DIR/bin" && VENV_BIN="$VENV_DIR/bin" || VENV_BIN="${VENV_DIR}/Scripts"
-        test -d "$VENV_BIN" && test -n "${GITHUB_PATH:-}" && echo "$VENV_BIN" >> "$GITHUB_PATH" || true
-        test -d "$VENV_BIN" && export PATH="$VENV_BIN:$PATH" || true
+        # No venv means pip would install into the runner's global Python: stop instead.
+        test -d "$VENV_BIN" || { echo "repo2graph: could not create a virtualenv at $VENV_DIR" >&2; exit 1; }
+        test -z "${GITHUB_PATH:-}" || echo "$VENV_BIN" >> "$GITHUB_PATH"
+        export PATH="$VENV_BIN:$PATH"
         if [ -n "$R2G_VERSION" ]; then
           pip install -q "$R2G_VERSION"
         elif [ -f "$GITHUB_ACTION_PATH/pyproject.toml" ]; then
@@ -398,10 +400,12 @@ runs:
         # Install only the chosen backend's extra (`static` needs no torch).
         # Case-folded once so the install and the CLI argument agree.
         backend="$(printf '%s' "$R2G_EMBED_BACKEND" | tr '[:upper:]' '[:lower:]')"
+        # The extra at the installed version, so its bounds are the package's own.
+        ver="$(python -c 'import repo2graph; print(repo2graph.__version__)')"
         if [ "$backend" = "static" ]; then
-          pip install -q "model2vec>=0.10,<1.0" "numpy>=1.24"
+          pip install -q "repo2graph[rag-static]==$ver"
         else
-          pip install -q "sentence-transformers>=3.0" "numpy>=1.24"
+          pip install -q "repo2graph[rag]==$ver"
         fi
         args=(embed -o "$R2G_OUT")
         # --embed-model, never --model: that spelling is `rag --answer`'s LLM.

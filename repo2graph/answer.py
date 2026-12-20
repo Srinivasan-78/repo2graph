@@ -237,13 +237,18 @@ def _request(
                 "contents": [{"role": "user", "parts": [{"text": user}]}],
             },
         )
-    ollama_ctx = max(4096, int(len(user) / 2.5))
+    # The window holds the prompt and the answer: without MAX_TOKENS of headroom
+    # Ollama truncates or stops before any answer text.
+    ollama_ctx = max(4096, int((len(system) + len(user)) / 2.5) + MAX_TOKENS)
     return (
         _ollama_base(spec["value"]) + "/api/chat",
         {"Content-Type": "application/json"},
         {
             "model": model,
             "stream": True,
+            # A thinking model (qwen3, lfm) otherwise streams only `thinking`
+            # until the budget runs out; Ollama before 0.9 ignores the field.
+            "think": False,
             "options": {"num_ctx": ollama_ctx},
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         },
@@ -524,7 +529,34 @@ def _http_error(spec: dict[str, str], exc: Any) -> str:
 
     detail = redact_content(detail)[0]
     head = f"{spec['name']} returned HTTP {getattr(exc, 'code', '?')}"
-    return f"{head}: {detail}" if detail else head
+    msg = f"{head}: {detail}" if detail else head
+    if spec["env"] == "OLLAMA_HOST" and getattr(exc, "code", None) == 404:
+        msg += _ollama_model_hint(spec)
+    return msg
+
+
+OLLAMA_TAGS_TIMEOUT = 5
+OLLAMA_TAGS_SHOWN = 10
+
+
+def _ollama_model_hint(spec: dict[str, str]) -> str:
+    """'; pass --model ...' naming the installed models, from Ollama's /api/tags.
+
+    Best effort and bounded: a short timeout, ERROR_BODY_BYTES read, the first
+    OLLAMA_TAGS_SHOWN names.
+    """
+    hint = "; pass --model <name>"
+    try:
+        req = urllib.request.Request(_ollama_base(spec["value"]) + "/api/tags", method="GET")
+        with _OPENER.open(req, timeout=OLLAMA_TAGS_TIMEOUT) as resp:
+            tags = json.loads(resp.read(ERROR_BODY_BYTES))
+        names = [str(m["name"]) for m in tags.get("models", []) if isinstance(m, dict)]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, SystemExit):
+        return hint
+    if not names:
+        return hint + " (no models installed: `ollama pull <name>` first)"
+    more = f", ... ({len(names)} in all)" if len(names) > OLLAMA_TAGS_SHOWN else ""
+    return f"{hint}; installed: {', '.join(names[:OLLAMA_TAGS_SHOWN])}{more}"
 
 
 def _empty_answer(spec: dict[str, str], raw_tail: list[bytes]) -> str:
@@ -533,6 +565,7 @@ def _empty_answer(spec: dict[str, str], raw_tail: list[bytes]) -> str:
     Ollama answers HTTP 200 with {"error": "model 'x' not found"}, which must not
     read as a valid empty answer.
     """
+    thinking = False
     for raw in raw_tail:
         line = raw.decode("utf8", "replace").strip()
         if line.startswith("data:"):
@@ -545,7 +578,17 @@ def _empty_answer(spec: dict[str, str], raw_tail: list[bytes]) -> str:
         if isinstance(err, dict):
             err = err.get("message") or json.dumps(err)
         if err:
-            return f"{spec['name']} returned an error: {err}"
+            missing = spec["env"] == "OLLAMA_HOST" and "not found" in str(err)
+            hint = _ollama_model_hint(spec) if missing else ""
+            return f"{spec['name']} returned an error: {err}{hint}"
+        msg = d.get("message") if isinstance(d, dict) else None
+        if isinstance(msg, dict) and msg.get("thinking"):
+            thinking = True
+    if thinking:
+        return (
+            f"{spec['name']} returned only reasoning ('thinking') and no answer text; "
+            "the model may ignore `think: false` -- try a non-thinking model with --model"
+        )
     return (
         f"{spec['name']} returned no answer text; check the model name and the {spec['env']} value"
     )

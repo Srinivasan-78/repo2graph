@@ -15,6 +15,10 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Added
 
+- `repo2graph-mcp --version`; `completion powershell` (needs `argcomplete>=3.3`).
+- `explain-path` answers for a path not on disk yet ("would be INCLUDED/EXCLUDED") and for a directory.
+- `rag`/MCP blocks for a route handler are tagged `[handles GET /path]` when the index has
+  `--framework-edges`, and a question naming the route ranks its handler first.
 - `repo_neighbours` JSON output, paged and unpaged, includes `hops`: the hop count used after
   clamping, so `hops=99` reports `4`. It also includes `cochange_truncated`, true when more
   co-edited files exist than `cochange` lists.
@@ -26,6 +30,17 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Changed
 
+- Methods are `kind: "method"` in every language; Python, Swift and Kotlin methods used to be
+  `function`. The parse cache format moves to 16, so the first build after upgrading reparses.
+- Pack blocks are grouped by file in the order their files were first picked, not sorted by path,
+  so the best match leads instead of `CHANGELOG.md` or an unrelated module header.
+- The MCP auto-build reads the last 200 commits of local git history for `CO_CHANGE` edges.
+- MCP `repo_search` fills to the budget / 1.2, so a reply measured in cl100k tokens stays under
+  its ceiling; the docs say the count is a chars/4 estimate.
+- `setup` pins the MCP launcher to the installed version (`repo2graph[mcp]==X.Y.Z`) and uses the
+  current interpreter for an editable install; `server.json` and the npm launcher are pinned too.
+- The Docker image installs from `uv.lock` with hashes.
+- `rag --help` hides retired, deprecated and alias flags; they still parse.
 - `build`, `github` and the GitHub Action write `jsonl,overview,html` by default. `graphml`
   (Gephi, yEd, NetworkX) and `cypher` (Neo4j, Memgraph) are now opt-in exports: they were about
   half of every index (repo2graph's own went from 128 MB to 60 MB, and writes from 4.8 s to
@@ -34,6 +49,33 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- `build` refuses to overwrite an index of a different source tree without `--force`.
+- A call through a name the function binds itself (assignment, parameter, loop or `with` target)
+  no longer resolves to another module's function of that name, and an edge picked from several
+  same-named definitions is no longer described as "unambiguous".
+- `stats` hubs count only unambiguous calls, not `dict.get`-style receiver guesses.
+- Test functions and fixtures are no longer entry points.
+- A decorator whose arguments hold a `.` inside a string (`@pytest.mark.parametrize(..."a@b.com")`)
+  no longer yields a garbage call name that spilled into chunk headers.
+- Secret redaction no longer mangles keyword arguments and type annotations
+  (`budget_tokens=budget,`, `secret: Callable[[str], bool]`).
+- `diff` detects a rename whose body is unchanged.
+- `diff --affected-tests` ignores the index's own output directory.
+- `doctor` warns when the `repo2graph-mcp` on PATH is another install that does not start.
+- `rag --answer` with Ollama sends `think: false`, sizes `num_ctx` for the answer, and on a missing
+  model lists the installed ones.
+- `rag --vectors` on an index embedded with `--embed-backend static` uses the static backend.
+- `setup` checks an existing index's freshness instead of reporting it as "already there".
+- A rebuild that would drop `CO_CHANGE` edges says so; a build of an empty tree warns; `rag` with
+  nothing matched says so.
+- MCP: rejected tool calls are audited as errors; `repo_read` serves module-level lines other tools
+  cite; annotations are read-only once the index exists; resource and prompt errors are
+  invalid-params with their message; `repo_find_symbol` takes qualified names and file paths;
+  `lang` takes aliases; wrong argument types get a `_note`; `repo_cache_stats` never builds;
+  negative cache sizes and out-of-range ports are refused; a deleted index is noted.
+- The test suite no longer writes into the checkout's `.r2g`, and tests needing the MCP SDK skip
+  without it.
+- VS Code extension: `dispose()` waits for the server to exit, fixing teardown `EPERM` on Windows.
 - Calls resolved only by name no longer reach a JS/TS function another file cannot see: one
   defined in an ES module whose name never leaves it (no export, no `{ f }`, no `return f`, no
   use as a value). `reader.read()` elsewhere is a name collision, not that function. A bare call

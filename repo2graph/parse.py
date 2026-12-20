@@ -1864,6 +1864,12 @@ def _record_call(
 _FUNCTION_VALUES = ("arrow_function", "function", "function_expression")
 
 
+#: Symbol kinds whose member functions are methods (Python, C++, Rust `impl`, Kotlin, ...).
+_METHOD_OWNERS = frozenset(
+    {"class", "struct", "interface", "trait", "impl", "object", "protocol", "enum"}
+)
+
+
 def _resolve_kind(
     src: bytes,
     node: Node,
@@ -1877,7 +1883,7 @@ def _resolve_kind(
     if kind == "maybe_function":
         value = node.child_by_field_name("value")
         if value is not None and value.type in _FUNCTION_VALUES:
-            return "function", name
+            return _function_kind(owner), name
         # An exported binding to a bare reference aliases an existing definition.
         if _exported_declarator_alias(src, node):
             return "alias", name
@@ -1893,7 +1899,12 @@ def _resolve_kind(
     if lang == "kotlin" and node.type == "class_declaration":
         if any(c.type == "interface" for c in node.children):
             return "interface", name
-    return kind, name
+    return (_function_kind(owner) if kind == "function" else kind), name
+
+
+def _function_kind(owner: Symbol | None) -> str:
+    """A function defined in a type is a method, in every language."""
+    return "method" if owner is not None and owner.kind in _METHOD_OWNERS else "function"
 
 
 def _add_decorator_call(src: bytes, sym: Symbol, dec: Node, text: str, binds: Bindings) -> None:
@@ -1928,8 +1939,11 @@ def _add_decorators(
         for child in node.parent.children:
             if child.type != "decorator":
                 continue
+            # `@a.b(x)` wraps a call: name its callee, not the call's whole text,
+            # whose last "." can sit inside an argument string.
+            expr = child.named_children[0] if child.named_children else None
             dec_text = (
-                _callee_name(src, child)
+                _callee_name(src, expr if expr is not None and expr.type == "call" else child)
                 or _text(src, child).strip().lstrip("@").split("(")[0].strip()
             )
             if dec_text:
@@ -2193,9 +2207,7 @@ class ChunkedParsedFile(ParsedFile):
 # Bump whenever extraction output or a cache entry's shape changes: an older
 # cache is ignored wholesale, never half-read, so an incremental build can never
 # differ from a full one. The per-version history is in git.
-PARSE_CACHE_FORMAT = (
-    15  # 15: CommonJS require() is an import; 14: redacted signatures, docstrings, imports
-)
+PARSE_CACHE_FORMAT = 16  # 16: a function defined in a type is kind "method"; 15: CommonJS require()
 
 
 def cache_entry(
