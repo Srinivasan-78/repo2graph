@@ -14,7 +14,7 @@ from repo2graph.chunks import iter_chunks
 from repo2graph.cli import main
 from repo2graph.export import path as artifact_path
 from repo2graph.graph import build
-from repo2graph.parse import component_script, notebook_code, refine_lang
+from repo2graph.parse import EXT_LANG, component_script, notebook_code, parse_source, refine_lang
 
 ROOT_TF = """\
 # Logs bucket.
@@ -439,3 +439,37 @@ def test_incremental_rebuild_matches_full_for_the_new_formats(tmp_path):
     main(["build", str(repo), "-o", str(inc), "--formats", "jsonl", "--incremental"])
     for name in ("nodes.jsonl", "edges.jsonl", "chunks.jsonl"):
         assert artifact_path(full, name).read_bytes() == artifact_path(inc, name).read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("filename", "source", "lang", "symbol"),
+    [
+        ("page.phtml", "<?php function greet() {}\n", "php", "greet"),
+        ("script.ksh", "greet() { echo hello; }\n", "bash", "greet"),
+        ("sketch.ino", "void setup() {}\n", "cpp", "setup"),
+        ("helper.inl", "inline int helper() { return 1; }\n", "cpp", "helper"),
+        ("helper.ipp", "int helper() { return 1; }\n", "cpp", "helper"),
+        ("helper.tpp", "int helper() { return 1; }\n", "cpp", "helper"),
+        ("values.tfvars", 'region = "us-east-1"\n', "hcl", None),
+    ],
+)
+def test_additional_extension_mappings(tmp_path, filename, source, lang, symbol):
+    if filename.endswith(".tfvars"):
+        path = tmp_path / filename
+        path.write_text(source, encoding="utf8")
+        parsed = parse_source(path.read_bytes(), EXT_LANG[path.suffix], filepath=path)
+        assert parsed.lang == lang
+        assert not parsed.grammar_unavailable
+        assert parsed.parse_errors == 0
+        return
+
+    g = build(_write(tmp_path, {filename: source}))
+    assert g.nodes[f"file:{filename}"]["lang"] == lang
+    if symbol is not None:
+        assert any(
+            n["type"] == "symbol"
+            and n["path"] == filename
+            and n["kind"] in {"function", "class"}
+            and n["qualname"] == symbol
+            for n in g.nodes.values()
+        )
