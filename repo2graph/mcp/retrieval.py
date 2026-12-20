@@ -111,8 +111,12 @@ def tool_repo_search(
     detail: Any = None,
     path_prefix: Any = None,
     lang: Any = None,
+    reserve_tokens: int = 0,
 ) -> str:
     """Cited markdown for `query`, bounded by budget_tokens.
+
+    `reserve_tokens` is held back for notes the server prepends afterwards, so
+    the whole reply still fits `budget_tokens`.
 
     `repo_map` true opens with the repository overview, false never does, and
     by default it is added out of budget the code did not need.
@@ -167,7 +171,7 @@ def tool_repo_search(
         )
         budget = MCP_BUDGET_TOKENS
     budget = max(1, min(budget, MCP_MAX_BUDGET_TOKENS))
-    room = max(1, budget - (len(note) + 3) // 4)
+    room = max(1, budget - (len(note) + 3) // 4 - reserve_tokens)
     if paged:
         # The continuation line is paid for out of the page's own budget.
         room = max(1, room - CURSOR_RESERVE_TOKENS)
@@ -333,6 +337,7 @@ def tool_repo_neighbours(
     min_confidence: Any = 0.0,
     cursor: Any = None,
     format: Any = None,
+    reserve_tokens: int = 0,
 ) -> str:
     """Graph traversal from `node_id`, then the TESTS edges on `node_id` itself.
 
@@ -358,7 +363,15 @@ def tool_repo_neighbours(
     floor = _min_confidence(min_confidence)
     if cursor is not None:
         return _paged_neighbours(
-            index, node_id, _clamp(hops, 1, 0, MCP_MAX_HOPS), limit, floor, cursor, note, as_json
+            index,
+            node_id,
+            _clamp(hops, 1, 0, MCP_MAX_HOPS),
+            limit,
+            floor,
+            cursor,
+            note,
+            as_json,
+            reserve_tokens,
         )
     depth = _clamp(hops, 1, 0, MCP_MAX_HOPS)
     # `hops=0` expands no edge, and the node's own TESTS links are not a hop.
@@ -531,6 +544,7 @@ def _paged_neighbours(
     cursor: Any,
     note: str,
     as_json: bool = False,
+    reserve_tokens: int = 0,
 ) -> str:
     """One page of `repo_neighbours`: rows [offset, offset + limit) of the full walk.
 
@@ -567,7 +581,7 @@ def _paged_neighbours(
     # Rows stop at `limit` or the token ceiling; the header, cap note and cursor
     # line are paid for up front.
     label = _label(index, node_id)
-    room = MCP_MAX_BUDGET_TOKENS - CURSOR_RESERVE_TOKENS - count_tokens(note) - 2
+    room = MCP_MAX_BUDGET_TOKENS - CURSOR_RESERVE_TOKENS - count_tokens(note) - 2 - reserve_tokens
     room -= count_tokens(f"neighbours of {label} (rows {offset + 1}-{offset + limit}):")
     room -= count_tokens(f"... (paging stops at {MCP_MAX_PAGED_NEIGHBOURS} neighbours)")
     if as_json:
@@ -889,10 +903,15 @@ def tool_repo_find_symbol(
         for node_id, node in matched[:lim]
     ]
     if len(matched) > lim:
-        note += (
-            f"_note: more matches exist than the {lim} shown. Raise limit "
-            f"(max {MCP_MAX_FIND_LIMIT}) or narrow with kind, path_prefix or path._\n\n"
-        )
+        # Offer only what can still help: no "raise" at the ceiling, no filter already set.
+        ways = [f"raise limit (max {MCP_MAX_FIND_LIMIT})"] if lim < MCP_MAX_FIND_LIMIT else []
+        unset = [
+            f for f, v in (("kind", kind), ("path_prefix", path_prefix), ("path", path)) if not v
+        ]
+        if unset:
+            ways.append(f"narrow with {', '.join(unset)}")
+        advice = f" {' or '.join(ways).capitalize()}." if ways else ""
+        note += f"_note: more matches exist than the {lim} shown.{advice}_\n\n"
     if not candidates and name.strip() and (close := _similar(index, name.strip())):
         note += (
             f"_note: nothing is called {name.strip()[:80]!r}; close names: {', '.join(close)}._\n\n"

@@ -423,7 +423,7 @@ def retrieve(
     kept = _fit(merged, lambda r: len(r.get("text") or ""), room)
     # The merged set holds the budget strictly, unlike one index alone, which
     # returns its top match whole: say when a repository's best match is left out.
-    tops = {}
+    tops: dict[str, Record] = {}
     for r in merged:  # rank order, so each repository's first record is its best
         tops.setdefault(str(r.get("repo") or "?"), r)
     left_out = [repo for repo, r in tops.items() if not any(k is r for k in kept)]

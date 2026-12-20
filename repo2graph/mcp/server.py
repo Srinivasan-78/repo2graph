@@ -240,7 +240,17 @@ def _dispatch_tool(
     )
     if pending is not None:
         return pending
-    text = dispatch(index, name, args, cache=cache, tasks=tasks)
+    reserve = 0
+    stale_note: str | None = None  # checked once: it re-scans the working tree
+    if index is not None and name in _TOKEN_BUDGETED_TOOLS:
+        # The notes added below come out of the tool's own budget: hold back
+        # the incomplete note plus the longest stale note it could get.
+        from ..query import count_tokens
+
+        stale_note = _staleness_note(index)
+        stale = (MOVED_NOTE, REFRESHING_NOTE, stale_note)
+        reserve = count_tokens(_incomplete_note(index)) + max(count_tokens(n) for n in stale)
+    text = dispatch(index, name, args, cache=cache, tasks=tasks, reserve_tokens=reserve)
     # repo_map already leads with this note; every tool citing lines or edges
     # is as wrong on a stale index, so it carries the same warning. A failure
     # gets no note but still schedules the refresh: a symbol the old index
@@ -250,7 +260,7 @@ def _dispatch_tool(
     if _generation_moved(index, index_dir):
         note = MOVED_NOTE  # the answer came from an index a refresh has since replaced
     else:
-        note = _staleness_note(index)
+        note = _staleness_note(index) if stale_note is None else stale_note
         if note and repo is not None:
             from ..tasks import refresh_in_background
 
@@ -328,6 +338,9 @@ REFRESHING_NOTE = (
     "_note: files changed since this index was built; it is being refreshed now, so line "
     "numbers here may be a little off._\n\n"
 )
+
+#: Tools that fit their reply to a token budget, and so must pay for its notes.
+_TOKEN_BUDGETED_TOOLS = frozenset({"repo_search", "repo_neighbours"})
 
 _STALENESS_NOTED_TOOLS = frozenset(
     {

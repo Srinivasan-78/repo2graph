@@ -283,3 +283,44 @@ def test_mcp_note_names_files_kept_without_symbols(tmp_path: Path) -> None:
 def test_mcp_replies_from_a_complete_index_carry_no_incomplete_note(tmp_path: Path) -> None:
     out = build_mini_index(write_mini_repo(tmp_path), tmp_path / "idx")
     assert "this index is incomplete" not in run_tool(out, None, "repo_search", {"query": "a"})
+
+
+# --- the notes the server prepends are paid for out of the tool's budget
+
+
+def test_mcp_notes_on_an_incomplete_index_stay_within_budget_tokens(tmp_path: Path) -> None:
+    from repo2graph.query import count_tokens
+
+    src = tmp_path / "src"
+    (src / "pkg").mkdir(parents=True)
+    (src / "pkg" / "m.py").write_text(
+        "".join(
+            f"def ledger_total_{i}(x):\n    '''ledger total {i}'''\n"
+            + "    y = x + 1\n" * 12
+            + f"    return ledger_total_{(i + 1) % 200}(y)\n\n\n"
+            for i in range(200)
+        )
+    )
+    out = tmp_path / "idx"
+    main(["build", str(src), "-o", str(out), "--formats", "jsonl,overview", "--max-edges", "5",
+          "--limit-policy", "truncate"])  # fmt: skip
+    for budget in (300, 600, 2000):
+        for paging in ({}, {"cursor": ""}):
+            args = {"query": "ledger total", "budget_tokens": budget, **paging}
+            reply = run_tool(out, None, "repo_search", args)
+            assert reply.startswith("_note: this index is incomplete")
+            assert count_tokens(reply) <= budget, (budget, paging)
+
+
+def test_an_extension_without_walk_files_counted_falls_back_to_python(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    (tmp_path / "a.py").write_text("x = 1\n")
+    old = SimpleNamespace(walk_files=lambda *a: pytest.fail("the old walk cannot count"))
+    monkeypatch.setattr(discovery, "get_rust_core", lambda: old)
+    stats: dict[str, Any] = {}
+    files = _walk_files(tmp_path / "missing", stats=stats)
+    assert files == [] and stats.get("skipped_unreadable_dir") == 1
+    assert [p.name for p in _walk_files(tmp_path, stats={})] == ["a.py"]

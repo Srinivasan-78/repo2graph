@@ -274,6 +274,10 @@ stale-index note is added to `repo_search`, `repo_neighbours`,
 limit or kept files without symbols because their parse timed out or crashed:
 an empty answer from such an index may be a gap rather than absence.
 
+Notes count against the reply's budget: `repo_search` and paged
+`repo_neighbours` hold back room for them, so a reply with notes still fits
+`budget_tokens` (or a page's ceiling).
+
 They precede the body in the JSON formats exactly as they do in markdown, so a
 client that calls `JSON.parse` on a whole reply fails the first time any
 note appears. Parse the JSON that follows the last `_note:` paragraph instead.

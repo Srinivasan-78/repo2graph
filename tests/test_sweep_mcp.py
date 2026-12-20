@@ -175,3 +175,20 @@ def test_blast_radius_says_when_include_cochange_is_not_a_boolean(mini_index):
         notes, body = _blast(idx, junk)
         assert body["cochange"], junk  # the default, true
         assert "include_cochange=" in notes and "used the default true" in notes, junk
+
+
+def test_find_symbol_at_the_limit_ceiling_does_not_say_raise_it(mini_index):
+    idx = Index(mini_index)
+    _flood_symbols(idx, mcp.MCP_MAX_FIND_LIMIT + 5)
+    notes, rows = _json_body(mcp.tool_repo_find_symbol(idx, "dup", limit=10**9))
+    assert len(rows) == mcp.MCP_MAX_FIND_LIMIT
+    assert "more matches exist" in notes and "raise limit" not in notes.lower()
+    assert "narrow with kind, path_prefix, path" in notes.lower()
+
+
+def test_find_symbol_does_not_suggest_a_filter_already_set(mini_index):
+    idx = Index(mini_index)
+    _flood_symbols(idx, 7)
+    notes, _ = _json_body(mcp.tool_repo_find_symbol(idx, "dup", limit=5, path="pkg/flood.py"))
+    assert "more matches exist" in notes
+    assert "narrow with kind, path_prefix." in notes.lower()

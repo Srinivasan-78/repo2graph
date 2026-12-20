@@ -43,7 +43,10 @@ while reporting nothing:
 - `repo_search` without a cursor says, in a leading `_note:`, when results were cut to fit
   `budget_tokens`. At the maximum budget the note points to paging only, and a paged reply trimmed to
   fit says so.
-- `repo_find_symbol` says when more matches exist than `limit` returned.
+- `repo_find_symbol` says when more matches exist than `limit` returned, suggesting only what can
+  still help: no "raise limit" at the maximum, and no filter that is already set.
+- MCP notes (stale index, incomplete index) count against `budget_tokens`. `repo_search` replies with
+  a note used to overrun the budget by the note's length.
 - Paged `repo_neighbours` JSON sets `truncated` on every page when the 1,000-row ceiling cuts the walk,
   not only on the last page.
 - `repo_blast_radius` reads `include_cochange: "false"` as false. Other non-boolean values used to mean
