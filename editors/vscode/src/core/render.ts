@@ -217,9 +217,12 @@ function renderNeighbourhood(b: Builder, model: Neighbourhood, elapsedMs?: numbe
       neighbourRow(b, row);
     }
   }
-  b.add(`<h2>Co-changed files (${model.cochange.length})</h2>`);
+  b.add(`<h2>Co-changed files (${model.cochange.length}${model.cochangeTruncated ? "+" : ""})</h2>`);
   if (model.cochange.length) {
     cochangeRows(b, model.cochange);
+    if (model.cochangeTruncated) {
+      b.add('<p class="empty">More co-changed files exist than are listed here.</p>');
+    }
   } else {
     b.add('<p class="empty">No co-change history recorded for this file (build with --git-history).</p>');
   }

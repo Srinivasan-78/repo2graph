@@ -111,7 +111,9 @@ def test_position_lookup_limit_keeps_the_innermost(nested_index):
     mcp = mcp_module()
     idx = Index(nested_index)
     out = mcp.tool_repo_find_symbol(idx, "", path="pkg/nested.py", line=5, limit=1)
-    assert _ids(out) == [SYM_INNER]
+    note, _, body = out.partition("\n\n")  # the outer symbol and file are cut, and said so
+    assert note.startswith("_note: more matches exist than the 1 shown"), note
+    assert _ids(body) == [SYM_INNER]
 
 
 def test_position_lookup_honours_kind_and_name(nested_index):
