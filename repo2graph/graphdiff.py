@@ -493,28 +493,6 @@ def _build_cuts(index: Any) -> list[str]:
     return cuts
 
 
-def _capped_callers(index: Any, walk: _TestWalk, modified: set[str]) -> set[str]:
-    """Callers whose capped CALLS edges may have dropped a modified symbol.
-
-    A call with more candidates than `max_call_candidates` keeps edges to only
-    some of them; a modified method of the same name may be one it dropped.
-    """
-
-    def name(nid: str) -> str:
-        n = index.store.node(nid) or {}
-        return str(n.get("name") or nid.rsplit("::", 1)[-1].rsplit(".", 1)[-1])
-
-    names = {name(s) for s in modified}
-    return {
-        e["src"]
-        for e in index.edges
-        if e.get("capped_candidates")
-        and e.get("src")
-        and name(e.get("dst", "")) in names
-        and walk.follows(e)
-    }
-
-
 def _spans_to_check(
     index: Any,
     base_commit: str | None,
@@ -626,8 +604,13 @@ class _TestWalk:
         self.min_confidence = min_confidence
         self.follow_shadowed_builtins = follow_shadowed_builtins
         self.reverse_edges: dict[str, list[Record]] = defaultdict(list)
+        # A call with more candidates than `max_call_candidates` keeps edges to
+        # only some; one of the same method name it dropped is reached through it.
+        self.capped_by_name: dict[str, list[Record]] = defaultdict(list)
         for e in index.edges:
             self.reverse_edges[e["dst"]].append(e)
+            if e.get("capped_candidates") and e.get("type") == "CALLS":
+                self.capped_by_name[self._name(e.get("dst", ""))].append(e)
         self.tests: set[str] = set()
         # Kept out of `tests`: pytest collects nothing from a conftest, but
         # reaching one means fixture consumers may be invisible (#513).
@@ -647,6 +630,10 @@ class _TestWalk:
             self.conftests.add(path)
         else:
             self.tests.add(path)
+
+    def _name(self, nid: str) -> str:
+        n = self.index.store.node(nid) or {}
+        return str(n.get("name") or nid.rsplit("::", 1)[-1].rsplit(".", 1)[-1])
 
     def _path_of(self, nid: str) -> str:
         return ((self.index.store.node(nid) or {}).get("path") or "").replace("\\", "/")
@@ -716,7 +703,8 @@ class _TestWalk:
             hop += 1
             self.next_frontier = []
             for u in frontier:
-                for e in self.reverse_edges.get(u, []):
+                capped = self.capped_by_name.get(self._name(u), []) if self.capped_by_name else []
+                for e in [*self.reverse_edges.get(u, []), *capped]:
                     src = e.get("src")
                     if not src or not self.follows(e):
                         continue
@@ -830,10 +818,7 @@ def find_affected_tests(
         if walk.is_test_path(rel_norm):
             walk.record_test_path(rel_norm)
     modified_sym_ids = _modified_symbols(index, spans)
-    capped = _capped_callers(index, walk, modified_sym_ids)
-    for src in capped:
-        walk.note(src)
-    frontier = walk.run(modified_sym_ids | capped, max_hops)
+    frontier = walk.run(modified_sym_ids, max_hops)
     for rel_path in spans:
         walk.note_test_importers(rel_path.replace("\\", "/"))
 

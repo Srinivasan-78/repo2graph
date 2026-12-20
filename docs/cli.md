@@ -301,7 +301,7 @@ functions around each answer come along too.
 | `--index` | unset | Search this index; repeat it to search several repositories at once (replaces `-o`). Results are merged by rank, held to one budget, and each names its repository: `billing:invoice.py`, `[cite: billing:invoice.py:1-2]`. A missing index is skipped with a warning. Not with `--vectors`. |
 | `-k` | `8` | Pieces the text search starts with. At the default, spare budget adds more; any other value is exact. |
 | `--hops` | `1` | Steps to walk along the arrows. |
-| `--budget` | `24000` | Character budget for the **chunk text only**. `0` means no budget. The top match is always returned, even when it alone is larger; it then carries `"over_budget": true` in `--format json` and a note goes to stderr. |
+| `--budget` | `24000` | Character budget for the **chunk text only**. `0` means no budget. The top match is always returned, even when it alone is larger; it then carries `"over_budget": true` in `--format json` and a note goes to stderr. With several `--index`, the merged set holds the budget strictly instead: a repository's best match that does not fit is left out, and a note on stderr names the repository. |
 | `--retrieve-budget-chars` | — | Alias of `--budget` whose name says what it caps: retrieved chunk text, in characters. |
 | `--min-conf`, `--min-confidence` | off | Drop `CALLS` arrows below this confidence. |
 | `--format` | `text` | `text` or `json`. `--json` is the old spelling of `--format json`. |

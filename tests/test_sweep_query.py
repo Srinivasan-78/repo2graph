@@ -149,12 +149,16 @@ def test_federated_query_says_when_a_top_match_is_too_big_to_fit(big_and_small, 
     capsys.readouterr()
     merged = retrieve(open_indexes([str(a), str(b)]), "charge invoice", 50)
     assert all(len(r.get("text") or "") <= 50 for r in merged)
-    assert "larger than --budget 50 were left out" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "from billing" in err and "did not fit --budget 50" in err
 
 
 def test_federated_query_within_budget_says_nothing(big_and_small, capsys):
+    """A budget every match fits: a false note would show here (0 would not:
+    it means unlimited and drops nothing)."""
     from repo2graph.explain import retrieve
 
     capsys.readouterr()
-    retrieve(open_indexes([str(d) for d in big_and_small]), "charge invoice", 0)
+    merged = retrieve(open_indexes([str(d) for d in big_and_small]), "charge invoice", 100_000)
+    assert merged
     assert "left out" not in capsys.readouterr().err

@@ -168,3 +168,31 @@ def test_changed_indexed_file_with_no_tests_stays_complete(tmp_path):
     res = find_affected_tests(Index(idx), modified_files=["pkg/lonely.py"])
     assert res["affected_tests"] == []
     assert res["truncated"] is False
+
+
+# Each C{i}.process calls its own helper{i}: an edit to the helper of a dropped
+# candidate is one hop below the capped call, not on it.
+CAPPED_DEEP = {
+    **{k: v for k, v in CAPPED.items() if k != "pkg/impls.py"},
+    **{f"pkg/h{i}.py": f"def helper{i}():\n    return {i}\n" for i in range(8)},
+    "pkg/impls.py": "".join(f"from pkg.h{i} import helper{i}\n" for i in range(8))
+    + "\n\n"
+    + "".join(
+        f"class C{i}:\n    def process(self):\n        return helper{i}()\n\n\n" for i in range(8)
+    ),
+}
+
+
+def test_edit_below_a_candidate_dropped_by_max_call_candidates_selects_the_caller(tmp_path):
+    index = Index(_build(tmp_path, "v1", CAPPED_DEEP))
+    kept = {e["dst"] for e in index.edges if e.get("capped_candidates")}
+    assert kept, "fixture must produce a capped call"
+    dropped = [
+        n["qualname"].split(".")[0]
+        for n in index.nodes.values()
+        if n.get("type") == "symbol" and n.get("name") == "process" and n["id"] not in kept
+    ]
+    assert dropped, "fixture must drop at least one candidate"
+    i = dropped[0].removeprefix("C")
+    res = find_affected_tests(index, modified_files=[f"pkg/h{i}.py"])
+    assert "tests/test_run.py" in res["affected_tests"]

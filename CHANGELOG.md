@@ -37,7 +37,7 @@ while reporting nothing:
     selects its tests, and the files at both ends of a symbol rename are counted as changed.
   - The index's own build was cut by a limit, or parsing timed out or crashed.
   - Methods cut off by the call-candidate limit (`max_call_candidates`, 5 per call) are now
-    caught: changing one selects the callers' tests.
+    caught: changing one, or code it calls, selects the callers' tests.
   - A changed file is not in the index, such as a data or config file. Such a change now runs the
     full suite.
 - `repo_search` without a cursor says, in a leading `_note:`, when results were cut to fit
@@ -53,8 +53,8 @@ while reporting nothing:
 - The VS Code panel shows when its co-changed files list is cut, and keeps the notes that arrive with
   "Load more" pages.
 - `rag --index A --index B` reports `truncated: true` and counts the omission when one repository's
-  best match did not fit the budget. A federated `query` says on stderr when a top match too big for
-  `--budget` was left out.
+  best match did not fit the budget. A federated `query` says on stderr when a repository's best
+  match did not fit `--budget` and was left out.
 - `query --budget 0` means unlimited, as documented. Before, it returned one chunk. A top match larger
   than `--budget` is still returned, but is marked `"over_budget": true` and noted on stderr.
 - `budget_exhausted` is true whenever `omitted_chunk_count > 0`. The `--answer` limitations block

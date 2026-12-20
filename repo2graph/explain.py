@@ -422,13 +422,17 @@ def retrieve(
     merged = merge_by_rank(per)
     kept = _fit(merged, lambda r: len(r.get("text") or ""), room)
     # The merged set holds the budget strictly, unlike one index alone, which
-    # returns its top match whole: say when that drops a match too big to fit.
-    dropped = [r for r in merged if r.get("over_budget") and r not in kept]
-    if dropped:
-        repos = ", ".join(dict.fromkeys(str(r.get("repo") or "?") for r in dropped))
+    # returns its top match whole: say when a repository's best match is left out.
+    tops = {}
+    for r in merged:  # rank order, so each repository's first record is its best
+        tops.setdefault(str(r.get("repo") or "?"), r)
+    left_out = [repo for repo, r in tops.items() if not any(k is r for k in kept)]
+    if left_out:
+        what = "the best match" if len(left_out) == 1 else "the best matches"
         diagnostic(
-            f"note: {len(dropped)} top match(es) larger than --budget {budget_chars} "
-            f"were left out ({repos}); raise --budget to see them"
+            f"note: {what} from {', '.join(left_out)} did not fit --budget "
+            f"{budget_chars} and {'was' if len(left_out) == 1 else 'were'} left out; "
+            "raise --budget to see them"
         )
     return kept
 
