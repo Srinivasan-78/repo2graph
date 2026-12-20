@@ -205,12 +205,16 @@ def _redaction_floor(out: Path, config_kw: dict[str, Any]) -> None:
         config_kw["secret_policy"] = held
 
 
-def build_index(repo: Path, out: Path, *, refresh: bool = False) -> None:
-    """Index `repo` into `out`, in-process, silent on stdout.
+def build_index(
+    repo: Path, out: Path, *, refresh: bool = False, replace_auto: bool = False
+) -> bool:
+    """Index `repo` into `out`, in-process, silent on stdout; False if it stood down.
 
     `refresh` is the background rebuild of an index this module built: it
     stops, under the build lock, if that index has meanwhile been replaced by
     one it may not touch (built by hand, or from another repository).
+    `replace_auto` is `setup` rebuilding a stale auto-built index: rechecked under
+    the lock, and held to the redaction it was built with.
     """
     import argparse
 
@@ -245,10 +249,14 @@ def build_index(repo: Path, out: Path, *, refresh: bool = False) -> None:
     # server and a CLI build) pointed at one index interleave their swaps.
     with BuildLock(out):
         if _is_users_own(out) and not was_users_own:
-            return  # the user built one while this got ready or waited for the lock
+            return False  # the user built one while this got ready or waited for the lock
         if refresh:
             if not _may_refresh(repo, out):
-                return  # superseded since the refresh was admitted
+                return False  # superseded since the refresh was admitted
+            _redaction_floor(out, config_kw)
+        elif replace_auto:
+            if not _is_auto_built(out):
+                return False  # built by hand since setup looked: not setup's to replace
             _redaction_floor(out, config_kw)
         config = BuildConfig(output_dir=str(out), **config_kw)
         # Nobody asked for --incremental, so reuse only what this machine signed.
@@ -278,6 +286,7 @@ def build_index(repo: Path, out: Path, *, refresh: bool = False) -> None:
     ):
         with atomic_write(ignore, "w", encoding="utf8", newline="\n") as fh:
             fh.write(AUTO_BUILD_GITIGNORE)
+    return True
 
 
 #: Shortest gap between background refreshes of one index, so a tree that never

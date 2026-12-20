@@ -80,7 +80,11 @@ def test_affected_tests_ignore_a_committed_index(tmp_path):
     spans.update({"m.py": [(2, 2)], ".r2g/agent/chunks.jsonl": [(1, 1)], ".r2g/human/x.md": []})
     spans["other/.r2g/agent/nodes.jsonl"] = []
     (repo / "other" / ".r2g" / "agent").mkdir(parents=True)
-    (repo / "other" / ".r2g" / "agent" / "manifest.json").write_text("{}", encoding="utf8")
+    # A real index, as discovery recognises one: a manifest with the format marker plus nodes.
+    (repo / "other" / ".r2g" / "agent" / "manifest.json").write_text(
+        '{"format": "repo2graph/1"}', encoding="utf8"
+    )
+    (repo / "other" / ".r2g" / "agent" / "nodes.jsonl").write_text("", encoding="utf8")
     spans.deleted = {".r2g/agent/stale.jsonl"}
     spans[".r2g/agent/stale.jsonl"] = []
     res = find_affected_tests(out, modified_spans=spans, repo_path=repo)
@@ -230,10 +234,40 @@ def test_code_is_not_redacted(code):
         "{token: abc123xyz, a: 1}",
         "f(password=Zx8kP2qLm9, n=1)",
         "AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE",
+        "password: CorrectHorse|BatteryStaple",
+        "PASSWORD=CorrectHorseBatteryStaple,",
     ],
 )
 def test_unquoted_secrets_are_still_redacted(text):
     redacted, n = redact_content(text)
     assert n >= 1 and "[REDACTED:" in redacted
-    for secret in ("hunter2", "s3cr3t", "sk_live", "abc123", "Zx8kP2", "AKIAIOSF"):
+    for secret in ("hunter2", "s3cr3t", "sk_live", "abc123", "Zx8kP2", "AKIAIOSF", "CorrectHorse"):
         assert secret not in redacted
+
+
+def test_rename_mask_leaves_string_literals_alone():
+    from repo2graph.graphdiff import body_hashes
+
+    def chunk(nid, body):
+        return {"node_id": nid, "start_line": 1, "end_line": 2, "text": body}
+
+    red = chunk("sym:c.py::red", 'def red():\n    return "red"')
+    blue = chunk("sym:c.py::blue", 'def blue():\n    return "blue"')
+    h = body_hashes([red, blue])
+    assert h["sym:c.py::red"] != h["sym:c.py::blue"]
+    plain = body_hashes(
+        [
+            chunk("sym:c.py::a", "def a(x):\n    return a(x - 1)"),
+            chunk("sym:c.py::b", "def b(x):\n    return b(x - 1)"),
+        ]
+    )
+    assert plain["sym:c.py::a"] == plain["sym:c.py::b"]
+
+
+def test_a_planted_manifest_does_not_hide_changed_code(tmp_path):
+    from repo2graph.graphdiff import _drop_index_output
+
+    (tmp_path / "src" / "agent").mkdir(parents=True)
+    (tmp_path / "src" / "agent" / "manifest.json").write_text("{}", encoding="utf-8")
+    spans = {"src/m.py": [(1, 2)]}
+    assert _drop_index_output(spans, tmp_path / ".r2g", tmp_path) == spans

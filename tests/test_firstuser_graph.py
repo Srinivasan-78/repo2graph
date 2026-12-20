@@ -99,3 +99,18 @@ def test_a_decorator_argument_string_does_not_name_the_call(tmp_path):
     names = {n.get("name", "") for n in g.nodes.values()}
     assert "parametrize" in names
     assert not any("\n" in name or '"' in name for name in names)
+
+
+def test_a_typed_module_level_arrow_function_is_still_called(tmp_path):
+    from repo2graph.graph import build
+
+    (tmp_path / "r.ts").write_text(
+        "type Render = () => number;\nconst render: Render = () => 1;\n"
+        "function caller() { return render(); }\n",
+        encoding="utf-8",
+    )
+    g = build(tmp_path)
+    assert any(
+        e["type"] == "CALLS" and e["src"].endswith("::caller") and e["dst"].endswith("::render")
+        for e in g.edges
+    )

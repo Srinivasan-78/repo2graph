@@ -25,6 +25,7 @@ import re
 import subprocess
 from collections import defaultdict
 from collections.abc import Iterable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -59,9 +60,19 @@ def body_hashes(chunks: Iterable[Record]) -> dict[str, str]:
         body = "\n".join(lines[-(end - start + 1) :]) if end >= start else ""
         name = str(nid).rpartition("::")[2].rpartition(".")[2]
         if name:
-            body = re.sub(rf"\b{re.escape(name)}\b", "\0", body)
+            # Identifiers only: `return "red"` vs `return "blue"` is a real change.
+            body = _string_or_name_re(name).sub(partial(_mask_name, name), body)
         out[nid] = hashlib.sha256(body.encode("utf8", "surrogateescape")).hexdigest()
     return out
+
+
+def _mask_name(name: str, m: re.Match[str]) -> str:
+    return "\0" if m.group(0) == name else m.group(0)
+
+
+def _string_or_name_re(name: str) -> re.Pattern[str]:
+    """A string literal (left as is) or a whole-word `name` (masked)."""
+    return re.compile(rf"""("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\b{re.escape(name)}\b)""")
 
 
 def _edge_key(e: Record) -> tuple[Any, Any, Any]:
@@ -622,6 +633,8 @@ def _drop_index_output(
 
     An index is the one in use, or any directory holding `agent/manifest.json`.
     """
+    from .discovery import _is_index_dir
+
     root = Path(repo_path or ".").resolve()
     own = index_dir.resolve()
     if own.name == AGENT_DIR:
@@ -631,7 +644,8 @@ def _drop_index_output(
     def is_index(d: str) -> bool:
         if d not in seen:
             full = root / d
-            seen[d] = full.resolve() == own or (full / AGENT_DIR / "manifest.json").is_file()
+            # Discovery's own test, so a planted `agent/manifest.json` hides nothing.
+            seen[d] = full.resolve() == own or _is_index_dir(full)
         return seen[d]
 
     def output(p: str) -> bool:

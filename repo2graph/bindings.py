@@ -771,12 +771,17 @@ def _js_declarator(b: Bindings, node: Node, owner: Symbol | None) -> None:
         b.bind_all(owner, name)
         return
     value = node.child_by_field_name("value")
-    hint = _ts_hint(b, node)
+    is_fn = value is not None and value.type in (
+        "arrow_function",
+        "function",
+        "function_expression",
+        "class",
+    )
+    # A module-level function value is the definition a call resolves to, typed
+    # (`const render: Render = () => 1`) or not.
+    hint = FREE if is_fn and owner is None else _ts_hint(b, node)
     if not hint and value is not None:
-        if value.type in ("arrow_function", "function", "function_expression", "class"):
-            hint = FREE if owner is None else UNKNOWN
-        else:
-            hint = b.value(value)
+        hint = UNKNOWN if is_fn else b.value(value)
     b.bind_all(owner, name, hint)
 
 

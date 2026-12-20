@@ -37,6 +37,7 @@ from .common import (
     prepend_note,
 )
 from .retrieval import (
+    _bool_arg,
     tool_repo_blast_radius,
     tool_repo_find_symbol,
     tool_repo_map,
@@ -292,7 +293,7 @@ def _arg_notes(name: str, args: dict[str, Any]) -> str:
             notes.append(f"{key}={shown} is not one of {choices}; used {spec['enum'][0]}")
         elif kind == "number" and (isinstance(value, bool) or not isinstance(value, (int, float))):
             notes.append(f"{key}={shown} is not a number; used the default")
-        elif kind == "boolean" and not isinstance(value, bool):
+        elif kind == "boolean" and _bool_arg(value) is None:  # "false" is read as False
             notes.append(f"{key}={shown} is not true or false; used the default")
         elif kind == "array" and not isinstance(value, list):
             notes.append(f"{key}={shown} is not a list; used the default")
@@ -414,6 +415,7 @@ def _dispatch(
             start_line=args.get("start_line", 1),
             end_line=args.get("end_line"),
             context=args.get("context", MCP_READ_CONTEXT),
+            reserve_chars=reserve_tokens * 4,
         )
     elif name == "repo_path_between":
         result = tool_repo_path_between(

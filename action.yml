@@ -401,7 +401,7 @@ runs:
         # Case-folded once so the install and the CLI argument agree.
         backend="$(printf '%s' "$R2G_EMBED_BACKEND" | tr '[:upper:]' '[:lower:]')"
         # The extra at the installed version, so its bounds are the package's own.
-        ver="$(python -c 'import repo2graph; print(repo2graph.__version__)')"
+        ver="$(python -I -c 'from importlib.metadata import version; print(version("repo2graph"))')"
         if [ "$backend" = "static" ]; then
           pip install -q "repo2graph[rag-static]==$ver"
         else

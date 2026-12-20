@@ -5,7 +5,7 @@ import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { McpClient, McpClosedError } from "../core/mcpClient";
+import { McpClient, McpClosedError, McpRpcError } from "../core/mcpClient";
 import { SymbolNavigator, ToolCallError } from "../core/neighbourhood";
 import { run } from "../core/cli";
 import { indexPresent } from "../core/paths";
@@ -177,6 +177,19 @@ describe("server lifecycle", () => {
     } finally {
       fx.cleanup();
     }
+  });
+
+  test("a server that ignores SIGTERM and never answers still fails start()", async () => {
+    const started = Date.now();
+    await assert.rejects(
+      McpClient.start({
+        command: process.execPath,
+        args: ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);"],
+        initTimeoutMs: 500,
+      }),
+      (error: unknown) => error instanceof McpRpcError && /timed out/.test(error.message),
+    );
+    assert.ok(Date.now() - started < 10_000, "start() was held up by shutdown");
   });
 
   test("a missing executable fails to start with a clear error", async () => {

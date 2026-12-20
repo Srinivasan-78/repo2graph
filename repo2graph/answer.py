@@ -662,7 +662,9 @@ class _ConnectTimeout:
 
     def connect(self) -> None:
         read_timeout = self.timeout
-        self.timeout = CONNECT_TIMEOUT
+        # Never longer than the caller's own budget (the 5 s /api/tags lookup).
+        short = isinstance(read_timeout, (int, float)) and read_timeout < CONNECT_TIMEOUT
+        self.timeout = read_timeout if short else CONNECT_TIMEOUT
         try:
             super().connect()  # type: ignore[misc]
         finally:

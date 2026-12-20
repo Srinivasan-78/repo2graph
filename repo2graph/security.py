@@ -560,6 +560,36 @@ _CODE_SHAPED_VALUE_RE = re.compile(r"[A-Za-z_][A-Za-z_.\[\]]*")
 #: The same up to a comma or `|`: a keyword argument (`budget_tokens=budget,`) or
 #: a type (`Callable[[str],`, `str|None`). Only for those, never `password: Abc,`.
 _CODE_ARG_VALUE_RE = re.compile(r"[A-Za-z_][A-Za-z_.\[\],|]*")
+_SNAKE_IDENT_RE = re.compile(r"[a-z_][a-z0-9_.]*|[A-Z][A-Z_]*")
+_SUBSCRIPT_TYPE_RE = re.compile(r"[A-Za-z_][\w.]*\[")
+_UNION_TYPES = frozenset(
+    {"None", "str", "int", "float", "bytes", "bool", "list", "dict", "tuple", "set", "Any"}
+)
+
+
+def _is_code_argument(text: str, m: re.Match[str], value: str) -> bool:
+    """`f(budget_tokens=budget,` or `secret: Callable[[str], bool]`, not a credential.
+
+    The context must say so, not punctuation in the value: `PASSWORD=Horse,` and
+    `password: Correct|Horse` stay secrets.
+    """
+    if not _CODE_ARG_VALUE_RE.fullmatch(value):
+        return False
+    sep = text[max(0, m.start("value") - 64) : m.start("value")].rstrip(" \t")[-1:]
+    ident = value.rstrip(",)")
+    if sep == "=":
+        # A keyword argument: `(` or `,` before the key and an identifier value,
+        # or a CONSTANT_NAME on a continuation line (`    max_tokens=MAX_TOKENS,`).
+        before = text[max(0, m.start("key") - 64) : m.start("key")].rstrip(" \t")[-1:]
+        if not _SNAKE_IDENT_RE.fullmatch(ident):
+            return False
+        return before in ("(", ",") or (ident.isupper() and value.endswith(","))
+    if sep == ":":
+        if _SUBSCRIPT_TYPE_RE.match(value):  # `Callable[...]`, `Dict[str,int]`
+            return True
+        parts = ident.split("|")
+        return len(parts) > 1 and all(p in _UNION_TYPES for p in parts)
+    return False
 
 
 def _json_secret_value_ok(value: str) -> bool:
@@ -882,8 +912,7 @@ def scan_content_secrets(text: str) -> list[tuple[str, int, int]]:
         # mixed-case dotted path, whose dots count as a symbol class.
         if _CODE_SHAPED_VALUE_RE.fullmatch(value):
             continue
-        sep = text[max(0, m.start("value") - 64) : m.start("value")].rstrip(" \t")[-1:]
-        if (sep == "=" or "[" in value or "|" in value) and _CODE_ARG_VALUE_RE.fullmatch(value):
+        if _is_code_argument(text, m, value):
             continue
         # A value right before `(` is a callee name (`hashlib.sha256(raw)`).
         # Checked here rather than by widening the value class, which would also

@@ -517,8 +517,16 @@ def static_embedder(name: str | None = None) -> _StaticEmbedder:
     return _StaticEmbedder(model, f"{STATIC_ID_PREFIX}{spec}")
 
 
+def backend_for(backend: str | None, recorded: object = None) -> str:
+    """The backend `make_embedder` uses: the one asked for, else static when the
+    index's recorded model id says so (a non-string id is ignored), else the default."""
+    if backend is None and isinstance(recorded, str) and recorded.startswith(STATIC_ID_PREFIX):
+        return "static"
+    return backend or EMBED_BACKENDS[0]
+
+
 def make_embedder(
-    name: str | None = None, backend: str | None = None, recorded: str | None = None
+    name: str | None = None, backend: str | None = None, recorded: object = None
 ) -> Embedder:
     """The embedder for `backend`, defaulting to sentence-transformers.
 
@@ -535,9 +543,7 @@ def make_embedder(
         ValueError: `backend` is not one of `EMBED_BACKENDS`.
         RuntimeError: the chosen backend's extra is not installed.
     """
-    if recorded and backend is None and recorded.startswith(STATIC_ID_PREFIX):
-        backend = "static"
-    backend = backend or EMBED_BACKENDS[0]
+    backend = backend_for(backend, recorded)
     if backend not in EMBED_BACKENDS:
         raise ValueError(
             f"unknown embed backend {backend!r}; choose from {', '.join(EMBED_BACKENDS)}"

@@ -307,7 +307,7 @@ answered once, in `tools/list`, for the server's whole lifetime — there is no
 per-call variant. So they can only be as honest as *this server instance*
 allows:
 
-- **An already-built index or `--no-auto-build`.** No tool
+- **An index you built, or `--no-auto-build`.** No tool
   call builds anything. Every tool is read-only, and the stdio
   server (`get_tools(auto_build=False)`, the default) says so.
 - **stdio with a repo to build from and no index yet.** The first
@@ -315,8 +315,10 @@ allows:
   `graph.build()` — parse every file, run git, write `.r2g/**` to disk —
   before it answers (`run_tool` routes those tools through
   `open_index_or_task`, which builds when nothing exists yet). Until the index
-  exists, `tools/list` reports `readOnlyHint: false` for them; once it is on
-  disk, `tools/list` answers read-only again.
+  exists, `tools/list` reports `readOnlyHint: false` for them. The same holds
+  while the index is one the server built itself: a source edit makes the next
+  call refresh it on disk in the background. An index built with
+  `repo2graph build` is never rewritten, so it is read-only.
 
 ### Argument bounds
 

@@ -579,6 +579,9 @@ def verify_rag(
     meta = idx.vector_meta or {}
     report["model_id"] = meta.get("model_id")
     report["dim"] = meta.get("dim")
+    from .embed import backend_for
+
+    report["embed_backend"] = backend_for(embed_backend, meta.get("model_id"))
 
     # fuse_ok cannot see missing chunk vectors, which silently disable fusion.
     missing = cast(int, report["unvectorised_chunks"])

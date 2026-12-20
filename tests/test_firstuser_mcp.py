@@ -10,7 +10,6 @@ import importlib
 import io
 import json
 import shutil
-import time
 from pathlib import Path
 
 import pytest
@@ -87,9 +86,8 @@ def test_23_search_fills_below_the_budget_by_the_token_margin(idx, monkeypatch):
     monkeypatch.setattr(idx, "pack_context", spy)
     budget = 1200
     retrieval.tool_repo_search(idx, "hash password login add", budget_tokens=budget)
-    assert common.MCP_TOKEN_MARGIN >= 0.15
-    # Filled to budget / (1 + margin) estimated tokens, never up to the budget itself.
-    assert 0 < seen["budget_tokens"] <= int(budget / (1 + common.MCP_TOKEN_MARGIN))
+    # Filled to budget / 1.2 estimated tokens, never up to the budget itself.
+    assert seen["budget_tokens"] == 1000
 
 
 # --- #25: the default audit level records refused calls, not only exceptions.
@@ -167,6 +165,21 @@ def test_27_annotations_follow_whether_an_index_exists(built, monkeypatch, tmp_p
     listed = asyncio.run(captured["on_list_tools"](None, None)).tools
     assert _read_only(listed, "repo_search") is False
     assert _read_only(listed, "repo_build_status") is True
+
+
+def test_27_an_index_the_server_built_stays_write_capable(built, monkeypatch, tmp_path):
+    """The server refreshes its own index on disk after a source edit, so it is not read-only."""
+    import asyncio
+
+    from repo2graph import tasks
+
+    _mcp, captured = _capture_server(monkeypatch)
+    repo, _out = built
+    auto = tmp_path / "auto"
+    tasks.build_index(repo, auto)
+    server.build_mcp_server(auto, repo)
+    listed = asyncio.run(captured["on_list_tools"](None, None)).tools
+    assert _read_only(listed, "repo_search") is False
 
 
 # --- #28: a bad resource URI or prompt is invalid params with its reason.
@@ -286,15 +299,18 @@ def test_47_build_status_without_async_keeps_the_documented_shape():
 # --- #48: a build past its estimate says so instead of sitting at eta 0.
 
 
-def test_48_overrun_build_reports_overrun_not_eta_zero():
+def test_48_overrun_build_reports_overrun_not_eta_zero(monkeypatch):
     from repo2graph.tasks import BuildTask
 
-    task = BuildTask(estimated_s=1.0, started_at=time.monotonic() - 31)
+    task = BuildTask(estimated_s=1.0)
+    monkeypatch.setattr(task, "_elapsed", lambda: 31.0)
     snap = common.build_snapshot(task)
     assert snap["progress_pct"] == 99 and snap["eta_s"] is None
-    assert 29 <= snap["overrun_s"] <= 31
-    fresh = common.build_snapshot(BuildTask(estimated_s=100.0))
-    assert fresh["overrun_s"] is None and fresh["eta_s"] > 0
+    assert snap["overrun_s"] == 30
+    fresh = BuildTask(estimated_s=100.0)
+    monkeypatch.setattr(fresh, "_elapsed", lambda: 0.0)
+    snap = common.build_snapshot(fresh)
+    assert snap["overrun_s"] is None and snap["eta_s"] > 0
 
 
 # --- #49: the --no-auto-build hint is a command you can paste.
@@ -363,3 +379,46 @@ def test_52_repo_read_cap_includes_its_notes(idx, monkeypatch):
     text = retrieval.tool_repo_read(idx, "app/auth.py", start_line="one", end_line=13)
     assert "_note: start_line='one'" in text and "ceiling; truncated" in text
     assert len(text) <= 300
+
+
+def test_repo_read_of_a_residual_never_serves_a_key_body(tmp_path):
+    """A range inside a module-level PEM literal must not leak its base64 lines,
+    even from an index built with redaction off."""
+    from repo2graph.cli import main
+    from repo2graph.mcp.tools import dispatch
+    from repo2graph.query import Index
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "k.py").write_text(
+        'KEY = """-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAsecretbody\n'
+        'QWERTYUIOPsecretbody2\n-----END RSA PRIVATE KEY-----"""\n\n\n'
+        "def f():\n    return KEY\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "idx"
+    assert main(["build", str(src), "-o", str(out), "--secret-policy", "off"]) == 0
+    reply = dispatch(Index(out), "repo_read", {"path": "k.py", "start_line": 2, "end_line": 3})
+    assert "secretbody" not in reply
+
+
+def test_a_string_boolean_the_handler_accepts_gets_no_default_note():
+    from repo2graph.mcp.tools import _arg_notes
+
+    assert _arg_notes("repo_blast_radius", {"node_id": "x", "include_cochange": "false"}) == ""
+    assert "not true or false" in _arg_notes(
+        "repo_blast_radius", {"node_id": "x", "include_cochange": "maybe"}
+    )
+
+
+def test_repo_read_ceiling_counts_the_dispatch_notes(built):
+    from repo2graph.mcp.common import MCP_MAX_READ_CHARS
+    from repo2graph.mcp.retrieval import tool_repo_read
+
+    _repo, out = built
+    from repo2graph.query import Index
+
+    idx = Index(out)
+    path = next(c["path"] for c in idx.chunks if c.get("path"))
+    text = tool_repo_read(idx, path, 1, 100000, reserve_chars=MCP_MAX_READ_CHARS - 50)
+    assert len(str(text)) <= 50 + 400  # the truncation note itself may exceed a tiny room

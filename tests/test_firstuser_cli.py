@@ -177,6 +177,19 @@ def test_setup_rebuilds_its_own_stale_index(tmp_path, capsys):
 
 
 @pytest.mark.usefixtures("_uvx")
+def test_setup_rebuild_keeps_the_redaction_the_index_was_built_with(tmp_path, capsys):
+    """A config turned to `secret-policy = "off"` must not make setup's rebuild plaintext."""
+    root = _project(tmp_path)
+    assert main(["setup", str(root)]) == 0
+    (root / ".repo2graph.toml").write_text('secret-policy = "off"\n', encoding="utf8")
+    (root / "c.py").write_text('API_KEY = "sk_live_abcdef1234567890abcd"\n', encoding="utf8")
+    assert main(["setup", str(root)]) == 0
+    assert ".r2g: rebuilt" in capsys.readouterr().out
+    chunks = (root / ".r2g" / "agent" / "chunks.jsonl").read_text(encoding="utf8")
+    assert "sk_live_abcdef1234567890abcd" not in chunks
+
+
+@pytest.mark.usefixtures("_uvx")
 def test_setup_leaves_a_stale_hand_built_index_and_says_how_to_refresh(tmp_path, capsys):
     root = _project(tmp_path)
     assert main(["build", str(root), "-o", str(root / ".r2g")]) == 0

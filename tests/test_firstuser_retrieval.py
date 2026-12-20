@@ -120,6 +120,11 @@ def test_make_embedder_follows_the_backend_recorded_in_the_index(monkeypatch) ->
     embed.make_embedder(backend="sentence-transformers", recorded="static:x/y")
     assert calls == [("st", None)]
 
+    # A sidecar's model id is untrusted: a non-string one is ignored, not a crash.
+    calls.clear()
+    embed.make_embedder(recorded=123)
+    assert calls == [("st", None)]
+
 
 _API_PY = """\
 from fastapi import FastAPI, Depends
@@ -159,6 +164,7 @@ def test_a_route_in_the_question_surfaces_its_handler(route_index: Path) -> None
     # No method: every method's route at that path; trailing punctuation dropped.
     assert idx.route_handlers("what serves /users?") == {"sym:api.py::create_user": "POST /users"}
     assert idx.route_handlers("GET /nowhere") == {}
+    assert idx.route_handlers("/users") == {"sym:api.py::create_user": "POST /users"}
 
     pack = idx.pack_context("GET /users/{uid}")
     seed = next(c for c in pack["seeds"] if c["node_id"] == "sym:api.py::read_user")

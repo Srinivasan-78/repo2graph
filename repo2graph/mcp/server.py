@@ -463,8 +463,11 @@ def build_mcp_server(
     one_call = anyio.CapacityLimiter(1)
 
     async def _list_tools_2x(ctx: Any, params: Any) -> Any:
-        # Only a missing index makes a call write: once built, every tool just reads.
-        building = repo is not None and not _has_index(index_dir)
+        # A call writes when there is no index yet, or when the index is one this
+        # server may refresh in the background (it built it); a user's index never.
+        from ..tasks import _is_auto_built
+
+        building = repo is not None and (not _has_index(index_dir) or _is_auto_built(index_dir))
         return mcp.types.ListToolsResult(tools=get_tools(mcp.types, auto_build=building))
 
     async def _call_tool_2x(ctx: Any, params: Any) -> Any:

@@ -72,6 +72,9 @@ interface Pending {
 const MAX_LINE_CHARS = 64 * 1024 * 1024;
 const MAX_STDERR_CHARS = 16 * 1024;
 
+/** How long dispose() waits after SIGTERM before SIGKILL. */
+const DISPOSE_GRACE_MS = 2000;
+
 export class McpClient implements ToolCaller {
   private readonly proc: ChildProcessWithoutNullStreams;
   private readonly exited: Promise<void>;
@@ -186,6 +189,14 @@ export class McpClient implements ToolCaller {
     }
     if (this.proc.exitCode === null && this.proc.signalCode === null) {
       this.proc.kill();
+      // A server that ignores SIGTERM must not hold shutdown (and a start()
+      // error behind it) forever: escalate, then stop waiting.
+      const force = setTimeout(() => this.proc.kill("SIGKILL"), DISPOSE_GRACE_MS);
+      const giveUp = new Promise<void>((resolve) =>
+        setTimeout(resolve, 2 * DISPOSE_GRACE_MS).unref(),
+      );
+      void this.exited.then(() => clearTimeout(force));
+      return Promise.race([this.exited, giveUp]);
     }
     return this.exited;
   }

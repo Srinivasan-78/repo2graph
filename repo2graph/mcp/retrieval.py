@@ -5,7 +5,7 @@ from __future__ import annotations
 import difflib
 import re
 import weakref
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Container, Iterable
 from typing import Any
 
@@ -779,8 +779,13 @@ def _chunks_by_path(index: Index) -> dict[str, list[dict[str, Any]]]:
             {"start_line": c["start_line"], "end_line": c["end_line"], "lines": body_lines}
         )
     for p, parts in residuals.items():
-        for c in parts:
-            by_path[p].extend(_residual_runs(index, c, whole=len(parts) == 1))
+        runs = [r for c in parts for r in _residual_runs(index, c, whole=len(parts) == 1)]
+        # One over-long line is split across chunks under the same number: each
+        # piece is a fragment, not the line, so that line is not served at all.
+        seen = Counter(n for r in runs for n in range(r["start_line"], r["end_line"] + 1))
+        by_path[p].extend(
+            r for r in runs if all(seen[n] == 1 for n in range(r["start_line"], r["end_line"] + 1))
+        )
     for entries in by_path.values():
         entries.sort(key=lambda e: (e["start_line"], e["end_line"]))
     built = dict(by_path)
@@ -801,7 +806,11 @@ def _residual_runs(index: Index, c: dict[str, Any], whole: bool) -> list[dict[st
     if not isinstance(start, int) or not isinstance(end, int) or end < start:
         return []
     path = c.get("path") or ""
-    lines = (c.get("text") or "").split("\n")
+    from ..security import redact_content
+
+    # Before slicing: a line range could cut a PEM body from the markers that
+    # identify it, and the index may have been built with redaction off.
+    lines = redact_content(c.get("text") or "")[0].split("\n")
     body = lines[_header_len(lines) :]
     total = (index.store.node(f"file:{path}") or {}).get("lines")
     last = total if whole and isinstance(total, int) and total >= end else end
@@ -1077,8 +1086,12 @@ def tool_repo_read(
     start_line: Any = 1,
     end_line: Any = None,
     context: Any = 0,
+    reserve_chars: int = 0,
 ) -> str:
-    """Read indexed source window around a citation from chunks."""
+    """Read indexed source window around a citation from chunks.
+
+    `reserve_chars` is room kept for notes the caller prepends, inside the ceiling.
+    """
     raw_path = _str(path, MCP_MAX_NODE_ID_CHARS)
     if not raw_path.strip():
         return ToolError("repo_read needs a non-empty `path`.")
@@ -1149,13 +1162,14 @@ def tool_repo_read(
 
     text, _ = redact_content(text)
 
-    if len(note) + len(text) > MCP_MAX_READ_CHARS:
+    ceiling = MCP_MAX_READ_CHARS - max(0, reserve_chars)
+    if len(note) + len(text) > ceiling:
         note += (
             f"_note: result exceeded the {MCP_MAX_READ_CHARS}-character tool "
             f"ceiling; truncated at a line boundary. Narrow the range._\n\n"
         )
         # The notes count against the ceiling too.
-        text = _fit_lines(text, MCP_MAX_READ_CHARS - len(note), len)
+        text = _fit_lines(text, ceiling - len(note), len)
 
     return note + text
 

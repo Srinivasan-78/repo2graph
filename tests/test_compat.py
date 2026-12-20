@@ -1456,10 +1456,14 @@ def test_embed_backend_casing_picks_the_right_extra(tmp_path, backend):
     )
     head, sep, _ = body.partition('repo2graph "${args[@]}"')
     assert sep, body
+    lookup = (
+        """python -I -c 'from importlib.metadata import version; print(version("repo2graph"))'"""
+    )
+    assert lookup in head  # isolated: a checkout's repo2graph/ must not shadow the install
     script = (
-        head.replace('pip install -q "repo2graph[rag-static]==$ver"', "echo PIP:model2vec").replace(
-            'pip install -q "repo2graph[rag]==$ver"', "echo PIP:torch"
-        )
+        head.replace(lookup, "echo 0.0.0")
+        .replace('pip install -q "repo2graph[rag-static]==$ver"', "echo PIP:model2vec")
+        .replace('pip install -q "repo2graph[rag]==$ver"', "echo PIP:torch")
         + 'printf "ARGV:%s\n" "${args[*]}"\n'
     )
     step = tmp_path / "step.sh"

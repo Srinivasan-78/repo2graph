@@ -1205,7 +1205,8 @@ class Index:
         for method, path in _ROUTE_RE.findall(query):
             path = path.rstrip(".,;:)!") or "/"
             m = method.upper()
-            for verb in (m,) if m in _ROUTE_METHODS else _ROUTE_METHODS:
+            # "" is a method-less route, never a named one: no method given means all.
+            for verb in (m,) if m and m in _ROUTE_METHODS else _ROUTE_METHODS:
                 rid = f"route:{verb} {path}"
                 if not self.store.has(rid):
                     continue

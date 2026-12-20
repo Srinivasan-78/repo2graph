@@ -651,9 +651,11 @@ def cmd_setup(args: argparse.Namespace) -> int:
             )
     if verdict in ("built", "rebuilt"):
         try:
-            build_index(root, out)
+            done = build_index(root, out, replace_auto=verdict == "rebuilt")
         except ValueError as exc:
             raise SystemExit(f"error: {exc}") from None
+        if not done:
+            verdict = "left alone: another build replaced it meanwhile"
     _emit(f"index   {out}: {verdict}")
     _emit("\nRestart your agent, then ask it about this code.")
     return 0
