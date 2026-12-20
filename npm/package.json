@@ -1,6 +1,6 @@
 {
   "name": "repo2graph-mcp",
-  "version": "5.2.0",
+  "version": "5.3.0",
   "description": "AI coding agents answer confidently about code they never read. Every answer cites file and line, and the benchmark against grep shows where grep wins. An npx launcher for the repo2graph MCP server.",
   "license": "MIT",
   "author": "Srinivasan Vijayaraghavan",
