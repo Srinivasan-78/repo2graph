@@ -207,4 +207,23 @@ def test_capped_calls_are_crossed_once_not_once_per_same_named_node(tmp_path):
     res = find_affected_tests(index, modified_files=["pkg/impls.py"], min_confidence=0.5)
     found = re.search(r"(\d+) ambiguous CALLS edge\(s\) were pruned", res["incomplete_reason"])
     assert found, res["incomplete_reason"]
-    assert int(found.group(1)) <= calls
+    # The five capped `process` edges, each 1/8 confident, weighed once each.
+    assert int(found.group(1)) == 5 <= calls
+
+
+def test_a_filename_cannot_forge_markdown_in_the_step_summary(tmp_path):
+    """Unindexed filenames reach `incomplete_reason`, which the summary renders."""
+    from repo2graph.graphdiff import render_pr_summary_markdown, render_pr_summary_text
+
+    idx = _build(tmp_path, "v1", CALC)
+    forged = "pkg/data\n\n## forged heading\n<img src=x>.unindexedext"
+    res = find_affected_tests(Index(idx), modified_files=[forged])
+    assert res["truncated"] is True
+    assert forged in res["incomplete_reason"]  # the JSON keeps the data as it is
+    md = render_pr_summary_markdown(res)
+    assert not any(line.startswith("## forged") for line in md.splitlines())
+    import re
+
+    assert "\\<img" in md and not re.search(r"(?<!\\)<img", md)  # escaped, never raw HTML
+    text = render_pr_summary_text(res)
+    assert "\n## forged" not in text and "\\u000a" in text.lower()

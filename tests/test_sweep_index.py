@@ -189,11 +189,12 @@ def _patch_stats(out: Path, **extra: int) -> None:
 
 def test_index_status_shows_files_dropped_through_an_outside_link(built: tuple[Path, Path]) -> None:
     src, out = built
-    before = index_status(out, src)["discovery"]["skipped_total"]
+    # The fixture's own .r2g output directory is the one file it skips.
+    assert index_status(out, src)["discovery"]["skipped"] == {"skipped_dotfile": 1}
     _patch_stats(out, skipped_outside=2)
     report = index_status(out, src)
     assert report["discovery"]["skipped"]["skipped_outside"] == 2
-    assert report["discovery"]["skipped_total"] == before + 2
+    assert report["discovery"]["skipped_total"] == 3
     text = format_status(report)
     assert "skipped        nothing" not in text
     assert "reached through a directory link out of the repo" in text
@@ -201,9 +202,11 @@ def test_index_status_shows_files_dropped_through_an_outside_link(built: tuple[P
 
 def test_skipped_total_counts_files_not_subsets_or_directories(built: tuple[Path, Path]) -> None:
     src, out = built
-    before = index_status(out, src)["discovery"]["skipped_total"]
+    assert index_status(out, src)["discovery"]["skipped"] == {"skipped_dotfile": 1}
     _patch_stats(out, skipped_secret=3, skipped_secret_dir_source=2, skipped_unreadable_dir=1)
-    assert index_status(out, src)["discovery"]["skipped_total"] == before + 3
+    # The dotfile plus the 3 secret files; the 2 are a subset of those 3 and the
+    # 1 is a directory, so neither adds.
+    assert index_status(out, src)["discovery"]["skipped_total"] == 4
 
 
 # --- 12a: index-status reports an incomplete build and parse skips

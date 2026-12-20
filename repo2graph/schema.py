@@ -242,6 +242,8 @@ class PackResult(TypedDict):
     used_chars: int
     tokens_used: int
     tokens_budget: int
+    #: "tokens" when `budget_tokens` governed the pack (0 = unlimited), else "characters".
+    budget_unit: str
     query: str
     #: Characters of chunk text selected, before citation headers and the map.
     source_text_chars: int

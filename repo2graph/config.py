@@ -73,8 +73,10 @@ def confidence_report(pack: dict[str, Any] | None) -> dict[str, Any]:
 
     budget = pack.get("budget_chars") or 0
     used = pack.get("used_chars") or 0
-    # A token budget, when given, is the one that governed the pack.
-    tokens = bool(pack.get("tokens_budget"))
+    # A token budget, when given, is the one that governed the pack. Packs say
+    # so in `budget_unit`; an older pack dict without it is inferred.
+    unit = pack.get("budget_unit")
+    tokens = unit == "tokens" if unit else bool(pack.get("tokens_budget"))
     limit = (pack.get("tokens_budget") or 0) if tokens else budget
     spent = (pack.get("tokens_used") or 0) if tokens else used
     return {
@@ -136,19 +138,31 @@ def render(pack: dict[str, Any] | None, *, heading: str = "Confidence and limita
             "be the one that actually runs)."
         )
 
+    # A limit of 0 is no limit: say so rather than "of 0 tokens".
+    unit = r["budget_unit"]
+    spent = (
+        f"{r['budget_used']} of {r['budget_limit']} {unit}"
+        if r["budget_limit"]
+        else f"{r['budget_used']} {unit} (no budget limit)"
+    )
     if r["truncated"]:
         lines.append(
-            f"- **The context was truncated** at {r['budget_used']} of {r['budget_limit']} "
-            f"{r['budget_unit']}. Relevant code may have been cut before the model saw it, so an "
+            f"- **The context was truncated** at {spent}. Relevant code may have been cut before the model saw it, so an "
             "absence in this answer is not evidence of absence in the repository. "
             "Re-run with a larger `--budget` to check."
         )
-    elif r["omitted_chunk_count"]:
+    elif r["omitted_chunk_count"] and r["budget_limit"]:
         lines.append(
             f"- **{r['omitted_chunk_count']} lower-ranked candidate chunk(s) were left out** "
-            f"for space ({r['budget_used']} of {r['budget_limit']} {r['budget_unit']} used). "
+            f"for space ({spent} used). "
             "The direct matches all fit, but related code may be missing; re-run with a "
             "larger `--budget` to include it."
+        )
+    elif r["omitted_chunk_count"]:
+        # No budget limit, so not for space: a larger --budget would not help.
+        lines.append(
+            f"- **{r['omitted_chunk_count']} candidate chunk(s) were left out** although no "
+            "budget limit applied, so related code may be missing."
         )
     elif r["budget_used_pct"] is not None:
         lines.append(

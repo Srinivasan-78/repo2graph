@@ -2202,8 +2202,21 @@ class Index:
         self.last_timings = timings
         # Per selected part, not per node: two parts of one file are two
         # candidates, and a whole symbol rendered covers each of its parts.
+        # A candidate skipped as a copy of admitted code is shown, not omitted:
+        # no budget would bring it back (`_fit_pack`'s `shown`).
+        admitted = {" ".join(text.split()) for _, text in picked}
+
+        def copy_of_admitted(c: Record) -> bool:
+            for f in forms(c):
+                code = " ".join((f.get("text") or "").split())
+                if len(code) >= MIN_COPY_CHARS and code in admitted:
+                    return True
+            return False
+
         omitted = rejected_fill + sum(
-            1 for c in (*seeds, *graph_neighbours) if not _covered(c, picked)
+            1
+            for c in (*seeds, *graph_neighbours)
+            if not _covered(c, picked) and not copy_of_admitted(c)
         )
         result: dict[str, Any] = {
             **paging,
@@ -2216,6 +2229,8 @@ class Index:
             "used_chars": len(markdown),
             "tokens_used": measure_tokens(markdown),
             "tokens_budget": budget_tokens if use_tokens else 0,
+            # Which budget governed; a 0 token budget is unlimited, not absent.
+            "budget_unit": "tokens" if use_tokens else "characters",
             "query": query,
             # What retrieval selected versus what was rendered (#282).
             "source_text_chars": sum(len(text) for _, text in picked),
