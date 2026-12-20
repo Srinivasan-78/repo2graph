@@ -206,6 +206,11 @@ def cmd_query(args: argparse.Namespace) -> int:
             exclude_secrets=not getattr(args, "include_secrets", False),
             rerank=_resolve_reranker(args),
         )
+    if any(r.get("over_budget") for r in res):
+        diagnostic(
+            f"note: the top match alone is larger than --budget {args.budget}; "
+            "it is returned whole (marked over_budget in --format json)"
+        )
     _emit(json.dumps(res, indent=2) if as_json else format_pack(res))
     return 0
 

@@ -192,10 +192,12 @@ pub fn read_files_bytes_batch(paths: &[PathBuf]) -> Vec<Option<Vec<u8>>> {
 }
 
 /// What `os.walk` lists as files under `root`, pruned as `discovery._walk_files`
-/// prunes: everything but directories and symlinks to them.
-pub fn walk_files(root: &Path, skip_dirs: HashSet<OsString>) -> Vec<OsString> {
+/// prunes: everything but directories and symlinks to them. The count is the
+/// walk errors, which `os.walk` reports to `onerror`: directories it could not list.
+pub fn walk_files(root: &Path, skip_dirs: HashSet<OsString>) -> (Vec<OsString>, usize) {
     let is_dir = |e: &ignore::DirEntry| e.file_type().is_some_and(|ft| ft.is_dir());
-    WalkBuilder::new(root)
+    let mut errors = 0;
+    let files = WalkBuilder::new(root)
         // Off: `.ignore` files, parent rules and hidden-file rules included.
         .standard_filters(false)
         .filter_entry(move |e| {
@@ -204,13 +206,14 @@ pub fn walk_files(root: &Path, skip_dirs: HashSet<OsString>) -> Vec<OsString> {
                 || !(skip_dirs.contains(e.file_name()) || e.path().join(".git").exists())
         })
         .build()
-        .flatten()
+        .filter_map(|entry| entry.map_err(|_| errors += 1).ok())
         .filter(|e| {
             let link = e.file_type().is_some_and(|ft| ft.is_symlink());
             e.depth() > 0 && !is_dir(e) && !(link && e.path().is_dir())
         })
         .map(|e| e.into_path().into_os_string())
-        .collect()
+        .collect();
+    (files, errors)
 }
 
 pub fn scan_workspace(root: &Path) -> Vec<ScannedFile> {
@@ -431,7 +434,17 @@ mod tests {
         let dir = fixture("walk");
         fs::write(dir.join(".ignore"), "*.py\n").unwrap();
         fs::write(dir.join("a.py"), "x = 1\n").unwrap();
-        assert_eq!(walk_files(&dir, HashSet::new()).len(), 2);
+        let (files, errors) = walk_files(&dir, HashSet::new());
+        assert_eq!((files.len(), errors), (2, 0));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn walk_counts_what_it_cannot_list() {
+        let dir = fixture("walk_missing");
+        let (files, errors) = walk_files(&dir.join("missing"), HashSet::new());
+        assert!(files.is_empty());
+        assert_eq!(errors, 1);
         let _ = fs::remove_dir_all(&dir);
     }
 

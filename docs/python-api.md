@@ -125,7 +125,8 @@ print(pack["markdown"], pack["used_chars"], pack["truncated"])
 
 # 2. Best matching chunks + their 1-hop graph neighbours (what they call/inherit/import).
 #    budget_chars here bounds the chunk text only — see "The two --budget flags"
-#    in docs/cli.md.
+#    in docs/cli.md. 0 means unlimited; the top chunk is always returned, marked
+#    r["over_budget"] = True when it alone exceeds the budget.
 results = idx.retrieve("how does authentication verify tokens", k=8, hops=1, budget_chars=24000)
 
 for r in results:

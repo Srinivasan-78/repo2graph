@@ -16,13 +16,62 @@ makes keeping it current a release-blocking step rather than a good intention.
 ### Added
 
 - `repo_neighbours` JSON output, paged and unpaged, includes `hops`: the hop count used after
-  clamping, so `hops=99` reports `4`.
+  clamping, so `hops=99` reports `4`. It also includes `cochange_truncated`, true when more
+  co-edited files exist than `cochange` lists.
+- `index-status` marks an index whose build hit a file, node or edge limit as `[INCOMPLETE]`
+  (`index.incomplete` and `index.limits_hit` in `--json`), and reports files kept without symbols
+  after a parse timeout or crash.
+- MCP replies from such an incomplete index lead with `_note: this index is incomplete: ..._`, since
+  an empty answer from it may be a gap rather than absence.
 
 ### Fixed
 
-- `repo_path_between` sets `truncated: true` when it drops shortest paths beyond `max_paths`.
-  Before, the flag was set only when the search hit its 4000-node visit limit, so a client reading
-  `truncated: false` could assume it had every shortest path.
+**A result that was cut no longer reads as complete.** Each case below used to drop part of a result
+while reporting nothing:
+
+- **`diff --affected-tests` could let CI pass on untested code.** These cases now set `truncated: true`
+  with an `incomplete_reason`, so the documented CI recipe runs the full suite. One case instead
+  selects more tests (see the fourth item).
+  - No diff source was given. Before, the result was an empty list that read as complete.
+  - `diff FROM TO` saw only structural changes. It now compares per-file hashes, so a body-only edit
+    selects its tests, and the files at both ends of a symbol rename are counted as changed.
+  - The index's own build was cut by a limit, or parsing timed out or crashed.
+  - Methods cut off by the call-candidate limit (`max_call_candidates`, 5 per call) are now
+    caught: changing one, or code it calls, selects the callers' tests.
+  - A changed file is not in the index, such as a data or config file. Such a change now runs the
+    full suite.
+- `repo_search` without a cursor says, in a leading `_note:`, when results were cut to fit
+  `budget_tokens`. At the maximum budget the note points to paging only, and a paged reply trimmed to
+  fit says so.
+- `repo_find_symbol` says when more matches exist than `limit` returned, suggesting only what can
+  still help: no "raise limit" at the maximum, and no filter that is already set.
+- MCP notes for a stale or incomplete index count against `budget_tokens`. `repo_search` replies
+  carrying one used to overrun the budget by the note's length.
+- Paged `repo_neighbours` JSON sets `truncated` on every page when the 1,000-row ceiling cuts the walk,
+  not only on the last page.
+- `repo_blast_radius` reads `include_cochange: "false"` as false. Other non-boolean values used to mean
+  true silently; they now say so in a note. Its error for a secret node now names the right tool.
+- `repo_path_between`: the docs now say that `truncated: true` with paths can also mean the visit
+  limit was hit in the step that found them.
+- The VS Code panel shows when its co-changed files list is cut, and keeps the notes that arrive with
+  "Load more" pages.
+- `rag --index A --index B` reports `truncated: true` and counts the omission when one repository's
+  best match did not fit the budget. A federated `query` says on stderr when a repository's best
+  match did not fit `--budget` and was left out.
+- `query --budget 0` means unlimited, as documented. Before, it returned one chunk. A top match larger
+  than `--budget` is still returned, but is marked `"over_budget": true` and noted on stderr.
+- `budget_exhausted` is true whenever `omitted_chunk_count > 0`. The `--answer` limitations block
+  names the token budget when one governed, and no longer says "nothing was cut" when chunks were left
+  out.
+- Tracked symlinks and submodule entries are counted as `skipped_not_regular`. In a directory walk
+  outside git, each directory that cannot be listed is counted as `skipped_unreadable_dir`. Before,
+  both were dropped with no record.
+- `index-status` shows files skipped through a link pointing outside the repository
+  (`skipped_outside`), and the new skip counters, instead of saying "skipped nothing".
+  `skipped_total` no longer counts secret-directory files twice.
+
+An index built before this release rebuilds once on its next `--incremental` build, because
+rediscovery now records the new counters.
 
 ## [5.3.0] — 2026-12-16
 

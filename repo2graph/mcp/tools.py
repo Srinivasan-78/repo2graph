@@ -257,8 +257,13 @@ def dispatch(
     arguments: dict[str, Any] | None,
     cache: ResultCache | None = None,
     tasks: Any = None,
+    reserve_tokens: int = 0,
 ) -> str:
-    """Route tool call by name to its corresponding handler."""
+    """Route tool call by name to its corresponding handler.
+
+    `reserve_tokens` is held back by the token-budgeted tools (`repo_search`,
+    paged `repo_neighbours`) for notes the caller will prepend.
+    """
     args = arguments or {}
     if name == "repo_build_status":
         return tool_build_status(tasks, str(args.get("task_id") or ""))
@@ -273,7 +278,8 @@ def dispatch(
 
     key = None
     if cache is not None and name in CACHEABLE_TOOLS and not paging:
-        key = make_key(name, args)
+        # A reply sized under one reserve must not be served under another.
+        key = make_key(name, {**args, "\x00reserve": reserve_tokens} if reserve_tokens else args)
         hit = cache.get(key)
         if hit is not None:
             return str(hit)
@@ -307,6 +313,9 @@ def dispatch(
             hops=args.get("hops", 1),
             budget_tokens=args.get("budget_tokens"),
             **paging,
+            # Passed only when the server has notes to pay for (an incomplete or
+            # stale index), so a patched handler is called as before otherwise.
+            **({"reserve_tokens": reserve_tokens} if reserve_tokens else {}),
             **{k: args[k] for k in ("repo_map", "detail", "path_prefix", "lang") if k in args},
             # `neighbours` / `max_neighbours` are deliberately not forwarded nor
             # advertised: citation mode measured worse than the default.
@@ -322,6 +331,7 @@ def dispatch(
             min_confidence=args.get("min_confidence", 0.0),
             **paging,
             **fmt,
+            **({"reserve_tokens": reserve_tokens} if reserve_tokens else {}),
         )
     elif name == "repo_find_symbol":
         # Likewise `path` and `line` (#400).

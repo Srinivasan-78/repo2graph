@@ -301,7 +301,7 @@ functions around each answer come along too.
 | `--index` | unset | Search this index; repeat it to search several repositories at once (replaces `-o`). Results are merged by rank, held to one budget, and each names its repository: `billing:invoice.py`, `[cite: billing:invoice.py:1-2]`. A missing index is skipped with a warning. Not with `--vectors`. |
 | `-k` | `8` | Pieces the text search starts with. At the default, spare budget adds more; any other value is exact. |
 | `--hops` | `1` | Steps to walk along the arrows. |
-| `--budget` | `24000` | Character budget for the **chunk text only**. |
+| `--budget` | `24000` | Character budget for the **chunk text only**. `0` means no budget. The top match is always returned, even when it alone is larger; it then carries `"over_budget": true` in `--format json` and a note goes to stderr. With several `--index`, the merged set holds the budget strictly instead: a repository's best match that does not fit is left out, and a note on stderr names the repository. |
 | `--retrieve-budget-chars` | — | Alias of `--budget` whose name says what it caps: retrieved chunk text, in characters. |
 | `--min-conf`, `--min-confidence` | off | Drop `CALLS` arrows below this confidence. |
 | `--format` | `text` | `text` or `json`. `--json` is the old spelling of `--format json`. |
@@ -487,7 +487,9 @@ This surprises people, so it is worth saying plainly. Both commands take
 `--budget`, and each means what its own job needs:
 
 - **`query --budget`** bounds the code itself: the sum of the `text` of the pieces
-  it hands back. Headers and formatting are not charged.
+  it hands back. Headers and formatting are not charged. One exception: the top
+  match is always returned, so a budget smaller than it gets that one piece,
+  marked `"over_budget": true`, with a note on stderr.
 - **`rag --budget`** bounds the finished markdown: the map on top, the `---`
   separator, every `### [cite: ...]` header and the blank lines between blocks all
   come out of the same budget.
@@ -517,8 +519,9 @@ be inferred from flag names:
 | `rendered_context_chars` | Characters actually rendered (`len(markdown)`); larger, because headers and the map count. |
 | `tokens_used` | Tokens of the rendered markdown, by `token_count_method`. |
 | `token_count_method` | `heuristic` (4 characters per token) unless you passed your own `count_tokens`. An estimate: dense code and CJK run higher. |
-| `budget_exhausted` | Something was cut to fit. |
-| `omitted_chunk_count` | Candidate chunks left out entirely. |
+| `truncated` | A seed, a graph neighbour or a map you asked for was cut or compressed to fit. Lower-ranked filler left out does not set it. |
+| `budget_exhausted` | Something was cut to fit: `truncated`, or any candidate left out (`omitted_chunk_count > 0`). |
+| `omitted_chunk_count` | Candidate chunks left out entirely, filler included. With several `--index`, also what each repository left out on its own. |
 
 ## Conventions
 
@@ -738,6 +741,28 @@ and `--affected-tests` warns on stderr while leaving stdout the bare file list
 you are parsing. Treat `truncated` as "run the full suite" — the subset is a
 speed-up, not a correctness boundary.
 
+Besides the hop limit, `truncated` is set (with a reason in `incomplete_reason`,
+reasons joined by `; `) when:
+
+- **No diff source was given** — no `--base-commit` and no `FROM`/`TO` pair. An
+  empty list then means "nothing was compared", not "no test is affected".
+- **A changed file is not in the index** — a data or config file, or one the
+  build excluded. Nothing in the graph links it to the tests that read it.
+  Files that are indexed but have no tests do not set it, nor do deleted files
+  (they carry their own reason).
+- **The index's own build was cut** — the manifest records `limits_hit` or
+  `incomplete` (for example `files_dropped_over_max_files` from `--max-files`),
+  or `stats.json` counts `skipped_parse_timeout` / `skipped_parse_crash`. Code the
+  build left out has no callers or tests to walk.
+- **Two indexes are compared and either lacks `index.state.json`.** With
+  `FROM`/`TO`, a body-only edit (`x + 1` to `x + 2`) changes no node or edge;
+  it is found by comparing the per-file sha256 each build records there.
+
+A call with more candidates than `--max-call-candidates` keeps edges to only
+some of them. When a changed method shares the name of such a capped call, the
+call's callers (and their tests) are selected too, rather than lost with the
+dropped edge.
+
 **The fixture-injection gap.** A pytest test that reaches your code only through
 *fixture injection* — it declares a `conftest.py` fixture as a parameter and
 never calls it by name — has no call edge to follow, because nothing in the
@@ -785,6 +810,14 @@ the index's size on disk, and whether the tree has moved since the build.
 Freshness is `current`, `stale`, or `unknown` — the last meaning nothing
 could be checked (no `index.state.json`, not a git checkout, or past the
 50,000-file scan bound), which is deliberately not reported as staleness.
+
+A build that hit a limit (`--max-nodes`, `--max-edges`, `--max-files` and the
+like) is marked `[INCOMPLETE]` in the header, with the limits on a `complete`
+line; `--json` has them as `index.incomplete` and `index.limits_hit`. Files
+whose parse timed out or crashed keep their file node but no symbols; they are
+counted under Parsing (`parsing.files_parse_timeout`,
+`parsing.files_parse_crash`). Neither changes `--check`, which gates freshness
+only.
 
 Related: `stats` reports retrieval *quality* (call-resolution tiers,
 unresolved imports); `doctor` reports whether anything is *broken*. Full
@@ -945,7 +978,10 @@ Two of the step-1 rules are the checks `discover` counts during a build:
 a path `explain-path` reports as `undecodable_path` is counted as
 `skipped_undecodable_path` in `stats.json`, and `unsafe_path` as
 `skipped_unsafe_path`. `not_found` has no counter — a path that does not exist
-is never walked in the first place.
+is never walked in the first place. A `non_regular_file` that discovery lists
+(a tracked symlink, or a submodule's entry) is counted as `skipped_not_regular`,
+and in a directory walk outside git each directory that cannot be listed is
+counted as `skipped_unreadable_dir`.
 
 
 ## `explain` — graph and retrieval inspection

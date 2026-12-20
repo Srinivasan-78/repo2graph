@@ -240,7 +240,20 @@ def _dispatch_tool(
     )
     if pending is not None:
         return pending
-    text = dispatch(index, name, args, cache=cache, tasks=tasks)
+    reserve = 0
+    stale_note: str | None = None  # checked once: it re-scans the working tree
+    if index is not None and name in _TOKEN_BUDGETED_TOOLS:
+        # The notes added below come out of the tool's own budget: hold back
+        # what is known to be coming, the incomplete note and a stale note (or
+        # the refreshing note that replaces it, whichever is longer).
+        # shortcut: MOVED_NOTE (a refresh racing this call) is not reserved, so
+        # that rare reply can overrun by its length; reserve it if that matters.
+        from ..query import count_tokens
+
+        stale_note = _staleness_note(index)
+        stale = max(count_tokens(stale_note), count_tokens(REFRESHING_NOTE)) if stale_note else 0
+        reserve = count_tokens(_incomplete_note(index)) + stale
+    text = dispatch(index, name, args, cache=cache, tasks=tasks, reserve_tokens=reserve)
     # repo_map already leads with this note; every tool citing lines or edges
     # is as wrong on a stale index, so it carries the same warning. A failure
     # gets no note but still schedules the refresh: a symbol the old index
@@ -250,7 +263,7 @@ def _dispatch_tool(
     if _generation_moved(index, index_dir):
         note = MOVED_NOTE  # the answer came from an index a refresh has since replaced
     else:
-        note = _staleness_note(index)
+        note = _staleness_note(index) if stale_note is None else stale_note
         if note and repo is not None:
             from ..tasks import refresh_in_background
 
@@ -260,11 +273,15 @@ def _dispatch_tool(
                 refreshing = False
             if refreshing:
                 note = REFRESHING_NOTE
-    if not note or isinstance(text, ToolError):
+    if isinstance(text, ToolError):
         return text
-    if name == "repo_map":  # already leads with the stale note; swap it, never stack
+    if note and name == "repo_map":  # already leads with the stale note; swap it, never stack
         head, sep, rest = text.partition("._\n\n")
-        return note + (rest if sep and head.startswith("_note: index may be stale") else text)
+        text = note + (rest if sep and head.startswith("_note: index may be stale") else text)
+        note = ""
+    note = _incomplete_note(index) + note
+    if not note:
+        return text
     # `note + text` is a plain str; keep a page's cursor for _meta.nextCursor.
     cursor = getattr(text, "next_cursor", None)
     text = note + text
@@ -272,6 +289,33 @@ def _dispatch_tool(
         text = PagedText(text)
         text.next_cursor = cursor
     return text
+
+
+def _incomplete_note(index: Any) -> str:
+    """The warning for an index whose build left part of the repo out, or ""."""
+    from ..status import build_gaps
+
+    try:
+        manifest = index.manifest
+    except (OSError, ValueError, AttributeError):
+        return ""
+    if not isinstance(manifest, dict):
+        return ""
+    counts = manifest.get("counts")
+    gaps = build_gaps(manifest, counts if isinstance(counts, dict) else {})
+    bits = []
+    if gaps["incomplete"]:
+        limits = ", ".join(sorted(gaps["limits_hit"])) or "unrecorded"
+        bits.append(f"the build hit a limit ({limits}), so files, nodes or edges are missing")
+    bare = gaps["files_parse_timeout"] + gaps["files_parse_crash"]
+    if bare:
+        bits.append(f"{bare} file(s) have no symbols because their parse timed out or crashed")
+    if not bits:
+        return ""
+    return (
+        f"_note: this index is incomplete: {'; '.join(bits)}. An empty or short answer may "
+        "be a gap, not absence; see `repo2graph index-status`._\n\n"
+    )
 
 
 def _generation_moved(index: Any, index_dir: str | Path) -> bool:
@@ -297,6 +341,9 @@ REFRESHING_NOTE = (
     "_note: files changed since this index was built; it is being refreshed now, so line "
     "numbers here may be a little off._\n\n"
 )
+
+#: Tools that fit their reply to a token budget, and so must pay for its notes.
+_TOKEN_BUDGETED_TOOLS = frozenset({"repo_search", "repo_neighbours"})
 
 _STALENESS_NOTED_TOOLS = frozenset(
     {

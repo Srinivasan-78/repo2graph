@@ -152,7 +152,9 @@ def test_find_symbol_limit_ceiling_actually_binds_under_flood(mini_index):
     mcp = mcp_module()
     idx = Index(mini_index)
     _flood_symbol_index(idx, mcp, 5000)
-    out = json.loads(mcp.tool_repo_find_symbol(idx, "dup", limit=10**9))
+    note, _, body = mcp.tool_repo_find_symbol(idx, "dup", limit=10**9).partition("\n\n")
+    assert "more matches exist" in note  # the cut is said, not silent
+    out = json.loads(body)
     assert len(out) <= mcp.MCP_MAX_FIND_LIMIT, len(out)
     assert len(out) < 5000
 
@@ -161,7 +163,9 @@ def test_find_symbol_default_limit_still_applies_under_flood(mini_index):
     mcp = mcp_module()
     idx = Index(mini_index)
     _flood_symbol_index(idx, mcp, 5000)
-    out = json.loads(mcp.tool_repo_find_symbol(idx, "dup"))
+    note, _, body = mcp.tool_repo_find_symbol(idx, "dup").partition("\n\n")
+    assert "more matches exist" in note
+    out = json.loads(body)
     assert len(out) <= mcp.MCP_FIND_LIMIT
     assert mcp.MCP_MAX_FIND_LIMIT > mcp.MCP_FIND_LIMIT
 
