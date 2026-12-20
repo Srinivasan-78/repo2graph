@@ -162,3 +162,75 @@ def test_federated_query_within_budget_says_nothing(big_and_small, capsys):
     merged = retrieve(open_indexes([str(d) for d in big_and_small]), "charge invoice", 100_000)
     assert merged
     assert "left out" not in capsys.readouterr().err
+
+
+def test_a_copy_suppressed_as_a_duplicate_is_not_counted_as_omitted(tmp_path, capsys):
+    """Two identical callees: the second is skipped as a copy of the first. No
+    budget brings it back, so it is not "left out for space"."""
+    fn = (
+        "def compute_sum(item):\n    total = 0\n"
+        + ("".join(f"    total = total + item.amount * {i}\n" for i in range(6)))
+        + "    return total\n"
+    )
+    out = _index(
+        tmp_path,
+        "dup",
+        {
+            "pkg/__init__.py": "",
+            "pkg/a.py": (
+                "from pkg.one import compute_sum as first\n"
+                "from pkg.two import compute_sum as second\n\n\n"
+                "def ledger_entry(item):\n    return first(item) + second(item)\n"
+            ),
+            "pkg/one.py": fn,
+            "pkg/two.py": fn,
+        },
+    )
+    capsys.readouterr()
+    pack = Index(out).pack_context("ledger entry", budget_chars=0, k=1)
+    assert [c["path"] for c in pack["chunks"]].count("pkg/one.py") + [
+        c["path"] for c in pack["chunks"]
+    ].count("pkg/two.py") == 1, "one copy is shown, the other suppressed"
+    assert pack["omitted_chunk_count"] == 0
+    assert pack["budget_exhausted"] is False
+
+
+def test_a_zero_token_budget_is_reported_as_unlimited_tokens(ledger):
+    """`budget_tokens=0` is unlimited; the default 24000 characters did not govern."""
+    from repo2graph.config import confidence_report
+
+    pack = Index(ledger).pack_context("ledger total", budget_tokens=0)
+    assert pack["budget_unit"] == "tokens"
+    report = confidence_report(pack)
+    assert report["budget_unit"] == "tokens"
+    assert report["budget_limit"] == 0 and report["budget_used_pct"] is None
+
+
+def test_a_method_inside_a_packed_class_is_not_counted_as_omitted(tmp_path, capsys):
+    """The whole class is in the pack, so its method is shown, not "left out"."""
+    out = _index(
+        tmp_path,
+        "cls",
+        {
+            "pkg/__init__.py": "",
+            "pkg/svc.py": (
+                "class Ledger:\n    def post_entry(self, item):\n        return item.amount + 1\n"
+                "\n    def other(self):\n        return 2\n"
+            ),
+            "pkg/a.py": (
+                "from pkg.svc import Ledger\n\n\n"
+                "def ledger_entry(item):\n    book = Ledger()\n    return book.post_entry(item)\n"
+            ),
+        },
+    )
+    capsys.readouterr()
+    pack = Index(out).pack_context("ledger_entry book item", budget_chars=0, k=1, hops=2)
+    assert any(c["path"] == "pkg/svc.py" for c in pack["chunks"])
+    assert pack["omitted_chunk_count"] == 0
+    assert pack["budget_exhausted"] is False
+    # Cited, the class shows only its signature: the method is not in the pack.
+    cited = Index(out).pack_context(
+        "ledger_entry book item", budget_chars=0, k=1, hops=2, neighbours="cite"
+    )
+    assert any(c.get("citation_only") for c in cited["chunks"])
+    assert cited["omitted_chunk_count"] >= 1

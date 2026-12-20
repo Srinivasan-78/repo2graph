@@ -748,6 +748,7 @@ def cmd_diff(args: argparse.Namespace) -> int | None:
 
     if base_commit or pr_mode or affected_tests:
         from .graphdiff import (
+            _reason_text,
             find_affected_tests,
             render_pr_summary_markdown,
             render_pr_summary_text,
@@ -805,7 +806,7 @@ def cmd_diff(args: argparse.Namespace) -> int | None:
             if pr_result.get("truncated"):
                 diagnostic(
                     "warning: this affected-test selection is incomplete "
-                    f"({pr_result.get('incomplete_reason', '')}); run the full suite "
+                    f"({_reason_text(pr_result.get('incomplete_reason', ''))}); run the full suite "
                     "rather than only these files"
                 )
             _emit(" ".join(pr_result["affected_tests"]))

@@ -248,11 +248,17 @@ def _dispatch_tool(
         # the refreshing note that replaces it, whichever is longer).
         # shortcut: MOVED_NOTE (a refresh racing this call) is not reserved, so
         # that rare reply can overrun by its length; reserve it if that matters.
-        from ..query import count_tokens
+        # Freshness is a snapshot either way: checked here, before the tool runs,
+        # an edit made during the call is caught by the next call, as an edit made
+        # after the old post-call check was. Checking twice would double a scan of
+        # the working tree on every search.
+        def ceil_tokens(note: str) -> int:
+            # Rounded up per note: a prefix rounded down can push the sum over budget.
+            return (len(note) + 3) // 4
 
         stale_note = _staleness_note(index)
-        stale = max(count_tokens(stale_note), count_tokens(REFRESHING_NOTE)) if stale_note else 0
-        reserve = count_tokens(_incomplete_note(index)) + stale
+        stale = max(ceil_tokens(stale_note), ceil_tokens(REFRESHING_NOTE)) if stale_note else 0
+        reserve = ceil_tokens(_incomplete_note(index)) + stale
     text = dispatch(index, name, args, cache=cache, tasks=tasks, reserve_tokens=reserve)
     # repo_map already leads with this note; every tool citing lines or edges
     # is as wrong on a stale index, so it carries the same warning. A failure

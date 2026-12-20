@@ -60,7 +60,10 @@ while reporting nothing:
   match did not fit `--budget` and was left out.
 - `query --budget 0` means unlimited, as documented. Before, it returned one chunk. A top match larger
   than `--budget` is still returned, but is marked `"over_budget": true` and noted on stderr.
-- `budget_exhausted` is true whenever `omitted_chunk_count > 0`. The `--answer` limitations block
+- `budget_exhausted` is true whenever `omitted_chunk_count > 0`, and `omitted_chunk_count` no longer
+  counts a candidate already shown, as a copy of packed code or as a method of a packed class
+  (a class cited by its signature alone does not cover its methods). Packs report which budget governed
+  in a new `budget_unit` field, so `budget_tokens=0` reads as an unlimited token budget. The `--answer` limitations block
   names the token budget when one governed, and no longer says "nothing was cut" when chunks were left
   out.
 - Tracked symlinks and submodule entries are counted as `skipped_not_regular`. In a directory walk
@@ -69,6 +72,12 @@ while reporting nothing:
 - `index-status` shows files skipped through a link pointing outside the repository
   (`skipped_outside`), and the new skip counters, instead of saying "skipped nothing".
   `skipped_total` no longer counts secret-directory files twice.
+
+- `diff --affected-tests` spells out control characters in the filenames it quotes, in the step
+  summary and in the stderr warning CI reads, and escapes Markdown in the summary, so a crafted
+  filename cannot add log lines, headings, HTML or links to either.
+- In a directory walk outside git, a directory that cannot be searched no longer crashes discovery on
+  Python 3.11–3.13; it is counted as `skipped_unreadable_dir`.
 
 An index built before this release rebuilds once on its next `--incremental` build, because
 rediscovery now records the new counters.

@@ -526,6 +526,7 @@ def pack_context(
         "tokens_used": count_tokens(markdown),
         "budget_chars": budget_chars,
         "tokens_budget": budget_tokens or 0,
+        "budget_unit": "tokens" if use_tokens else "characters",
         "source_text_chars": sum(len(c.get("text") or "") for c in picked),
         "rendered_context_chars": len(markdown),
         "budget_exhausted": truncated or omitted > 0,

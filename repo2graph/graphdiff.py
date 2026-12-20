@@ -928,7 +928,7 @@ def render_pr_summary_text(result: dict[str, Any]) -> str:
     if result.get("truncated"):
         lines.append(
             "  WARNING: this test selection is incomplete -- "
-            f"{result.get('incomplete_reason', '')}. Run the full suite."
+            f"{_reason_text(result.get('incomplete_reason', ''))}. Run the full suite."
         )
     return "\n".join(lines) + "\n"
 
@@ -963,7 +963,7 @@ def render_pr_summary_markdown(result: dict[str, Any]) -> str:
         lines += [
             "> [!WARNING]",
             "> **This test selection is incomplete — run the full suite.**  ",
-            f"> {result.get('incomplete_reason', '')}.",
+            f"> {_reason_md(result.get('incomplete_reason', ''))}.",
             "",
         ]
     if mod_syms:
@@ -1071,6 +1071,19 @@ def _indegree(edges: list[dict[str, Any]]) -> dict[str, int]:
             if dst is not None:
                 deg[dst] = deg.get(dst, 0) + 1
     return deg
+
+
+def _reason_text(reason: Any) -> str:
+    """`incomplete_reason` for display: it quotes paths from the checkout, so a
+    newline or control character in a filename is spelled out, not obeyed."""
+    text = str(reason or "")
+    return clean_identifier(text, cap=len(text) * 6 + 1)
+
+
+def _reason_md(reason: Any) -> str:
+    """`_reason_text`, with the characters that make inline markdown or HTML escaped,
+    and `.`, `@` and `:` too, so a filename such as `www.evil.example` is not autolinked."""
+    return re.sub(r"([\\`*_\[\]<>|.@:])", r"\\\1", _reason_text(reason))
 
 
 def _escape_md(text: Any) -> str:
