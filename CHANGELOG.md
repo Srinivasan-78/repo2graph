@@ -24,7 +24,23 @@ makes keeping it current a release-blocking step rather than a good intention.
 - MCP replies from such an incomplete index lead with `_note: this index is incomplete: ..._`, since
   an empty answer from it may be a gap rather than absence.
 
+### Changed
+
+- `build`, `github` and the GitHub Action write `jsonl,overview,html` by default. `graphml`
+  (Gephi, yEd, NetworkX) and `cypher` (Neo4j, Memgraph) are now opt-in exports: they were about
+  half of every index (repo2graph's own went from 128 MB to 60 MB, and writes from 4.8 s to
+  3.0 s). To keep them, pass `--formats jsonl,graphml,cypher,overview,html` (Action input
+  `formats`). `--neo4j-uri` already asks for `cypher` when it is missing.
+
 ### Fixed
+
+- Calls resolved only by name no longer reach a JS/TS function another file cannot see: one
+  defined in an ES module whose name never leaves it (no export, no `{ f }`, no `return f`, no
+  use as a value). `reader.read()` elsewhere is a name collision, not that function. A bare call
+  such as `fetch()` no longer resolves to a method of an object literal
+  (`const worker = { fetch() {} }`). On a Next.js site, a one-line edit to a worker selected one
+  test file with a complete walk, where it selected two and stopped at the hop limit with 26
+  callers.
 
 - `affected-tests` follows TypeScript/JavaScript `paths` aliases from the root `tsconfig.json`
   or `jsconfig.json` (`import { f } from "@/lib/f"`). A test that imported its code only
@@ -34,10 +50,10 @@ makes keeping it current a release-blocking step rather than a good intention.
   `export default function` or `export const` were recorded as imports of modules such as
   `module:failed` or `module:/api/x`.
 - An untracked index directory (`.r2g/` after `build . -o .r2g`) no longer marks the source tree
-  dirty in the index's provenance.
-- The unquoted credential check keeps `GITHUB_TOKEN: token,` (a variable) and
-  `GH_TOKEN=<token with read access>` (a placeholder) instead of redacting them; a real value
-  before a `,` is still redacted, and the separator is kept.
+  dirty in the index's provenance, as long as it holds only index files.
+- The unquoted credential check keeps `GH_TOKEN=<token with read access>` (a whole `<...>`
+  placeholder) instead of redacting it; `<x9secret` without a closing `>` is still redacted. A
+  redacted value keeps a trailing `,` outside the redaction.
 - `index-status`, `stats`, `map` and `embed` take the index as a positional (`index-status .r2g`)
   as well as `-o`, and every command that only reads an index finds the repo's `.r2g` from a
   subdirectory, the way git finds `.git`. An explicit `-o` is never redirected.

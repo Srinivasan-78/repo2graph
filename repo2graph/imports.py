@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .bindings import BINDING_LANGS, SELF_NAMES
 from .parse import (
+    _JS_STRING_OR_COMMENT_RE,
     JAVA_IMPORT_RE,
     PY_FROM_IMPORT_RE,
     PY_IMPORT_RE,
@@ -121,7 +122,7 @@ def import_targets(raw: str, lang: str) -> list[str]:
     if key == "js" and raw.lstrip().startswith("export"):
         # Only `export ... from "x"` names a module: `export default function f()`
         # is kept for its export, and its body's string literals are not imports.
-        code = _JS_COMMENT_RE.sub(" ", raw).lstrip()
+        code = _js_uncomment(raw).lstrip()
         m = _JS_EXPORT_RE.match(code)
         q = rx.search(code, m.end("src")) if m is not None and m["src"] else None
         return [q.group(1)] if q else []
@@ -235,26 +236,30 @@ _JS_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".d.ts", ".vue", ".svelt
 
 
 def js_alias_paths(target: str, ctx: dict[str, Any] | None) -> list[str]:
-    """Repo paths a tsconfig/jsconfig `paths` alias maps `target` to (`@/lib/a` -> `lib/a`)."""
-    out: list[str] = []
-    for prefix, suffix, templates in (ctx or {}).get("js_paths", ()):
-        star = "*" in templates[0] if templates else False
-        if (
-            star
+    """Repo paths a tsconfig/jsconfig `paths` alias maps `target` to (`@/lib/a` -> `lib/a`).
+
+    As TypeScript does: an exact key wins, else the wildcard key with the longest
+    prefix; only that key's targets are tried, and only `*` in them is filled.
+    """
+    best: tuple[str, list[str]] | None = None
+    for prefix, suffix, star, templates in (ctx or {}).get("js_paths", ()):
+        if not star:
+            if target == prefix:
+                return [posixpath.normpath(t) for t in templates]
+        elif (
+            best is None
             and target.startswith(prefix)
             and target.endswith(suffix)
             and len(target) >= len(prefix) + len(suffix)
-        ):
-            middle = target[len(prefix) : len(target) - len(suffix)]
-        elif not star and target == prefix:
-            middle = ""
-        else:
-            continue
-        out.extend(posixpath.normpath(t.replace("*", middle, 1)) for t in templates)
-    return out
+        ):  # rows are longest-prefix first, so the first wildcard match is best
+            best = (target[len(prefix) : len(target) - len(suffix)], templates)
+    if best is None:
+        return []
+    middle, templates = best
+    return [posixpath.normpath(t.replace("*", middle, 1)) for t in templates]
 
 
-def _tsconfig_paths(root: Path) -> list[tuple[str, str, list[str]]]:
+def _tsconfig_paths(root: Path) -> list[tuple[str, str, bool, list[str]]]:
     """The root tsconfig.json/jsconfig.json `compilerOptions.paths`, made repo-relative.
 
     shortcut: the root config only, no `extends` and no per-package configs;
@@ -281,10 +286,10 @@ def _tsconfig_paths(root: Path) -> list[tuple[str, str, list[str]]]:
         for pattern, targets in paths.items():
             if not isinstance(pattern, str) or not isinstance(targets, list):
                 continue
-            prefix, _, suffix = pattern.partition("*")
+            prefix, star, suffix = pattern.partition("*")
             repo_targets = [posixpath.join(base, t) for t in targets if isinstance(t, str)]
-            if repo_targets and ("*" in pattern) == all("*" in t for t in repo_targets):
-                table.append((prefix, suffix if "*" in pattern else "", repo_targets))
+            if repo_targets:  # a wildcard key may map to a fixed target, as TS allows
+                table.append((prefix, suffix, bool(star), repo_targets))
         # Longest prefix first, as TypeScript picks the most specific pattern.
         return sorted(table, key=lambda row: -len(row[0]))
     return []
@@ -533,7 +538,13 @@ CLASS_KINDS = frozenset(
 _FUNC_KINDS = frozenset({"function", "method"})
 # The `export` statements that name a module or a default: `export * [as x] [from]`,
 # `export {...} [from]`. Any other declares what its own file defines.
-_JS_COMMENT_RE = re.compile(r"/\*[\s\S]*?(?:\*/|\Z)|//[^\n]*")
+
+
+def _js_uncomment(code: str) -> str:
+    """Drop JS comments, keeping string literals: `"./a//b"` is not a comment."""
+    return _JS_STRING_OR_COMMENT_RE.sub(lambda m: m[1] or " ", code)
+
+
 _JS_EXPORT_RE = re.compile(
     r"export\s*(?:type\s*)?(?:(?P<star>\*)(?P<ns>\s*as\s+\S+)?|\{[^}]*\})\s*(?P<src>from\b)?"
 )
@@ -672,7 +683,7 @@ class ReceiverResolver:
                 elif d.raw.startswith("import"):
                     if d.alias or d.name:
                         imports[d.alias or (d.name or "")].append(d)
-                elif m := _JS_EXPORT_RE.match(_JS_COMMENT_RE.sub(" ", d.raw)):
+                elif m := _JS_EXPORT_RE.match(_js_uncomment(d.raw)):
                     if m["star"] and not m["ns"]:
                         exports["*"].append(d)
                     elif named := d.alias or d.name:
@@ -682,7 +693,7 @@ class ReceiverResolver:
             for raw in () if python else pf.imports:
                 if m := _JS_DEFAULT_RE.match(raw):
                     exports["default"].append(ImportDetail(raw, "", m["def"] or m["ref"]))
-                elif m := _JS_DECL_EXPORT_RE.match(_JS_COMMENT_RE.sub(" ", raw)):
+                elif m := _JS_DECL_EXPORT_RE.match(_js_uncomment(raw)):
                     # `export /* note */ function run`: comments are kept in the raw text.
                     exports[m["name"]].append(ImportDetail(raw, "", m["name"]))
         self._defs[rel], self._imports[rel], self._stars[rel] = defs, imports, stars

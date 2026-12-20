@@ -86,7 +86,7 @@ repo2graph build /path/to/project -o .r2g --git-history 200
 | Flag | Default | What it does |
 | --- | --- | --- |
 | `-o`, `--out` | `.r2g` | Where the map is written. |
-| `--formats` | `jsonl,graphml,cypher,overview,html` | Which artifacts to write. Drop what you do not need to save time. |
+| `--formats` | `jsonl,overview,html` | Which artifacts to write. Add `graphml` (Gephi, yEd, NetworkX) or `cypher` (Neo4j, Memgraph) to export the graph; they are the largest files, often half of the index. |
 | `--include` | none | Glob(s) to keep, e.g. `'**/*.py'`. |
 | `--exclude` | none | Glob(s) to skip, e.g. `'**/test/**'`. Patterns are globs, not gitignore rules: a trailing slash is stripped and a pattern with no `/` left matches a *file name* at any depth, so `--exclude tests/` matches only a file literally named `tests` and still indexes the directory. Spell a directory as `dir/**` (or use `--exclude-dir NAME`). |
 | `--parse-policy` | `best-effort` | AST error handling policy: `best-effort` (log and continue), `warn` (emit stderr warnings), `strict` (fail build on syntax error). |
@@ -1124,7 +1124,7 @@ the step.
 | `path` | `.` | Folder in the workspace to map, used when `repo` is blank. |
 | `ref` | `""` | Branch or tag to map, used with `repo`. Blank means the default branch. |
 | `out` | `.r2g` | Where the map is written. |
-| `formats` | `jsonl,graphml,cypher,overview,html` | Which files to write. Drop the ones you do not need to save time. |
+| `formats` | `jsonl,overview,html` | Which files to write. Add `graphml` or `cypher` to export the graph to Gephi or Neo4j. |
 | `git-history` | `0` | Commits to read for `CO_CHANGE` arrows. `0` skips it. Needs `fetch-depth: 0`. |
 | `include` | `""` | Space-separated globs to keep, e.g. `"src/**"`. |
 | `exclude` | `""` | Space-separated globs to skip, e.g. `"**/test/** vendor/**"`. |

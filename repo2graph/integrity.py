@@ -264,6 +264,22 @@ def compute_file_checksum(path: Path | str) -> str:
     return f"sha256:{hasher.hexdigest()}"
 
 
+# Everything a build leaves at the top of its output directory.
+_INDEX_TOP = frozenset({"agent", "human", "local.json", ".gitignore"})
+
+
+def _is_index_dir(path: Path) -> bool:
+    """An index directory holding nothing else: a source tree that merely
+    contains an index (or its look-alike) is still the user's change."""
+    if not (path / "agent" / "manifest.json").is_file():
+        return False
+    try:
+        names = [p.name for p in path.iterdir()]
+    except OSError:
+        return False
+    return all(n in _INDEX_TOP or n.startswith("graph.sqlite") for n in names)
+
+
 def _is_own_transient(porcelain_line: str, root: Path | None = None) -> bool:
     """True for repo2graph's own files in a `git status --porcelain` line.
 
@@ -281,11 +297,7 @@ def _is_own_transient(porcelain_line: str, root: Path | None = None) -> bool:
         return False
     # Porcelain may quote the path; untracked directories end in "/".
     path = rest.strip().strip('"')
-    if (
-        root is not None
-        and path.endswith("/")
-        and (root / path / "agent" / "manifest.json").is_file()
-    ):
+    if root is not None and path.endswith("/") and _is_index_dir(root / path):
         return True
     name = path.rstrip("/").rsplit("/", 1)[-1]
     if not name.startswith("."):

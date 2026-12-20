@@ -12,9 +12,11 @@ from typing import Any, TypeAlias
 
 from . import __version__
 from .cli_common import (
+    DEFAULT_INDEX,
     EMBED_DEFAULT_MODEL,
     MAX_NODES,
     PARSE_TIMEOUT_S,
+    DefaultIndex,
     _add_embed_backend_flag,
     _add_exclude_secrets_flag,
     _add_index_flag,
@@ -240,8 +242,9 @@ def _common_flags() -> argparse.ArgumentParser:
     common.add_argument("-o", "--out", default=".r2g")
     common.add_argument(
         "--formats",
-        default="jsonl,graphml,cypher,overview,html",
-        help="comma list: jsonl,graphml,cypher,overview,html",
+        default="jsonl,overview,html",
+        help="comma list of jsonl,graphml,cypher,overview,html (default: jsonl,overview,html; "
+        "graphml and cypher are exports for Gephi/yEd and Neo4j, and the largest files)",
     )
     common.add_argument(
         "--viz-nodes",
@@ -748,7 +751,7 @@ def _add_index_commands(sub: _Subparsers) -> None:
     m.set_defaults(func=_command("cmd_map"))
 
     s = sub.add_parser("stats", help="print index stats and quality summary")
-    s.add_argument("-o", "--out", default=".r2g")
+    s.add_argument("-o", "--out", default=DEFAULT_INDEX)
     _add_index_positional(s)
     s.add_argument("--json", action="store_true", help="output stats as JSON")
     s.add_argument(
@@ -1089,16 +1092,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         args = p.parse_args(argv)
         out_pos = getattr(args, "out_pos", None)
+        out_typed = not isinstance(getattr(args, "out", None), DefaultIndex)
         if out_pos is not None:
-            if args.out not in (".r2g", out_pos):
+            if out_typed and args.out != out_pos:
                 p.error(f"the index is given twice: {out_pos} and -o {args.out}")
             args.out = out_pos
-        elif getattr(args, "cmd", None) in _READS_INDEX and args.out == ".r2g":
-            typed = list(sys.argv[1:] if argv is None else argv)
-            if not Path(".r2g").exists() and not any(
-                a in ("-o", "--out") or a.startswith("--out=") for a in typed
-            ):
-                args.out = _nearest_index(Path.cwd().parent) or args.out
+        elif (
+            getattr(args, "cmd", None) in _READS_INDEX
+            and not out_typed
+            # `rag <target>` builds into -o: it must never pick an ancestor's index.
+            and not getattr(args, "target", None)
+            and not Path(".r2g").exists()
+        ):
+            args.out = _nearest_index(Path.cwd().parent) or args.out
         # Commands that read the repo's config file need to know which flags
         # were typed, so a file value never overrides one (#391).
         if getattr(args, "cmd", None) in config_aware:

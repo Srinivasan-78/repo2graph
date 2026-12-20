@@ -788,8 +788,10 @@ def _shell_arg(path: str) -> str:
     """`path` quoted for pasting into this platform's shell, when it needs it."""
     if re.fullmatch(r"[\w./\\:+@-]+", path):
         return path
-    if os.name == "nt":  # cmd and PowerShell both take a double-quoted path
-        return f'"{path}"'
+    if os.name == "nt":
+        if re.search(r"[$`']", path):  # PowerShell expands these inside "..."
+            return "'" + path.replace("'", "''") + "'"
+        return f'"{path}"'  # cmd and PowerShell both take a double-quoted path
     import shlex
 
     return shlex.quote(path)

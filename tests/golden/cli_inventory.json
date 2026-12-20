@@ -43,7 +43,7 @@
     "--formats": {
       "choices": null,
       "class": "_StoreAction",
-      "default": "'jsonl,graphml,cypher,overview,html'",
+      "default": "'jsonl,overview,html'",
       "dest": "formats",
       "nargs": "None",
       "options": [
@@ -278,7 +278,7 @@
     "--formats": {
       "choices": null,
       "class": "_StoreAction",
-      "default": "'jsonl,graphml,cypher,overview,html'",
+      "default": "'jsonl,overview,html'",
       "dest": "formats",
       "nargs": "None",
       "options": [
@@ -448,7 +448,7 @@
     "--formats": {
       "choices": null,
       "class": "_StoreAction",
-      "default": "'jsonl,graphml,cypher,overview,html'",
+      "default": "'jsonl,overview,html'",
       "dest": "formats",
       "nargs": "None",
       "options": [

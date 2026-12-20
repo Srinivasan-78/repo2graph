@@ -644,9 +644,12 @@ def test_parse_formats_rejects_unknown():
         parse_formats("jsonl,parquet")
 
 
+FORMATS_ALL = ("jsonl", "graphml", "cypher", "overview", "html")
+
+
 def test_build_writes_all_artifacts(tmp_path, sample_repo, capsys):
     out = tmp_path / "idx"
-    main(["build", str(sample_repo), "-o", str(out)])
+    main(["build", str(sample_repo), "-o", str(out), "--formats", ",".join(FORMATS_ALL)])
     for name in (
         "nodes.jsonl",
         "edges.jsonl",
@@ -669,7 +672,7 @@ def test_build_writes_all_artifacts(tmp_path, sample_repo, capsys):
 
 def test_output_is_split_into_human_and_agent_sections(tmp_path, sample_repo, capsys):
     out = tmp_path / "idx"
-    main(["build", str(sample_repo), "-o", str(out)])
+    main(["build", str(sample_repo), "-o", str(out), "--formats", ",".join(FORMATS_ALL)])
     assert sorted(p.name for p in (out / "human").iterdir()) == [
         "CHANGELOG.md",
         "graph.graphml",
@@ -1834,8 +1837,12 @@ def test_action_and_workflow_format_defaults_are_valid_cli_formats():
 
     index_repo = (WORKFLOW_DIR / "index-repo.yml").read_text(encoding="utf-8")
     spec = _defaults(_action_text())["formats"]
-    assert parse_formats(spec) == set(FORMATS)
+    assert parse_formats(spec) <= set(FORMATS)
+    # The Action, the workflow and the CLI write the same set unless told otherwise.
     assert spec in index_repo
+    from repo2graph.cli import _common_flags
+
+    assert spec == _common_flags().get_default("formats")
 
 
 def test_workflows_only_pass_inputs_and_read_outputs_the_action_declares():

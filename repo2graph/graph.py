@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import re
 import sys
 import time
 from collections import Counter, defaultdict
@@ -1541,6 +1542,46 @@ def _call_facts(
     return facts
 
 
+_JS_DEF_BEFORE_RE = re.compile(
+    r"(?P<export>\bexport\s+(?:default\s+)?)?(?:async\s+)?function\s*\*?\s*$"
+    r"|(?P<export2>\bexport\s+)?\b(?:const|let|var)\s+$"
+)
+
+
+# A JS string (kept: `obj["read"]` is a use) or a comment (dropped: prose is not).
+_JS_TEXT_OR_COMMENT_RE = re.compile(
+    # Unterminated template or comment runs to the end, so it is scanned once.
+    r"(\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*(?:`|\Z))|//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)"
+)
+
+
+def _name_escapes(path: Path, name: str) -> bool:
+    """Whether `name` is used in `path` other than where a non-exported function
+    defines it and where it is called. Unreadable, or in doubt: it escapes."""
+    try:
+        text = path.read_text("utf8", "replace")
+    except OSError:
+        return True
+    text = _JS_TEXT_OR_COMMENT_RE.sub(lambda m: m.group(1) or " ", text)
+    if not name or not re.fullmatch(r"[A-Za-z_$][\w$]*", name):
+        return True
+    for m in re.finditer(rf"(?<![\w$.]){re.escape(name)}(?![\w$])", text):
+        after = text[m.end() : m.end() + 40].lstrip()
+        before = _JS_DEF_BEFORE_RE.search(text[max(0, m.start() - 60) : m.start()])
+        if before is not None:
+            if before["export"] or before["export2"]:
+                return True  # `export function f`
+            if before.group(0).lstrip().startswith(
+                ("const", "let", "var")
+            ) and not after.startswith("="):
+                return True
+            continue  # its own definition
+        if after.startswith("("):
+            continue  # a call by name, inside the file
+        return True
+    return False
+
+
 class _CallResolver:
     """Name indexes over every parsed symbol, and the tiers that resolve calls and bases."""
 
@@ -1615,6 +1656,8 @@ class _CallResolver:
                 self.by_name_path[(n["name"], path)].append(nid)
                 self.by_name_dir[(n["name"], path.rpartition("/")[0])].append(nid)
                 self.sym_order[nid] = len(self.sym_order)
+        # (file, name) -> whether a JS/TS function's name leaves its file.
+        self._escapes: dict[tuple[str, str], bool] = {}
         # target -> the ambiguous CALLS edge to it from the symbol being resolved.
         self._maybes: dict[str, Record] = {}
         # external node -> the CALLS_EXTERNAL edge to it from that symbol.
@@ -1634,6 +1677,15 @@ class _CallResolver:
             for ids in named.values()
             for m in ids
         }
+        # A JS/TS object literal's methods (`const worker = { fetch() {} }`) have
+        # no type scope, and a bare `fetch()` elsewhere is the global, never them.
+        self.methods.update(
+            nid
+            for nid, n in g.nodes.items()
+            if n.get("type") == "symbol"
+            and n.get("kind") == "method"
+            and n.get("lang") in ("javascript", "typescript", "tsx")
+        )
 
     def scope_of(self, rel: str, qualname: str | None) -> str | None:
         if not qualname:
@@ -2040,6 +2092,26 @@ class _CallResolver:
                     found.append(m)
         return found, uncertain
 
+    def _sealed_in_module(self, rel: str, cand: str) -> bool:
+        """Whether `cand` is a JS/TS function no other file can reach by any name.
+
+        Only for an ES module (a script's functions are globals) and only when
+        the name never escapes its file: no export, no `{ f }`, no `return f`,
+        no use as a value, not even a mention in a comment. Then a call from
+        `rel` is a name collision (`reader.read()`), never this function.
+        """
+        path = cand[4:].partition("::")[0]
+        node = self.g.nodes.get(cand) or {}
+        pf = self.parsed.get(path)
+        if path == rel or node.get("kind") != "function" or pf is None:
+            return False
+        if pf.lang not in ("javascript", "typescript", "tsx") or not pf.imports:
+            return False
+        key = (path, node.get("name") or "")
+        if key not in self._escapes:
+            self._escapes[key] = _name_escapes(Path(self.g.root) / path, key[1])
+        return not self._escapes[key]
+
     def _choose(
         self,
         rel: str,
@@ -2109,9 +2181,13 @@ class _CallResolver:
         if tier3:
             return tier3, how, 2, False
         rel_dir = rel.rpartition("/")[0]
-        if tier4 := [c for c in self.by_name_dir.get((callee, rel_dir), ()) if c in pool]:
+        if tier4 := [
+            c
+            for c in self.by_name_dir.get((callee, rel_dir), ())
+            if c in pool and not self._sealed_in_module(rel, c)
+        ]:
             return tier4, "same_module", 3, False
-        globals_ = [c for c in all_cands if c in pool]
+        globals_ = [c for c in all_cands if c in pool and not self._sealed_in_module(rel, c)]
         if len(globals_) == 1:
             return globals_, "unique_global_name", 4, False
         if len(globals_) > 1:

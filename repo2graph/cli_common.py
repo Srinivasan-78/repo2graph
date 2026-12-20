@@ -166,8 +166,17 @@ def _add_rerank_flags(parser: argparse.ArgumentParser) -> None:
     )
 
 
+class DefaultIndex(str):
+    """The `-o` default, told apart from a typed `-o .r2g` in any spelling."""
+
+    __slots__ = ()
+
+
+DEFAULT_INDEX = DefaultIndex(".r2g")
+
+
 def _add_out_flag(parser: argparse.ArgumentParser, **kw: Any) -> None:
-    parser.add_argument("-o", "--out", default=".r2g", **kw)
+    parser.add_argument("-o", "--out", default=DEFAULT_INDEX, **kw)
 
 
 def _add_index_positional(parser: argparse.ArgumentParser) -> None:

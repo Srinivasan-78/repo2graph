@@ -301,7 +301,7 @@ def index_github(
     depth: int = 0,
     git_history: int = 0,
     git_authors: bool = False,
-    formats: str = "jsonl,graphml,cypher,overview,html",
+    formats: str = "jsonl,overview,html",
     include: list[str] | None = None,
     exclude: list[str] | None = None,
     max_files: int = 0,
