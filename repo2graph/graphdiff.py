@@ -357,11 +357,15 @@ class DiffSpans(dict[str, list[tuple[int, int]]]):
     deleted: set[str]
     #: Why these spans may miss a change; each makes a test selection incomplete.
     incomplete: list[str]
+    #: path -> pure-deletion spans whose removed lines were all indented or
+    #: blank: text from inside a body, so the symbol at either edge holds it.
+    body_deletions: dict[str, set[tuple[int, int]]]
 
     def __init__(self) -> None:
         super().__init__()
         self.deleted = set()
         self.incomplete = []
+        self.body_deletions = {}
 
 
 def parse_git_diff_ranges(diff_text: str) -> DiffSpans:
@@ -372,14 +376,25 @@ def parse_git_diff_ranges(diff_text: str) -> DiffSpans:
     """
     spans = DiffSpans()
     current: list[tuple[int, int]] | None = None
+    current_path: str | None = None
     header: list[str] = []
     live: set[str] = set()
+    # The pure deletion whose `-` lines are being read, and whether all were indented.
+    deletion: tuple[int, int] | None = None
+    indented = True
+
+    def end_deletion() -> None:
+        nonlocal deletion
+        if deletion is not None and indented and current_path is not None:
+            spans.body_deletions.setdefault(current_path, set()).add(deletion)
+        deletion = None
 
     def end_header() -> None:
-        nonlocal current
+        nonlocal current, current_path
         if header:
             path = _header_path(header)
             norm_path = None if path is None else path.replace("\\", "/")
+            current_path = norm_path
             current = None if norm_path is None else spans.setdefault(norm_path, [])
             is_deleted = norm_path is not None and any(
                 line.startswith("deleted file mode") or line == "+++ /dev/null" for line in header
@@ -405,9 +420,11 @@ def parse_git_diff_ranges(diff_text: str) -> DiffSpans:
     for raw in diff_text.split("\n"):
         line = raw.rstrip("\r")
         if line.startswith("diff --git "):
+            end_deletion()
             end_header()
             header.append(line)
         elif line.startswith("@@ "):
+            end_deletion()
             end_header()
             m = _HUNK_RE.match(line)
             if m and current is not None:
@@ -417,10 +434,16 @@ def parse_git_diff_ranges(diff_text: str) -> DiffSpans:
                     # A pure deletion: `start` is the line before the gap, so the
                     # line after it (a decorator's function) changed too.
                     current.append((start, start + 1))
+                    deletion, indented = (start, start + 1), True
                 else:
                     current.append((start, start + max(1, count) - 1))
         elif header:
             header.append(line)
+        elif deletion is not None and line.startswith("-"):
+            removed = line[1:]
+            if removed.strip() and not removed[:1].isspace():
+                indented = False  # column 0: maybe module-level code
+    end_deletion()
     end_header()
     return spans
 
@@ -471,8 +494,8 @@ def get_git_diff_spans(base_commit: str, repo_path: str | Path = ".") -> DiffSpa
         failed = subprocess.CalledProcessError(proc.returncode, proc.args, proc.stdout, proc.stderr)
         raise ValueError(f"failed to run git diff against '{base_commit}': {failed}") from failed
     spans = parse_git_diff_ranges(proc.stdout.decode("utf8", "surrogateescape"))
-    prefix = (
-        subprocess.run(
+    try:
+        shown = subprocess.run(
             ["git", *GIT_HARDENING_ARGS, "rev-parse", "--show-prefix"],
             cwd=str(repo_path),
             capture_output=True,
@@ -480,9 +503,9 @@ def get_git_diff_spans(base_commit: str, repo_path: str | Path = ".") -> DiffSpa
             timeout=GIT_DIFF_TIMEOUT,
             env=env,
         )
-        .stdout.decode("utf8", "surrogateescape")
-        .strip()
-    )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError(f"failed to locate {repo_path} in its repository: {exc}") from exc
+    prefix = shown.stdout.decode("utf8", "surrogateescape").strip() if shown.returncode == 0 else ""
     return _under_prefix(spans, prefix) if prefix else spans
 
 
@@ -501,6 +524,7 @@ def _under_prefix(spans: DiffSpans, prefix: str) -> DiffSpans:
         out[rel(path)] = line_spans
     out.deleted = {rel(p) for p in spans.deleted}
     out.incomplete = list(spans.incomplete)
+    out.body_deletions = {rel(p): s for p, s in spans.body_deletions.items()}
     return out
 
 
@@ -606,8 +630,16 @@ def _index_pair_spans(index: Any, old_index_dir: str | Path) -> DiffSpans:
     return out
 
 
-def _outside_symbols(line_spans: list[tuple[int, int]], sym_nodes: list[Record]) -> bool:
-    """Whether a changed line lies outside every symbol: module-level code changed."""
+def _outside_symbols(
+    line_spans: list[tuple[int, int]],
+    sym_nodes: list[Record],
+    body_deletions: set[tuple[int, int]] | None = None,
+) -> bool:
+    """Whether a changed line lies outside every symbol: module-level code changed.
+
+    A body deletion (`DiffSpans.body_deletions`) is inside when a symbol holds
+    either edge of its gap: the deleted text was a body's last or first lines.
+    """
     ranges = sorted(
         (s["start_line"], s["end_line"])
         for s in sym_nodes
@@ -619,13 +651,28 @@ def _outside_symbols(line_spans: list[tuple[int, int]], sym_nodes: list[Record])
             merged[-1][1] = max(merged[-1][1], hi)
         else:
             merged.append([lo, hi])
-    return any(not any(lo <= a and b <= hi for lo, hi in merged) for a, b in line_spans)
+
+    def inside(a: int, b: int) -> bool:
+        return any(lo <= a and b <= hi for lo, hi in merged)
+
+    lenient = body_deletions or set()
+    return any(
+        not (inside(a, a) or inside(b, b)) if (a, b) in lenient else not inside(a, b)
+        for a, b in line_spans
+    )
 
 
 def _is_code_file(index: Any, path: str) -> bool:
     """Whether `path` is indexed as code: a data, config or doc file has no edges to tests."""
     node = index.nodes.get(f"file:{path}")
     return node is not None and node.get("file_type", "code") == "code"
+
+
+def _looks_like_code(path: str) -> bool:
+    """Whether an unindexed path has a source extension the parser reads."""
+    from .parse import EXT_LANG
+
+    return Path(path).suffix.lower() in EXT_LANG
 
 
 def _modified_symbols(
@@ -642,10 +689,11 @@ def _modified_symbols(
             by_path[(n.get("path") or "").replace("\\", "/")].append(n)
     ids: set[str] = set()
     module_level: set[str] = set()
+    body_deletions: dict[str, set[tuple[int, int]]] = getattr(spans, "body_deletions", {})
     for rel_path, line_spans in spans.items():
         rel = rel_path.replace("\\", "/")
         sym_nodes = by_path.get(rel, [])
-        if not line_spans or _outside_symbols(line_spans, sym_nodes):
+        if not line_spans or _outside_symbols(line_spans, sym_nodes, body_deletions.get(rel)):
             module_level.add(rel)
             ids.update(s["id"] for s in sym_nodes)
             continue
@@ -934,7 +982,11 @@ def find_affected_tests(
     for rel_path in spans:
         rel_norm = rel_path.replace("\\", "/")
         # Data under `tests/` is no test to start: it falls to the untraceable files.
-        if walk.is_test_path(rel_norm) and _is_code_file(index, rel_norm):
+        # A test the index has not seen yet (a PR adding it) is one, if it is code.
+        if walk.is_test_path(rel_norm) and (
+            _is_code_file(index, rel_norm)
+            or (f"file:{rel_norm}" not in index.nodes and _looks_like_code(rel_norm))
+        ):
             walk.record_test_path(rel_norm)
     modified_sym_ids, module_level = _modified_symbols(index, spans)
     importers = _importer_symbols(index, walk, module_level) - modified_sym_ids

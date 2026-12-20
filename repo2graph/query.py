@@ -2246,14 +2246,19 @@ class Index:
         t_pack = time.perf_counter()
 
         more: list[Record] = []
-        if fill:
-            # A whole class, shown for one method, would cost several answers.
+        kept_before = len(graph_neighbours)
+        if fill and budget > 0:
+            # A whole class, shown for one method, would cost several answers;
+            # with no budget nothing is spent, so nothing is traded away.
             graph_neighbours = [
                 c
                 for c in graph_neighbours
                 if not c["why"].startswith("DEFINES")
                 or len(c.get("text") or "") <= MAX_CONTAINER_CHARS
             ]
+        # Left out, not shown: counted with what the budget cut.
+        containers_dropped = kept_before - len(graph_neighbours)
+        if fill:
             window = ranked[:FILL_WINDOW]
             if not asks_tests:
                 window = self._demote_test_seeds(window)
@@ -2311,7 +2316,7 @@ class Index:
         # A deferred seed opens the next page: it is not left out.
         shown_seeds = seeds[: fitted_seeds + paging["skipped_seeds"]] if paged else seeds
         missing, stands_for = _omission_tally((*shown_seeds, *graph_neighbours), forms, picked)
-        omitted = rejected_fill + missing
+        omitted = rejected_fill + missing + containers_dropped
         if credit is not None:
             credit[:] = stands_for
         result: dict[str, Any] = {

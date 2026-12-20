@@ -291,3 +291,130 @@ def test_a_commonjs_require_links_a_jest_test_to_its_module(tmp_path):
     }
     new = {"src/math.js": base["src/math.js"].replace("a + b", "b + a")}
     assert "src/math.test.js" in _affected(tmp_path, base, new)["affected_tests"]
+
+
+# --- review of the sweep's own fixes
+
+
+_KEY_LINE = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7AAAAAAAAAAAA"
+
+
+@pytest.mark.parametrize(
+    "half",
+    [
+        # The END half, its last body line short (`AbCd==`, a PGP `=AbCd` checksum).
+        f"x = 1\n{_KEY_LINE}\n{_KEY_LINE}\nAbCd==\n-----END RSA PRIVATE KEY-----\n",
+        f"x = 1\n{_KEY_LINE}\n=AbCd\n-----END PGP PRIVATE KEY BLOCK-----\n",
+        # The BEGIN half, headers and a blank line before the body.
+        f"-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n\n{_KEY_LINE}\n",
+        "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n"
+        f"DEK-Info: AES-128-CBC,ABCDEF\n\n{_KEY_LINE}\n{_KEY_LINE}\n",
+    ],
+)
+def test_a_split_key_half_with_headers_or_a_short_line_is_redacted(half):
+    shown = half
+    for a, b in reversed(security._pem_spans(half)):
+        shown = shown[:a] + shown[b:]
+    assert "MIIEvQ" not in shown and "AbCd" not in shown
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["-----END PRIVATE KEY-----", "-----BEGIN RSA PRIVATE KEY-----"],
+)
+def test_many_markers_on_one_line_stay_linear(unit):
+    import time
+
+    def cost(n: int) -> float:
+        body = ("A" * 64 + "\n") * n
+        # ENDs after a body each walk back over it; BEGINs with no body each
+        # scanned to the end of their shared line.
+        text = body + unit * n if "END" in unit else unit * n + "\nnot a key\n"
+        # CPU time, best of 3: wall time under a loaded xdist run is noise.
+        best = float("inf")
+        for _ in range(3):
+            t0 = time.process_time()
+            security._pem_spans(text)
+            best = min(best, time.process_time() - t0)
+        return best
+
+    cost(500)  # warm the regexes
+    small, big = cost(4000), cost(32000)
+    # 8x the input: linear is about 8x the time, the quadratic regression about 60x.
+    assert big < max(small, 0.02) * 24, (small, big)
+
+
+def test_a_new_test_file_the_index_lacks_is_still_selected(tmp_path):
+    from repo2graph.graphdiff import find_affected_tests
+
+    files = {"pkg/__init__.py": "", "pkg/m.py": "def f():\n    return 1\n"}
+    repo = tmp_path / "repo"
+    _write(repo, files)
+    out = tmp_path / "idx"
+    assert main(["build", str(repo), "-o", str(out), "--formats", "jsonl"]) == 0
+    res = find_affected_tests(out, modified_spans={"tests/test_new.py": [(1, 5)]})
+    assert res["affected_tests"] == ["tests/test_new.py"]
+
+
+def test_deleting_a_functions_last_lines_selects_only_its_tests(tmp_path):
+    base = {
+        "pkg/__init__.py": "",
+        "pkg/m.py": "def f():\n    x = 1\n    y = 2\n    return x\n\n\ndef g():\n    return 2\n",
+        "pkg/user.py": "from pkg.m import g\n\n\ndef use():\n    return g()\n",
+        "tests/test_f.py": "from pkg.m import f\n\n\ndef test_f():\n    assert f() == 1\n",
+        "tests/test_use.py": "from pkg.user import use\n\n\ndef test_u():\n    assert use() == 2\n",
+    }
+    # The function's last line: the gap's far edge is the blank line after it.
+    new = {"pkg/m.py": base["pkg/m.py"].replace("    return x\n", "")}
+    res = _affected(tmp_path, base, new)
+    assert res["affected_tests"] == ["tests/test_f.py"] and not res["truncated"]
+
+
+def test_deleting_a_column_zero_line_after_a_function_stays_module_level(tmp_path):
+    base = {
+        "src/m.js": "function f() {\n  return 1;\n}\nconst X = 2;\n\nfunction g() {\n  return X;\n}\n"
+        "module.exports = { f, g };\n",
+        "src/user.js": "const { g } = require('./m');\nfunction use() {\n  return g();\n}\n"
+        "module.exports = { use };\n",
+        "src/user.test.js": "const { use } = require('./user');\ntest('u', () => {\n"
+        "  expect(use()).toBe(2);\n});\n",
+    }
+    new = {"src/m.js": base["src/m.js"].replace("const X = 2;\n", "")}
+    assert "src/user.test.js" in _affected(tmp_path, base, new)["affected_tests"]
+
+
+def test_no_budget_keeps_whole_classes_and_a_budget_counts_them(tmp_path):
+    sys.path.insert(0, str(Path(__file__).parent))
+    from test_sweep_query import _index
+
+    from repo2graph.query import MAX_CONTAINER_CHARS
+
+    methods = "".join(
+        f"    def ledger_step_{i}(self):\n        return {i}\n\n"
+        for i in range(MAX_CONTAINER_CHARS // 40)
+    )
+    files = {"pkg/__init__.py": "", "pkg/big.py": f"class Ledger:\n{methods}"}
+    idx = Index(_index(tmp_path, "big", files))
+    whole = idx.pack_context("ledger step", budget_chars=0)
+    assert any(c.get("name") == "Ledger" for c in whole["chunks"])
+    cut = idx.pack_context("ledger step", budget_chars=4000)
+    if not any(c.get("name") == "Ledger" for c in cut["chunks"]):
+        assert cut["omitted_chunk_count"] > 0
+
+
+def test_a_git_that_cannot_locate_the_repo_raises_value_error(monkeypatch):
+    from repo2graph import graphdiff
+
+    class Done:
+        returncode = 0
+        stdout = b""
+        stderr = b""
+
+    def run(argv, **kw):  # type: ignore[no-untyped-def]
+        if "rev-parse" in argv:
+            raise subprocess.TimeoutExpired(argv, 1)
+        return Done()
+
+    monkeypatch.setattr(graphdiff.subprocess, "run", run)
+    with pytest.raises(ValueError, match="locate"):
+        graphdiff.get_git_diff_spans("HEAD~1", ".")

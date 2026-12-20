@@ -46,9 +46,11 @@ makes keeping it current a release-blocking step rather than a good intention.
 - `--github-step-summary` without `$GITHUB_STEP_SUMMARY` writes the card to stderr when stdout is
   the parsed file list or JSON.
 - `query` redacts both halves of a private key the chunker split across two chunks (an index built
-  with `--secret-policy off` or `warn-only`).
+  with `--secret-policy off` or `warn-only`), headers (`Proc-Type:`, PGP `Version:`) and a short
+  last line or checksum included, in linear time however many markers share a line.
 - `rag` with no budget (`--budget 0`) packs at least what any budget does: the extra ranked
-  definitions were dropped exactly when the budget was unlimited.
+  definitions were dropped exactly when the budget was unlimited. A whole class or file skipped
+  to save a budget is now counted in `omitted_chunk_count`, and kept when there is no budget.
 - A paged pack brings graph neighbours only of the seeds on that page, and does not count seeds the
   next page shows as omitted.
 - The limitations block names `--budget-tokens` when a token budget governed.
