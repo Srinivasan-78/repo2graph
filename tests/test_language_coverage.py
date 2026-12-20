@@ -313,6 +313,65 @@ def test_svelte_script_is_parsed_and_its_calls_resolve(tmp_path):
     assert ("file:App.vue", "file:Toggle.svelte") in _imports(g)
 
 
+def test_vue_two_script_blocks_keep_symbols_and_calls(tmp_path):
+    source = """\
+<script>
+function normalize(value) {
+  return value;
+}
+export default {};
+</script>
+
+<template><div /></template>
+
+<script setup lang="ts">
+function increment(value: number): number {
+  return normalize(value + 1);
+}
+</script>
+"""
+    g = build(_write(tmp_path, {"Counter.vue": source}))
+
+    first = g.nodes["sym:Counter.vue::normalize"]
+    second = g.nodes["sym:Counter.vue::increment"]
+
+    assert first["kind"] == "function"
+    assert second["kind"] == "function"
+    assert first["start_line"] == _line_of(source, "function normalize")
+    assert second["start_line"] == _line_of(source, "function increment")
+    assert g.nodes["file:Counter.vue"]["lang"] == "typescript"
+    assert ("sym:Counter.vue::increment", "sym:Counter.vue::normalize") in _calls(g)
+
+
+def test_svelte_two_script_blocks_keep_symbols_and_calls(tmp_path):
+    source = """\
+<script context="module" lang="ts">
+function normalize(value: number): number {
+  return value;
+}
+</script>
+
+<script>
+function toggle() {
+  return normalize(1);
+}
+</script>
+
+<button on:click={toggle}>Toggle</button>
+"""
+    g = build(_write(tmp_path, {"Toggle.svelte": source}))
+
+    first = g.nodes["sym:Toggle.svelte::normalize"]
+    second = g.nodes["sym:Toggle.svelte::toggle"]
+
+    assert first["kind"] == "function"
+    assert second["kind"] == "function"
+    assert first["start_line"] == _line_of(source, "function normalize")
+    assert second["start_line"] == _line_of(source, "function toggle")
+    assert g.nodes["file:Toggle.svelte"]["lang"] == "typescript"
+    assert ("sym:Toggle.svelte::toggle", "sym:Toggle.svelte::normalize") in _calls(g)
+
+
 def test_component_script_keeps_every_line_and_drops_the_markup():
     lang, code = component_script(COUNTER_VUE.encode())
     text = code.decode()
