@@ -70,7 +70,11 @@ fn read_files_bytes(py: Python<'_>, paths: Vec<PathBuf>) -> Vec<Option<Py<PyByte
 }
 
 #[pyfunction]
-fn walk_files(py: Python<'_>, root: PathBuf, skip_dirs: Vec<OsString>) -> Vec<OsString> {
+fn walk_files_counted(
+    py: Python<'_>,
+    root: PathBuf,
+    skip_dirs: Vec<OsString>,
+) -> (Vec<OsString>, usize) {
     py.detach(|| core::walk_files(&root, skip_dirs.into_iter().collect()))
 }
 
@@ -199,7 +203,7 @@ fn _rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(inspect_files, m)?)?;
     m.add_function(wrap_pyfunction!(hash_files, m)?)?;
     m.add_function(wrap_pyfunction!(read_files_bytes, m)?)?;
-    m.add_function(wrap_pyfunction!(walk_files, m)?)?;
+    m.add_function(wrap_pyfunction!(walk_files_counted, m)?)?;
     m.add_function(wrap_pyfunction!(tokenize, m)?)?;
     m.add_function(wrap_pyfunction!(build_bm25, m)?)?;
     m.add_function(wrap_pyfunction!(count_hidden_unicode, m)?)?;

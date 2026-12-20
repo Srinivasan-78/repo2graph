@@ -850,8 +850,13 @@ _SKIP_STAT_LABELS = (
     ("skipped_lfs", "Git LFS pointer files"),
     ("skipped_case_collision", "case-colliding files"),
     ("skipped_unreadable", "unreadable files"),
+    ("skipped_unreadable_dir", "directories that could not be listed"),
+    ("skipped_not_regular", "symlinks and submodule entries"),
+    ("skipped_outside", "files reached through a link out of the repo"),
     ("skipped_undecodable_path", "non-UTF-8 filenames"),
     ("skipped_unsafe_path", "filenames with control or hidden characters"),
+    ("skipped_parse_timeout", "files kept without symbols: parse timed out"),
+    ("skipped_parse_crash", "files kept without symbols: parse crashed"),
 )
 
 

@@ -379,7 +379,8 @@ def human_bytes(n: int) -> str:
 
 
 # stats.json key -> label: export._SKIP_STAT_LABELS's categories, reordered
-# "most likely to surprise you first".
+# "most likely to surprise you first". Parse timeouts and crashes keep their
+# file node, so they are reported under Parsing instead.
 _SKIP_LABELS: tuple[tuple[str, str], ...] = (
     ("skipped_gitignore", "ignored by .gitignore"),
     ("skipped_vendor", "vendor/build directories"),
@@ -391,9 +392,31 @@ _SKIP_LABELS: tuple[tuple[str, str], ...] = (
     ("skipped_lfs", "Git LFS pointer files"),
     ("skipped_case_collision", "case collisions"),
     ("skipped_unreadable", "unreadable/inaccessible files"),
+    ("skipped_unreadable_dir", "directories that could not be listed (files inside uncounted)"),
+    ("skipped_not_regular", "symlinks and submodule entries"),
+    ("skipped_outside", "reached through a directory link out of the repo"),
     ("skipped_undecodable_path", "non-UTF-8 filenames"),
     ("skipped_unsafe_path", "filenames with control or hidden characters"),
 )
+# Skip counters that are not a count of files the index lacks: a subset of
+# another row, or directories. Shown, but kept out of `skipped_total`.
+_NOT_IN_SKIPPED_TOTAL = frozenset({"skipped_secret_dir_source", "skipped_unreadable_dir"})
+
+
+def build_gaps(manifest: dict[str, Any], counts: dict[str, Any]) -> dict[str, Any]:
+    """What the build left out of the graph: the resource limits it hit (the
+    manifest's `incomplete`, as `integrity` reads it) and the files it kept
+    without symbols because their parse timed out or crashed."""
+    limits = manifest.get("limits_hit")
+    limits = dict(limits) if isinstance(limits, dict) else {}
+    return {
+        "incomplete": bool(
+            manifest.get("incomplete") or manifest.get("complete") is False or limits
+        ),
+        "limits_hit": limits,
+        "files_parse_timeout": int(counts.get("skipped_parse_timeout") or 0),
+        "files_parse_crash": int(counts.get("skipped_parse_crash") or 0),
+    }
 
 
 def index_status(out: Path | str, repo: Path | str | None = None) -> dict[str, Any]:
@@ -442,6 +465,7 @@ def index_status(out: Path | str, repo: Path | str | None = None) -> dict[str, A
         fresh = compute_freshness(repo_path, index_root, agent)
 
     skipped = {key: int(stats.get(key) or 0) for key, _label in _SKIP_LABELS if stats.get(key)}
+    gaps = build_gaps(manifest, stats)
 
     return {
         "index": {
@@ -455,6 +479,8 @@ def index_status(out: Path | str, repo: Path | str | None = None) -> dict[str, A
             "size_human": human_bytes(size_bytes),
             "artifact_files": artifact_count,
             "has_vectors": bool(stats.get("has_vectors")),
+            "incomplete": gaps["incomplete"],
+            "limits_hit": gaps["limits_hit"],
         },
         "source": {
             "repo": manifest.get("repo"),
@@ -498,12 +524,14 @@ def index_status(out: Path | str, repo: Path | str | None = None) -> dict[str, A
         "discovery": {
             "mode": stats.get("discovery"),
             "skipped": skipped,
-            "skipped_total": sum(skipped.values()),
+            "skipped_total": sum(v for k, v in skipped.items() if k not in _NOT_IN_SKIPPED_TOTAL),
         },
         "parsing": {
             "parse_errors": int(stats.get("parse_errors") or 0),
             "files_with_parse_errors": int(stats.get("files_with_parse_errors") or 0),
             "cpp_fallback_files": int(stats.get("cpp_fallback_files") or 0),
+            "files_parse_timeout": gaps["files_parse_timeout"],
+            "files_parse_crash": gaps["files_parse_crash"],
         },
         "freshness": fresh.to_dict(),
     }
@@ -534,6 +562,26 @@ def format_age(seconds: int | None) -> str:
     return f"{seconds // 86400}d ago"
 
 
+def _parsing_lines(par: dict[str, Any]) -> list[str]:
+    lines = []
+    if par["files_with_parse_errors"]:
+        lines.append(
+            f"  parse errors   {par['parse_errors']} error(s) in "
+            f"{par['files_with_parse_errors']} file(s)"
+        )
+    else:
+        lines.append("  parse errors   none")
+    no_symbols = par.get("files_parse_timeout", 0) + par.get("files_parse_crash", 0)
+    if no_symbols:
+        lines.append(
+            f"  no symbols     {no_symbols} file(s) indexed bare: "
+            f"{par['files_parse_timeout']} parse timeout(s), {par['files_parse_crash']} crash(es)"
+        )
+    if par["cpp_fallback_files"]:
+        lines.append(f"  cpp fallback   {par['cpp_fallback_files']} file(s)")
+    return lines
+
+
 def format_status(report: dict[str, Any]) -> str:
     """The human rendering. `--json` prints `index_status()` instead."""
     idx = report["index"]
@@ -544,6 +592,8 @@ def format_status(report: dict[str, Any]) -> str:
     fresh = report["freshness"]
 
     mark = {"current": "[CURRENT]", "stale": "[STALE]", "unknown": "[UNKNOWN]"}[fresh["status"]]
+    if idx.get("incomplete"):
+        mark += " [INCOMPLETE]"
     lines = [
         f"repo2graph index-status  {mark}",
         "=" * 62,
@@ -579,6 +629,11 @@ def format_status(report: dict[str, Any]) -> str:
         f"  size           {idx['size_human']} across {idx['artifact_files']} artifact file(s)",
         f"  tool version   {idx['tool_version'] or 'unknown'}",
         f"  dense vectors  {'yes' if idx['has_vectors'] else 'no (BM25 only)'}",
+    ]
+    if idx.get("incomplete"):
+        limits = ", ".join(f"{k}={v}" for k, v in sorted(idx["limits_hit"].items()))
+        lines.append(f"  complete       no: the build hit a limit ({limits or 'unrecorded'})")
+    lines += [
         "",
         "Contents",
         f"  files          {con['files_parsed']} parsed of {con['files_discovered']} discovered",
@@ -610,16 +665,7 @@ def format_status(report: dict[str, Any]) -> str:
     else:
         lines.append("  skipped        nothing")
 
-    lines += ["", "Parsing"]
-    if par["files_with_parse_errors"]:
-        lines.append(
-            f"  parse errors   {par['parse_errors']} error(s) in "
-            f"{par['files_with_parse_errors']} file(s)"
-        )
-    else:
-        lines.append("  parse errors   none")
-    if par["cpp_fallback_files"]:
-        lines.append(f"  cpp fallback   {par['cpp_fallback_files']} file(s)")
+    lines += ["", "Parsing", *_parsing_lines(par)]
 
     lines += ["", "Freshness"]
     if fresh["status"] == "current":

@@ -87,22 +87,33 @@ def _git_files(root: Path) -> list[Path] | None:
         return None
 
 
-def _walk_files(root: Path, skip_dirs: Iterable[str] | None = None) -> list[Path]:
+def _walk_files(
+    root: Path, skip_dirs: Iterable[str] | None = None, stats: dict[str, Any] | None = None
+) -> list[Path]:
+    """Files under `root`. Each directory that could not be listed, so whose
+    files are missing here, is counted in `stats["skipped_unreadable_dir"]`."""
     if skip_dirs is None:
         skip_dirs = DEFAULT_SKIP_DIRS
     skip_set = set(skip_dirs)
-    rust = get_rust_core()
-    if rust is not None:
-        return [Path(p) for p in rust.walk_files(str(root), list(skip_set))]
-    files = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirpath_p = Path(dirpath)
-        # Exclude skip_dirs and submodules (.git inside subdirectories) so walk matches git discovery (W14).
-        dirnames[:] = [
-            d for d in dirnames if d not in skip_set and not (dirpath_p / d / ".git").exists()
-        ]
-        for fn in filenames:
-            files.append(dirpath_p / fn)
+    # An extension built before `walk_files_counted` cannot count: walk in Python.
+    walk = getattr(get_rust_core(), "walk_files_counted", None)
+    if walk is not None:
+        found, errors = walk(str(root), list(skip_set))
+        files = [Path(p) for p in found]
+    else:
+        unlisted: list[OSError] = []
+        files = []
+        for dirpath, dirnames, filenames in os.walk(root, onerror=unlisted.append):
+            dirpath_p = Path(dirpath)
+            # Exclude skip_dirs and submodules (.git inside subdirectories) so walk matches git discovery (W14).
+            dirnames[:] = [
+                d for d in dirnames if d not in skip_set and not (dirpath_p / d / ".git").exists()
+            ]
+            for fn in filenames:
+                files.append(dirpath_p / fn)
+        errors = len(unlisted)
+    if errors and stats is not None:
+        stats["skipped_unreadable_dir"] = stats.get("skipped_unreadable_dir", 0) + errors
     return files
 
 
@@ -439,7 +450,8 @@ def _inspect_candidates_python(
                 except OSError:
                     count("skipped_unreadable")
                     continue
-                if not statmod.S_ISREG(st.st_mode):
+                if not statmod.S_ISREG(st.st_mode):  # a symlink, or a submodule's gitlink
+                    count("skipped_not_regular")
                     continue
                 if st.st_size > config.max_file_bytes and not config.chunk_large_files:
                     count("skipped_too_large")
@@ -487,6 +499,8 @@ def _inspect_candidates_rust(
             yield rp, abspath
         elif status == 1 and stats is not None:
             stats["skipped_unreadable"] = stats.get("skipped_unreadable", 0) + 1
+        elif status == 2 and stats is not None:
+            stats["skipped_not_regular"] = stats.get("skipped_not_regular", 0) + 1
         elif status == 3 and stats is not None:
             stats["skipped_too_large"] += 1
         elif status == 4 and stats is not None:
@@ -542,7 +556,7 @@ def discover(
             stats["discovery"] = "git"
             stats["skipped_gitignore"] = _count_gitignored(root)
     else:
-        files = _walk_files(root, skip_dirs=walk_skip_dirs)
+        files = _walk_files(root, skip_dirs=walk_skip_dirs, stats=stats)
         if stats is not None:
             stats["discovery"] = "walk"
         if (root / ".git").exists():
