@@ -738,6 +738,28 @@ and `--affected-tests` warns on stderr while leaving stdout the bare file list
 you are parsing. Treat `truncated` as "run the full suite" — the subset is a
 speed-up, not a correctness boundary.
 
+Besides the hop limit, `truncated` is set (with a reason in `incomplete_reason`,
+reasons joined by `; `) when:
+
+- **No diff source was given** — no `--base-commit` and no `FROM`/`TO` pair. An
+  empty list then means "nothing was compared", not "no test is affected".
+- **A changed file is not in the index** — a data or config file, or one the
+  build excluded. Nothing in the graph links it to the tests that read it.
+  Files that are indexed but have no tests do not set it, nor do deleted files
+  (they carry their own reason).
+- **The index's own build was cut** — the manifest records `limits_hit` or
+  `incomplete` (for example `files_dropped_over_max_files` from `--max-files`),
+  or `stats.json` counts `skipped_parse_timeout` / `skipped_parse_crash`. Code the
+  build left out has no callers or tests to walk.
+- **Two indexes are compared and either lacks `index.state.json`.** With
+  `FROM`/`TO`, a body-only edit (`x + 1` to `x + 2`) changes no node or edge;
+  it is found by comparing the per-file sha256 each build records there.
+
+A call with more candidates than `--max-call-candidates` keeps edges to only
+some of them. When a changed method shares the name of such a capped call, the
+call's callers (and their tests) are selected too, rather than lost with the
+dropped edge.
+
 **The fixture-injection gap.** A pytest test that reaches your code only through
 *fixture injection* — it declares a `conftest.py` fixture as a parameter and
 never calls it by name — has no call edge to follow, because nothing in the

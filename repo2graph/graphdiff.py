@@ -355,10 +355,13 @@ class DiffSpans(dict[str, list[tuple[int, int]]]):
     """
 
     deleted: set[str]
+    #: Why these spans may miss a change; each makes a test selection incomplete.
+    incomplete: list[str]
 
     def __init__(self) -> None:
         super().__init__()
         self.deleted = set()
+        self.incomplete = []
 
 
 def parse_git_diff_ranges(diff_text: str) -> DiffSpans:
@@ -469,6 +472,49 @@ def get_git_diff_spans(base_commit: str, repo_path: str | Path = ".") -> DiffSpa
 _WALKED_EDGE_TYPES = ("TESTS", "CALLS", "INHERITS", "ROUTES_TO", "USES_FIXTURE")
 
 
+def _read_json(index_dir: str | Path, name: str) -> dict[str, Any]:
+    """An index artifact as a dict; {} when it is missing or unreadable."""
+    try:
+        with open(artifact_path(index_dir, name), encoding="utf8") as fh:
+            data = json.load(fh)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _build_cuts(index: Any) -> list[str]:
+    """What the index's own build left out, as recorded in its manifest and stats."""
+    limits = index.manifest.get("limits_hit")
+    cuts = sorted(limits) if isinstance(limits, dict) else []
+    if not cuts and index.manifest.get("incomplete"):
+        cuts.append("incomplete")
+    stats = _read_json(index.dir, "stats.json")
+    cuts += [k for k in ("skipped_parse_timeout", "skipped_parse_crash") if stats.get(k)]
+    return cuts
+
+
+def _capped_callers(index: Any, walk: _TestWalk, modified: set[str]) -> set[str]:
+    """Callers whose capped CALLS edges may have dropped a modified symbol.
+
+    A call with more candidates than `max_call_candidates` keeps edges to only
+    some of them; a modified method of the same name may be one it dropped.
+    """
+
+    def name(nid: str) -> str:
+        n = index.store.node(nid) or {}
+        return str(n.get("name") or nid.rsplit("::", 1)[-1].rsplit(".", 1)[-1])
+
+    names = {name(s) for s in modified}
+    return {
+        e["src"]
+        for e in index.edges
+        if e.get("capped_candidates")
+        and e.get("src")
+        and name(e.get("dst", "")) in names
+        and walk.follows(e)
+    }
+
+
 def _spans_to_check(
     index: Any,
     base_commit: str | None,
@@ -488,10 +534,36 @@ def _spans_to_check(
     if modified_files is not None:
         return {f.replace("\\", "/"): [] for f in modified_files}
     if old_index_dir is None:
-        return {}
+        out = DiffSpans()
+        out.incomplete.append(
+            "no diff source given (no base commit, modified files or spans, or old index), "
+            "so no change could be seen"
+        )
+        return out
+    return _index_pair_spans(index, old_index_dir)
+
+
+def _index_pair_spans(index: Any, old_index_dir: str | Path) -> DiffSpans:
+    """Files touched between `old_index_dir` and `index`, each as a whole-file span."""
+    out = DiffSpans()
     delta = diff_indexes(old_index_dir, index.dir)
     touched: set[str] = set()
     deleted: set[str] = set()
+    # The per-file sha256 of each build sees a body-only edit, which leaves the
+    # nodes and edges compared below unchanged.
+    old_files = _read_json(old_index_dir, "index.state.json").get("files")
+    new_files = _read_json(index.dir, "index.state.json").get("files")
+    if isinstance(old_files, dict) and isinstance(new_files, dict):
+        for f in set(old_files) | set(new_files):
+            if old_files.get(f) != new_files.get(f):
+                touched.add(f)
+                if f not in new_files and f"file:{f}" not in index.nodes:
+                    deleted.add(f.replace("\\", "/"))
+    else:
+        out.incomplete.append(
+            "an index has no per-file hashes (index.state.json), so an edit that changes "
+            "no node or edge cannot be seen"
+        )
     for n in delta.get("added_nodes", []):
         if n.get("path"):
             touched.add(n["path"])
@@ -509,11 +581,12 @@ def _spans_to_check(
         for end in (from_end, r.get("to", "")):
             if end.startswith("file:"):
                 touched.add(end[5:])
+            elif end.startswith("sym:"):
+                touched.add(end[4:].split("::")[0])
     for c in delta.get("callers_changed", []):
         nid = c.get("node", "")
         if nid.startswith("sym:"):
             touched.add(nid[4:].split("::")[0])
-    out = DiffSpans()
     out.update({f.replace("\\", "/"): [] for f in touched})
     out.deleted = deleted
     return out
@@ -734,8 +807,14 @@ def find_affected_tests(
     A reached `conftest.py` is reported in `conftests_reached`, never in
     `affected_tests`, which stays a list a caller can pass to `pytest` (#513).
 
-    Whenever the subset is not provably complete (frontier left at `max_hops`,
-    pruned or skipped edges, invisible fixture consumers) `truncated` is True and
+    A call capped at `max_call_candidates` may have dropped the edge to a
+    modified method; its callers are walked when a modified symbol shares the
+    capped call's name.
+
+    Whenever the subset is not provably complete (no diff source, frontier left
+    at `max_hops`, pruned or skipped edges, invisible fixture consumers, a
+    changed file outside the index, an index whose own build was cut, two
+    indexes without per-file hashes to compare) `truncated` is True and
     `incomplete_reason` says why; a CI caller should then run the full suite.
     """
     from .query import Index
@@ -751,7 +830,10 @@ def find_affected_tests(
         if walk.is_test_path(rel_norm):
             walk.record_test_path(rel_norm)
     modified_sym_ids = _modified_symbols(index, spans)
-    frontier = walk.run(modified_sym_ids, max_hops)
+    capped = _capped_callers(index, walk, modified_sym_ids)
+    for src in capped:
+        walk.note(src)
+    frontier = walk.run(modified_sym_ids | capped, max_hops)
     for rel_path in spans:
         walk.note_test_importers(rel_path.replace("\\", "/"))
 
@@ -759,7 +841,27 @@ def find_affected_tests(
     risk_score = round(min(1.0, len(walk.impacted) * 0.08 + blast_radius * 0.02), 2)
     high_risk = bool(blast_radius >= 20 or len(walk.impacted) >= 8)
 
-    reasons: list[str] = []
+    reasons: list[str] = list(getattr(spans, "incomplete", ()))
+    if cuts := _build_cuts(index):
+        reasons.append(
+            f"the index's own build was cut ({', '.join(cuts)}), so code it left out "
+            "has no callers or tests to walk"
+        )
+    deleted: set[str] = getattr(spans, "deleted", set())
+    unindexed = sorted(
+        p
+        for p in (k.replace("\\", "/") for k in spans)
+        if f"file:{p}" not in index.nodes
+        and p not in deleted
+        and p not in walk.tests
+        and p not in walk.conftests
+    )
+    if unindexed:
+        shown = ", ".join(unindexed[:10]) + (" ..." if len(unindexed) > 10 else "")
+        reasons.append(
+            f"{len(unindexed)} changed file(s) are not in the index ({shown}), so "
+            "the tests that read them cannot be found"
+        )
     if frontier:
         reasons.append(
             f"the reverse walk still had {len(frontier)} node(s) to expand at the "
@@ -778,7 +880,6 @@ def find_affected_tests(
     conftests = sorted(walk.conftests)
     if conftests:
         reasons += walk.fixture_reasons(conftests)
-    deleted: set[str] = getattr(spans, "deleted", set())
     if deleted:
         # The index is of the new tree: a deleted file's symbols, and so the
         # callers and tests that reached them, cannot seed the walk.
