@@ -156,6 +156,18 @@ def test_an_index_of_a_subdirectory_selects_from_git_paths(tmp_path):
     assert res["affected_tests"] == ["tests/test_lib.py"] and not res["truncated"]
 
 
+def test_an_outside_change_does_not_hide_behind_its_inside_twin(tmp_path):
+    base = {
+        "pkg/lib.py": "def f():\n    return 1\n",
+        "svc/pkg/__init__.py": "",
+        "svc/pkg/lib.py": "def f():\n    return 1\n",
+        "svc/tests/test_lib.py": "from pkg.lib import f\n\n\ndef test_f():\n    assert f() == 1\n",
+    }
+    new = {"pkg/lib.py": "def f():\n    return 2\n", "svc/pkg/lib.py": "def f():\n    return 2\n"}
+    res = _affected(tmp_path, base, new, sub="svc")
+    assert res["truncated"] and "../pkg/lib.py" in res["incomplete_reason"]
+
+
 def test_the_step_summary_stays_off_a_parsed_stdout(tmp_path, monkeypatch):
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     repo = tmp_path / "repo"
@@ -293,6 +305,13 @@ def test_a_commonjs_require_links_a_jest_test_to_its_module(tmp_path):
     assert "src/math.test.js" in _affected(tmp_path, base, new)["affected_tests"]
 
 
+def test_only_a_bare_require_is_an_import():
+    from repo2graph.parse import parse_source
+
+    src = b"const a = require('./m');\nconst b = registry.require('./x');\n"
+    assert parse_source(src, "javascript", "a.js").imports == ["require('./m')"]
+
+
 # --- review of the sweep's own fixes
 
 
@@ -418,3 +437,8 @@ def test_a_git_that_cannot_locate_the_repo_raises_value_error(monkeypatch):
     monkeypatch.setattr(graphdiff.subprocess, "run", run)
     with pytest.raises(ValueError, match="locate"):
         graphdiff.get_git_diff_spans("HEAD~1", ".")
+
+
+def test_an_end_marker_with_no_body_keeps_the_code_before_it():
+    text = 'keep = 7; marker = "-----END RSA PRIVATE KEY-----"\n'
+    assert security._pem_spans(text) == [(text.index("-----END"), text.index('"\n'))]

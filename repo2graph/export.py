@@ -2037,7 +2037,8 @@ def _sweep_dead_staging(outdir: Path) -> None:
             if not m:
                 continue
             pid = int(m.group(1))
-            if pid == os.getpid() or _is_pid_alive(pid) or _is_link_like(entry):
+            # No build has a pid past a C int: not ours to judge, and os.kill overflows.
+            if pid >= 2**31 or pid == os.getpid() or _is_pid_alive(pid) or _is_link_like(entry):
                 continue
             if entry.is_dir():
                 shutil.rmtree(entry, ignore_errors=True)

@@ -193,6 +193,7 @@ def _check_head(fresh: Freshness, repo: Path, idx_dir: Path) -> list[str] | None
         ["diff", "--name-only", "--relative", "-z", fresh.indexed_commit, fresh.head_commit],
         timeout=5,
         allow_empty=True,
+        strip=False,
     )
     changed = None
     if diff_out is not None:
@@ -242,8 +243,12 @@ def _settle_head(
     )
 
 
-def _rediscover(repo: Path, filters: dict[str, Any]) -> set[str]:
-    """The paths discovery finds now, under the filters the build recorded."""
+def _rediscover(repo: Path, filters: dict[str, Any], out_dir: Path) -> set[str]:
+    """The paths discovery finds now, under the filters the build recorded.
+
+    `out_dir` is excluded before the caps, as the build excluded it: its files
+    would otherwise take slots in --max-files / --max-bytes.
+    """
     from .discovery import discover
     from .graph import byte_budget_prefix
     from .parse import BuildConfig
@@ -253,6 +258,7 @@ def _rediscover(repo: Path, filters: dict[str, Any]) -> set[str]:
     if max_bytes > 0:
         size_limit["max_file_bytes"] = max_bytes
     config = BuildConfig(
+        output_dir=str(out_dir),
         include_vendor=bool(filters.get("include_vendor")),
         include_secrets=bool(filters.get("include_secrets")),
         chunk_large_files=bool(filters.get("chunk_large_files")),
@@ -386,7 +392,7 @@ def compute_freshness(repo: Path, idx_dir: Path, agent_dir: Path) -> Freshness:
             "comparing against defaults, so any --exclude may show as added files"
         )
     try:
-        current = _rediscover(repo, filters or {})
+        current = _rediscover(repo, filters or {}, idx_dir)
     except (OSError, ValueError) as exc:
         return _inconclusive(
             fresh, f"could not re-discover the source tree ({exc}); file check skipped"

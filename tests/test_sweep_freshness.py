@@ -72,12 +72,15 @@ def test_an_edit_before_a_manifest_rewrite_is_still_modified(tmp_path: Path) -> 
     assert main(["build", str(src), "-o", str(out), "--formats", "jsonl"]) == 0
     manifest = out / "agent" / "manifest.json"
 
+    from repo2graph.export import LOCAL_FILE
+
+    # Explicit, ordered times, no clock: build cutoff < edit < manifest rewrite.
+    cutoff = json.loads((out / LOCAL_FILE).read_text(encoding="utf8"))["sources_read_after"]
     target = src / "a.py"
     _write(target, "def f():\n    return 2\n")
-    built = manifest.stat().st_mtime
-    os.utime(target, (built, built))  # edited after the build, before `map`/`embed`
+    os.utime(target, (cutoff + 10, cutoff + 10))  # edited after the build, before `map`/`embed`
     assert register_written(out, ["agent/stats.json"])  # what `map` and `embed` do
-    assert manifest.stat().st_mtime >= built
+    os.utime(manifest, (cutoff + 20, cutoff + 20))
 
     fresh = _fresh(out, src)
     assert fresh["status"] == "stale"
@@ -247,10 +250,36 @@ def test_a_build_sweeps_staging_dirs_of_dead_builds(tmp_path: Path) -> None:
     dead = tmp_path / f".out.staging.{proc.pid}.deadbeef"
     live = tmp_path / f".out.staging.{os.getpid()}.0badc0de"
     other = tmp_path / f".other.staging.{proc.pid}.deadbeef"
-    for d in (dead, live, other):
+    huge = tmp_path / ".out.staging.2147483648.deadbeef"  # overflowed os.kill
+    for d in (dead, live, other, huge):
         _write(d / "agent" / "nodes.jsonl", "{}\n")
 
     assert main(["build", str(src), "-o", str(out), "--formats", "jsonl"]) == 0
     assert not dead.exists()
-    assert live.exists() and other.exists()
+    assert live.exists() and other.exists() and huge.exists()
     assert json.loads((out / "agent" / "manifest.json").read_text(encoding="utf8"))
+
+
+def test_nul_delimited_git_paths_keep_a_leading_space(tmp_path: Path) -> None:
+    from repo2graph.integrity import run_git
+
+    repo = tmp_path / "repo"
+    _write(repo / " a.py", "X = 1\n")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "init")
+    _write(repo / " a.py", "X = 2\n")
+    _git(repo, "commit", "-qam", "edit")
+    out = run_git(repo, ["diff", "--name-only", "-z", "HEAD~1", "HEAD"], strip=False)
+    assert out is not None and out.split("\0")[0] == " a.py"
+
+
+def test_the_output_dir_takes_no_slot_under_max_files(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _write(repo / "z.py", "Z = 1\n")
+    out = repo / "out"
+    assert (
+        main(["build", str(repo), "-o", str(out), "--formats", "overview", "--max-files", "1"]) == 0
+    )
+    fresh = _fresh(out, repo)
+    assert fresh["status"] == "current" and not fresh.get("removed"), fresh

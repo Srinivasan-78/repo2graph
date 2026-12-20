@@ -744,8 +744,9 @@ def test_git_diff_spans_runs_a_hardened_git(monkeypatch: pytest.MonkeyPatch) -> 
         stderr = b""
 
     def record(argv, **kw):  # type: ignore[no-untyped-def]
-        if "diff" in argv:  # not the `rev-parse --show-prefix` that follows it
-            seen["argv"], seen["kw"] = argv, kw
+        if "diff" not in argv:  # the `rev-parse --show-prefix` that follows: the root
+            return subprocess.CompletedProcess(argv, 0, b"\n", b"")
+        seen["argv"], seen["kw"] = argv, kw
         return Done()
 
     monkeypatch.setenv("GIT_DIR", "/elsewhere")

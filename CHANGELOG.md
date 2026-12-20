@@ -26,6 +26,17 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- `affected-tests` on an index of a subdirectory reports a change outside it as incomplete even
+  when a file inside has the same relative path (`pkg/a.py` beside `svc/pkg/a.py`).
+- Only a bare `require('...')` is a CommonJS import, not an application method such as
+  `registry.require(...)`; cached parses are invalidated so incremental builds pick it up.
+- A federated pack counts a split symbol packed whole as itself, not as a second dropped result.
+- A private-key END marker with no key body above it no longer redacts the code before it.
+- A build no longer fails after publishing when a leftover staging directory names an impossible
+  process id.
+- `status` keeps a leading space in a changed path's name, and excludes the output directory
+  before reapplying `--max-files` / `--max-bytes`, so a capped index of a plain tree reads current.
+
 - `scripts/bench_real_repos.py` reads git status without taking optional locks, so a timed-out
   provenance check no longer leaves a stale `.git/index.lock` behind.
 

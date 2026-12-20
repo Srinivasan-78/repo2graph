@@ -395,6 +395,7 @@ def run_git(
     timeout: float = 10.0,
     allow_empty: bool = False,
     scope: dict[str, Any] | None = None,
+    strip: bool = True,
 ) -> str | None:
     """Run a read-only git command in `root` and return its stdout.
 
@@ -410,6 +411,7 @@ def run_git(
         args: Git arguments after the repository options, e.g. `["rev-parse", "HEAD"]`.
         timeout: Seconds to wait before giving up.
         allow_empty: When True, return empty string for zero-output commands that exit 0.
+        strip: False for `-z` output, where a leading space belongs to a path.
 
     Returns:
         Stripped stdout, or None when git is missing, the directory is not a
@@ -438,7 +440,8 @@ def run_git(
         return None
     if proc.returncode != 0:
         return None
-    out = proc.stdout.decode("utf8", "surrogateescape").strip()
+    out = proc.stdout.decode("utf8", "surrogateescape")
+    out = out.strip() if strip else out
     if not out and not allow_empty:
         return None
     return out

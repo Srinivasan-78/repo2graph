@@ -267,7 +267,8 @@ def _b64_run_before(text: str, start: int, floor: int) -> int:
         if not line_re.fullmatch(text, prev, bol - 1):
             break
         bol, first = prev, False
-    return min(start, bol)
+    # No body above: keep the code before the marker on its own line.
+    return start if first else min(start, bol)
 
 
 # Types whose spans come from a dedicated pass; their entry below is still the

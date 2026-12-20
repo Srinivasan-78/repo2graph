@@ -424,11 +424,15 @@ def _omission_tally(
     for n, (_c, text) in enumerate(picked):
         admitted.setdefault(" ".join(text.split()), n)
     missing, stands_for = 0, [0] * len(picked)
+    itself: set[int] = set()  # chunks already matched to the candidate they render
     for c in candidates:
         i = _shown_by(c, forms, picked, admitted)
         if i is None:
             missing += 1
-        elif picked[i][0].get("id") != c.get("id"):
+        # A split part joined whole is cited by its node id, not its own.
+        elif i not in itself and picked[i][0].get("id") in (c.get("id"), c.get("node_id")):
+            itself.add(i)
+        else:
             stands_for[i] += 1
     return missing, stands_for
 

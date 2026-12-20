@@ -512,12 +512,14 @@ def get_git_diff_spans(base_commit: str, repo_path: str | Path = ".") -> DiffSpa
 def _under_prefix(spans: DiffSpans, prefix: str) -> DiffSpans:
     """Paths from the repository root made relative to an index of the subdirectory `prefix`.
 
-    A path outside it keeps its root-relative form: the index has no such file,
-    so the selection is reported incomplete rather than silently narrowed.
+    A path outside it becomes `../`-relative: the index has no such file, so the
+    selection is reported incomplete rather than silently narrowed, and it can
+    never collide with an inside path (`pkg/a.py` beside `svc/pkg/a.py`).
     """
+    up = "../" * prefix.count("/")
 
     def rel(p: str) -> str:
-        return p[len(prefix) :] if p.startswith(prefix) else p
+        return p[len(prefix) :] if p.startswith(prefix) else up + p
 
     out = DiffSpans()
     for path, line_spans in spans.items():

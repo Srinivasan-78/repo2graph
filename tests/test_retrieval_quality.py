@@ -103,6 +103,10 @@ def test_a_symbol_split_by_size_is_packed_whole_with_a_true_citation(tmp_path):
     (part,) = idx.pack_context("balance books", budget_chars=6000)["seeds"]
     s, e = part["start_line"], part["end_line"]
     assert s > 1 and part["text"].rstrip("\n").split("\n") == source[s - 1 : e]
+    # The whole symbol stands for its own part, not for another candidate.
+    credit: list[int] = []
+    out = idx.pack_context("balance books", budget_chars=0, k=1, credit=credit)
+    assert len(out["seeds"]) == 1 and credit[:1] == [0], credit
 
 
 def test_a_file_the_parser_named_few_symbols_in_can_give_several_seeds(tmp_path):
