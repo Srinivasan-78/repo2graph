@@ -276,11 +276,13 @@ def _neighbours_json(
     rows: list[tuple[str, str, str, str]],
     limit: int,
     truncated: bool,
+    hops: int,
     **extra: Any,
 ) -> str:
     return json.dumps(
         {
             "node": _node_fields(index, node_id),
+            "hops": hops,
             "neighbours": [_neighbour_record(index, row) for row in rows],
             "cochange": _cochange_records(index, node_id, limit),
             "truncated": truncated,
@@ -358,7 +360,7 @@ def tool_repo_neighbours(
         rows += further[: max(0, limit - len(rows))]
     if as_json:
         return note + _neighbours_json(
-            index, node_id, rows, limit, len(rows) < total, counts=totals
+            index, node_id, rows, limit, len(rows) < total, depth, counts=totals
         )
     lines = [f"neighbours of {_label(index, node_id)}:"]
     lines += [_neighbour_line(index, row) for row in rows]
@@ -537,7 +539,7 @@ def _paged_neighbours(
     room -= count_tokens(f"... (paging stops at {MCP_MAX_PAGED_NEIGHBOURS} neighbours)")
     if as_json:
         # The object's own envelope (node, cochange) is paid for up front too.
-        room -= count_tokens(_neighbours_json(index, node_id, [], limit, False))
+        room -= count_tokens(_neighbours_json(index, node_id, [], limit, False, hops))
     body: list[str] = []
     end = offset
     for row in rows[offset:]:
@@ -564,6 +566,7 @@ def _paged_neighbours(
                 rows[offset:end],
                 limit,
                 capped and end >= len(rows),
+                hops,
                 next_cursor=next_cursor,
             )
         )
@@ -1095,6 +1098,7 @@ def tool_repo_path_between(
         return min(vals) if vals else 1.0
 
     combined: list[tuple[list[str], list[Any]]] = []
+    dropped = False  # more paths met than `max_paths` keeps
     seen_seqs: set[tuple[str, ...]] = set()
     # Every node of the meeting layer: `A -> B -> D` and `A -> C -> D` are two
     # shortest paths, and `max_paths` picks among all of them, not the last met.
@@ -1116,6 +1120,7 @@ def tool_repo_path_between(
         # Keep only the best so far: with many meeting nodes the candidates
         # would otherwise multiply, and `max_paths` is the bound a caller asked for.
         combined.sort(key=lambda pe: (len(pe[0]), -_min_conf(pe[1])))
+        dropped = dropped or len(combined) > paths_limit
         del combined[paths_limit:]
         seen_seqs = {tuple(nodes) for nodes, _ in combined}
 
@@ -1150,7 +1155,7 @@ def tool_repo_path_between(
             "max_hops": hops,
             "edge_types": sorted(wanted),
             "paths": rendered_paths,
-            "truncated": truncated,
+            "truncated": truncated or dropped,
             "min_confidence": [round(_min_conf(e), 3) for _n, e in combined],
         },
         separators=JSON_COMPACT,

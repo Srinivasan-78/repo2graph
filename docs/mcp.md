@@ -452,6 +452,7 @@ jump to each neighbour rather than read about it:
 | `neighbours` | One object per row: `edge` (`CALLS`, `DEFINES`, ...), `direction` (`in`/`out`), the neighbour's own fields as in `node`, `via` (the node the edge was followed from), `at` (where the edge is written, `path:line`, or `null`), `confidence`, `candidate_count` and `count` (each `null` when the edge has none). |
 | `cochange` | Files historically edited with the node's file, `{node_id, path, count}`, most frequent first, at most `limit`. A symbol has no `CO_CHANGE` edge of its own -- history is per file -- so this is how a symbol's caller gets it in the same call. |
 | `truncated` | `true` when there are more neighbours than rows. |
+| `hops` | The hop count the walk used, after clamping: `hops=99` reports `4`. |
 | `counts` | Unpaged calls only: how many direct neighbours there are of each kind, e.g. `{"CALLS in": 146}`. |
 | `next_cursor` | Paged calls only: the token for the next page, or `null` on the last. It is a field rather than the trailing `next_cursor:` line, which would stop the reply parsing as JSON; `_meta.nextCursor` carries it too. |
 
@@ -530,9 +531,13 @@ along each returned path, in the same order -- a chain resting on a
 Two ids that exist but share no path within `max_hops` return `paths: []` and
 a `message` explaining that, distinctly from an id that is not in the graph at
 all (an `isError` result naming which one). `truncated: true` means the
-bidirectional search gave up after visiting 4 000 nodes across both frontiers
-before finding a meeting point -- distinct from simply running out of hops,
-which is the ordinary "no path" case.
+answer is incomplete, for one of two reasons; the flag alone does not say which:
+
+- **`paths` is empty:** the bidirectional search gave up after visiting 4 000
+  nodes across both frontiers before finding a meeting point -- distinct from
+  simply running out of hops, which is the ordinary "no path" case.
+- **`paths` is not empty:** the paths returned are usable, but more shortest
+  paths existed than `max_paths` kept. Raise `max_paths` (up to 10) to see more.
 
 ### `repo_blast_radius`
 
