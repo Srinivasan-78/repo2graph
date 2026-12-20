@@ -468,6 +468,34 @@ def test_path_between_visited_ceiling_actually_binds_under_flood(mini_index):
     assert out["truncated"] is True
 
 
+def test_path_between_flags_paths_dropped_by_max_paths(mini_index):
+    """Two equal shortest paths, one kept: the object says so, not only the count."""
+    mcp = mcp_module()
+    idx = Index(mini_index)
+    target = "sym:pkg/diamond.py::end"
+    for nid in (target, "sym:pkg/diamond.py::m0", "sym:pkg/diamond.py::m1"):
+        name = nid.rsplit("::", 1)[1]
+        idx.nodes[nid] = {
+            "id": nid,
+            "name": name,
+            "qualname": name,
+            "kind": "function",
+            "path": "pkg/diamond.py",
+            "lang": "python",
+            "start_line": 1,
+            "end_line": 2,
+        }
+    for mid in ("sym:pkg/diamond.py::m0", "sym:pkg/diamond.py::m1"):
+        for src, dst in ((SYM_ROUTE, mid), (mid, target)):
+            edge = {"src": src, "dst": dst, "type": "CALLS", "confidence": 1.0}
+            idx.adj[src].append((dst, "CALLS", "out", edge))
+            idx.adj[dst].append((src, "CALLS", "in", edge))
+    one = json.loads(mcp.tool_repo_path_between(idx, SYM_ROUTE, target, max_paths=1))
+    assert len(one["paths"]) == 1 and one["truncated"] is True
+    both = json.loads(mcp.tool_repo_path_between(idx, SYM_ROUTE, target, max_paths=2))
+    assert len(both["paths"]) == 2 and both["truncated"] is False
+
+
 def test_path_between_reachable_via_dispatch(mini_index):
     mcp = mcp_module()
     idx = Index(mini_index)

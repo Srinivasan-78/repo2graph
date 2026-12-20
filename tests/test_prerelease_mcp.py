@@ -97,8 +97,11 @@ def test_further_neighbours_count_when_direct_ones_fill_the_limit(index):
     node = "sym:chain.py::first"
     full = _neighbours(index, node, hops=1, limit=2)
     assert {r["node_id"] for r in full["neighbours"]} == {"sym:chain.py::middle", "file:chain.py"}
-    assert full["truncated"] is False
+    assert full["truncated"] is False and full["hops"] == 1
     assert _neighbours(index, node, hops=2, limit=2)["truncated"] is True
+    assert _neighbours(index, node, hops=99, limit=2)["hops"] == 4  # the clamped budget
+    page = _neighbours(index, node, hops=2, limit=1, cursor="")
+    assert page["hops"] == 2 and page["next_cursor"]
     everything = _neighbours(index, node, hops=2, limit=4)
     assert "sym:chain.py::last" in {r["node_id"] for r in everything["neighbours"]}
     assert everything["truncated"] is False
