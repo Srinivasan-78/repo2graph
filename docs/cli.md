@@ -301,7 +301,7 @@ functions around each answer come along too.
 | `--index` | unset | Search this index; repeat it to search several repositories at once (replaces `-o`). Results are merged by rank, held to one budget, and each names its repository: `billing:invoice.py`, `[cite: billing:invoice.py:1-2]`. A missing index is skipped with a warning. Not with `--vectors`. |
 | `-k` | `8` | Pieces the text search starts with. At the default, spare budget adds more; any other value is exact. |
 | `--hops` | `1` | Steps to walk along the arrows. |
-| `--budget` | `24000` | Character budget for the **chunk text only**. |
+| `--budget` | `24000` | Character budget for the **chunk text only**. `0` means no budget. The top match is always returned, even when it alone is larger; it then carries `"over_budget": true` in `--format json` and a note goes to stderr. |
 | `--retrieve-budget-chars` | — | Alias of `--budget` whose name says what it caps: retrieved chunk text, in characters. |
 | `--min-conf`, `--min-confidence` | off | Drop `CALLS` arrows below this confidence. |
 | `--format` | `text` | `text` or `json`. `--json` is the old spelling of `--format json`. |
@@ -487,7 +487,9 @@ This surprises people, so it is worth saying plainly. Both commands take
 `--budget`, and each means what its own job needs:
 
 - **`query --budget`** bounds the code itself: the sum of the `text` of the pieces
-  it hands back. Headers and formatting are not charged.
+  it hands back. Headers and formatting are not charged. One exception: the top
+  match is always returned, so a budget smaller than it gets that one piece,
+  marked `"over_budget": true`, with a note on stderr.
 - **`rag --budget`** bounds the finished markdown: the map on top, the `---`
   separator, every `### [cite: ...]` header and the blank lines between blocks all
   come out of the same budget.
@@ -517,8 +519,9 @@ be inferred from flag names:
 | `rendered_context_chars` | Characters actually rendered (`len(markdown)`); larger, because headers and the map count. |
 | `tokens_used` | Tokens of the rendered markdown, by `token_count_method`. |
 | `token_count_method` | `heuristic` (4 characters per token) unless you passed your own `count_tokens`. An estimate: dense code and CJK run higher. |
-| `budget_exhausted` | Something was cut to fit. |
-| `omitted_chunk_count` | Candidate chunks left out entirely. |
+| `truncated` | A seed, a graph neighbour or a map you asked for was cut or compressed to fit. Lower-ranked filler left out does not set it. |
+| `budget_exhausted` | Something was cut to fit: `truncated`, or any candidate left out (`omitted_chunk_count > 0`). |
+| `omitted_chunk_count` | Candidate chunks left out entirely, filler included. With several `--index`, also what each repository left out on its own. |
 
 ## Conventions
 
