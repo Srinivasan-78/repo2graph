@@ -145,18 +145,19 @@ def render(pack: dict[str, Any] | None, *, heading: str = "Confidence and limita
         if r["budget_limit"]
         else f"{r['budget_used']} {unit} (no budget limit)"
     )
+    flag = "--budget-tokens" if unit == "tokens" else "--budget"
     if r["truncated"]:
         lines.append(
             f"- **The context was truncated** at {spent}. Relevant code may have been cut before the model saw it, so an "
             "absence in this answer is not evidence of absence in the repository. "
-            "Re-run with a larger `--budget` to check."
+            f"Re-run with a larger `{flag}` to check."
         )
     elif r["omitted_chunk_count"] and r["budget_limit"]:
         lines.append(
             f"- **{r['omitted_chunk_count']} lower-ranked candidate chunk(s) were left out** "
             f"for space ({spent} used). "
             "The direct matches all fit, but related code may be missing; re-run with a "
-            "larger `--budget` to include it."
+            f"larger `{flag}` to include it."
         )
     elif r["omitted_chunk_count"]:
         # No budget limit, so not for space: a larger --budget would not help.

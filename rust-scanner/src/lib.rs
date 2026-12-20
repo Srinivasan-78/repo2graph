@@ -74,7 +74,7 @@ fn walk_files_counted(
     py: Python<'_>,
     root: PathBuf,
     skip_dirs: Vec<OsString>,
-) -> (Vec<OsString>, usize) {
+) -> (Vec<OsString>, usize, usize) {
     py.detach(|| core::walk_files(&root, skip_dirs.into_iter().collect()))
 }
 
@@ -91,12 +91,7 @@ fn build_bm25(
     qualnames: Vec<Bound<'_, PyString>>,
     names: Vec<Bound<'_, PyString>>,
     default_avg_len: f64,
-) -> PyResult<(
-    HashMap<String, usize>,
-    core::Postings,
-    Vec<usize>,
-    f64,
-)> {
+) -> PyResult<(HashMap<String, usize>, core::Postings, Vec<usize>, f64)> {
     if texts.len() != qualnames.len() || texts.len() != names.len() {
         return Err(PyValueError::new_err(
             "texts, qualnames and names must be the same length",

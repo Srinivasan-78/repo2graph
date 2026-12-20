@@ -224,6 +224,52 @@ PUTTY_KEY_RE = re.compile(r"PuTTY-User-Key-File-\d+:")
 # The header is diagnostic; `_ansible_vault_spans` extends it over the hex body.
 _ANSIBLE_VAULT_RE = re.compile(r"\$ANSIBLE_VAULT;1\.[12];AES256")
 _HEX_LINE_RE = re.compile(r"[ \t]*[0-9a-fA-F]{1,512}[ \t]*\r?")
+# A line of PEM body: base64, as long as a real key's (64 by convention). Its
+# last line can be short (a PGP `=AbCd` checksum too): only beside the END.
+_B64_LINE_RE = re.compile(r"[ \t]*[A-Za-z0-9+/]{16,512}={0,2}[ \t]*\r?")
+_B64_TAIL_RE = re.compile(r"[ \t]*=?[A-Za-z0-9+/]{1,512}={0,2}[ \t]*\r?")
+# Between a BEGIN and the body: `Proc-Type:`/`DEK-Info:`/`Version:`/`Comment:`
+# headers and the blank line after them.
+_PEM_PREAMBLE_RE = re.compile(r"[ \t]*(?:[A-Za-z][A-Za-z0-9-]{0,40}:[^\n]{0,512})?\r?")
+
+
+def _b64_run_after(text: str, pos: int) -> int:
+    """The end of the key body that starts on the line at `pos` (a line start).
+
+    Header lines and blanks before the body are crossed; the body ends at the
+    first line that is not base64 (a short final line included). Returns
+    `pos - 1` (the newline before it) when no body line follows.
+    """
+    end, body = pos - 1, False
+    while 0 < pos < len(text):
+        eol = text.find("\n", pos)
+        eol = len(text) if eol < 0 else eol
+        if _B64_LINE_RE.fullmatch(text, pos, eol) or (
+            body and _B64_TAIL_RE.fullmatch(text, pos, eol)
+        ):
+            end, body = eol, True
+        elif body or not _PEM_PREAMBLE_RE.fullmatch(text, pos, eol):
+            break
+        pos = eol + 1
+    return end
+
+
+def _b64_run_before(text: str, start: int, floor: int) -> int:
+    """`start` moved back over the base64 lines before its line, never below `floor`.
+
+    The line right above the END may be short (the body's last line).
+    """
+    bol = text.rfind("\n", floor, start) + 1 or floor
+    first = True
+    while bol > floor:
+        prev = max(text.rfind("\n", floor, bol - 1) + 1, floor)
+        line_re = _B64_TAIL_RE if first else _B64_LINE_RE
+        if not line_re.fullmatch(text, prev, bol - 1):
+            break
+        bol, first = prev, False
+    # No body above: keep the code before the marker on its own line.
+    return start if first else min(start, bol)
+
 
 # Types whose spans come from a dedicated pass; their entry below is still the
 # shape test `_classify_secret_shape` uses.
@@ -397,13 +443,20 @@ def _ansible_vault_spans(text: str) -> list[tuple[int, int]]:
 def _pem_spans(text: str) -> list[tuple[int, int]]:
     """Span of every PEM private-key block, in one linear pass.
 
-    Each BEGIN takes the first END after it; an unterminated BEGIN yields just
-    its header. ENDs are consumed by a forward-only cursor, so this is O(n).
+    Each BEGIN takes the first END after it. A key cut by a chunk boundary
+    leaves halves: an unterminated BEGIN runs on over the key body after it,
+    and an END no BEGIN took runs back over the body before it. Each stretch of
+    text is scanned at most once (a cursor, and a floor for the backward runs),
+    so this is O(n).
     """
-    ends = [m.end() for m in PEM_END_RE.finditer(text)]
+    end_matches = list(PEM_END_RE.finditer(text))
+    ends = [m.end() for m in end_matches]
+    taken: set[int] = set()
     spans: list[tuple[int, int]] = []
     next_end = 0
     consumed_to = 0  # mirror finditer: never start a match inside an earlier one
+    run_from = -1  # the line after the last unterminated BEGIN's line; its run is known
+    run_end = 0
     for begin in PEM_BEGIN_RE.finditer(text):
         if begin.start() < consumed_to:
             continue
@@ -412,11 +465,27 @@ def _pem_spans(text: str) -> list[tuple[int, int]]:
         if next_end < len(ends):
             spans.append((begin.start(), ends[next_end]))
             consumed_to = ends[next_end]
+            taken.add(next_end)
             next_end += 1
-        else:
-            spans.append((begin.start(), begin.end()))
-            consumed_to = begin.end()
-    return spans
+            continue
+        # Another BEGIN on the same line shares that line's body run.
+        if begin.end() >= run_from:
+            nl = text.find("\n", begin.end())
+            run_from = len(text) if nl < 0 else nl + 1
+            run_end = _b64_run_after(text, run_from) if nl >= 0 else -1
+        consumed_to = max(begin.end(), run_end)
+        spans.append((begin.start(), consumed_to))
+    paired, j = list(spans), 0  # in order: one forward pointer keeps this linear
+    floor = 0
+    for i, m in enumerate(end_matches):
+        while j < len(paired) and paired[j][1] <= m.start():
+            floor = max(floor, paired[j][1])
+            j += 1
+        inside = j < len(paired) and paired[j][0] <= m.start()
+        if i not in taken and not inside:
+            spans.append((_b64_run_before(text, m.start(), floor), m.end()))
+        floor = max(floor, m.end())
+    return sorted(spans)
 
 
 DB_URL_RE = re.compile(

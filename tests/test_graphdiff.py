@@ -142,7 +142,9 @@ index 333..444 100644
 +    assert True
 """
     spans = parse_git_diff_ranges(diff_text)
-    assert spans["pkg/auth.py"] == [(10, 14), (27, 27)]
+    # A pure deletion (`+27,0`) marks the lines either side of the gap: git's 27
+    # is the line before it, and the line after (a decorated def) changed too.
+    assert spans["pkg/auth.py"] == [(10, 14), (27, 28)]
     assert spans["tests/test_auth.py"] == [(5, 6)]
 
 

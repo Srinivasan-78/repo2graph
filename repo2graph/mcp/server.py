@@ -240,25 +240,21 @@ def _dispatch_tool(
     )
     if pending is not None:
         return pending
-    reserve = 0
+    reserve = stale = 0
     stale_note: str | None = None  # checked once: it re-scans the working tree
     if index is not None and name in _TOKEN_BUDGETED_TOOLS:
         # The notes added below come out of the tool's own budget: hold back
         # what is known to be coming, the incomplete note and a stale note (or
         # the refreshing note that replaces it, whichever is longer).
-        # shortcut: MOVED_NOTE (a refresh racing this call) is not reserved, so
-        # that rare reply can overrun by its length; reserve it if that matters.
+        # MOVED_NOTE (a refresh racing this call) is not reserved: that rare
+        # reply is re-run below with room for it, so common replies lose nothing.
         # Freshness is a snapshot either way: checked here, before the tool runs,
         # an edit made during the call is caught by the next call, as an edit made
         # after the old post-call check was. Checking twice would double a scan of
         # the working tree on every search.
-        def ceil_tokens(note: str) -> int:
-            # Rounded up per note: a prefix rounded down can push the sum over budget.
-            return (len(note) + 3) // 4
-
         stale_note = _staleness_note(index)
-        stale = max(ceil_tokens(stale_note), ceil_tokens(REFRESHING_NOTE)) if stale_note else 0
-        reserve = ceil_tokens(_incomplete_note(index)) + stale
+        stale = max(_ceil_tokens(stale_note), _ceil_tokens(REFRESHING_NOTE)) if stale_note else 0
+        reserve = _ceil_tokens(_incomplete_note(index)) + stale
     text = dispatch(index, name, args, cache=cache, tasks=tasks, reserve_tokens=reserve)
     # repo_map already leads with this note; every tool citing lines or edges
     # is as wrong on a stale index, so it carries the same warning. A failure
@@ -268,6 +264,11 @@ def _dispatch_tool(
         return text
     if _generation_moved(index, index_dir):
         note = MOVED_NOTE  # the answer came from an index a refresh has since replaced
+        moved_room = _ceil_tokens(MOVED_NOTE) - stale
+        if name in _TOKEN_BUDGETED_TOOLS and moved_room > 0 and not isinstance(text, ToolError):
+            text = dispatch(
+                index, name, args, cache=cache, tasks=tasks, reserve_tokens=reserve + moved_room
+            )
     else:
         note = _staleness_note(index) if stale_note is None else stale_note
         if note and repo is not None:
@@ -281,7 +282,9 @@ def _dispatch_tool(
                 note = REFRESHING_NOTE
     if isinstance(text, ToolError):
         return text
-    if note and name == "repo_map":  # already leads with the stale note; swap it, never stack
+    if name == "repo_map":
+        # It leads with the stale note it was built with, possibly from the cache:
+        # swap in the current one (or none), never stack them.
         head, sep, rest = text.partition("._\n\n")
         text = note + (rest if sep and head.startswith("_note: index may be stale") else text)
         note = ""
@@ -295,6 +298,11 @@ def _dispatch_tool(
         text = PagedText(text)
         text.next_cursor = cursor
     return text
+
+
+def _ceil_tokens(note: str) -> int:
+    """A note's token cost, rounded up: a prefix rounded down can push the sum over budget."""
+    return (len(note) + 3) // 4
 
 
 def _incomplete_note(index: Any) -> str:

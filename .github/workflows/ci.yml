@@ -693,6 +693,11 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Check Rust formatting and lints
+        run: |
+          cargo fmt --manifest-path rust-scanner/Cargo.toml --check
+          cargo clippy --manifest-path rust-scanner/Cargo.toml --all-targets -- -D warnings
+
       - name: Run Rust unit tests
         run: cargo test --manifest-path rust-scanner/Cargo.toml --bin repo2graph-scanner
 

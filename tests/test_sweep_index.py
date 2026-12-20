@@ -315,6 +315,63 @@ def test_mcp_notes_on_an_incomplete_index_stay_within_budget_tokens(tmp_path: Pa
             assert count_tokens(reply) <= budget, (budget, paging)
 
 
+def test_a_reply_from_a_moved_index_stays_within_budget_tokens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib
+
+    from repo2graph.query import count_tokens
+
+    server = importlib.import_module("repo2graph.mcp.server")  # the package exports a wrapper
+    src = tmp_path / "src"
+    (src / "pkg").mkdir(parents=True)
+    (src / "pkg" / "m.py").write_text(
+        "".join(
+            f"def ledger_total_{i}(x):\n    '''ledger total {i}'''\n"
+            + "    y = x + 1\n" * 12
+            + f"    return ledger_total_{(i + 1) % 200}(y)\n\n\n"
+            for i in range(200)
+        )
+    )
+    out = tmp_path / "idx"
+    assert main(["build", str(src), "-o", str(out)]) == 0
+    monkeypatch.setattr(server, "_generation_moved", lambda *a: True)
+    for budget in (300, 600, 2000):
+        for paging in ({}, {"cursor": ""}):
+            args = {"query": "ledger total", "budget_tokens": budget, **paging}
+            reply = run_tool(out, None, "repo_search", args)
+            assert reply.startswith(server.MOVED_NOTE)
+            assert count_tokens(reply) <= budget, (budget, paging)
+
+
+@pytest.mark.parametrize("query", ["handler request", "zzqx nothing matches this"])
+def test_no_reply_is_longer_than_the_budget_it_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, query: str
+) -> None:
+    """Every note at once (incomplete, moved, defaulted args, cut) and the empty message."""
+    import importlib
+    import re
+
+    from repo2graph.query import count_tokens
+
+    server = importlib.import_module("repo2graph.mcp.server")
+    out = build_mini_index(write_mini_repo(tmp_path), tmp_path / "idx")
+    manifest_path = out / "agent" / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf8"))
+    manifest["counts"].update(skipped_parse_crash=3, skipped_parse_timeout=2)
+    manifest["limits_hit"] = ["edges_dropped", "nodes_dropped", "chunks_dropped"]
+    manifest["incomplete"] = True
+    manifest_path.write_text(json.dumps(manifest), encoding="utf8")
+    monkeypatch.setattr(server, "_generation_moved", lambda *a: True)
+    for budget in (1, 2, 17, 64, 128, 200, 255, 256, 300, 400):
+        for paging in ({}, {"cursor": ""}):
+            args = {"query": query, "budget_tokens": budget, "k": "x", "hops": "y", **paging}
+            reply = run_tool(out, None, "repo_search", args)
+            raised = re.search(r"budget_tokens=\d+ is below the minimum; used (\d+)", reply)
+            used = int(raised.group(1)) if raised else budget
+            assert used >= 256 and count_tokens(reply) <= used, (budget, paging, reply[:300])
+
+
 def test_an_extension_without_walk_files_counted_falls_back_to_python(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

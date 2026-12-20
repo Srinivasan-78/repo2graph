@@ -361,26 +361,80 @@ def rrf_weights_for(shape: str) -> tuple[float, float]:
 OUTLINE_LINES = 20
 MIN_COPY_CHARS = 80
 
+# A path-like token in rendered markdown: `dir/file.ext`, maybe `::symbol` after it.
+_PATH_TOKEN_RE = re.compile(r"[\w.\-/]+/[\w.\-]+|[\w\-]+\.[A-Za-z]\w{0,9}")
 
-def _shown_already(
-    c: Record, forms: list[Record], picked: list[tuple[Record, str]], admitted: set[str]
-) -> bool:
-    """True when the pack already shows *c*: inside a packed symbol of its file, or a copy of packed code."""
-    if c.get("type") == "symbol":
-        path, start, end = c.get("path"), c.get("start_line") or 0, c.get("end_line") or 0
-        if any(
-            p.get("type") == "symbol"
-            and not p.get("citation_only")  # a cited class shows its signature, not its methods
-            and p.get("path") == path
+
+def _drop_secret_lines(text: str, secret: Callable[[str], bool]) -> str:
+    """`text` without the lines that name a path `secret` matches."""
+    return "\n".join(
+        line
+        for line in text.split("\n")
+        if not any(secret(t) for t in _PATH_TOKEN_RE.findall(line))
+    )
+
+
+def _shown_by(
+    c: Record,
+    forms: Callable[[Record], list[Record]],
+    picked: list[tuple[Record, str]],
+    admitted: dict[str, int],
+) -> int | None:
+    """Which packed chunk shows candidate *c*, or None when none does.
+
+    Itself, a whole symbol holding it, a packed class of its file holding it,
+    or a copy of its code (`admitted` maps packed code to its chunk).
+    """
+    start, end = c.get("start_line") or 0, c.get("end_line") or 0
+    for i, (p, _text) in enumerate(picked):
+        if p.get("id") == c.get("id") or (  # a compressed excerpt of it included
+            p.get("node_id") == c.get("node_id")
             and (p.get("start_line") or 0) <= start
             and end <= (p.get("end_line") or 0)
-            for p, _text in picked
         ):
-            return True
-    return any(
-        len(code) >= MIN_COPY_CHARS and code in admitted
-        for code in (" ".join((f.get("text") or "").split()) for f in forms)
-    )
+            return i
+    if c.get("type") == "symbol":
+        for i, (p, _text) in enumerate(picked):
+            if (
+                p.get("type") == "symbol"
+                and not p.get("citation_only")  # a cited class shows its signature, not its methods
+                and p.get("path") == c.get("path")
+                and (p.get("start_line") or 0) <= start
+                and end <= (p.get("end_line") or 0)
+            ):
+                return i
+    for f in forms(c):
+        code = " ".join((f.get("text") or "").split())
+        if len(code) >= MIN_COPY_CHARS and code in admitted:
+            return admitted[code]
+    return None
+
+
+def _omission_tally(
+    candidates: Iterable[Record],
+    forms: Callable[[Record], list[Record]],
+    picked: list[tuple[Record, str]],
+) -> tuple[int, list[int]]:
+    """(candidates no packed chunk shows, per packed chunk the others it shows).
+
+    The second is what dropping that chunk later would leave unshown, so a
+    merge that drops it can count them (`explain.pack_context`).
+    """
+    admitted: dict[str, int] = {}
+    for n, (_c, text) in enumerate(picked):
+        admitted.setdefault(" ".join(text.split()), n)
+    missing, stands_for = 0, [0] * len(picked)
+    itself: set[int] = set()  # chunks already matched to the candidate they render
+    for c in candidates:
+        i = _shown_by(c, forms, picked, admitted)
+        if i is None:
+            missing += 1
+        # A split part joined whole is cited by its node id, not its own.
+        elif i not in itself and picked[i][0].get("id") in (c.get("id"), c.get("node_id")):
+            itself.add(i)
+        else:
+            stands_for[i] += 1
+    return missing, stands_for
 
 
 MAX_CONTAINER_CHARS = 1200  # of a class or file shown only because it holds a match
@@ -1761,11 +1815,16 @@ class Index:
 
     # ---- context packing -------------------------------------------------
 
-    def map_prepend(self) -> str:
-        """Render repository overview and top entry points as markdown."""
+    def map_prepend(self, secret: Callable[[str], bool] | None = None) -> str:
+        """Render repository overview and top entry points as markdown.
+
+        `secret` drops every line naming a path it matches: the overview was
+        written at build time, before rules a reader adds were known.
+        """
         parts = []
         if self.overview.strip():
-            parts.append(self.overview.strip("\n"))
+            overview = self.overview.strip("\n")
+            parts.append(_drop_secret_lines(overview, secret) if secret else overview)
         entry = self.manifest.get("entrypoints")
         if isinstance(entry, list):
             lines = ["## Top entry points"]
@@ -1776,6 +1835,8 @@ class Index:
                     continue
                 qual = e.get("qualname") or e.get("id") or ""
                 where = e.get("path") or ""
+                if secret and secret(where):
+                    continue
                 reach = e.get("reach")
                 tail = f" (reach {reach})" if isinstance(reach, int) else ""
                 lines.append(f"- `{qual}` - {where}{tail}")
@@ -1982,6 +2043,19 @@ class Index:
                     break
         return out
 
+    def _seeds_on_page(
+        self,
+        head: str,
+        seeds: list[Record],
+        budget: int,
+        measure: Callable[[str], int],
+        secret: Callable[[str], bool] | None,
+    ) -> list[Record]:
+        """The seeds a page fits, fitted as `_fit_pack` fits them: first, before anything else."""
+        forms = [self._pack_forms(c, redact=secret is not None) for c in seeds]
+        fitted = _fit_pack(head, forms, [], [], False, budget, measure, True)[1]
+        return seeds[:fitted]
+
     def pack_context(
         self,
         query: str,
@@ -2014,6 +2088,7 @@ class Index:
         path_prefix: str | None = None,
         lang: str | None = None,
         include_timings: bool = False,
+        credit: list[int] | None = None,
     ) -> dict[str, Any]:
         """Assemble an agent-ready markdown context pack within budget.
 
@@ -2069,6 +2144,9 @@ class Index:
             fill: Spend budget left after the seeds and their neighbours on
                 further ranked definitions. None (the default) does so when `k`
                 is the default, so an explicit `k` stays exact.
+            credit: When given, filled with one count per returned chunk: the
+                other candidates that chunk shows, which a caller dropping it
+                must count as omitted.
 
         Returns:
             Dictionary containing 'markdown', 'chunks', 'used_chars', 'budget_chars',
@@ -2121,7 +2199,7 @@ class Index:
 
         if fill is None:
             fill = k == DEFAULT_SEEDS
-        fill = fill and budget > 0 and not (paged or precision_first or neighbours == "cite")
+        fill = fill and not (paged or precision_first or neighbours == "cite")
         seed_window = ranked[: PAGED_SEED_WINDOW if paged else (k if precision_first else k * 3)]
         if not asks_tests:
             seed_window = self._demote_test_seeds(seed_window)
@@ -2137,11 +2215,27 @@ class Index:
         expand_types, shape_dirs, min_confidence = _expansion_policy(
             shape, expansion, edge_types, edge_dirs, min_confidence
         )
+        # A later page leaves the map out: page one already paid for it.
+        full_map = "" if (paged and seed_offset) or repo_map is False else self.map_prepend(secret)
+        shown_map = full_map
+        if budget > 0:
+            shown_map = _fit_lines(
+                full_map, int(budget * MAP_BUDGET_FRAC) - measure(PACK_SEPARATOR), measure
+            )
+        head = shown_map.rstrip("\n") + PACK_SEPARATOR if shown_map.strip() else ""
+
         t_expand = time.perf_counter()
         graph_neighbours: list[Record] = []
-        if expand_graph and seeds:
+        # A page is a prefix of the seed order: only the seeds that fit it bring
+        # neighbours, or the page pays for context of seeds a later page shows.
+        on_page = (
+            self._seeds_on_page(head if repo_map else "", seeds, budget, measure, secret)
+            if paged
+            else seeds
+        )
+        if expand_graph and on_page:
             graph_neighbours = self._pack_neighbours(
-                seeds,
+                on_page,
                 seen_nodes,
                 per_seed=precision_first,
                 hops=hops,
@@ -2156,32 +2250,28 @@ class Index:
         t_pack = time.perf_counter()
 
         more: list[Record] = []
-        if fill:
-            # A whole class, shown for one method, would cost several answers.
+        kept_before = len(graph_neighbours)
+        if fill and budget > 0:
+            # A whole class, shown for one method, would cost several answers;
+            # with no budget nothing is spent, so nothing is traded away.
             graph_neighbours = [
                 c
                 for c in graph_neighbours
                 if not c["why"].startswith("DEFINES")
                 or len(c.get("text") or "") <= MAX_CONTAINER_CHARS
             ]
+        # Left out, not shown: counted with what the budget cut.
+        containers_dropped = kept_before - len(graph_neighbours)
+        if fill:
             window = ranked[:FILL_WINDOW]
             if not asks_tests:
                 window = self._demote_test_seeds(window)
             more = self._pick_seeds(window, FILL_SEEDS, None, secret, seen_nodes, by_part=True)[0]
 
-        # A later page leaves the map out: page one already paid for it.
-        full_map = "" if (paged and seed_offset) or repo_map is False else self.map_prepend()
-        shown_map = full_map
-        if budget > 0:
-            shown_map = _fit_lines(
-                full_map, int(budget * MAP_BUDGET_FRAC) - measure(PACK_SEPARATOR), measure
-            )
-        head = shown_map.rstrip("\n") + PACK_SEPARATOR if shown_map.strip() else ""
-
         def forms(c: Record) -> list[Record]:
             return self._pack_forms(c, redact=secret is not None)
 
-        picked, fitted_seeds, cut, rejected_fill = _fit_pack(
+        picked, fitted_seeds, cut = _fit_pack(
             head if repo_map else "",
             [forms(c) for c in seeds],
             [forms(c) for c in graph_neighbours],
@@ -2227,12 +2317,15 @@ class Index:
         # candidates, and a whole symbol rendered covers each of its parts.
         # A candidate skipped as a copy of admitted code is shown, not omitted:
         # no budget would bring it back (`_fit_pack`'s `shown`).
-        admitted = {" ".join(text.split()) for _, text in picked}
-        omitted = rejected_fill + sum(
-            1
-            for c in (*seeds, *graph_neighbours)
-            if not _covered(c, picked) and not _shown_already(c, forms(c), picked, admitted)
-        )
+        # A deferred seed opens the next page: it is not left out.
+        shown_seeds = seeds[: fitted_seeds + paging["skipped_seeds"]] if paged else seeds
+        # Fillers too: one the budget cut is missing, and one skipped as a copy
+        # of an admitted filler is credited to it, for a merge that drops it.
+        tallied = (*shown_seeds, *graph_neighbours, *more)
+        missing, stands_for = _omission_tally(tallied, forms, picked)
+        omitted = missing + containers_dropped
+        if credit is not None:
+            credit[:] = stands_for
         result: dict[str, Any] = {
             **paging,
             "markdown": markdown,
@@ -2316,19 +2409,6 @@ def _expansion_policy(
     return types, dirs, min_confidence
 
 
-def _covered(c: Record, picked: list[tuple[Record, str]]) -> bool:
-    """Whether a rendered form shows candidate `c`: itself, or a whole symbol holding it."""
-    return any(
-        p.get("id") == c.get("id")  # itself, a compressed excerpt of it included
-        or (
-            p.get("node_id") == c.get("node_id")
-            and (p.get("start_line") or 0) <= (c.get("start_line") or 0)
-            and (c.get("end_line") or 0) <= (p.get("end_line") or 0)
-        )
-        for p, _text in picked
-    )
-
-
 def _pack_order(picked: list[tuple[Record, str]]) -> list[tuple[Record, str]]:
     """A pack's chunks in reading order: by path, then line."""
     return sorted(
@@ -2377,9 +2457,8 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
     budget: int,
     measure: Callable[[str], int],
     paged: bool,
-) -> tuple[list[tuple[Record, str]], int, bool, int]:
-    """(picked (record, text) pairs, seeds fitted, truncated, fillers the budget
-    rejected) under `budget`.
+) -> tuple[list[tuple[Record, str]], int, bool]:
+    """(picked (record, text) pairs, seeds fitted, truncated) under `budget`.
 
     Each candidate is a list of forms, the first that fits being taken. Seeds
     are spent first, then their neighbours, then `more`. A budget <= 0 is
@@ -2392,7 +2471,6 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
     bodies: set[str] = set()  # the code admitted so far, for copy suppression
     body = ""
     truncated = False
-    rejected_fill = 0
 
     picked_ids: set[Any] = set()
     picked_symbols_by_path: dict[str, list[tuple[int, int]]] = {}
@@ -2460,15 +2538,15 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
                 bodies.add(" ".join((c.get("text") or "").split()))
             else:
                 truncated = True
-        return picked, fitted_seeds, truncated, 0
+        return picked, fitted_seeds, truncated
     ahead = FILL_NEIGHBOURS if more else len(graph_neighbours)
     missed: list[Record] = []
     for forms in graph_neighbours[:ahead]:
         if not any(shown(c) for c in forms) and not take_any(forms):
             missed.append(forms[-1])
     for forms in more:
-        if not any(shown(c) for c in forms) and not take_any(forms):
-            rejected_fill += 1  # selected, distinct, and cut by the budget: omitted
+        if not any(shown(c) for c in forms):
+            take_any(forms)  # cut by the budget: `_omission_tally` counts it omitted
     for forms in graph_neighbours[ahead:]:
         if not any(shown(c) for c in forms) and not take_any(forms):
             missed.append(forms[-1])
@@ -2481,7 +2559,7 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
         rec = {**_excerpt_record(c, text, short), "text": short}
         if not shown(rec):  # two identical neighbours compress to one block, not two
             take(rec, short)
-    return picked, fitted_seeds, truncated, rejected_fill
+    return picked, fitted_seeds, truncated
 
 
 def _first(seq: Iterable[_T]) -> _T | None:

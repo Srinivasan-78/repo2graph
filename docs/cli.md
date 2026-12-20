@@ -521,7 +521,7 @@ be inferred from flag names:
 | `token_count_method` | `heuristic` (4 characters per token) unless you passed your own `count_tokens`. An estimate: dense code and CJK run higher. |
 | `truncated` | A seed, a graph neighbour or a map you asked for was cut or compressed to fit. Lower-ranked filler left out does not set it. |
 | `budget_exhausted` | Something was cut to fit: `truncated`, or any candidate left out (`omitted_chunk_count > 0`). |
-| `omitted_chunk_count` | Candidate chunks left out entirely, filler included. With several `--index`, also what each repository left out on its own. A candidate already shown, as a copy of packed code or inside a packed class, is not counted. |
+| `omitted_chunk_count` | Candidate chunks left out entirely, filler included. With several `--index`, also what each repository left out on its own, and what a dropped chunk was showing for its repository. A candidate already shown, as a copy of packed code or inside a packed class, is not counted. |
 | `budget_unit` | `tokens` when a token budget governed the pack (`budget_tokens`; 0 is unlimited), otherwise `characters`. |
 
 ## Conventions
@@ -747,8 +747,9 @@ reasons joined by `; `) when:
 
 - **No diff source was given** — no `--base-commit` and no `FROM`/`TO` pair. An
   empty list then means "nothing was compared", not "no test is affected".
-- **A changed file is not in the index** — a data or config file, or one the
-  build excluded. Nothing in the graph links it to the tests that read it.
+- **A changed file is not indexed code** — a doc, data or config file (also one
+  under `tests/`), or one the build excluded. Nothing in the graph links it to
+  the tests that read it.
   Files that are indexed but have no tests do not set it, nor do deleted files
   (they carry their own reason).
 - **The index's own build was cut** — the manifest records `limits_hit` or
@@ -758,6 +759,14 @@ reasons joined by `; `) when:
 - **Two indexes are compared and either lacks `index.state.json`.** With
   `FROM`/`TO`, a body-only edit (`x + 1` to `x + 2`) changes no node or edge;
   it is found by comparing the per-file sha256 each build records there.
+
+A change outside every symbol (a constant, an import) is a change to the whole
+module: every symbol in the file is treated as changed, and so is every symbol of
+the non-test files that import it (through re-exporting `__init__.py` / `index.js`
+files). JS/TS tests that load code with CommonJS `require('./x')` are linked to
+it like an `import`. An index of a subdirectory of the git repository reads the
+diff relative to that subdirectory. A reached `conftest.py` hook or helper (not a
+fixture) sets `truncated`: it can apply to every test under its directory.
 
 A call with more candidates than `--max-call-candidates` keeps edges to only
 some of them. When a changed method shares the name of such a capped call, the
@@ -811,6 +820,17 @@ the index's size on disk, and whether the tree has moved since the build.
 Freshness is `current`, `stale`, or `unknown` — the last meaning nothing
 could be checked (no `index.state.json`, not a git checkout, or past the
 50,000-file scan bound), which is deliberately not reported as staleness.
+
+A file counts as modified when it changed after the build started reading
+sources (recorded in the index's `local.json`) and its sha256 no longer matches,
+so a later `map` or `embed` rewriting the manifest hides nothing. A HEAD that
+moved counts only when a changed path inside the indexed directory no longer
+matches what was indexed: committing edits the index already holds, or changing
+a sibling directory of a subdirectory index, is not staleness. A build capped by
+`--max-files` / `--max-bytes` records its caps, and the check applies them
+again, so the files it cut are not "added". The refresh hint is a template:
+re-run the original build command, every filter and limit flag kept, with
+`--incremental` added.
 
 A build that hit a limit (`--max-nodes`, `--max-edges`, `--max-files` and the
 like) is marked `[INCOMPLETE]` in the header, with the limits on a `complete`
@@ -982,7 +1002,10 @@ a path `explain-path` reports as `undecodable_path` is counted as
 is never walked in the first place. A `non_regular_file` that discovery lists
 (a tracked symlink, or a submodule's entry) is counted as `skipped_not_regular`,
 and in a directory walk outside git each directory that cannot be listed is
-counted as `skipped_unreadable_dir`.
+counted as `skipped_unreadable_dir`, and each vendor or build directory pruned by
+name (`node_modules`, `build`, `dist`, ...) as `skipped_vendor_dir` (directories,
+not the files inside them). A tracked file deleted from the working tree is not
+a candidate, so it is not counted as unreadable.
 
 
 ## `explain` — graph and retrieval inspection

@@ -1785,7 +1785,15 @@ def _cpp_retry_helps(parser: Parser, root: Node, source: bytes, filepath: Path |
 
 
 #: Grammars whose imports are ordinary nodes, told apart by their text.
-_IMPORTS_BY_TEXT = {"ruby": {"call"}, "bash": {"command"}, "hcl": {"attribute"}}
+_IMPORTS_BY_TEXT = {
+    "ruby": {"call"},
+    "bash": {"command"},
+    "hcl": {"attribute"},
+    # CommonJS `require('./x')`: the module system jest and node tests still use.
+    "javascript": {"call_expression"},
+    "typescript": {"call_expression"},
+    "tsx": {"call_expression"},
+}
 
 
 def _import_statement(
@@ -1797,6 +1805,13 @@ def _import_statement(
         return _text(src, node).strip()
     if lang == "ruby" and ntype == "call":
         if _callee_name(src, node) in ("require", "require_relative", "load"):
+            return _text(src, node).strip()
+    elif ntype == "call_expression" and lang in ("javascript", "typescript", "tsx"):
+        args = node.child_by_field_name("arguments")
+        fn = node.child_by_field_name("function")
+        literal = args is not None and [c.type for c in args.named_children] == ["string"]
+        # A bare `require` only: `registry.require('./m')` is an application method.
+        if literal and fn is not None and fn.type == "identifier" and _text(src, fn) == "require":
             return _text(src, node).strip()
     elif lang == "bash" and ntype == "command":
         cmd_name = _callee_name(src, node)
@@ -2178,7 +2193,9 @@ class ChunkedParsedFile(ParsedFile):
 # Bump whenever extraction output or a cache entry's shape changes: an older
 # cache is ignored wholesale, never half-read, so an incremental build can never
 # differ from a full one. The per-version history is in git.
-PARSE_CACHE_FORMAT = 14  # 14: signatures, docstrings and imports are redacted
+PARSE_CACHE_FORMAT = (
+    15  # 15: CommonJS require() is an import; 14: redacted signatures, docstrings, imports
+)
 
 
 def cache_entry(

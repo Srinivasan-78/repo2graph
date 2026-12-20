@@ -24,6 +24,7 @@ from ..query import (
 )
 from .common import (
     BUDGET_DEFAULTED,
+    BUDGET_RAISED,
     CURSOR_RESERVE_TOKENS,
     DEFAULT_PATH_EDGE_TYPES,
     EMPTY_RESULT,
@@ -48,6 +49,7 @@ from .common import (
     MCP_MAX_READ_CHARS,
     MCP_MAX_READ_CONTEXT,
     MCP_MAX_SEARCH_NEIGHBOURS,
+    MCP_MIN_BUDGET_TOKENS,
     MCP_NEIGHBOUR_LIMIT,
     MCP_PATH_HOPS,
     MCP_PATH_PATHS,
@@ -72,11 +74,50 @@ from .common import (
     decode_cursor,
     encode_cursor,
     index_identity,
+    secret_path,
     with_next_cursor,
 )
 from .schemas import ToolError
 
 #: Leads an unpaged repo_search reply whose results were cut to fit the budget.
+SEARCH_SEED_SKIPPED = (
+    "_note: a result larger than this page's budget was skipped; "
+    "raise budget_tokens to see it._\n\n"
+)
+
+
+def _tokens_up(text: str) -> int:
+    return (len(text) + 3) // 4
+
+
+def _worst_tail_tokens() -> int:
+    """What a reply can add after its budget is set: the longest of each later note,
+    the "no content fit" message and a page's cursor line."""
+    big = {"budget": MCP_MAX_BUDGET_TOKENS, "ceiling": MCP_MAX_BUDGET_TOKENS}
+    cut = max(_tokens_up(SEARCH_CUT.format(**big)), _tokens_up(SEARCH_CUT_AT_CEILING.format(**big)))
+    page = _tokens_up(SEARCH_PAGE_CUT.format(**big)) + _tokens_up(SEARCH_SEED_SKIPPED)
+    raised = _tokens_up(
+        BUDGET_RAISED.format(given=-(10**9), floor=big["budget"], ceiling=big["budget"])
+    )
+    return _tokens_up(EMPTY_RESULT.format(**big)) + max(cut, page + CURSOR_RESERVE_TOKENS) + raised
+
+
+def _search_budget(budget_tokens: Any, note: str, reserve_tokens: int) -> tuple[int, str]:
+    """(budget, note) for repo_search: the default for a non-budget, and never below
+    what this reply's own notes and the "no content fit" message need."""
+    budget = MCP_BUDGET_TOKENS if budget_tokens is None else _int(budget_tokens, MCP_BUDGET_TOKENS)
+    if budget <= 0:
+        defaulted = BUDGET_DEFAULTED.format(
+            given=budget, default=MCP_BUDGET_TOKENS, ceiling=MCP_MAX_BUDGET_TOKENS
+        )
+        return MCP_BUDGET_TOKENS, defaulted
+    floor = max(MCP_MIN_BUDGET_TOKENS, _tokens_up(note) + reserve_tokens + _worst_tail_tokens())
+    if budget < floor:
+        raised = BUDGET_RAISED.format(given=budget, floor=floor, ceiling=MCP_MAX_BUDGET_TOKENS)
+        return floor, raised
+    return min(budget, MCP_MAX_BUDGET_TOKENS), ""
+
+
 SEARCH_CUT = (
     "_note: results were cut to fit budget_tokens={budget} (max {ceiling}); raise it "
     'or page with cursor="" to see the rest._\n\n'
@@ -95,7 +136,7 @@ SEARCH_PAGE_CUT = (
 
 def tool_repo_map(index: Index) -> str:
     """The repo map, plus a staleness note when the working tree has moved."""
-    return _staleness_note(index) + index.map_prepend()
+    return _staleness_note(index) + index.map_prepend(secret_path)
 
 
 def tool_repo_search(
@@ -164,13 +205,8 @@ def tool_repo_search(
     note = _defaulted_notes(
         k=(k, 8), hops=(hops, 1), budget_tokens=(budget_tokens, MCP_BUDGET_TOKENS)
     )
-    budget = MCP_BUDGET_TOKENS if budget_tokens is None else _int(budget_tokens, MCP_BUDGET_TOKENS)
-    if budget <= 0:
-        note += BUDGET_DEFAULTED.format(
-            given=budget, default=MCP_BUDGET_TOKENS, ceiling=MCP_MAX_BUDGET_TOKENS
-        )
-        budget = MCP_BUDGET_TOKENS
-    budget = max(1, min(budget, MCP_MAX_BUDGET_TOKENS))
+    budget, budget_note = _search_budget(budget_tokens, note, reserve_tokens)
+    note += budget_note
     room = max(1, budget - (len(note) + 3) // 4 - reserve_tokens)
     if paged:
         # The continuation line is paid for out of the page's own budget.
@@ -220,10 +256,7 @@ def tool_repo_search(
     if lines_cut:
         note += SEARCH_PAGE_CUT.format(budget=budget, ceiling=MCP_MAX_BUDGET_TOKENS)
     if pack.get("skipped_seeds"):
-        note += (
-            "_note: a result larger than this page's budget was skipped; "
-            "raise budget_tokens to see it._\n\n"
-        )
+        note += SEARCH_SEED_SKIPPED
     next_offset = pack.get("next_seed_offset")
     next_cursor = (
         encode_cursor("repo_search", digest, next_offset, identity)
@@ -576,7 +609,7 @@ def _paged_neighbours(
     rows = [
         row
         for row in walk[:MCP_MAX_PAGED_NEIGHBOURS]
-        if not index._is_secret_path((index.store.node(row[0]) or {}).get("path") or "")
+        if not secret_path((index.store.node(row[0]) or {}).get("path") or "")
     ]
     # Rows stop at `limit` or the token ceiling; the header, cap note and cursor
     # line are paid for up front.
@@ -732,7 +765,7 @@ def _visible(index: Index, ids: Iterable[str]) -> list[str]:
     return [
         i
         for i, n in nodes
-        if n.get("type") in ("symbol", "file") and not index._is_secret_path(n.get("path") or "")
+        if n.get("type") in ("symbol", "file") and not secret_path(n.get("path") or "")
     ]
 
 
@@ -871,7 +904,7 @@ def tool_repo_find_symbol(
     for node_id in candidates:
         node = index.store.node(node_id) or {}
         node_path = node.get("path") or ""
-        if index._is_secret_path(node_path):
+        if secret_path(node_path):
             continue
         if kind_filter and (node.get("kind") or "") != kind_filter:
             continue
@@ -939,7 +972,7 @@ def tool_repo_read(
         )
     if ".." in norm.split("/"):
         return ToolError(f"repo_read refuses a path with a '..' segment: {raw_path!r}.")
-    if index._is_secret_path(norm):
+    if secret_path(norm):
         return ToolError(f"not indexed: {raw_path!r} is excluded (secret-looking path).")
 
     note = _defaulted_notes(start_line=(start_line, 1), context=(context, MCP_READ_CONTEXT))
@@ -1009,13 +1042,24 @@ def tool_repo_read(
 def _clean_edge_types(
     value: Any, default: Iterable[str] = DEFAULT_PATH_EDGE_TYPES
 ) -> tuple[frozenset[str], str]:
-    if not isinstance(value, (list, tuple, set)):
+    if isinstance(value, str):
+        value = [value]  # one type sent bare, as clients often do, still narrows the walk
+    if value is None:
         return frozenset(default), ""
+    if not isinstance(value, (list, tuple, set)):
+        return frozenset(default), (
+            f"_note: edge_types is not a list; used the default {list(default)}._\n\n"
+        )
     cleaned = {str(v) for v in value if isinstance(v, str) and v in PATH_EDGE_TYPES}
     if not cleaned:
         return frozenset(default), (
             f"_note: edge_types matched none of {sorted(PATH_EDGE_TYPES)}; "
             f"used the default {list(default)}._\n\n"
+        )
+    dropped = sorted({str(v) for v in value} - cleaned)
+    if dropped:
+        return frozenset(cleaned), (
+            f"_note: edge_types {dropped} are not edge types; used {sorted(cleaned)}._\n\n"
         )
     return frozenset(cleaned), ""
 

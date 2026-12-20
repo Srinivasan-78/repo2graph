@@ -307,6 +307,9 @@ class Graph:
         self.max_memory_mb = max_memory_mb
         self.max_build_seconds = max_build_seconds
         self.start_time = time.monotonic()
+        # Wall clock before any source is read: index-status hashes every file
+        # touched after it, whatever later rewrites the manifest (`map`, `embed`).
+        self.started_at = time.time()
         self.bytes_indexed: int = 0
         # Which resource limits bound this build, and by how much. Recorded under
         # every policy, so a partial index always says it is partial.
@@ -318,6 +321,9 @@ class Graph:
         # freshness check does not report excluded files as newly added.
         self.include_globs: list[str] | None = None
         self.exclude_globs: list[str] | None = None
+        # --max-bytes, for index.state.json: index-status re-applies both caps,
+        # or a capped index reads as stale forever.
+        self.max_bytes = 0
         # The remote a `repo2graph github` build came from; manifest `source_remote`.
         self.source_remote: str | None = None
         self.nodes: dict[str, Record] = {}
@@ -1042,13 +1048,15 @@ def _skip_reason(pf: ParsedFile, timeout: float) -> str:
     return "parse crashed or exhausted its worker's memory"
 
 
-def _within_byte_budget(
-    files: Sequence[tuple[str, Path]], budget: int, g: "Graph"
-) -> list[tuple[str, Path]]:
-    """The leading files whose cumulative size fits in `budget` bytes.
+def byte_budget_prefix(
+    files: Sequence[tuple[str, Path]], budget: int
+) -> tuple[list[tuple[str, Path]], int, int]:
+    """(the leading files whose cumulative size fits in `budget` bytes, their
+    total, the size of the first file that did not fit or 0).
 
     Stops at the first file that does not fit rather than skipping it, so the
-    selection is always a reproducible prefix of the discovery order.
+    selection is always a reproducible prefix of the discovery order. Shared
+    with index-status, which re-applies the cap the build recorded.
     """
     kept = []
     used = 0
@@ -1060,21 +1068,30 @@ def _within_byte_budget(
             kept.append((rel, absolute))
             continue
         if used + size > budget:
-            if g.limit_policy == "fail":
-                raise GraphLimitExceeded(
-                    f"Graph byte budget exceeded: {used + size} > {budget} bytes (max_bytes={budget}). "
-                    "Use --max-bytes to increase the limit or filter with --include/--exclude."
-                )
-            dropped = len(files) - len(kept)
-            g.limits_hit["files_dropped_over_max_bytes"] = dropped
-            g._note_limit(
-                "bytes",
-                f"repo2graph: warning: byte budget reached at {used} of {budget} bytes; "
-                f"{dropped} discovered file(s) were not indexed and the graph is partial",
-            )
-            break
+            return kept, used, size
         used += size
         kept.append((rel, absolute))
+    return kept, used, 0
+
+
+def _within_byte_budget(
+    files: Sequence[tuple[str, Path]], budget: int, g: "Graph"
+) -> list[tuple[str, Path]]:
+    """`byte_budget_prefix`, recording the cut on `g` (or raising under "fail")."""
+    kept, used, size = byte_budget_prefix(files, budget)
+    if len(kept) < len(files):
+        if g.limit_policy == "fail":
+            raise GraphLimitExceeded(
+                f"Graph byte budget exceeded: {used + size} > {budget} bytes (max_bytes={budget}). "
+                "Use --max-bytes to increase the limit or filter with --include/--exclude."
+            )
+        dropped = len(files) - len(kept)
+        g.limits_hit["files_dropped_over_max_bytes"] = dropped
+        g._note_limit(
+            "bytes",
+            f"repo2graph: warning: byte budget reached at {used} of {budget} bytes; "
+            f"{dropped} discovered file(s) were not indexed and the graph is partial",
+        )
     g.stats["bytes_indexed"] = used
     return kept
 
@@ -2347,6 +2364,7 @@ def build(
 
     files = list(discover(root, include, exclude, stats=g.stats, config=config))
     files = _cap_file_count(g, files, max_files, limit_policy)
+    g.max_bytes = max_bytes
     if max_bytes > 0:
         files = _within_byte_budget(files, max_bytes, g)
     file_index = {rel for rel, _ in files}

@@ -218,7 +218,9 @@ pub fn jsonl(rows: &Bound<'_, PyList>) -> Res<Vec<u8>> {
 
 fn cy_label(out: &mut Vec<u8>, label: &str) -> Res {
     let b = label.as_bytes();
-    let ok = b.first().is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+    let ok = b
+        .first()
+        .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
         && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_');
     if !ok {
         return Err(Unsupported); // Python raises the ValueError
@@ -359,7 +361,8 @@ const EDGE_GRAPHICS: &[u8] = br##"      <data key="d_edgegraphics">
     </edge>
 "##;
 
-const NODE_GRAPHICS_TAIL: &[u8] = br##"          <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
+const NODE_GRAPHICS_TAIL: &[u8] =
+    br##"          <y:BorderStyle color="#4a4f57" type="line" width="1.0" />
           <y:NodeLabel alignment="center" fontSize="11" textColor="#1c2330" visible="true""##;
 
 /// The `<key>` declarations, one per (scope, attribute) in first-seen order.
@@ -395,7 +398,10 @@ impl Keys {
         } else {
             "string"
         };
-        let _ = write!(self.lines, "  <key id=\"d{id}\" for=\"{kind}\" attr.name=\"");
+        let _ = write!(
+            self.lines,
+            "  <key id=\"d{id}\" for=\"{kind}\" attr.name=\""
+        );
         xml(&mut self.lines, name, true, false);
         let _ = writeln!(self.lines, "\" attr.type=\"{ty}\" />");
         id
@@ -492,7 +498,11 @@ pub fn graphml(
         };
         let ty = ty.as_ref().map(text).transpose()?.unwrap_or("");
         let colour = colours.get_item(ty)?;
-        let colour = colour.as_ref().map(text).transpose()?.unwrap_or(other_colour);
+        let colour = colour
+            .as_ref()
+            .map(text)
+            .transpose()?
+            .unwrap_or(other_colour);
 
         out.extend_from_slice(b"    <node id=\"");
         xml(&mut out, nid_text, true, true);
@@ -518,7 +528,11 @@ pub fn graphml(
         } else {
             out.extend_from_slice(b"</y:NodeLabel>\n");
         }
-        let shape = if ty == "symbol" { "ellipse" } else { "roundrectangle" };
+        let shape = if ty == "symbol" {
+            "ellipse"
+        } else {
+            "roundrectangle"
+        };
         let _ = writeln!(out, "          <y:Shape type=\"{shape}\" />");
         out.extend_from_slice(b"        </y:ShapeNode>\n      </data>\n    </node>\n");
     }

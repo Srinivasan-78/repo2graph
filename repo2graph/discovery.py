@@ -98,27 +98,50 @@ def _walk_files(
     # An extension built before `walk_files_counted` cannot count: walk in Python.
     walk = getattr(get_rust_core(), "walk_files_counted", None)
     if walk is not None:
-        found, errors = walk(str(root), list(skip_set))
+        # An extension built before the prune count returns two values.
+        found, errors, *pruned_dirs = walk(str(root), list(skip_set))
         files = [Path(p) for p in found]
+        if pruned_dirs and pruned_dirs[0] and stats is not None:
+            stats["skipped_vendor_dir"] = stats.get("skipped_vendor_dir", 0) + pruned_dirs[0]
     else:
         unlisted: list[OSError] = []
         files = []
+        pruned = 0
         for dirpath, dirnames, filenames in os.walk(root, onerror=unlisted.append):
             dirpath_p = Path(dirpath)
+            pruned += sum(1 for d in dirnames if d in skip_set and not d.startswith("."))
             # Exclude skip_dirs and submodules (.git inside subdirectories) so walk matches git discovery (W14).
             # os.path.exists, not Path.exists: before 3.14 the latter raises on a directory
             # that cannot be searched, where the walk should count it via `onerror` instead.
             dirnames[:] = [
                 d
                 for d in dirnames
-                if d not in skip_set and not os.path.exists(os.path.join(dirpath, d, ".git"))
+                if d not in skip_set
+                and not _is_dir_link(os.path.join(dirpath, d))
+                and not os.path.exists(os.path.join(dirpath, d, ".git"))
             ]
             for fn in filenames:
                 files.append(dirpath_p / fn)
         errors = len(unlisted)
+        if pruned and stats is not None:
+            stats["skipped_vendor_dir"] = stats.get("skipped_vendor_dir", 0) + pruned
     if errors and stats is not None:
         stats["skipped_unreadable_dir"] = stats.get("skipped_unreadable_dir", 0) + errors
     return files
+
+
+def _is_dir_link(path: str) -> bool:
+    """A Windows junction or directory symlink, which the Rust walker never enters.
+
+    os.walk(followlinks=False) skips symlinks but descends junctions, so a
+    junction loop never ends. Rust's `is_symlink` is the name-surrogate bit.
+    """
+    if os.name != "nt":
+        return False  # os.walk already stays out of symlinked directories
+    try:
+        return bool(getattr(os.lstat(path), "st_reparse_tag", 0) & 0x20000000)
+    except OSError:
+        return False
 
 
 _WILD = ("(?:[^/]+/)*", ".*", "[^/]*")
@@ -451,6 +474,8 @@ def _inspect_candidates_python(
             for rp, abspath in candidates[start : start + _SNIFF_BATCH]:
                 try:
                     st = abspath.lstat()
+                except FileNotFoundError:
+                    continue  # tracked but deleted from the tree: not a file to index
                 except OSError:
                     count("skipped_unreadable")
                     continue
@@ -501,7 +526,8 @@ def _inspect_candidates_rust(
     ):
         if status == 0:
             yield rp, abspath
-        elif status == 1 and stats is not None:
+        elif status == 1 and stats is not None and os.path.lexists(abspath):
+            # Absent is not unreadable: git still lists a tracked file deleted from the tree.
             stats["skipped_unreadable"] = stats.get("skipped_unreadable", 0) + 1
         elif status == 2 and stats is not None:
             stats["skipped_not_regular"] = stats.get("skipped_not_regular", 0) + 1
