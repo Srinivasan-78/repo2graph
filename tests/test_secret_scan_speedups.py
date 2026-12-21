@@ -23,6 +23,7 @@ SAMPLES = {
     "anthropic_key": "sk-ant-" + "a" * 30,
     "openai_key": "sk-" + "a" * 30,
     "google_key": "AIza" + "a" * 35,
+    "notion_token": "ntn_" + "a" * 46,
     "google_oauth_client_secret": "GOCSPX-" + "a" * 24,
     "stripe_key": "rk_live_" + "a" * 24,
     "stripe_webhook_secret": "whsec_" + "a" * 24,
@@ -40,6 +41,7 @@ SAMPLES = {
     "putty_private_key": "PuTTY-User-Key-File-3:",
     "jwt": "eyJ" + "a" * 12 + ".eyJ" + "b" * 12 + ".c",
     "basic_auth_url": "https://user:pw@host",
+    "vendor_token": "dckr_pat_" + "a1" * 14,
 }
 
 ATOMS = [

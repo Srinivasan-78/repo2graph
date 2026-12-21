@@ -7,6 +7,7 @@ import sys
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Container, Iterable, Sequence
+from functools import cached_property
 from pathlib import Path
 from typing import IO, Any, NamedTuple, TypeVar
 
@@ -34,6 +35,7 @@ from .edgemeta import (
     METHOD_FILESYSTEM,
     METHOD_NAME_RESOLVER,
     SCOPED_CALL_KINDS,
+    is_test_path,
     tree_sitter_method,
 )
 from .edgemeta import (
@@ -47,6 +49,8 @@ from .imports import (
     ReceiverResolver,
     Verdict,
     import_targets,
+    js_condition_targets,
+    package_manifests,
     path_index,
     repo_context,
     resolve_import,
@@ -72,6 +76,7 @@ from .parse import (  # noqa: F401
     symbol_parent_key,
 )
 from .parsepool import (
+    CRASH,
     INPROCESS_MAX_BYTES,
     PARSE_TIMEOUT_S,
     TIMEOUT,
@@ -91,8 +96,10 @@ ParseMeasurement = tuple[int, int, ParsedFile | None, str]
 #: `(relative path, language, measurement)`; must pickle (process pool).
 ReadResult = tuple[str, str | None, ParseMeasurement | None]
 
-# Past this many nodes or edges a build warns on stderr.
-LARGE_GRAPH_WARN_THRESHOLD = 50_000
+# Past this many nodes or edges a build warns on stderr. The 50,000-file perf run
+# (benchmarks/perf/README.md) peaks at 1.6 GB with 600k edges; at 50k, a 400-file
+# repo with a test suite warned about memory it never came close to using.
+LARGE_GRAPH_WARN_THRESHOLD = 500_000
 # How many CALLS edges an ambiguous name may fan out to, each at 1/n
 # confidence. Per build, so the Graph carries and the manifest reports it (#245).
 DEFAULT_MAX_CALL_CANDIDATES = 5
@@ -185,6 +192,89 @@ BUILTIN_FREE_FUNCTIONS = frozenset(
 IMPORT_RESOLUTION_KINDS = ("import_alias", "imported_symbol")
 # File stems that stand for their directory (`pkg/__init__.py` is `pkg`).
 PACKAGE_STEMS = frozenset({"__init__", "index", "mod", "lib"})
+
+
+_GO_MAJOR_RE = re.compile(r"v\d+")
+#: JS/TS globals whose methods are the runtime's (`JSON.parse`, `Promise.all`), never a repo class's.
+_JS_GLOBALS = frozenset(
+    "JSON Math Object Array Promise Reflect Date Number String Symbol Boolean BigInt Intl "
+    "Map Set WeakMap WeakSet RegExp Error URL URLSearchParams Buffer console process "
+    "globalThis window document navigator crypto performance Atomics Proxy".split()
+)
+_RECEIVER_ROOT_RE = re.compile(r"(?:new\s+)?([A-Za-z_$][\w$]*)")
+
+
+def _external_names(
+    g: "Graph", parsed: dict[str, Any], files: Iterable[str]
+) -> dict[str, set[str]]:
+    """Per JS/TS or Go file, the names its imports of modules outside the repository bind."""
+    # A package importing itself by name (`import {NetworkError} from 'ky'`) is not outside.
+    own = _package_names(Path(g.root), files)
+    external_specs: dict[str, set[str]] = defaultdict(set)
+    for e in g.edges:
+        if e["type"] == "IMPORTS" and str(e["dst"]).startswith("module:"):
+            spec = str(e.get("target") or "")
+            if spec not in own and not any(spec.startswith(f"{n}/") for n in own):
+                external_specs[e["src"].split(":", 1)[1]].add(spec)
+    names: dict[str, set[str]] = defaultdict(set)
+    for rel, pf in parsed.items():
+        if pf.lang == "go":
+            # `encoding/json` binds `json`; `gopkg.in/yaml.v3` `yaml`; `.../cobra/v2` `cobra`.
+            for spec in external_specs.get(rel, ()):
+                parts = spec.split("/")
+                leaf = (
+                    parts[-2] if len(parts) > 1 and _GO_MAJOR_RE.fullmatch(parts[-1]) else parts[-1]
+                )
+                names[rel].add(leaf.split(".", 1)[0])
+        if pf.lang not in ("javascript", "typescript", "tsx"):
+            continue
+        for imp in getattr(pf, "import_details", []):
+            bound = imp.alias or (imp.name if imp.name not in (None, "*", "default") else None)
+            if bound and imp.module in external_specs.get(rel, ()):
+                names[rel].add(bound)
+    return names
+
+
+_RUST_USE_HEAD_RE = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?use\s+(?:::)?(\w+)")
+_RUST_USE_ALIAS_RE = re.compile(r"\b([A-Za-z_]\w*)\s+as\s+([A-Za-z_]\w*)")
+
+
+def _rust_aliases(parsed: dict[str, Any]) -> tuple[dict[str, dict[str, str]], dict[str, str]]:
+    """`use path::name as alias` renames: per file (alias -> name), and the crate's
+    `pub use` re-exports, which other files and the crate's tests reach by the alias."""
+    per_file: dict[str, dict[str, str]] = defaultdict(dict)
+    public: dict[str, str] = {}
+    rust = [rel for rel, pf in parsed.items() if pf.lang == "rust"]
+    # Only paths into this crate: `use serde_json::to_string as json` names no repo function.
+    local = {"crate", "self", "super"} | {
+        p for rel in rust for p in Path(rel).with_suffix("").parts
+    }
+    for rel in rust:
+        for raw in parsed[rel].imports:
+            head = _RUST_USE_HEAD_RE.match(raw)
+            if head is None or head[1] not in local:
+                continue
+            for m in _RUST_USE_ALIAS_RE.finditer(raw):
+                if m[1] not in ("self", "super", "crate") and m[2] != "_":
+                    per_file[rel][m[2]] = m[1]
+                    if raw.lstrip().startswith("pub"):
+                        public.setdefault(m[2], m[1])
+    return per_file, public
+
+
+def _package_names(root: Path, files: Iterable[str]) -> set[str]:
+    """The `name` of every `package.json` in the repository."""
+    return {
+        n
+        for _d, data in package_manifests(root, files)
+        if isinstance(n := data.get("name"), str) and n
+    }
+
+
+def _jvm_package(path: str) -> str:
+    """A Java/Kotlin file's package as a folder: `src/test/java/com/a/ATest.java` -> `com/a`."""
+    folder = path.replace("\\", "/").rpartition("/")[0]
+    return re.sub(r"^(?:.*?/)?(?:java|kotlin)/", "", folder)
 
 
 class _AllExcept:
@@ -761,7 +851,8 @@ def _read_and_parse(item: tuple[str, Path, str | None, BuildConfig | None]) -> R
             raise ParseError(
                 f"Strict parse policy: failed to parse '{rel}' as {lang}: {exc}"
             ) from exc
-        pf = None
+        # Counted and warned like a crashed worker, not dropped in silence.
+        pf = ParsedFile(lang=lang or "", symbols=[], imports=[], parse_skipped=CRASH)
 
     if pf is not None and pf.parse_errors > 0:
         if policy == "strict":
@@ -818,39 +909,17 @@ def parse_incremental(
     order: list[str] = []
     stale: list[tuple[str, Path]] = []
 
-    from ._native import get_rust_core
-
-    rust = get_rust_core()
-    native_paths: list[str] = []
-    native_indices: list[int] = []
-    if rust is not None:
-        for idx, (_rel, abspath) in enumerate(file_list):
-            ext = abspath.suffix.lower()
-            lang = EXT_LANG.get(ext)
-            if ext not in (".h", ".m") and lang not in EMBEDDED_LANGS:
-                native_paths.append(str(abspath))
-                native_indices.append(idx)
-    hashed_list = rust.hash_files(native_paths) if rust is not None and native_paths else []
-    hashed_by_idx = dict(zip(native_indices, hashed_list, strict=True))
-
-    for idx, (rel, abspath) in enumerate(file_list):
+    for rel, abspath in file_list:
         order.append(rel)
         ext = abspath.suffix.lower()
         lang = EXT_LANG.get(ext)
-        if idx in hashed_by_idx:
-            h = hashed_by_idx[idx]
-            if h is None:
-                results[rel] = (rel, lang, None)
-                continue
-            _size, _lines, digest = h
-        else:
-            try:
-                raw = _safe_read_bytes(abspath)
-            except OSError:
-                results[rel] = (rel, lang, None)
-                continue
-            lang = refine_lang(lang, ext, raw)[0]
-            digest = hashlib.sha256(raw).hexdigest()
+        try:
+            raw = _safe_read_bytes(abspath)
+        except OSError:
+            results[rel] = (rel, lang, None)
+            continue
+        lang = refine_lang(lang, ext, raw)[0]
+        digest = hashlib.sha256(raw).hexdigest()
         entry = cache.get(rel)
         read = None
         # The language must match too: a renamed extension keeps the hash.
@@ -1303,6 +1372,9 @@ def _config_default(explicit: _Num, configured: _Num) -> _Num:
     return configured if explicit == 0 and configured > 0 else explicit
 
 
+_ASIDE_DIRS = frozenset({"examples", "example", "docs", "doc", "benchmarks", "scripts"})
+
+
 def _cap_file_count(
     g: Graph, files: list[tuple[str, Path]], max_files: int, limit_policy: str | None
 ) -> list[tuple[str, Path]]:
@@ -1319,7 +1391,18 @@ def _cap_file_count(
         f"repo2graph: warning: file ceiling reached at {max_files} files; "
         f"further files are dropped and the graph is partial",
     )
-    return files[:max_files]
+    from .parse import EXT_LANG
+
+    # Library source first: in path order a cap of 20 kept flask's dotfiles, docs
+    # and examples, and none of `src/flask`.
+    def rank(i: int) -> tuple[bool, bool]:
+        rel = files[i][0]
+        parts = rel.lower().split("/")
+        aside = any(p in _ASIDE_DIRS or p.startswith(".") for p in parts[:-1])
+        return Path(rel).suffix.lower() not in EXT_LANG, aside or is_test_path(rel)
+
+    keep = set(sorted(range(len(files)), key=rank)[:max_files])
+    return [f for i, f in enumerate(files) if i in keep]
 
 
 def _add_file(
@@ -1442,8 +1525,34 @@ def _add_imports(
         # An older cache format has no lines: no evidence rather than a guess.
         imp_line = import_lines[i] if i < len(import_lines) else None
         imp_evidence = make_evidence(rel, imp_line)
+        # A JS/TS barrel's `export * from './x'` forwards x to whoever imports the barrel.
+        # Rust's `pub use geo::shapes::area;` in `lib.rs` does the same for `use my_geo::area`.
+        forwards = (
+            {"reexport": True}
+            if (
+                lang in ("javascript", "typescript", "tsx")
+                and raw_imp.lstrip().startswith(("export", "module.exports", "Object.assign"))
+            )
+            or (lang == "rust" and re.match(r"pub(?:\([^)]*\))?\s+use\b", raw_imp.lstrip()))
+            else {}
+        )
         for target in import_targets(raw_imp, lang):
             resolved = resolve_import(target, rel, lang, file_index, ctx)
+            # A conditional export loads one of several files: each is a dependency.
+            for alt in js_condition_targets(target, lang, file_index, ctx) if resolved else ():
+                if alt != resolved:
+                    g.add_edge(
+                        fid,
+                        f"file:{alt}",
+                        "IMPORTS",
+                        target=target,
+                        internal=True,
+                        method=METHOD_NAME_RESOLVER,
+                        evidence=imp_evidence,
+                        **forwards,
+                        # Calls bind to one condition's file; the walk must not stop here.
+                        alternate=True,
+                    )
             if resolved:
                 g.add_edge(
                     fid,
@@ -1451,6 +1560,7 @@ def _add_imports(
                     "IMPORTS",
                     target=target,
                     internal=True,
+                    **forwards,
                     # Mapping the module onto a file is the resolver's judgement.
                     method=METHOD_NAME_RESOLVER,
                     evidence=imp_evidence,
@@ -1582,6 +1692,10 @@ def _name_escapes(path: Path, name: str) -> bool:
     return False
 
 
+#: Types every class extends: a call on one may dispatch to any repo override.
+_TOP_TYPES = frozenset({"Object", "Any", "object"})
+
+
 class _CallResolver:
     """Name indexes over every parsed symbol, and the tiers that resolve calls and bases."""
 
@@ -1594,6 +1708,7 @@ class _CallResolver:
         ctx: dict[str, Any],
     ):
         self.g, self.parsed, self.max_call_candidates = g, parsed, max_call_candidates
+        self._declared_types: dict[tuple[str, str], str | None] = {}  # (file, receiver) -> type
         self.imported_files: dict[str, set[str]] = defaultdict(set)
         for e in g.edges:
             if (
@@ -1602,6 +1717,12 @@ class _CallResolver:
                 and e["dst"].startswith("file:")
             ):
                 self.imported_files[e["src"].split(":", 1)[1]].add(e["dst"].split(":", 1)[1])
+
+        # Per JS/TS file: names bound by an import of a module outside the repository
+        # (`import {join} from 'node:path'`): a bare call of one is that module's, never a repo
+        # function of the same name.
+        self.external_names = _external_names(g, parsed, file_index)
+        self.rust_aliases, self.rust_pub_aliases = _rust_aliases(parsed)
 
         # Per file: alias -> (module, original name).
         self.import_aliases: dict[str, dict[str, tuple[str, str | None]]] = defaultdict(dict)
@@ -1686,6 +1807,19 @@ class _CallResolver:
             and n.get("kind") == "method"
             and n.get("lang") in ("javascript", "typescript", "tsx")
         )
+
+    def _drop_nested(self, cands: list[str], attr_only: bool) -> list[str]:
+        """`cands` without functions nested in a function, for an attribute call."""
+        return [c for c in cands if not self._nested_in_function(c)] if attr_only else cands
+
+    def _nested_in_function(self, nid: str) -> bool:
+        """Whether `nid` is a `def` inside a function or method body."""
+        node = self.g.nodes[nid]
+        parent = node.get("qualname", "").rpartition(".")[0]
+        if not parent:
+            return False
+        holder = f"sym:{node.get('path')}::{parent}"
+        return self.g.nodes.get(holder, {}).get("kind") in ("function", "method")
 
     def scope_of(self, rel: str, qualname: str | None) -> str | None:
         if not qualname:
@@ -1835,6 +1969,37 @@ class _CallResolver:
             home = _home_names(self.g.nodes[cand])
             self._cand_homes[cand] = home
         return home
+
+    def _stays_external(
+        self, rel: str, callee: str, sites: Iterable[Record], free_only: bool
+    ) -> bool:
+        """A bare call of an externally imported name, or every receiver outside the repository."""
+        if free_only and callee in self.external_names.get(rel, ()):
+            return True
+        return bool(sites) and all(self._outside_receiver(rel, cd) for cd in sites)
+
+    def _outside_receiver(self, rel: str, cd: Record) -> bool:
+        """`JSON.parse()`, `yaml.load()` from 'js-yaml', Go `json.Marshal()`: the runtime's or a package's."""
+        if cd.get("receiver") != "other":
+            return False
+        m = _RECEIVER_ROOT_RE.match(cd.get("receiver_head", ""))
+        if not m or m.group(1) in self.by_name:  # the repository defines that name itself
+            return False
+        root = m.group(1)
+        lang = self.parsed[rel].lang
+        if lang in ("javascript", "typescript", "tsx") and root in _JS_GLOBALS:
+            return True
+        head = cd.get("receiver_head", "")
+        if re.fullmatch(r"[A-Z][a-z]\w*", root) and (
+            lang in ("java", "kotlin") or (lang == "csharp" and head.startswith("new "))
+        ):
+            return True  # `List.of(...)`, `new List<int>().Add(1)`: a type the repo never defines
+        return lang in (
+            "javascript",
+            "typescript",
+            "tsx",
+            "go",
+        ) and root in self.external_names.get(rel, ())
 
     def names_home(self, rel: str, cd: Record, cand: str) -> bool:
         """Whether a call's receiver visibly names where `cand` lives.
@@ -2093,17 +2258,29 @@ class _CallResolver:
         return found, uncertain
 
     def _sealed_in_module(self, rel: str, cand: str) -> bool:
-        """Whether `cand` is a JS/TS function no other file can reach by any name.
+        """Whether no other file can reach `cand` by its name: a function local
+        to another function, or a JS/TS function no other file can reach by any name.
 
         Only for an ES module (a script's functions are globals) and only when
         the name never escapes its file: no export, no `{ f }`, no `return f`,
         no use as a value, not even a mention in a comment. Then a call from
         `rel` is a name collision (`reader.read()`), never this function.
         """
-        path = cand[4:].partition("::")[0]
+        head, _, qual = cand.partition("::")
+        path = head[4:]
         node = self.g.nodes.get(cand) or {}
         pf = self.parsed.get(path)
-        if path == rel or node.get("kind") != "function" or pf is None:
+        if path == rel or pf is None:
+            return False
+        if is_test_path(path) and not is_test_path(rel):
+            return True  # library code never calls into a test file (ky: `test/fetch.ts::text`)
+        parts = qual.split(".")
+        for i in range(len(parts) - 1, 0, -1):
+            outer = (self.g.nodes.get(f"{head}::{'.'.join(parts[:i])}") or {}).get("kind")
+            if outer in ("function", "method"):
+                # `def test_x(): def log(...)` or `class Doubling: def convert` inside it.
+                return True
+        if node.get("kind") != "function":
             return False
         if pf.lang not in ("javascript", "typescript", "tsx") or not pf.imports:
             return False
@@ -2135,6 +2312,8 @@ class _CallResolver:
         )
         if free_only:
             pool = _FreeNames(pool, self.methods)
+        if self._stays_external(rel, callee, sites, free_only):
+            return [], "", 0, False
         scope_id = self.scope_of(rel, sym.parent)
         scope_members = self.members.get(scope_id, {}).get(callee, []) if scope_id else []
         if callee in facts.super_calls and callee not in facts.self_calls:
@@ -2181,6 +2360,10 @@ class _CallResolver:
                 c for c in tier2 if self.g.nodes[c].get("qualname", "").rpartition(".")[0] in scopes
             ]
             return (tier2, "same_file", 1, False) if tier2 else ([], "", 0, False)
+        # `app.before_request` is never a `def` nested in another function: only its own
+        # enclosing function can name that (two tests each decorating a `before_request`).
+        attr_only = bool(sites) and all(cd.get("receiver") == "other" for cd in sites)
+        tier2 = self._drop_nested(tier2, attr_only)
         if tier2:
             return tier2, "same_file", 1, False
         # A call through a local binding (a parameter shadowing the import) is
@@ -2190,21 +2373,117 @@ class _CallResolver:
             if sites and all(cd.get("local") for cd in sites)
             else self.tier3_imported(rel, callee, pool)
         )
+        if tier3 and sites and all(cd.get("receiver") == "other" for cd in sites):
+            # `s.area()` on a `dyn Shape`: an imported file's `Circle.area` is one implementation
+            # among several, not the target, unless the receiver names its type.
+            # Kept, and first so the candidate cap never cuts it (`var c zz.Client` looks the same).
+            methods = [c for c in tier3 if "." in self.g.nodes[c].get("qualname", "")]
+            if methods and not any(self.names_home(rel, cd, c) for cd in sites for c in methods):
+                others = [
+                    c
+                    for c in all_cands
+                    if c in pool and c not in tier3 and not self._sealed_in_module(rel, c)
+                ]
+                tier3 = [*tier3, *others]
         if tier3:
             return tier3, how, 2, False
         rel_dir = rel.rpartition("/")[0]
         if tier4 := [
             c
-            for c in self.by_name_dir.get((callee, rel_dir), ())
+            for c in self._drop_nested(self.by_name_dir.get((callee, rel_dir), []), attr_only)
             if c in pool and not self._sealed_in_module(rel, c)
         ]:
             return tier4, "same_module", 3, False
-        globals_ = [c for c in all_cands if c in pool and not self._sealed_in_module(rel, c)]
+        globals_ = [
+            c
+            for c in self._drop_nested(all_cands, attr_only)
+            if c in pool and not self._sealed_in_module(rel, c)
+        ]
         if len(globals_) == 1:
             return globals_, "unique_global_name", 4, False
         if len(globals_) > 1:
-            return globals_, "ambiguous_global_name", 5, False
+            return self._jvm_visible(rel, globals_), "ambiguous_global_name", 5, False
         return [], "", 0, False
+
+    @cached_property
+    def _jvm_bases(self) -> set[str]:
+        """The simple names of every class a Java/Kotlin/C# class extends or implements."""
+        return {
+            re.split(r"[<(]", b)[0].strip().rpartition(".")[2]
+            for pf in self.parsed.values()
+            if pf.lang in ("java", "kotlin", "csharp")
+            for sym in pf.symbols
+            for b in sym.bases
+        } - {""}
+
+    def _jvm_visible(self, rel: str, cands: list[str]) -> list[str]:
+        """Of same-named Java/Kotlin candidates, those `rel` can see without a qualified name:
+        its own package or an import (`import com.b.B;`, `com.b.*`). `a.run(1)` in `com.a`
+        is never `com.b.B.run` unless `com.b` is imported. With them, a class some JVM class
+        extends is kept too: its methods run on a subclass with no import. All, when none
+        qualifies."""
+        if self.parsed[rel].lang not in ("java", "kotlin"):
+            return cands
+        imports = " ".join(self.parsed[rel].imports)
+        own = _jvm_package(rel)
+        seen = [
+            c
+            for c in cands
+            if (path := str(self.g.nodes[c].get("path") or "").replace("\\", "/"))
+            and (
+                _jvm_package(path) == own
+                or re.search(
+                    rf"\b{re.escape(_jvm_package(path).replace('/', '.'))}\."
+                    rf"(?:\*|{re.escape(str(self.g.nodes[c].get('qualname') or '').partition('.')[0])}\b)",
+                    imports,
+                )
+            )
+        ]
+        if not seen:  # an inherited method alone must not switch the filter on
+            return cands
+        return [
+            c
+            for c in cands
+            if c in seen
+            or str(self.g.nodes[c].get("qualname") or "").rpartition(".")[0].rpartition(".")[2]
+            in self._jvm_bases
+        ]
+
+    @cached_property
+    def _repo_names(self) -> set[str]:
+        return {sym.name for pf in self.parsed.values() for sym in pf.symbols} | {""}
+
+    def _library_receiver(self, rel: str, details: Sequence[Record]) -> bool:
+        """Whether every receiver is a Java/C#/Kotlin variable declared with a type that is
+        no repo class and that no repo class extends (`List<String> xs`, `xs: List<Int>`).
+        An undeclared or `var` receiver is unknown, never library."""
+        if self.parsed[rel].lang not in ("java", "kotlin", "csharp"):
+            return False
+        for cd in details:
+            head = str(cd.get("receiver_head") or "")
+            if cd.get("receiver") != "other" or not head.isidentifier():
+                return False
+            key = (rel, head)
+            if key not in self._declared_types:
+                text = _safe_read_bytes(Path(self.g.root) / rel).decode("utf-8", "replace")
+                h = re.escape(head)
+                # Every declaration of the name in the file, since scope is not tracked;
+                # an inferred one (`val x =`, `var x =`) is unknown.
+                decls = re.findall(
+                    rf"\b([A-Z]\w*)[ \t]*(?:<[^;(){{}}=\n]*>)?[ \t]*(?:\[[ \t]*\])?[ \t]+{h}[ \t]*[=;,)]"
+                    rf"|\b{h}[ \t]*:[ \t]*([A-Z]\w*)|\b(?:val|var|let|auto|dynamic)[ \t]+({h})[ \t]*=",
+                    text,
+                )
+                types = {a or b or "" for a, b, inferred in decls if not inferred}
+                known = bool(decls) and all(not inferred for _, _, inferred in decls)
+                self._declared_types[key] = (
+                    None
+                    if not known or types & (self._repo_names | self._jvm_bases | _TOP_TYPES)
+                    else "library"
+                )
+            if self._declared_types[key] is None:
+                return False
+        return True
 
     def _guesses(
         self, rel: str, callee: str, chosen: list[str], res_kind: str, facts: _CallFacts
@@ -2279,10 +2558,22 @@ class _CallResolver:
                 return
             call_evidence = make_evidence(rel, rest) if rest else call_evidence
         all_cands = self.by_name.get(callee, [])
-        chosen, res_kind, scope_dist, uncertain_base = self._choose(
-            rel, sym, sid, callee, facts, all_cands, in_type
-        )
+        # The file's own `use ... as op` names `op` even over a same-named repo function;
+        # a crate `pub use ... as dbl` only when nothing else is called that.
+        orig = self.rust_aliases.get(rel, {}).get(callee)
+        if orig is None and not all_cands:
+            orig = self.rust_pub_aliases.get(callee)
+        if orig:
+            # `pub use calc::double_it as dbl;` then `rsone::dbl(3)`: the alias names `double_it`.
+            all_cands = self.by_name.get(orig, [])
+            chosen, res_kind, scope_dist, uncertain_base = list(all_cands), "import_alias", 0, False
+        else:
+            chosen, res_kind, scope_dist, uncertain_base = self._choose(
+                rel, sym, sid, callee, facts, all_cands, in_type
+            )
         untyped_builtin, shadowed_builtin = self._guesses(rel, callee, chosen, res_kind, facts)
+        if untyped_builtin and self._library_receiver(rel, facts.details.get(callee, [{}])):
+            chosen = []  # `List<String> xs; xs.add(s)` is no call of a repo `Calc.add`
         guessed_call = untyped_builtin or shadowed_builtin or uncertain_base
         common: dict[str, Any] = dict(
             count=count,
@@ -2459,7 +2750,7 @@ def build(
     if max_bytes > 0:
         files = _within_byte_budget(files, max_bytes, g)
     file_index = {rel for rel, _ in files}
-    ctx = repo_context(root)
+    ctx = repo_context(root, file_index)
     ctx.update(path_index(file_index))
     # Only ParsedFile, never the raw bytes, which would hold the whole repo in memory.
     parsed: dict[str, ParsedFile] = {}

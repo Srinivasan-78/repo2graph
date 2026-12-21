@@ -26,9 +26,34 @@ from .query import (
 )
 
 
+def _resolve(idx: Index, given: str) -> str | None:
+    """The node id `given` names (an id, `path::qualname`, a name or a path), as the
+    MCP tools resolve it; None when it names nothing or several things."""
+    from .mcp.retrieval import resolve_node
+    from .mcp.schemas import ToolError
+
+    found = resolve_node(idx, given)
+    return None if isinstance(found, ToolError) else found
+
+
+def _unresolved(idx: Index, given: str) -> str:
+    from .mcp.retrieval import resolve_node
+
+    msg = str(resolve_node(idx, given)).replace(
+        "Try repo_search.", "Try `repo2graph query <words>`."
+    )
+    if msg.startswith("ambiguous node: "):
+        return msg
+    # "node not found: '<given>'. Ids look like ..." -- keep the hint after the name.
+    hint = msg.removeprefix("node not found: ").removeprefix(f"{given!r}.")
+    return f"node '{given}' does not exist in graph.{hint}"
+
+
 def explain_edge(outdir: Path, src: str, dst: str) -> dict[str, Any]:
     """Explain edges between two nodes in the code graph."""
     idx = Index(outdir)
+    src = _resolve(idx, src) or src
+    dst = _resolve(idx, dst) or dst
     src_node = idx.store.node(src)
     dst_node = idx.store.node(dst)
 
@@ -54,9 +79,9 @@ def explain_edge(outdir: Path, src: str, dst: str) -> dict[str, Any]:
         if src_node is None and dst_node is None:
             res["reason"] = f"neither node '{src}' nor '{dst}' exists in graph"
         elif src_node is None:
-            res["reason"] = f"source node '{src}' does not exist in graph"
+            res["reason"] = f"source: {_unresolved(idx, src)}"
         elif dst_node is None:
-            res["reason"] = f"destination node '{dst}' does not exist in graph"
+            res["reason"] = f"destination: {_unresolved(idx, dst)}"
         else:
             res["reason"] = f"both nodes exist, but no direct edge connects '{src}' and '{dst}'"
     return res
@@ -65,13 +90,11 @@ def explain_edge(outdir: Path, src: str, dst: str) -> dict[str, Any]:
 def explain_node(outdir: Path, node_id: str) -> dict[str, Any]:
     """Explain a node, its metadata, incoming/outgoing edges, and chunks."""
     idx = Index(outdir)
-    node = idx.store.node(node_id)
-    if node is None:
-        return {
-            "found": False,
-            "node_id": node_id,
-            "reason": f"node '{node_id}' does not exist in graph",
-        }
+    resolved = _resolve(idx, node_id)
+    node = idx.store.node(resolved) if resolved else None
+    if resolved is None or node is None:
+        return {"found": False, "node_id": node_id, "reason": _unresolved(idx, node_id)}
+    node_id = resolved
 
     in_edges = []
     out_edges = []
@@ -286,7 +309,10 @@ def format_explain_edge(data: dict[str, Any]) -> str:
 def format_explain_node(data: dict[str, Any]) -> str:
     """Format node explanation as human-readable text."""
     if not data.get("found"):
-        return f"Node not found: {data.get('reason', 'unknown')}\n"
+        reason = str(data.get("reason") or "unknown")
+        if reason.startswith("ambiguous node: "):
+            return f"Ambiguous node: {reason.removeprefix('ambiguous node: ')}\n"
+        return f"Node not found: {reason}\n"
 
     n = data["node"]
     lines = [

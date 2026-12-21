@@ -561,13 +561,15 @@ def test_annotations_are_honest_about_auto_build():
             )
 
 
-def test_repo_build_status_is_the_only_non_build_capable_tool():
+def test_the_index_free_tools_are_the_only_non_build_capable_ones():
     """Pins BUILD_CAPABLE_TOOLS against `run_tool`'s own special case, so a
     future tool added to TOOL_DESCRIPTIONS without updating the annotation
     set fails loudly here rather than silently miscategorising a new tool.
     """
     mcp = mcp_module()
-    assert mcp.BUILD_CAPABLE_TOOLS == frozenset(mcp.TOOL_DESCRIPTIONS) - {"repo_build_status"}
+    from repo2graph.mcp.server import _INDEX_FREE_TOOLS
+
+    assert mcp.BUILD_CAPABLE_TOOLS == frozenset(mcp.TOOL_DESCRIPTIONS) - _INDEX_FREE_TOOLS
 
 
 # ==========================================================================
@@ -2096,3 +2098,43 @@ def test_auto_build_applies_the_servers_secret_rules(mini_repo, tmp_path, monkey
     nodes = (out / "agent" / "nodes.jsonl").read_text(encoding="utf8")
     assert "acme_internal.py" not in nodes
     assert "vaultcfg/settings.py" not in nodes
+
+
+def test_a_search_matching_nothing_says_so_after_the_map(big_index):
+    """The repo map alone used to come back ending in a bare `---`."""
+    mcp = mcp_module()
+    out = mcp.tool_repo_search(Index(big_index), "zzqqxxnonexistentword")
+    assert out.rstrip().endswith("No matches. Try other words, or a symbol name."), out[-300:]
+    assert not out.rstrip().endswith("---")
+
+
+def test_a_page_whose_seed_was_too_large_does_not_claim_nothing_matched(big_index):
+    """Paging on with results left must never read as "nothing matched"."""
+    mcp = mcp_module()
+    idx = Index(big_index)
+    cursor, seen_skip = "", False
+    for _ in range(60):
+        out = mcp.tool_repo_search(idx, MINI_QUERY, k=2, budget_tokens=300, cursor=cursor)
+        if "was skipped" in out:
+            seen_skip = True
+        if out.next_cursor:
+            assert "nothing matched" not in out, out[:400]
+        cursor = out.next_cursor
+        if not cursor:
+            break
+    assert seen_skip, "the fixture no longer has a seed larger than a 300-token page"
+
+
+def test_self_checked_arguments_get_one_true_note(big_index):
+    """include_cochange got two contradicting notes; a one-string edge_types,
+    which the handler accepts, got a note saying it was ignored."""
+    from repo2graph.mcp.tools import dispatch
+
+    idx = Index(big_index)
+    node = next(iter(idx.store.iter_nodes()))["id"]
+    out = dispatch(idx, "repo_blast_radius", {"node_id": node, "include_cochange": "nah"})
+    assert out.count("include_cochange=") == 1, out[:400]
+    out = dispatch(
+        idx, "repo_path_between", {"from_id": node, "to_id": node, "edge_types": "CALLS"}
+    )
+    assert "is not a list" not in out, out[:400]

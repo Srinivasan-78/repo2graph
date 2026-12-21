@@ -20,7 +20,7 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from .export import LOCAL_FILE, SECTIONS, atomic_write
 from .export import path as artifact_path
@@ -33,7 +33,9 @@ from .integrity import (
     read_bounded,
     run_git,
 )
-from .parse import BuildConfig
+
+if TYPE_CHECKING:  # `query`/`rag` read freshness and must not load the parser
+    from .parse import BuildConfig
 
 # Past this many recorded files the file-level check is skipped (and said
 # so); the commit comparison still runs.
@@ -296,6 +298,22 @@ def _rediscover(repo: Path, filters: dict[str, Any], out_dir: Path) -> set[str]:
     if max_bytes > 0:
         found = byte_budget_prefix(found, max_bytes)[0]
     return {rel for rel, _abs in found}
+
+
+def indexed_files_changed(repo: Path, agent_dir: Path) -> list[str]:
+    """Indexed files edited or gone since the build: the half of `compute_freshness`
+    that cites depend on, without re-discovery, so `query` never loads the parser."""
+    state_file = agent_dir / "index.state.json"
+    try:
+        state = json.loads(state_file.read_text(encoding="utf8", errors="replace"))
+        recorded: dict[str, str] = dict(state.get("files") or {})
+    except (OSError, ValueError, TypeError, AttributeError):
+        return []
+    if len(recorded) > MAX_FRESHNESS_FILES:
+        return []
+    present = {rel for rel in recorded if (repo / rel).is_file()}
+    cutoff = _sources_read_after(agent_dir, state_file)
+    return _modified(repo, recorded, present, cutoff) + sorted(set(recorded) - present)
 
 
 def _modified(repo: Path, recorded: dict[str, str], present: set[str], cutoff: float) -> list[str]:
@@ -802,8 +820,10 @@ def _shell_arg(path: str) -> str:
 
 #: The key in `local.json` that `record` writes.
 RECORD = "unchanged_check"
-_MAX_LOCAL_BYTES = 1 << 20
-_MAX_CLEAN_TEXTS = 20_000  # about 800 kB of local.json, which must stay under that
+_MAX_LOCAL_BYTES = 8 << 20
+# Clean-text digests kept for the next build: ~44 bytes each in local.json, so
+# at most ~4.4 MB on disk and ~12 MB held while a build reads them (~6 ms to parse).
+_MAX_CLEAN_TEXTS = 100_000
 
 # Flags that cannot change an artifact. Every other flag, including one added
 # later and not listed here, is part of the key. `repo` and `out` go in resolved.
@@ -866,7 +886,6 @@ def build_key(
     if _ineligible(args, config):
         return None
     from . import __version__
-    from ._native import get_rust_core
     from .imports import repo_context
     from .parse import PARSE_CACHE_FORMAT, parse_cache_identity
 
@@ -877,7 +896,6 @@ def build_key(
             __version__,
             sys.version,
             _code_fingerprint(),
-            get_rust_core() is not None,
             sorted((k, v) for k, v in os.environ.items() if k.startswith("REPO2GRAPH_")),
             str(repo.resolve()),
             str(outdir.resolve()),
@@ -920,9 +938,9 @@ def record(outdir: Path, key: str | None, g: Any, performance: dict[str, Any]) -
             "manifest": compute_file_checksum(artifact_path(outdir, "manifest.json")),
             "performance": performance,
         }
-        clean = sorted(g.clean_texts.digests)
-        if len(clean) <= _MAX_CLEAN_TEXTS:
-            local[RECORD]["scan"] = {"clean": clean, "seal": _seal(outdir, key, clean)}
+        # Over the cap, a subset rather than none: a missing digest only means a rescan.
+        clean = sorted(g.clean_texts.digests)[:_MAX_CLEAN_TEXTS]
+        local[RECORD]["scan"] = {"clean": clean, "seal": _seal(outdir, key, clean)}
         with atomic_write(outdir / LOCAL_FILE, "w", encoding="utf8", newline="\n") as fh:
             fh.write(json.dumps(local, indent=2) + "\n")
     except (OSError, ValueError):

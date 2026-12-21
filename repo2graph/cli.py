@@ -288,8 +288,8 @@ def _common_flags() -> argparse.ArgumentParser:
         "--framework-edges",
         action="store_true",
         help="also record ROUTES_TO from decorator-declared HTTP routes to their handlers, "
-        "INJECTS for FastAPI Depends/Security, and MODELS between ORM models "
-        "(Python, JS/TS; default: off)",
+        "INJECTS for FastAPI Depends/Security, MODELS between ORM models, and the tests "
+        "that take a pytest fixture (Python, JS/TS; default: off)",
     )
     common.add_argument(
         "--cochange-min",
@@ -321,7 +321,8 @@ def _common_flags() -> argparse.ArgumentParser:
         "--max-nodes",
         type=_nonneg,
         default=0,
-        help="keep at most N graph nodes (0 = no limit)",
+        help="cap the graph at N nodes; with no --limit-policy the build fails past it "
+        "(0 = no limit)",
     )
     common.add_argument(
         "--max-chunks",
@@ -537,6 +538,9 @@ def _add_build_commands(
 
 def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
     q = sub.add_parser("query", help="graph-aware retrieval over a built index")
+    q.add_argument(
+        "target", nargs="?", default=None, help="index dir or indexed repo dir; omit to use -o"
+    )
     q.add_argument("query")
     _add_out_flag(q)
     _add_index_flag(q)
@@ -1007,7 +1011,9 @@ def _add_explain_commands(sub: _Subparsers) -> None:
     exp_node.set_defaults(func=_command("cmd_explain"))
 
     exp_ret = explain_sp.add_parser(
-        "retrieval", help="explain retrieval ranking and graph expansion"
+        "retrieval",
+        help="explain `query`'s seed ranking and graph expansion "
+        "(rag re-ranks further: see `rag --format json` seeds)",
     )
     exp_ret.add_argument("query", help="query to trace")
     _add_out_flag(exp_ret, help=explain_out_help)

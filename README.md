@@ -9,7 +9,7 @@
 Every answer cites file and line, and the benchmark against grep shows where grep wins.
 
 - **Cited:** every block of source it returns is headed `[cite: path:start-end]`.
-- **Bounded:** replies are sized by an estimate of characters / 4 and filled only to the budget / 1.2, a 20% margin under the ceiling (at most 12,000 tokens over MCP).
+- **Bounded:** replies are sized by an estimate of characters / 4. Over MCP they are filled only to the budget / 1.2, a 20% margin under the ceiling (at most 12,000 tokens); the CLI takes `--token-margin`.
 - **Follows the code:** who calls whom, who imports what, and which files keep changing together in git.
 - **Where you already work:** the CLI, an MCP server for Claude Code and Cursor, or a GitHub Action.
 - **Measured against grep:** [where repo2graph wins, and where grep does](#is-it-better-than-grep).
@@ -138,9 +138,9 @@ If that is too much to carry — on a CI runner, say — `pip install "repo2grap
 `--embed-backend static` get dense retrieval without torch: model2vec is a token→vector table
 plus mean pooling, so inference is numpy, and it costs ~60 MB of packages and a ~31 MB model.
 It is a *different* model (256-dim against 384), not a cheaper way to run the same one, so expect
-it to retrieve differently — the figures above are the `rag` backend's. Pass the same
-`--embed-backend` on the query side as you did to `embed`: the recorded model id is prefixed per
-backend, so a mismatch is refused rather than silently fused.
+it to retrieve differently — the figures above are the `rag` backend's. On the query side `--vectors`
+uses the backend the index was embedded with; naming another with `--embed-backend` is refused,
+not silently fused, since the recorded model id is prefixed per backend.
 
 ### Where repo2graph wins for agents: fewer turns
 
@@ -173,7 +173,7 @@ What it does do that grep doesn't:
   that could mean several definitions is marked `ambiguous` and priced at `1/n`; a builtin-looking
   method on a receiver of unknown type (`x.get()`, `self.store.insert()`) is kept as a guess at `0.2/n`.
 - **A bounded reply.** The pack is measured with a characters / 4 estimate and filled only to
-  the budget / 1.2, a 20% margin for tokenizers that count higher (12k tokens max over MCP), so an
+  the budget / 1.2 over MCP, a 20% margin for tokenizers that count higher (12k tokens max), so an
   agent can't flood its own context through this tool.
 - **Reverse closures from the graph.** `repo_blast_radius` walks what depends on a symbol,
   bounded by hop count and visit cap, with a citation per edge.
@@ -264,8 +264,8 @@ been visible without a real repository to ask questions about.
 
 ## Status
 
-The CLI, MCP tools and output schema follow semver. Default paths run locally, send no telemetry and exclude secrets from agent replies
-unconditionally ([what never leaves your machine](.github/SECURITY.md#what-never-leaves-your-machine),
+The CLI, MCP tools and output schema follow semver. Default paths run locally, send no telemetry, always leave credential files (`.env`, key
+stores) out of agent replies, and redact credentials found inside source as a best effort ([what never leaves your machine](.github/SECURITY.md#what-never-leaves-your-machine),
 [how credential files are excluded](.github/SECURITY.md#how-credential-files-are-excluded),
 [reporting a vulnerability](.github/SECURITY.md#reporting-a-vulnerability)). A non-root container
 image is published as `ghcr.io/srinivasan-78/repo2graph`
@@ -299,7 +299,7 @@ uv sync --frozen --extra dev --extra mcp     # the exact versions CI tests, from
 uv run make lint format-check typecheck test
 ```
 
-No `make` (Windows): `uv run ruff check . && uv run ruff format --check . && uv run mypy repo2graph && uv run pytest`.
+No `make` (Windows): `uv run ruff check . && uv run ruff format --check . && uv run mypy repo2graph && uv run pytest -n auto`.
 
 Branch from `develop`. Start with [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md) and
 [docs/architecture.md](docs/architecture.md). The most useful contribution right now is new

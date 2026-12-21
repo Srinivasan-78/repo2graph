@@ -19,35 +19,8 @@ DEFAULT_MAX_SIZE = 256
 # Seconds an entry is served before it is recomputed.
 DEFAULT_TTL = 60.0
 
-# Cache metadata advertised on MCP list/read responses, in milliseconds.
-# The tool set does not change while a process lives.
-TOOLS_LIST_TTL_MS = 3_600_000
-# resources/list and resources/read answer from the index on disk, which can be
-# rebuilt under a running server, so they are cached briefly and per session.
-RESOURCES_LIST_TTL_MS = 60_000
-RESOURCES_READ_TTL_MS = 30_000
-
-CACHE_METADATA: dict[str, dict[str, Any]] = {
-    "tools/list": {"ttlMs": TOOLS_LIST_TTL_MS, "cacheScope": "global"},
-    "prompts/list": {"ttlMs": TOOLS_LIST_TTL_MS, "cacheScope": "global"},
-    "resources/list": {"ttlMs": RESOURCES_LIST_TTL_MS, "cacheScope": "session"},
-    "resources/read": {"ttlMs": RESOURCES_READ_TTL_MS, "cacheScope": "session"},
-}
-
 # Tool results worth caching. repo_map is cheap, but the most repeated call.
 CACHEABLE_TOOLS = ("repo_map", "repo_search", "repo_neighbours")
-
-
-def cache_metadata(method: str) -> dict[str, Any]:
-    """The `ttlMs`/`cacheScope` hints for one MCP method.
-
-    Args:
-        method: An MCP method name, e.g. "tools/list".
-
-    Returns:
-        The hint mapping, or an empty dict for a method with no hints.
-    """
-    return dict(CACHE_METADATA.get(method, {}))
 
 
 def make_key(tool: str, params: Any) -> str:

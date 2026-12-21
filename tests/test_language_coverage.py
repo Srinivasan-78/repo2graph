@@ -422,6 +422,13 @@ def test_a_minified_notebook_yields_no_code_rather_than_wrong_lines():
     assert notebook_code(minified.encode()).strip() == b""
 
 
+def test_a_minified_notebook_is_still_indexed_as_text(tmp_path):
+    """No symbols, but not invisible: every other file is indexed as text."""
+    g = build(_write(tmp_path, {"nb/min.ipynb": json.dumps(json.loads(NOTEBOOK))}))
+    chunks = {c["id"]: c["text"] for c in iter_chunks(g)}
+    assert "def area(r)" in chunks.get("file:nb/min.ipynb", "")
+
+
 def test_incremental_rebuild_matches_full_for_the_new_formats(tmp_path):
     repo = _write(
         tmp_path / "repo",

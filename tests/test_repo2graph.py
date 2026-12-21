@@ -256,7 +256,11 @@ def test_build_lua_calls_edge(tmp_path):
 
 
 def test_import_targets_python():
-    assert import_targets("from .util import helper", "python") == [".util"]
+    assert import_targets("from .util import helper", "python") == [".util.helper"]
+    assert import_targets("from .routers import users, items", "python") == [
+        ".routers.users",
+        ".routers.items",
+    ]
     assert import_targets("import os, sys as system", "python") == ["os", "sys"]
 
 
@@ -266,6 +270,19 @@ def test_import_targets_relative_bare_dot():
     fix, import_targets() returned ["."]/[".."] and dropped the names entirely."""
     assert import_targets("from . import utils", "python") == [".utils"]
     assert import_targets("from .. import utils, foo", "python") == ["..utils", "..foo"]
+
+
+def test_resolve_import_relative_names_prefer_a_submodule_then_the_module():
+    files = {"app/__init__.py", "app/main.py", "app/util.py", "app/routers/__init__.py"}
+    files |= {"app/routers/users.py"}
+    ctx = path_index(files)
+    assert resolve_import(".routers.users", "app/main.py", "python", files, ctx) == (
+        "app/routers/users.py"
+    )
+    assert resolve_import(".util.helper", "app/main.py", "python", files, ctx) == "app/util.py"
+    assert resolve_import(".routers.get_db", "app/main.py", "python", files, ctx) == (
+        "app/routers/__init__.py"
+    )
 
 
 def test_resolve_import_relative_bare_dot():

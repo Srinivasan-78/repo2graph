@@ -21,11 +21,11 @@ cd repo2graph
 uv sync --frozen --extra dev --extra mcp    # or: make install
 ```
 
-This installs the exact versions CI tests, from `uv.lock`, into `.venv`. `dev` is `pytest`, `ruff`,
-`mypy` and `pre-commit`; `mcp` is the SDK the MCP-server tests need (without it they skip). The
-`rag` extra is left out because it pulls in torch; add `--extra rag` if your change touches
-embeddings. Without uv, `pip install -e ".[dev,mcp]"` in a venv works, but resolves newer
-versions than CI tests.
+This installs the exact versions CI tests, from `uv.lock`, into `.venv`. `dev` is `pytest` (with
+`pytest-xdist`, `pytest-cov`, `hypothesis` and `pyyaml`), `ruff`, `mypy` and `pre-commit`; `mcp` is
+the SDK the MCP-server tests need (without it they skip). The `rag` extra is left out because it
+pulls in torch; add `--extra rag` if your change touches embeddings. Without uv, `pip install -e
+".[dev,mcp]"` in a venv works, but resolves newer versions than CI tests.
 
 ## Running tests
 
@@ -65,7 +65,7 @@ There used to be an override list in `pyproject.toml` naming `cli.py`, `graph.py
 those are annotated now and the list is gone, so there is nothing to add yourself to and a new
 module is strict-checked automatically.
 
-`ruff` runs `E`, `F`, `W`, `BLE`, `B` (bugbear), `S` (bandit), `I`, `UP` and `RUF`. Two notes that
+`ruff` runs `E`, `F`, `W`, `BLE`, `B` (bugbear), `S` (bandit), `I`, `UP`, `RUF` and `C901`. Two notes that
 cost time otherwise: `S` is relaxed per-file for the modules that legitimately spawn `git` and
 `node` (`S603`/`S607` fire on the safe argument-list form too) and switched off entirely under
 `tests/`, `scripts/` and `benchmarks/`; and `benchmarks/corpus/**` is `ALL`-ignored for lint

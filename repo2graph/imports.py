@@ -78,9 +78,9 @@ def import_targets(raw: str, lang: str) -> list[str]:
                 # the dots, so the imported names ARE the submodule targets (#160).
                 return [module + n for n in names] or [module]
             if module.startswith("."):
-                # "from .mod import x": the dotted module already names a file;
-                # neither #160 nor #161 changes this form.
-                return [module]
+                # "from .routers import users": as #161, each name may be a submodule
+                # (`routers/users.py`); one that is not resolves to `.routers` itself.
+                return [f"{module}.{n}" for n in names] or [module]
             # "from pkg import a, b as c" -- capture the imported names so
             # resolve_import() can prefer pkg/a.py over pkg/__init__.py (#161).
             if names:
@@ -119,7 +119,8 @@ def import_targets(raw: str, lang: str) -> list[str]:
     rx = _IMPORT_RE.get(key)
     if rx is None:
         return []
-    if key == "js" and raw.lstrip().startswith("export"):
+    # `export ... from`, never `exports.x = require('./x')` (a CommonJS barrel line).
+    if key == "js" and re.match(r"export\b", raw.lstrip()):
         # Only `export ... from "x"` names a module: `export default function f()`
         # is kept for its export, and its body's string literals are not imports.
         code = _js_uncomment(raw).lstrip()
@@ -166,15 +167,8 @@ def _go_dir_by_tail(ctx: dict[str, Any]) -> dict[str, list[str]]:
 
 
 def _relative_base(src_dir: Path, target: str) -> str:
-    """`./x` / `../x` against the importing file's directory, `..` collapsed."""
-    base = Path(src_dir, target).as_posix()
-    base = re.sub(r"/\./", "/", base)
-    while "/../" in base:
-        collapsed = re.sub(r"[^/]+/\.\./", "", base, count=1)
-        if collapsed == base:  # nothing left to step out of, as in `/../x`
-            break
-        base = collapsed
-    return base
+    """`./x` / `../x` / `..` against the importing file's directory, `..` collapsed."""
+    return posixpath.normpath(Path(src_dir, target).as_posix())
 
 
 def _nested(ctx: dict[str, Any], filename: str, suffix: str = "") -> list[str]:
@@ -185,16 +179,40 @@ def _nested(ctx: dict[str, Any], filename: str, suffix: str = "") -> list[str]:
     return []
 
 
+_HOLDER_CACHE: dict[int, tuple[int, list[str]]] = {}
+
+
+def _package_holders(files: set[str]) -> list[str]:
+    """Top-level folders that hold a package without being one (`lib/` of `lib/sqlalchemy/`):
+    the `where = ["lib"]` a setuptools project declares, found from the files themselves."""
+    hit = _HOLDER_CACHE.get(id(files))
+    if hit is not None and hit[0] == len(files):
+        return hit[1]
+    holders = sorted(
+        {
+            p.split("/", 1)[0]
+            for p in files
+            if p.count("/") == 2
+            and p.endswith("/__init__.py")
+            and f"{p.split('/', 1)[0]}/__init__.py" not in files
+        }
+        - {"src", "tests", "test", "docs", "examples"}
+    )
+    _HOLDER_CACHE.clear()  # one repo at a time; keyed by identity, checked by size
+    _HOLDER_CACHE[id(files)] = (len(files), holders)
+    return holders
+
+
 def _python_roots(src_dir: str, files: set[str]) -> list[str]:
     """Import roots visible to a Python file in `src_dir`, repository root first."""
-    roots = ["", "src"]
     here = src_dir
     ancestors: list[str] = []
     while here:
         if f"{here}/__init__.py" not in files:
             ancestors += [here, f"{here}/src"]
         here = here.rpartition("/")[0]
-    return list(dict.fromkeys([*roots, *ancestors]))
+    # The file's own folders beat other holders: `python3/test_x.py` imports `python3/pkg`.
+    return list(dict.fromkeys(["", "src", *ancestors, *_package_holders(files)]))
 
 
 def _python_cands(target: str, src_dir: Path, files: set[str], ctx: dict[str, Any]) -> list[str]:
@@ -205,7 +223,11 @@ def _python_cands(target: str, src_dir: Path, files: set[str], ctx: dict[str, An
             base_dir = base_dir.parent
         rest = target[dots:].replace(".", "/")
         base = (base_dir / rest).as_posix() if rest else base_dir.as_posix()
-        return [f"{base}/__init__.py", f"{base}.py"]
+        cands = [f"{base}/__init__.py", f"{base}.py"]
+        if "/" in rest:  # `.mod.x` where `x` is a symbol of `mod`, not a file
+            parent = (base_dir / rest.rpartition("/")[0]).as_posix()
+            cands += [f"{parent}/__init__.py", f"{parent}.py"]
+        return cands
     base = target.replace(".", "/")
     # `from pkg import name` (#161): `name` is a submodule if such a file exists,
     # else a symbol of `pkg` itself, so the parent comes after every exact match.
@@ -259,50 +281,106 @@ def js_alias_paths(target: str, ctx: dict[str, Any] | None) -> list[str]:
     return [posixpath.normpath(t.replace("*", middle, 1)) for t in templates]
 
 
-def _tsconfig_paths(root: Path) -> list[tuple[str, str, bool, list[str]]]:
-    """The root tsconfig.json/jsconfig.json `compilerOptions.paths`, made repo-relative.
+def _read_jsonc(path: Path) -> Any:
+    try:
+        text = path.read_text("utf8", "replace")
+    except OSError:
+        return None
+    # JSONC: drop comments outside strings, then trailing commas.
+    text = _JSONC_RE.sub(lambda m: m.group(1) or "", text)
+    try:
+        return json.loads(re.sub(r",(\s*[}\]])", r"\1", text))
+    except ValueError:
+        return None
 
-    shortcut: the root config only, no `extends` and no per-package configs;
-    a monorepo's nested aliases stay unresolved (bare, as before) until needed.
-    """
-    for name in ("tsconfig.json", "jsconfig.json"):
-        cfg = root / name
-        try:
-            text = cfg.read_text("utf8", "replace")
-        except OSError:
+
+def _ts_paths_chain(root: Path, rel: str, depth: int = 0) -> tuple[Any, str | None, str | None]:
+    """(paths, dir of the config holding them, resolved baseUrl) of tsconfig `rel`, following
+    a relative `extends`, as TypeScript inherits both from the config it extends."""
+    data = _read_jsonc(root / rel)
+    if not isinstance(data, dict):
+        return None, None, None
+    opts = data.get("compilerOptions")
+    opts = opts if isinstance(opts, dict) else {}
+    here = posixpath.dirname(rel)
+    paths = opts.get("paths") if isinstance(opts.get("paths"), dict) else None
+    paths_dir = here if paths is not None else None
+    base_url = opts.get("baseUrl")
+    base = posixpath.normpath(posixpath.join(here, base_url)) if isinstance(base_url, str) else None
+    parents = data.get("extends")
+    for ext in reversed(parents if isinstance(parents, list) else [parents]):
+        if paths is not None and base is not None:
+            break
+        if isinstance(ext, str) and ext.startswith(".") and depth < 5:
+            ext = ext if ext.endswith(".json") else f"{ext}.json"
+            p_paths, p_dir, p_base = _ts_paths_chain(
+                root, posixpath.normpath(posixpath.join(here, ext)), depth + 1
+            )
+            if paths is None:
+                paths, paths_dir = p_paths, p_dir
+            base = base or p_base
+    return paths, paths_dir, base
+
+
+def _ts_table(paths: Any, base: str) -> list[tuple[str, str, bool, list[str]]]:
+    table = []
+    for pattern, targets in paths.items():
+        if not isinstance(pattern, str) or not isinstance(targets, list):
             continue
-        # JSONC: drop comments outside strings, then trailing commas.
-        text = _JSONC_RE.sub(lambda m: m.group(1) or "", text)
-        text = re.sub(r",(\s*[}\]])", r"\1", text)
-        try:
-            opts = json.loads(text).get("compilerOptions") or {}
-        except (ValueError, AttributeError):
-            return []
-        paths = opts.get("paths") if isinstance(opts, dict) else None
-        if not isinstance(paths, dict):
-            return []
-        base = posixpath.normpath(str(opts.get("baseUrl") or "."))
+        prefix, star, suffix = pattern.partition("*")
+        repo_targets = [posixpath.join(base, t) for t in targets if isinstance(t, str)]
+        if repo_targets:  # a wildcard key may map to a fixed target, as TS allows
+            table.append((prefix, suffix, bool(star), repo_targets))
+    return table
+
+
+def _tsconfig_paths(root: Path, rel_dir: str = "") -> list[tuple[str, str, bool, list[str]]]:
+    """`rel_dir`'s tsconfig/jsconfig `compilerOptions.paths`, made repo-relative: through
+    `extends`, through the `references` of a solution config (Vite's `tsconfig.app.json`),
+    and from an Nx-style `tsconfig.base.json`."""
+    for name in ("tsconfig.json", "jsconfig.json", "tsconfig.base.json"):
+        rel = posixpath.join(rel_dir, name) if rel_dir else name
+        configs = [rel]
+        data = _read_jsonc(root / rel)
+        if isinstance(data, dict) and isinstance(data.get("references"), list):
+            for ref in data["references"]:
+                ref_path = ref.get("path") if isinstance(ref, dict) else None
+                if isinstance(ref_path, str):
+                    ref_rel = posixpath.normpath(posixpath.join(rel_dir, ref_path))
+                    configs.append(
+                        ref_rel if ref_rel.endswith(".json") else f"{ref_rel}/tsconfig.json"
+                    )
         table = []
-        for pattern, targets in paths.items():
-            if not isinstance(pattern, str) or not isinstance(targets, list):
-                continue
-            prefix, star, suffix = pattern.partition("*")
-            repo_targets = [posixpath.join(base, t) for t in targets if isinstance(t, str)]
-            if repo_targets:  # a wildcard key may map to a fixed target, as TS allows
-                table.append((prefix, suffix, bool(star), repo_targets))
-        # Longest prefix first, as TypeScript picks the most specific pattern.
-        return sorted(table, key=lambda row: -len(row[0]))
+        for cfg in configs:
+            paths, paths_dir, base = _ts_paths_chain(root, cfg)
+            if paths is not None:
+                table += _ts_table(paths, base or paths_dir or rel_dir or ".")
+        if table:
+            # Longest prefix first, as TypeScript picks the most specific pattern.
+            return sorted(table, key=lambda row: -len(row[0]))
     return []
 
 
 _JSONC_RE = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*[\s\S]*?\*/')
 
 
+_TS_CONFIGS = frozenset({"tsconfig.json", "jsconfig.json", "tsconfig.base.json"})
+
+
 def _js_cands(
     target: str, src_dir: Path, lang: str = "", ctx: dict[str, Any] | None = None
 ) -> list[str]:
     if not target.startswith("."):
-        aliased = js_alias_paths(target, ctx)
+        here = src_dir.as_posix()
+        own = next(
+            (
+                rows
+                for d, rows in (ctx or {}).get("js_scoped_paths", ())
+                if here == d or here.startswith(d + "/")
+            ),
+            None,
+        )
+        aliased = (own and js_alias_paths(target, {"js_paths": own})) or js_alias_paths(target, ctx)
         if aliased:
             return [c for a in aliased for c in _js_stem_cands(a, lang)]
         return [f"src/{target}.ts", f"src/{target}.js"]
@@ -315,6 +393,8 @@ def _js_stem_cands(base: str, lang: str) -> list[str]:
         if base.endswith(js):  # TS sources are imported with .js specifiers
             stems.append(base[: -len(js)])
     cands = [c for s in stems for ext in _JS_EXTENSIONS for c in (s + ext, f"{s}/index{ext}")]
+    if base == ".":  # `require('..')` from a top-level folder: the repo root's index
+        cands = [f"index{ext}" for ext in _JS_EXTENSIONS]
     if lang == "javascript" and base != stems[-1]:
         return [base, *cands]
     return [*cands, base]
@@ -361,18 +441,32 @@ def _rust_cands(target: str, src_dir: Path, ctx: dict[str, Any]) -> list[str]:
         while parts and parts[0] == "super":
             base_dir, parts = base_dir.parent, parts[1:]
         return _rust_under(base_dir, parts) if parts else _rust_stem(base_dir.as_posix())
-    in_crate = parts[0] == "crate" or bool(crate_name and parts[0] == crate_name)
+    crates: dict[str, str] = ctx.get("rust_crates") or {}
+    here = src_dir.as_posix()
+    own = max(
+        (d for d in crates.values() if not d or here == d or here.startswith(f"{d}/")),
+        key=len,
+        default="",
+    )
+    in_crate = parts[0] in ("crate", crate_name) or parts[0] in crates
     if in_crate:
+        # A workspace member's paths are below its own folder: `crates/app/src/...`.
+        base = crates.get(parts[0], "") if parts[0] in crates else own
+        pre = f"{base}/" if base else ""
         parts = parts[1:]
         if not parts:
             return []
+    else:
+        pre = ""
     rel = "/".join(parts)
-    cands = _rust_stem(f"src/{rel}") + _rust_stem(rel)
+    cands = _rust_stem(f"{pre}src/{rel}") + _rust_stem(f"{pre}{rel}")
     if not in_crate:
         cands += [str(src_dir / f"{rel}.rs"), str(src_dir / f"{rel}/mod.rs")]
     if len(parts) > 1:
         parent = "/".join(parts[:-1])
-        cands += _rust_stem(f"src/{parent}") + _rust_stem(parent)
+        cands += _rust_stem(f"{pre}src/{parent}") + _rust_stem(f"{pre}{parent}")
+    elif in_crate:  # `use my_geo::area`: an item of the crate root, re-exported or defined there
+        cands += [f"{pre}src/lib.rs"]
     if not in_crate:
         for tail in parts[-1:-3:-1]:
             cands += _nested(ctx, f"{tail}.rs")
@@ -497,8 +591,124 @@ def resolve_import(
     return None
 
 
-def repo_context(root: Path) -> dict[str, Any]:
-    """Repo-level facts used to resolve imports (Go module path, Rust crate name)."""
+def package_manifests(root: Path, files: Iterable[str]) -> list[tuple[str, dict[str, Any]]]:
+    """(directory, parsed JSON) of every `package.json` among `files`."""
+    out = []
+    for rel in files:
+        if rel == "package.json" or rel.endswith("/package.json"):
+            try:
+                data = json.loads((root / rel).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(data, dict):
+                out.append((posixpath.dirname(rel), data))
+    return out
+
+
+#: Build output folders whose sources usually sit in `src/` or `source/`.
+_BUILD_DIRS = ("dist", "distribution", "build", "out", "lib", "esm", "cjs")
+
+
+def _entry_targets(pkg_dir: str, spec: Any) -> list[str]:
+    """Repo paths an `exports`/`imports`/`main` value names, plus its likely sources.
+
+    A pattern target (`./dist/helpers/*.js`) keeps its `*` for `js_alias_paths` to fill.
+    """
+    if isinstance(spec, dict):  # conditions: `{"types": ..., "import": ..., "default": ...}`
+        return [t for v in spec.values() for t in _entry_targets(pkg_dir, v)]
+    if isinstance(spec, list):  # fallbacks, tried in order
+        return [t for v in spec for t in _entry_targets(pkg_dir, v)]
+    if not isinstance(spec, str) or not spec.startswith("."):
+        return []
+    rel = posixpath.normpath(posixpath.join(pkg_dir, spec)).removesuffix(".d.ts")
+    head, _, tail = posixpath.normpath(spec).partition("/")
+    if head in _BUILD_DIRS and tail:  # `./dist/index.js` built from `src/index.ts`
+        return [
+            rel,
+            *(posixpath.normpath(posixpath.join(pkg_dir, d, tail)) for d in ("src", "source")),
+        ]
+    return [rel]
+
+
+#: Folders whose `package.json` is a copy, not the package: a test fixture or an example
+#: may reuse the real package's name.
+_NOT_THE_PACKAGE_RE = re.compile(
+    r"(?i)fixture|example|sample|demo|(?:^|/)(?:tests?|e2e|node_modules)(?:/|$)"
+)
+
+
+def _dot_relative(spec: Any) -> Any:
+    return f"./{spec}" if isinstance(spec, str) and spec and not spec.startswith(".") else spec
+
+
+def _subpath_row(key: str, targets: list[str]) -> tuple[str, str, bool, list[str]]:
+    """An alias row for one `exports`/`imports` key: exact, or a `*` pattern."""
+    prefix, star, suffix = key.partition("*")
+    return (prefix, suffix, bool(star), targets)
+
+
+def _package_paths(
+    root: Path, files: Iterable[str], alternates: dict[str, list[str]] | None = None
+) -> list[tuple[str, str, bool, list[str]]]:
+    """Each package's own name as an alias (`import {x} from 'mylib'`), as Node resolves it,
+    and its `imports` field (`#internal/*`)."""
+    rows = []
+    seen: set[str] = set()
+    # The root package first, then real ones before fixture and example copies of the same name.
+    manifests = sorted(
+        package_manifests(root, files),
+        key=lambda m: (m[0] != "", bool(_NOT_THE_PACKAGE_RE.search(m[0])), m[0].count("/"), m[0]),
+    )
+    for pkg_dir, data in manifests:
+        imports = data.get("imports")
+        if isinstance(imports, dict):
+            for key, spec in imports.items():
+                if isinstance(key, str) and key.startswith("#") and key not in seen:
+                    seen.add(key)
+                    rows.append(_subpath_row(key, _entry_targets(pkg_dir, spec)))
+                    if alternates is not None and isinstance(spec, (dict, list)):
+                        alternates[key] = _entry_targets(pkg_dir, spec)
+        name = data.get("name")
+        if not isinstance(name, str) or not name or name in seen:
+            continue
+        seen.add(name)
+        fallbacks = [
+            posixpath.normpath(posixpath.join(pkg_dir, d)) for d in ("src", "source", "lib", ".")
+        ]
+        exports = data.get("exports")
+        if not isinstance(exports, dict) or not any(str(k).startswith(".") for k in exports):
+            exports = {".": exports} if exports is not None else {}
+        main = [
+            t
+            for k in ("source", "module", "main", "types")
+            # `"main": "index.js"` is a path; only `exports`/`imports` insist on `./`.
+            for t in _entry_targets(pkg_dir, _dot_relative(data.get(k)))
+        ]
+        for key, spec in exports.items():
+            sub = str(key).removeprefix(".")
+            targets = _entry_targets(pkg_dir, spec) + (main + fallbacks if not sub else [])
+            rows.append(_subpath_row(name + sub, targets))
+            if alternates is not None and isinstance(spec, (dict, list)) and "*" not in sub:
+                alternates[name + sub] = _entry_targets(pkg_dir, spec)
+        if "." not in exports:
+            rows.append((name, "", False, main + fallbacks))
+        rows.append((f"{name}/", "", True, [posixpath.join(f, "*") for f in fallbacks]))
+    return rows
+
+
+def js_condition_targets(target: str, lang: str, files: set[str], ctx: dict[str, Any]) -> list[str]:
+    """Every existing file a conditional `exports`/`imports` entry can load
+    (`{"import": "./src/index.js", "require": "./lib/index.cjs"}`): each is a real dependency."""
+    out: list[str] = []
+    for t in ctx.get("js_alias_alternates", {}).get(target, ()):
+        hit = next((c for c in _js_stem_cands(t, lang) if c in files), None)
+        if hit and hit not in out:
+            out.append(hit)
+    return out
+
+
+def repo_context(root: Path, files: Iterable[str] = ("package.json",)) -> dict[str, Any]:
+    """Repo-level facts used to resolve imports (Go module path, Rust crate name, JS aliases)."""
     ctx: dict[str, Any] = {}
     gomod = root / "go.mod"
     if gomod.exists():
@@ -519,8 +729,38 @@ def repo_context(root: Path) -> dict[str, Any]:
                     crate_name = parts[1].strip().strip('"').strip("'")
                     ctx["rust_crate"] = crate_name.replace("-", "_")
                     break
-    if js_paths := _tsconfig_paths(root):
-        ctx["js_paths"] = js_paths
+    # tsconfig aliases first: an exact key returns on the first match.
+    alternates: dict[str, list[str]] = {}
+    files = list(files)
+    # Every crate of a Cargo workspace, `my_core` -> `crates/my-core`, for `use my_core::x`.
+    crates = {}
+    for f in files:
+        if posixpath.basename(f) == "Cargo.toml":
+            try:
+                toml = (root / f).read_text("utf8", "replace")
+            except OSError:
+                continue
+            m = re.search(r"^\[package\][^\[]*?^\s*name\s*=\s*[\"']([^\"']+)", toml, re.M | re.S)
+            if m:
+                crates[m.group(1).replace("-", "_")] = posixpath.dirname(f)
+    if crates:
+        ctx["rust_crates"] = crates
+    # A monorepo package's own tsconfig (`apps/web/tsconfig.json`), deepest first, so
+    # `_js_cands` asks the importer's package before the repo-wide table.
+    scoped = []
+    for d in sorted(
+        {posixpath.dirname(f) for f in files if posixpath.basename(f) in _TS_CONFIGS} - {""},
+        key=lambda d: -d.count("/"),
+    ):
+        if "node_modules" not in d.split("/") and (rows := _tsconfig_paths(root, d)):
+            scoped.append((d, rows))
+    if scoped:
+        ctx["js_scoped_paths"] = scoped
+    nested = [row for _, rows in scoped for row in rows]
+    if js_paths := _tsconfig_paths(root) + _package_paths(root, files, alternates) + nested:
+        ctx["js_paths"] = sorted(js_paths, key=lambda row: -len(row[0]))
+    if alternates:
+        ctx["js_alias_alternates"] = alternates
     return ctx
 
 
@@ -680,7 +920,7 @@ class ReceiverResolver:
                     elif d.alias or d.name:
                         bound = d.alias or (d.name or "")
                         imports[bound.split(".", 1)[0]].append(d)
-                elif d.raw.startswith("import"):
+                elif d.raw.startswith(("import", "{")):  # `{ add } = require(...)` too
                     if d.alias or d.name:
                         imports[d.alias or (d.name or "")].append(d)
                 elif m := _JS_EXPORT_RE.match(_js_uncomment(d.raw)):

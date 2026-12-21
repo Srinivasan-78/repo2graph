@@ -14,7 +14,7 @@ from repo2graph.parse import BuildConfig, discover
 def test_max_file_mb_validator():
     assert _max_file_mb("1.5") == 1.5
     assert _max_file_mb("0.1") == 0.1
-    with pytest.raises(argparse.ArgumentTypeError, match=r"must be at least 0\.1"):
+    with pytest.raises(argparse.ArgumentTypeError, match=r"must be a finite number >= 0\.1"):
         _max_file_mb("0.09")
     with pytest.raises(argparse.ArgumentTypeError, match="expected a number, got 'abc'"):
         _max_file_mb("abc")

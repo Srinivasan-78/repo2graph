@@ -301,3 +301,113 @@ def test_completion_warns_when_argcomplete_is_missing(monkeypatch, capsys):
     captured = capsys.readouterr()
     assert "register-python-argcomplete" in captured.out
     assert "repo2graph[completion]" in captured.err
+
+
+def test_a_budget_too_small_for_any_block_says_so_not_nothing_matched(tmp_path, capsys):
+    from conftest import write_simple_repo
+
+    repo = write_simple_repo(tmp_path)
+    out = tmp_path / "out"
+    assert main(["build", str(repo), "-o", str(out)]) == 0
+    capsys.readouterr()
+    assert main(["rag", "hello", "-o", str(out), "--budget", "10"]) == 0
+    err = capsys.readouterr().err
+    assert "did not fit the budget" in err and "no indexed code matched" not in err
+
+
+def test_answer_is_not_sent_when_the_pack_holds_no_code(tmp_path, capsys, monkeypatch):
+    from repo2graph import answer
+
+    monkeypatch.setattr(answer, "stream_answer", lambda *a, **k: pytest.fail("sent to the LLM"))
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    out = tmp_path / "out"
+    assert main(["build", str(empty), "-o", str(out)]) == 0
+    assert main(["rag", "anything", "-o", str(out), "--answer"]) == 1
+    assert "--answer not sent" in capsys.readouterr().err
+
+
+def test_build_says_when_git_history_or_redaction_did_nothing(tmp_path, capsys):
+    from repo2graph.cli import main
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "m.py").write_text("x = 1\n", encoding="utf-8")
+    assert (
+        main(
+            [
+                "build",
+                str(src),
+                "-o",
+                str(tmp_path / "o"),
+                "--git-history",
+                "5",
+                "--secret-policy",
+                "off",
+            ]
+        )
+        == 0
+    )
+    err = capsys.readouterr().err
+    assert "--git-history found no commits" in err and "secret-policy is off" in err
+
+
+def test_rag_says_when_the_budget_left_matching_blocks_out(tmp_path, capsys):
+    repo = tmp_path / "r"
+    repo.mkdir()
+    for i in range(6):
+        (repo / f"m{i}.py").write_text(
+            f"def hello_{i}():\n    return 'hello world {i}' * {i}\n", encoding="utf-8"
+        )
+    out = tmp_path / "out"
+    assert main(["build", str(repo), "-o", str(out)]) == 0
+    capsys.readouterr()
+    assert main(["rag", "hello world", "-o", str(out), "--budget", "200"]) == 0
+    captured = capsys.readouterr()
+    assert "[cite:" in captured.out
+    assert "more matching block(s) did not fit" in captured.err
+
+
+@pytest.mark.parametrize("command", ["query", "rag"])
+def test_query_and_rag_on_an_index_by_dash_o_warn_when_it_is_stale(tmp_path, capsys, command):
+    """The README's `rag "..." -o .r2g` served moved line numbers with no warning; only the
+    `rag <folder> "..."` form checked freshness."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    src = repo / "a.py"
+    src.write_text(
+        'def pick_proxy(url):\n    """Pick a proxy."""\n    return url\n', encoding="utf-8"
+    )
+    out = tmp_path / "idx"
+    main(["build", str(repo), "-o", str(out)])
+    capsys.readouterr()
+    main([command, "pick proxy", "-o", str(out)])
+    assert "stale" not in capsys.readouterr().err
+    src.write_text("# one\n# two\n" + src.read_text(encoding="utf-8"), encoding="utf-8")
+    main([command, "pick proxy", "-o", str(out)])
+    assert "is stale" in capsys.readouterr().err
+
+
+def test_query_takes_an_index_or_repo_dir_like_rag(tmp_path, capsys):
+    """`repo2graph query click "Option"` died with the top-level usage."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "a.py").write_text("def pick_proxy(url):\n    return url\n", encoding="utf-8")
+    assert main(["build", str(repo), "-o", str(repo / ".r2g")]) == 0
+    capsys.readouterr()
+    assert main(["query", str(repo), "pick proxy"]) == 0
+    assert "pick_proxy" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="holds no index"):
+        main(["query", str(tmp_path), "pick proxy"])
+
+
+def test_query_finds_the_cwd_index_built_from_its_target(tmp_path, capsys, monkeypatch):
+    """`build proj` then `query proj "..."` told the user to run the build they had just run."""
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    (repo / "a.py").write_text("def pick_proxy(url):\n    return url\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert main(["build", "proj"]) == 0
+    capsys.readouterr()
+    assert main(["query", "proj", "pick proxy"]) == 0
+    assert "pick_proxy" in capsys.readouterr().out

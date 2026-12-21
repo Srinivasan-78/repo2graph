@@ -1346,7 +1346,8 @@ def test_kotlin_swift_receivers(lang, src, caller, self_head, tail, head):
         (
             {
                 "A.cs": "class Bag { public void Add(int x){} }\n"
-                "class A { void F(System.Collections.Generic.List<int> l){ l.Add(1); } }\n"
+                # `var`: the receiver's type is unknown, so the guess is kept and demoted
+                "class A { void F(){ var l = Make(); l.Add(1); } }\n"
             },
             "sym:A.cs::A.F",
             "sym:A.cs::Bag.Add",

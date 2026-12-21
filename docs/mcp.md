@@ -80,8 +80,9 @@ handshake for the minute a large repo takes to parse makes the server look dead.
 Doing it on first call keeps the handshake from waiting on a build, and the index
 is written to disk either way — so even if that one slow call times out in your
 client, the work is not lost and retrying is fast. The handshake itself is not
-free: importing the `mcp` SDK takes a few seconds on its own (about 4-5 s
-measured on Windows with mcp 2.4), before the server can answer `initialize`.
+free: importing the `mcp` SDK takes about a second on its own (1.0-1.4 s
+measured on Windows with mcp 2.4, warm disk cache; a cold first start is slower),
+before the server can answer `initialize`.
 
 Build ahead of time if you would rather the first question be fast:
 
@@ -228,7 +229,7 @@ the installed version. Grouped by what they change:
 | Flag | Default | What it does |
 | --- | --- | --- |
 | `--transport` | `stdio` | Transport protocol: `stdio` (default) or `sse` (HTTP Server-Sent Events). |
-| `--host` | `127.0.0.1` | Host address to bind the SSE HTTP server to (e.g. `0.0.0.0` in containers). |
+| `--host` | `127.0.0.1` | Host address to bind the SSE HTTP server to (e.g. `0.0.0.0` in containers). A non-loopback host is refused unless `--auth-token` is set. |
 | `--port` | `8080` | Port for the SSE HTTP server, 1-65535. |
 | `--auth-token` | none | Bearer token required to access SSE endpoints. Also read from `REPO2GRAPH_MCP_AUTH_TOKEN`. Requests without a valid bearer token are rejected with HTTP 401. Health probes `/healthz` and `/readyz` remain unauthenticated for container orchestrators. |
 
@@ -240,7 +241,7 @@ the installed version. Grouped by what they change:
 | `repo_search` | `query`, optional `k`, `hops`, `budget_tokens`, `cursor`, `repo_map`, `detail`, `path_prefix`, `lang` | Seed chunks plus their graph neighbours, each block headed `[cite: path:start-end]`. `detail: "outline"` instead lists up to 20 matches, best first, one `path:start-end name: first line` each: a few hundred tokens, for an agent that will read selectively. `path_prefix` (`src/auth/`) and `lang` (`python`) keep out code from elsewhere, linked code included. Pass `cursor` to page through further seeds ([Pagination](#pagination-389)). An unpaged reply cut to fit `budget_tokens` opens with `_note: results were cut to fit budget_tokens=N (max 12000); raise it or page with cursor="" to see the rest._` (at the maximum it names paging only). A page trimmed to fit opens with `_note: this page was cut to fit budget_tokens=N; ..._`. |
 | `repo_neighbours` | `node_id`, optional `hops`, `limit`, `min_confidence`, `cursor`, `format` | A node's callers, callees, base classes, imports, tests (`TESTS`) and definitions, with edge direction, the surest links first. `min_confidence` drops `CALLS`/`TESTS` edges below it; `1.0` keeps only unambiguous ones. Pass `cursor` to page past `limit` ([Pagination](#pagination-389)). `format: "json"` returns the same rows as JSON ([below](#repo_neighbours-json-output-400)). |
 | `repo_find_symbol` | `name`, or `path` and `line`; optional `kind`, `path_prefix`, `limit` | Name -> `node_id`(s), or the symbols enclosing a file position: JSON array of `{node_id, name, qualname, kind, path, start_line, end_line, lang}`. `name` may be qualified (`Index.pack_context`), a node id or a file path, as `repo_neighbours` takes it. |
-| `repo_read` | `path`, optional `start_line`, `end_line`, `context` | A widened `[cite: path:start-end]` citation window, read from the index rather than the filesystem. Any span another tool cites can be widened, a file's module-level lines (imports, constants) included. |
+| `repo_read` | `path`, optional `start_line`, `end_line`, `context` | A widened `[cite: path:start-end]` citation window, read from the index rather than the filesystem. Any span another tool cites can be widened, a file's module-level lines (imports, constants) included, unless they total under 40 characters (one `import click`): those are not indexed, and the refusal says so. |
 | `repo_path_between` | `from_id`, `to_id`, optional `max_hops`, `edge_types`, `max_paths` | Bounded, bidirectional path(s) between two node_ids, with per-edge and minimum confidence. |
 | `repo_blast_radius` | `node_id`, optional `max_hops`, `include_cochange`, `limit` | Reverse reachability from a node_id: callers, subclasses, importers and co-changed files, by hop distance. |
 | `repo_cache_stats` | none | JSON object with cache metrics (hits, misses, size, etc.). |
@@ -413,7 +414,7 @@ What a page is:
 | Tool | One page | Free to change between pages |
 | --- | --- | --- |
 | `repo_neighbours` | The next `limit` rows (max 50) of one deterministic walk. Pages are disjoint and together list every neighbour, up to 1 000. The header says which rows it holds: `neighbours of X (rows 51-60):`. | `limit` |
-| `repo_search` | The next `k` seeds (max 50) of a fixed 600-candidate ranking, with their graph neighbours, cut at the first seed that does not fit the budget — that seed opens the next page rather than being dropped. When paging, the repo map is only on the first page; unpaged, it is added only when the code leaves room. A later page never repeats an earlier page's seeds. | `k`, `budget_tokens` |
+| `repo_search` | The next `k` seeds (max 50) of a fixed 600-candidate ranking, with their graph neighbours, cut at the first seed that does not fit the budget — that seed opens the next page rather than being dropped. A seed too large for a whole page's budget can never fit, so it is stepped over with a note saying to raise `budget_tokens`. When paging, the repo map is only on the first page; unpaged, it is added only when the code leaves room. A later page never repeats an earlier page's seeds. | `k`, `budget_tokens` |
 
 Every page is held to the same ceilings as an unpaged reply: `limit` ≤ 50
 rows, `k` ≤ 50, and at most `budget_tokens` (itself ≤ 12 000) tokens with the
@@ -1172,4 +1173,3 @@ Otherwise a restarted container [refuses the index](../.github/SECURITY.md#conta
 - **`GET /sse`**: Establishes a Server-Sent Events stream for an MCP session.
 - **`POST /messages?session_id=<id>`**: Submits client JSON-RPC messages for the active session.
 - **`GET /healthz` and `GET /readyz`**: Standard Kubernetes liveness and readiness probes returning `200 OK`. These endpoints are exempt from Bearer authentication so orchestrator probes succeed without credential exposure.
-

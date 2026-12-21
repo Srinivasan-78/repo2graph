@@ -59,6 +59,11 @@ if not report.is_valid:
 
 ## Build, export, fetch, draw
 
+Run it as a script under `if __name__ == "__main__":`, as below: `build` parses
+in worker processes, and on Windows and macOS each worker re-imports the main
+script, so a build at module top level is refused there and falls back to one
+process.
+
 ```python
 from pathlib import Path
 from repo2graph import build, iter_chunks, write_html
@@ -66,28 +71,36 @@ from repo2graph.export import dump_all
 from repo2graph.fetch import index_github
 from repo2graph.viz import LoadedGraph
 
-# 1. Build the repository graph in memory
-g = build(Path("."), git_history=200, jobs=0)
-print(f"Graph ready: {len(g.nodes)} nodes, {len(g.edges)} edges")
 
-# 2. Stream retrieval chunks to disk and dump artifacts.
-#    Chunks are yielded one at a time, keeping memory bounded.
-written, count = dump_all(
-    g,
-    chunks=iter_chunks(g),
-    outdir=Path(".r2g"),
-    formats={"jsonl", "graphml", "cypher", "overview", "html"},
-    viz_nodes=300,
-)
-print(f"Wrote {len(written)} artifacts ({count} chunks) to .r2g")
+def main() -> None:
+    # 1. Build the repository graph in memory
+    g = build(Path("."), git_history=200, jobs=0)
+    print(f"Graph ready: {len(g.nodes)} nodes, {len(g.edges)} edges")
 
-# 3. Or clone and index a remote GitHub repository in one call
-meta = index_github("psf/requests", outdir=Path("out/requests"), git_history=200)
-print(f"Indexed {meta['repo']} @ {meta['commit']}: {meta['nodes']} nodes, {meta['chunks']} chunks")
+    # 2. Stream retrieval chunks to disk and dump artifacts.
+    #    Chunks are yielded one at a time, keeping memory bounded.
+    written, count = dump_all(
+        g,
+        chunks=iter_chunks(g),
+        outdir=Path(".r2g"),
+        formats={"jsonl", "graphml", "cypher", "overview", "html"},
+        viz_nodes=300,
+    )
+    print(f"Wrote {len(written)} artifacts ({count} chunks) to .r2g")
 
-# 4. Redraw the interactive HTML map from an existing index with a custom node cap.
-#    The parameter is `max_nodes` here; the CLI spells the same thing `--viz-nodes`.
-write_html(LoadedGraph(Path(".r2g")), Path(".r2g/human/graph.html"), max_nodes=80)
+    # 3. Or clone and index a remote GitHub repository in one call
+    meta = index_github("psf/requests", outdir=Path("out/requests"), git_history=200)
+    print(
+        f"Indexed {meta['repo']} @ {meta['commit']}: {meta['nodes']} nodes, {meta['chunks']} chunks"
+    )
+
+    # 4. Redraw the interactive HTML map from an existing index with a custom node cap.
+    #    The parameter is `max_nodes` here; the CLI spells the same thing `--viz-nodes`.
+    write_html(LoadedGraph(Path(".r2g")), Path(".r2g/human/graph.html"), max_nodes=80)
+
+
+if __name__ == "__main__":
+    main()
 ```
 
 ## Graph-aware retrieval

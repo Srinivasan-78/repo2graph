@@ -252,7 +252,7 @@ def test_cli_diff_base_commit_affected_tests_golden(tmp_path, capsys):
 
     # Modify verify_token in auth/jwt.py
     jwt_file.write_text(
-        "def verify_token(t):\n    # modified logic\n    return check_token(t)\n\n"
+        "def verify_token(t):\n    t = t.strip()  # modified logic\n    return check_token(t)\n\n"
         "def check_token(t):\n    return bool(t)\n",
         encoding="utf-8",
     )

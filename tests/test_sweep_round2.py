@@ -478,4 +478,8 @@ def test_a_git_that_cannot_locate_the_repo_raises_value_error(monkeypatch):
 
 def test_an_end_marker_with_no_body_keeps_the_code_before_it():
     text = 'keep = 7; marker = "-----END RSA PRIVATE KEY-----"\n'
-    assert security._pem_spans(text) == [(text.index("-----END"), text.index('"\n'))]
+    # A marker that is a whole string literal names the format and hides no key.
+    assert security._pem_spans(text) == []
+    body = "keep = 7\nMIIEowIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7MhgHcTz6sE2I2yPB\n"
+    text = body + "-----END RSA PRIVATE KEY-----\n"
+    assert security._pem_spans(text)[0][0] > 0

@@ -49,6 +49,613 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- Secret redaction slowed builds badly: on sqlalchemy it took more than half the build time.
+  A rule now skips any text that lacks every literal its matches must contain. The literals
+  are read from the rule's own regex, so no match can be missed. Keyword-line scanning is
+  limited to rules that cannot span lines. Together these make redaction about three times
+  faster on real code, with the same output on the regression repos. The Terraform
+  `variable "x_password" { ... default = "X" }` form, which the keyword-line scan had cut
+  short, is redacted again.
+- Redaction missed these secret values:
+  - An XML secret element with attributes, a `<Value>` child or a short tag name: FileZilla
+    `<Pass encoding="base64">`, WS-Security `<wsse:Password Type=...>`, Windows unattend
+    `<AdministratorPassword><Value>`, `<pwd>`, `<SecretKey>`, `<keyPass>`.
+  - An element value split across lines.
+  - A plist `<data>` value, a `.resx` `<data name="ApiKey"><value>`, and Android
+    `google_maps_key`.
+  - A vendor key named for its service: `consumer_key`, `subscription_key`,
+    `Ocp-Apim-Subscription-Key`, OpenWeatherMap `appid`, `x-functions-key`, `weatherKey`.
+  - A CloudFormation password parameter's `Default:`.
+  - Bare xAI, Replicate, Notion, Doppler, Mapbox-secret and Terraform Cloud tokens.
+- Redaction no longer hides these values:
+  - design tokens, prices and labels in a table column headed `Token`
+  - table cells holding spaces
+- A run of underscores no longer makes redaction take quadratic time.
+- `affected-tests` missed these tests:
+  - The tests of code reading an edited class attribute or enum member (`Cfg.MAX`,
+    `Color.Red`) when no method changed.
+  - The tests of a method passed through a typed receiver (`mapper::toDto`,
+    `xs.map(this.mapper.toDto)`).
+  - The users of an edited Go interface or type constraint.
+  - The tests of a module loaded by `importlib.import_module("app.x")`.
+- `affected-tests` no longer reads a Kotlin primary constructor as a framework base, so the
+  selection is no longer marked incomplete for that reason.
+- An unresolved alias import in a monorepo now matches only files of its own package.
+
+- `affected-tests` returned an empty selection, marked complete, for a TypeScript path alias
+  kept outside the root `tsconfig.json`. Aliases are now read through `extends`, through the
+  `references` of a solution config (Vite's `tsconfig.app.json`), and from an Nx
+  `tsconfig.base.json`. An import through an alias the index never resolved (Vite
+  `resolve.alias`, Jest `moduleNameMapper`) is matched to the edited file by path suffix,
+  with an incomplete note. A Java, Kotlin or C# call on a variable declared with a library
+  type (`List<String> xs; xs.add(s)`) no longer binds to a same-named repo method, so editing
+  `Calc.add` stops selecting every test that adds to a list. An inferred (`var`, `val x =`),
+  `Object` or `Any` receiver is still a guess and is kept. A Go method implementing an
+  interface no longer marks the selection incomplete, and a Rust function with a doc test
+  now does, since `cargo test --doc` is what runs it.
+- Redaction missed URL credentials with an empty user (`rediss://:X@host`, `nats://:X@h`),
+  spaced labels (`"API Key": "X"`, `Secret Key: X`), salts and peppers (WordPress
+  `NONCE_SALT`, `HASH_SALT`, `'salt' => 'X'`), Wi-Fi and IPsec pre-shared keys (`psk=`,
+  `: PSK "X"`), a password or API-key column in a CSV, TSV or Markdown table, and labelled
+  values in documents (`**Password:** X`, `<b>Token:</b> X`, ``the password is `X` ``). It
+  no longer hides an unquoted 1Password reference (`DB_PASSWORD: op://vault/item/password`).
+  Crafted one-line inputs (`token: ` repeated, a key followed by a megabyte of spaces,
+  `password=` repeated) took 10 to 14 seconds per megabyte and now take under 6.
+- `affected-tests` missed tests that reach code by name rather than by call. A test file
+  naming the edited class (Java `Repo.class`, Kotlin `Greeter::class`, C# `typeof(Greeter)`,
+  or a Ruby constant in a spec, as `RSpec.describe Author` with `create(:author)`) is now
+  selected. A Django view reaches the tests that `reverse("item-list")` or `url_for` it and,
+  with `--framework-edges`, those requesting its URL prefix (`client.get("/shop/")`); an
+  edited `management/commands/restock.py` reaches `call_command("restock")`. An ambiguous
+  Java/Kotlin call keeps only the candidates in the caller's package or its imports, so
+  `a.run(1)` in `com.a` no longer selects the tests of an unrelated `com.b.B.run`. A method
+  inherited from a class that is never imported is still kept, and so is every candidate
+  when none is visible. A Spring handler (`@RequestMapping("/api")` plus `@GetMapping("/pay")`)
+  and a Laravel controller method named in `routes/*.php` reach the tests requesting their
+  path (`rest.getForObject("/api/pay")`, `$this->get('/cart/1')`), without `--framework-edges`.
+- `affected-tests` marked a selection incomplete because a Python source method was named
+  like a test (Flask's `Flask.test_client`). pytest collects no file outside `python_files`,
+  so only other languages' in-source tests (Rust `mod tests`) now count.
+- A Python package kept under `lib/` (SQLAlchemy's `where = ["lib"]`) was never an import root:
+  `from sqlalchemy.orm import Session` stayed unresolved, `s = Session(); s.add(x)` lost its
+  receiver type, and `affected-tests` dropped the tests calling `Session.add`. Every top-level
+  folder that holds a package is now a root, checked after the importing file's own folders so
+  side-by-side trees (`python2/pkg`, `python3/pkg`) each import their own copy.
+- `affected-tests` dropped a test that passes a re-exported function as a value
+  (`CliRunner().invoke(cli)` with `cli` from the package `__init__`): it found the test as a
+  user but never recorded it. A module-level registry (`HANDLERS = {"up": f}`, even in a
+  small file with no chunk for module code) is no longer credited to the next function
+  below it. Reaching a constructor no longer walks up to its base class's `__init__`, which
+  had pulled in the tests of every sibling exception class.
+- `affected-tests` follows more value uses and Rust layouts: a function held in a
+  module-level registry (`HANDLERS = {"up": fmt}`, with an incomplete note since every
+  importer is walked), a qualified reference (`key=fmt.fmt_lower`), a Java/Kotlin method
+  reference (`Fmt::shout`), a reference through an `__init__.py` or barrel re-export, a
+  decorator argument (`@click.option(callback=f)` belongs to the decorated function), Cargo
+  workspace member crates (`use my_core::shout`), and multi-file test targets
+  (`tests/integration/main.rs` with `mod helpers;`). A deleted method is matched by its old
+  line, so deleting `Request.summary` no longer seeds `Response.summary` in the same file.
+- `affected-tests` missed tests silently in four ways. A function passed as a value
+  (`xs.map(fmt)`, `map(fmt, xs)`, C# `Sum(Calculator.Gross)`) now reaches the tests of the
+  code that passes it. A Rust crate-root `pub use` re-export and a `mod common;` test helper
+  now reach the integration tests that use them. A deleted function seeds the walk when the
+  index still holds it, and otherwise selects the tests naming it with an incomplete note.
+  Deleting a whole function no longer marks every symbol in its file as modified, which had
+  selected the entire suite.
+- Redaction missed a secret stored as a key/value pair: Postman environments and
+  collections (`{"key": "api_key", "value": "X"}`), Azure ARM parameters
+  (`"adminPassword": {"value": "X"}`), CloudFormation `ParameterKey`/`ParameterValue`, CI
+  `- key:`/`value:` lists, SSM exports and `aws ssm put-parameter --name ... --value X`. It
+  no longer hides a TypeScript non-null env read (`process.env.AUTH_SECRET!`) or a header
+  name constant (`API_KEY_HEADER = "X-API-Key"`).
+- `affected-tests` silently missed tests when the walk reached a method nothing calls by
+  name, such as a `@property`, a TypeScript getter, a protocol dunder (`__exit__`,
+  `__iter__`) or a handler in a class-level dispatch table. It now continues through the
+  class's users. A method passed as a value (`map(self._norm, xs)`,
+  `mux.HandleFunc("/x", h.List)` in Go) now reaches the tests of the code that uses it.
+- `affected-tests` silently missed tests in four more common shapes, now handled:
+  - a closure inside a decorator factory (`route` returning `decorator`); the walk now
+    continues to the enclosing function.
+  - a class built only by a factory (`cls(...)` in a classmethod, Rust `Type::new()`,
+    Java `Money.of`); the walk now follows the factory's callers.
+  - a React component rendered as `<Button />`.
+  - `@app.before_request` above a nested `def before_request` in two tests. Each was
+    resolved to the other test's nested function instead of `Scaffold.before_request`.
+    An attribute call no longer resolves to a function nested in another function.
+- A value use was dropped whenever the user's own chunk header named the edited file
+  (`# calls: src/core/Button.tsx::...`).
+- `affected-tests` adds a `module_level_changes` field, and the text output adds a
+  matching note, listing files changed outside any function or class, where every
+  symbol counts as modified.
+- Redaction missed passwords in compose healthcheck arrays (`"-pX"`, `"-a", "X"`,
+  `"-P", "X"`) and on `sqlcmd`, `bcp`, `mongosh`, `twine` and `mosquitto_pub` command
+  lines. It also missed:
+  - an AWS secret passed right after its `AKIA` id.
+  - a Telegram token inside an `api.telegram.org/bot...` URL.
+  - `basic_auth=`/`http_auth=` tuples, `PlainCredentials`, `PlainTextAuthProvider`,
+    `HttpBasicAuthenticator` and `CURLOPT_USERPWD`.
+  - `AuthenticationHeaderValue("Bearer", X)`.
+  - java-jwt/jjwt/`SecretKeySpec`/Go `SignedString` keys.
+  - Gradle `buildConfigField ... '"X"'`.
+
+  It no longer hides an image version tag (`sealed-secrets-controller:v0.24.0`) or a
+  storage-key label that spells its own secret word (`TOKEN_KEY = "myapp.auth.token.v1"`).
+- The graph now has edges for a React component rendered as `<Button />` and for calls
+  inside Rust macro arguments (`assert_eq!(render("1"), ...)`). Before, `affected-tests`
+  lost a render chain after one hop and missed most Rust test bodies.
+- `affected-tests` no longer stops silently in three other cases:
+  - at methods that call only each other (`get_source` and `_get_source_fast`).
+  - at a handler a decorator registers (`@bp.route`, `@app.task`); it now walks to the
+    code that imports the handler's module, such as the app factory.
+  - at a class only a framework builds (a Django view routed by `as_view()`).
+
+  The last two are named in the incomplete note.
+- Removed the optional Rust core (`rust-scanner/`, `repo2graph._native`). No wheel, image
+  or launcher shipped it; the pure-Python path, which every install already ran, is now
+  the only one. `REPO2GRAPH_NO_RUST`, `make build-rust`, the doctor "Rust Core" check and
+  the `rust-core` CI job are gone.
+- The MCP server opens the `graph.sqlite` query cache when it is current, as
+  `repo2graph query` does, and falls back to the JSONL otherwise. On a 256 MB-edges index
+  loading drops from 17.9 s and 2.1 GB to 11 ms and 36 MB. A reload closes the old cache
+  first, so on Windows a background refresh can replace it.
+- Builds started by the MCP server (first use, refresh, setup) now write the sqlite query
+  cache, as `repo2graph build` does.
+- Serve-time secret redaction is memoised by exact text, with fixed bounds (2048 chunks up
+  to 8K characters, 32 rejoined symbols up to 256K). Warm `pack_context` on flask goes
+  from 691 ms to 9 ms with identical output.
+- Incremental builds: the clean-text cache now holds 100,000 digests (was 20,000) and keeps
+  a subset above that instead of none. On flask a one-file incremental rebuild takes 1.4 s
+  instead of 5.6 s.
+- Security: `repo_read` no longer lets a source line pose as a `### [cite: …]` header;
+  such lines are escaped as the `ask` pack already did. This also fixes a truncated
+  `repo_read` reply that left the real citation claiming lines it no longer showed.
+- Security: `explain-path` no longer reports a credential file as indexable when its path
+  is spelled with a trailing `..` (e.g. `.env/src/..` on Windows).
+- A file whose parser raised was indexed with no symbols and no warning; it is now counted
+  as `skipped_parse_crash` and warned about, like a crashed parse worker.
+- Removed unused MCP cache-hint constants (`cache.CACHE_METADATA`, `cache_metadata()`);
+  despite their comment they were never sent to clients.
+- Discovery's three hand-rolled git calls now go through `integrity.run_git`.
+- CI: the publish job pins `build==1.6.1` and `twine==7.0.0`.
+- CI: one aggregate `CI gate` job that branch protection can require in place of every
+  matrix cell.
+- The secret scanner no longer rescans a whole file when it holds one `\"` (only those
+  lines), and runs the key-list rules only from lines that open a list: about 2.3x
+  faster on this package's own source. A test now holds the scan to a speed budget.
+- Redaction now catches more ways of writing a secret:
+  - a string with a prefix other than `b` (`API_KEY = f"..."`, `r"..."`, `u"..."`)
+  - a comparison against a literal (`if x_api_key != "..."`, `!==`, `assert token == "..."`,
+    `expect(token).toBe("...")`)
+  - a list of keys under a plural secret name (`ALLOWED_API_KEYS = [...]`, YAML `api_keys:`
+    items, JSON `"apiKeys": [...]`)
+  - Go `smtp.PlainAuth` and `gomail.NewDialer` passwords.
+- Redaction now also catches:
+  - an AWS secret on the same line as its key id: the IAM console's `credentials.csv`,
+    `create-access-key --output text`, a Markdown table row
+  - basic auth with a variable user name (`auth=(username, "...")`,
+    `auth=(os.environ["U"], "...")`, `SetBasicAuth(cfg.User, "...")`)
+  - key lists for rotation: `SECRET_KEY_FALLBACKS`, `FERNET_KEYS`, `SIGNING_KEYS`,
+    `ENCRYPTION_KEYS`
+  - keytool and jarsigner `-storepass` / `-keypass`
+  - an f-string password with no fields (`password = f"..."`, `"password": f"..."`)
+  - Spring `setBasicAuth` and `basicAuthentication`
+  - Apache `UsernamePasswordCredentials`
+  - `CURLOPT_USERPWD =>` and pycurl `USERPWD`
+  - Notion `ntn_` tokens
+  - Fernet keys (Airflow `AIRFLOW__CORE__FERNET_KEY`, `fernet_key` in `airflow.cfg`)
+  - `mysql -p'...'` with a quoted password
+  - PowerShell `-Password '...'`
+  - camelCase `*Pass` names (`smtpPass`, `certPass`, `domainPass`, Tomcat `keystorePass`)
+    and glued ones with a service prefix (`dbpass`, `DBPASS`, `$mysqlpass`); a glued name
+    without one (`renderPass`, `boardingPass`, `testPass`) is redacted only when its value
+    looks like a password, not a label (`ShadowMap_01`, `BP-2024-0815`)
+  - `passphrase` in quoted assignments and JSON keys
+  - PDO, mysqli and Sequelize given variable host and user arguments
+  - C# `@"..."` and `$"..."` strings
+  - a Go MySQL DSN without `tcp(...)` (`root:X@/app`)
+  - Python bytes-literal keys (`FERNET_KEY = b'...'`, `AES_KEY = rb'...'`)
+  - PHP/Ruby/Perl `=>` keys named `pass`, `pwd`, `passphrase`, `DB_PASS` or `smtpPass`
+  - basic auth built inline: `btoa("user:...")`, `Buffer.from("user:...")`,
+    `b64encode(b"user:...")`, Java `encodeToString("user:...".getBytes())`, PHP
+    `base64_encode`, Go `EncodeToString([]byte(...))`, C# `ToBase64String(...GetBytes(...))`,
+    Rust `STANDARD.encode`, js-base64, Dart, `printBase64Binary`, `codecs.encode`, with an
+    f-string or template user, and shell `echo -n` / `printf '%s'` piped to `base64` or
+    `openssl base64`, and `base64 <<< "user:..."`
+  - a literal default under a secret-named key (`PASSWORD: ${PASSWORD:-...}`,
+    `PASS="${1:-...}"`) and in a URL's password place under any variable name
+    (`postgres://app:${PGPW:-...}@db`).
+  - a literal fallback or branch under a secret name (`api_key = args.api_key or "..."`,
+    `opts.apiKey ?? "..."`, `isProd ? "..." : "dev"`, Rust `.unwrap_or("...")`), a value on
+    the line after `password = (` or `\`, argparse/click password-flag defaults and clap
+    `default_value` over a `password` field
+  - an Authorization header value with any scheme or none (`headers["Authorization"] =
+    "Token ..."`, `-H "Authorization: ..."`, `f"ApiKey ..."`), a function or getter
+    returning a literal under a secret name (`def get_api_key(): return "..."`, `get apiKey()
+    { return "..." }`, Kotlin `by lazy { "..." }`), Rust `Some("...".into())` and
+    `String::from` wrappers, Helm `| default "..."`, ORM `default="..."`, C++ `token{"..."}`,
+    and vendor tokens by prefix (Docker `dckr_pat_`, Groq `gsk_`, Grafana, Linear, Supabase,
+    Postman, New Relic, Pulumi, Databricks, Atlassian, Square, Slack `xapp-`, Google `ya29.`,
+    Tavily, Perplexity, NVIDIA, Vercel Blob, Sentry, 1Password)
+  - typed declarations, wrapped or not (Kotlin/Swift `var apiKey: String? = "..."`, Rust
+    `let token: Option<String> = Some("...".into())`), C# auto-properties (`{ get; set; } =
+    "..."`), Go struct-tag defaults (`default:"..."`, `envDefault:"..."`), and an AWS secret
+    on the line after its key id
+  - a PuTTY key pasted into another file, through its `Private-MAC` line, and a PEM key
+    built from string literals (`"-----BEGIN..." + "MIIE..."`, an array joined by `\n`)
+- Redaction is linear on one long line holding many findings (a 120 KB one-line JSON took
+  54 s), and a run of `-----` separators no longer slows it (1 MB: 10 s to 2 s).
+- Redaction no longer hides openssl's `-password pass:$VAR` / `env:VAR` references.
+- Redaction no longer hides any of these:
+  - Python slices (`token = token[1:]`) and f-strings made of code fields
+    (`f"?access_token={access_token}"`, `f"{user.id}:{secrets.token_hex(16)}"`)
+  - lists of secret names (compose `secrets:`, `REQUIRED_SECRETS = ["DB_PASSWORD_2"]`)
+  - BuildKit secret mounts (`docker build` with `id=npmrc,src=.npmrc`)
+  - `r"..."` validation patterns and `*_RE` names
+  - keys ending in `Param`, `CookieName`, `Ref`, `_type`, `_policy` or `_secret_name`
+  - setting defaults under a secret-like key (`MAX_TOKENS: ${MAX_TOKENS:-409600}`,
+    `PASSWORD_AUTH: ${PASSWORD_AUTH:-enabled}`)
+  - render and compiler passes (`renderPass = "ShadowMap_01"`), C# `@"..."` regex
+    patterns, PowerShell `-Password (Read-Host ...)` expressions
+  - JS template literals made of fields (`` `tok_${crypto.randomUUID()}` ``) and URL
+    placeholders (`postgres://{user}:{password}@host`, `app:${DB_PASSWORD}@db`,
+    `x-access-token:$GITHUB_TOKEN@github.com`, `%(password)s`, `%s`, `<password>`)
+  - PHP and Perl array or hash reads (`$config['password']`, `$ENV{DB_PASSWORD}`) and a
+    Python `lambda:` under a secret name
+  - nullable type annotations (`val apiKey: String?`, `func auth(token: String?)`)
+  - storage and cookie names with a version (`ACCESS_TOKEN_KEY = "accessTokenV2"`)
+  - byte-string prompts and escape bytes (`PASSWORD_PROMPT = b"Password: "`,
+    `SYNC_TOKEN = b"\x00\x01"`) and names ending in `_prompt`
+  - the host and port after a compose default in a URL
+    (`postgres://u:${POSTGRES_PASSWORD:-...}@db:5432/app` keeps `@db:5432/app`).
+- `affected-tests` changes:
+  - `from .routers import users` now links to `routers/users.py`, not only the package
+    `__init__`: the standard FastAPI layout reaches its `TestClient` tests.
+  - A function given to a method's decorator (`@cached(key=cache_key)`, a multi-line
+    `@retry(...)`) reaches that method's tests.
+  - A Kotlin, C# or Java function used as a value from another package folder (`import
+    util.logIt`, `using App.Util;`, `import com.x.util.*;`), and a Swift one anywhere in
+    its module, is followed. A property or local of the same name (`item.price`, `let price`)
+    is not a use of the function.
+  - A typed field (`fmts: Record<string, (s: string) => string> = {`) is no longer read
+    as a method, and a multi-line Java/C#/TS signature no longer turns its body into
+    class-level code.
+  - Calls with explicit type arguments are calls: Rust `util::ident::<i32>(x)` and Go
+    `util.Generic[int](x)` now reach their callers' tests, and a function reference in a
+    one-line body (Kotlin `fun f() = xs.map(::g)`, Swift `{ return xs.map(g) }`) is a use.
+  - Rust: a method called on an expression (`Rect::square(1).scaled(2)`) no longer resolves
+    to a test function of the same name, `super::fm()` calls resolve, and an `impl Add for
+    Point` in another file reaches the tests that use `Point`.
+  - An edit that reaches the constructor of a class built at load time (`CONF = Conf()`,
+    `static final Conf INSTANCE = new Conf()`, an enum constant, a Kotlin `object`) reaches
+    the tests of every member of that class.
+  - Java and C# records are classes: a compact constructor or record method edit reaches its
+    tests, and `List.of(...)` / `new List<int>().Add(1)` no longer resolve to a record's
+    `of` / `Add`.
+  - An edited TypeScript interface or type reaches the code that imports and names it.
+  - A jest snapshot edit selects the test that owns it.
+  - A jest manual mock (`src/__mocks__/api.js`) reaches the tests that mock `src/api.js`.
+  - A one-letter Kotlin function reference (`xs.map(::g)`) is followed.
+  - The fixture warning names `--framework-edges`, which tracks pytest fixtures.
+  - Hub-class edits in large repos are faster (sqlalchemy `self_group`: 35 s to 23 s).
+  - A function or class held in a class body (`fmts = {"lower": lower}`, DRF
+    `serializer_class = UserSerializer`, `field(default_factory=make_retry)`, a Java
+    `static final Map` of method references) now reaches the class and the methods that
+    read that field.
+  - Kotlin function references (`xs.map(::transform)`, `"a" to ::handleA`) are value uses.
+  - Docstring examples (`client = Client()` in a module docstring, doctest lines) no
+    longer count as module-level code.
+  - Kotlin `fun`, Swift `public func` and Rust `const fn` bodies are no module-level code.
+  - A class used as a value (`DECODERS = {"gzip": GzipDecoder}`, `retry_cls=Retry`) now
+    reaches its users' tests when its constructor or class body changes; a default on the
+    last parameter of any function is now seen too.
+  - Java, C# and Kotlin method edits no longer mark their callers' files as module-level
+    values (which walked every importer).
+  - Source reads are cached per run: a sqlalchemy diff that took 148 s takes 16 s.
+  - A Celery task or Flask view that a unit test calls directly now still reaches the
+    tests that go through the framework (`.delay()` callers, the test client).
+  - A class given to FastAPI `Depends` is now followed.
+  - A same-named Rust function in another module (`list` in each axum route file) no
+    longer counts as a use.
+  - Module-level calls and instances (`FLAGS = load_flags()`, `client = Client()`) now
+    reach the tests of the code importing that module.
+  - FastAPI `PagerDep = Annotated[Pager, Depends()]` aliases are followed.
+  - A handler that other code also calls (a Celery task run by a CLI and queued by a
+    view) still reaches its framework-path tests.
+  - Value uses through an import alias are followed: `normalize as norm`, then
+    `map(norm, xs)`.
+  - The framework walk no longer selects modules that import only a helper sitting next
+    to a route. It still follows a registrar imported under an alias
+    (`router as items_router`) or one included through a file that defines nothing
+    (`api_router.include_router(items.router)`).
+  - The functions that read a module-level value (`def port(): return CONFIG["port"]`)
+    are now walked, so a test reaching them through a package `__init__` or a Rust crate
+    path is found.
+  - A Go package-level `var x = newClient()` now holds its function like other languages
+    do.
+- `affected-tests` follows a function named in a signature, as a parameter default
+  (`cb=helper`) or a FastAPI dependency (`Depends(get_db)`). With `--framework-edges`
+  it also follows `INJECTS` edges.
+- `affected-tests` follows an axum handler named by a crate path
+  (`get(routes::index::handler)`).
+- Blueprint routes imported by a package `__init__.py` that defines nothing are no
+  longer cut off from the app factory that registers them.
+- Redaction missed letters-only passwords such as Gmail app passwords (`'xkqz plmw rtyb vncd'`),
+  `.login(SENDER, "X")` with a variable user, `web.xml` `<param-name>`/`<param-value>`
+  pairs and `name=... value=...` attributes on any XML/HTML element. It no longer hides
+  algorithm, scheme, encoding or store names (`token_encoding = "cl100k_base"`,
+  `PASSWORD_HASHER = "argon2id"`).
+- Redaction missed .NET appSettings keys named `...SecretKey`, `EncryptionKey`, `SigningKey`
+  or `PrivateKey`, secrets in phpunit `<env>`, Tomcat `<Environment>`/`<Parameter>` and
+  `<param>` elements, and Discord bot tokens passed to `client.run(...)`. It no longer hides
+  public token contract addresses (`USDC_TOKEN_ADDRESS = "0x..."`, Solidity `token = 0x...`,
+  Solana `TOKEN_MINT`).
+- Redaction missed WireGuard `PresharedKey`, an unquoted `gpg --passphrase X`, HAProxy
+  `insecure-password` and `stats auth u:X`, Ruby `@api_key ||= 'X'`, setters named for the
+  secret (`SetToken("X")`, `set_password("X")`, `with_api_key("X")`) and PowerShell
+  `Set-Variable -Name ApiKey -Value "X"`. It no longer hides the version pin of a package
+  whose name holds a secret word (`secretstorage==3.3.3`).
+- Redaction now catches a secret-named key followed by a generated-looking value whatever
+  the separator: C `#define`, R `<-`, Objective-C `@"..."`, VB `As String =`, Clojure/EDN,
+  Erlang tuples, `bindpw`/`rootpw`, `setx`, YAML tags and anchors, TOML `"""`, XML CDATA,
+  decode wrappers (`bytes.fromhex`, `b64decode`). It also catches Oracle `IDENTIFIED BY pw`,
+  JWK private members, Ethereum keys handed to a wallet, and `AGE-SECRET-KEY-1`. Keys ending
+  in `_name`, `_file`, `_path`, `_dir` or `_arn` are pointers and are no longer redacted.
+- Redaction missed Makefile assignments (`API_KEY := X`, `?=`, `::=`, `override`), web-server
+  directives that set a secret header or variable (nginx `proxy_set_header`/`add_header`/
+  `fastcgi_param`, Apache `RequestHeader set`/`SetEnv`), CDK `SecretValue.unsafePlainText('X')`,
+  Rust `.bearer_auth("X")`/`.basic_auth("u", Some("X"))`, Play `withAuth`, sbt `Credentials(...)`,
+  Scala `"X-Api-Key" -> "X"`, `wandb.login(key="X")`, `cohere.Client("X")` and Supabase
+  `sb_secret_` keys.
+- Redaction missed defaults wrapped in a settings type (pydantic `SecretStr("X")`,
+  `Field(default="X")`, dataclass `field(default="X")`, `attr.ib`), NestJS
+  `configService.get<string>('JWT_SECRET', 'X')`, and env fallbacks written with `?:` or `??`
+  (Kotlin, PHP, Swift). It no longer hides secret file paths (`POSTGRES_PASSWORD_FILE:
+  /run/secrets/x`, Prometheus `bearer_token_file`).
+- `affected-tests` never selected pytest-relaxed spec files (paramiko's `tests/pkey.py`, whose
+  `class PKey_:` holds the tests), and followed long-shot guesses at a container method
+  (`kwargs.pop(k)` linked to one of 36 project `pop` methods): one line in SQLAlchemy's
+  association proxy selected 238 of 334 test files, now 15. Skipped guesses are counted in
+  `incomplete_reason`.
+- Redaction missed key bytes (`SECRET_KEY = b"X"`, Go `jwtKey = []byte("X")`, Node
+  `Buffer.from("X")`, .NET `Encoding.UTF8.GetBytes("X")`) and ASP.NET's `"Jwt": { "Key": "X" }`.
+  It no longer breaks code that names a PEM format (`s.startswith("-----BEGIN PRIVATE KEY-----")`
+  lost its closing quote and the rest of the line), and keeps integer limits and durations
+  (`MAX_TOKENS = 128000`, `PASSWORD_RESET_TIMEOUT = 259200`), tokenizer names and SQLAlchemy's
+  `logging_token`.
+- Redaction hid ordinary typed code after a secret-named key: `pub token: String,`,
+  `secret: Buffer,`, `password: SecretStr`, `secret: sessionSecret,` and
+  `{ token: accessToken, ... }`, and broke the syntax of f-strings (`f"invalid token: {token}"`)
+  and dict comprehensions (`{token: PathToken(token) for ...}`) in SQLAlchemy. It also missed a
+  token that is a URL's whole userinfo (`https://<token>@github.com/...`).
+- Redaction missed a secret passed by name to any call (`os.Setenv("DB_PASSWORD", "X")`,
+  `getEnv("JWT_SECRET", "X")`, `map.set("apiKey", "X")`), `process.env.X ??= "X"`, Rust
+  `String::from("X")` and `SecretString::new("X")`, secrets set through the pulumi, dotnet
+  user-secrets, gh, vercel and aws CLIs, Redis `requirepass`/`masterauth`, Twilio, SendGrid and
+  Octokit client tokens, one-line Puppet resources and Markdown env tables. It stopped hiding
+  secret references (`op://...`, Secrets Manager and SSM ARNs, CloudFormation `{{resolve:...}}`
+  and `!GetAtt`) and header names (`API_KEY_HEADER = "X-Goog-Api-Key"`).
+- `repo2graph query proj "..."` after `repo2graph build proj` (which writes `./.r2g`) said to run
+  the build again; it now finds that index.
+- `affected-tests` missed Deno and Bun tests (`greet_test.ts`, `greet_spec.ts`, `.test.cts`) and
+  Vitest in-source tests (`if (import.meta.vitest)`), and a one-line edit inside a method seeded
+  its whole class: on httpx, a change to `Response.iter_lines` selected 17 test files instead of
+  the 2 that use it. The class still seeds when the method has no confident caller in the graph
+  (a name-only guess such as flask's `@app.endpoint(...)` linked to the `Request.endpoint` property
+  does not count).
+- `affected-tests` selected nothing for a Go function passed as a value (cobra's `NoArgs` in
+  `getCommand(NoArgs, false)`) and, for an exported one, did not say so: the same package's
+  `_test.go` files that name it are now selected, and the result is marked incomplete.
+- `affected-tests` missed tests that import a parent directory (`require('..')`,
+  `from '../'`), that use a monorepo package's own `tsconfig.json`/`jsconfig.json` `paths`, gtest
+  files kept next to their source (`util/coding_test.cc`), Gradle/KMP test source sets
+  (`src/integrationTest/`, `src/commonTest/`), and specs that load the library through
+  `spec_helper.rb` or the helpers `.rspec` requires. A Ruby change no Ruby test reaches (Rails
+  autoloading) is now reported incomplete instead of an empty selection, and `test_helper.rb` is
+  no longer listed as a test.
+- Redaction missed credentials in a notebook's JSON-escaped source (`api_key = \"X\"`), in a
+  YAML block scalar (`password: |`), in a Go MySQL DSN (`user:X@tcp(...)`), and passed positionally
+  to `jwt.encode`/`jwt.sign`, `createHmac`, `hmac.new`, `Fernet`, `AES.new`, `.login`,
+  `NetworkCredential`, `.basic`, `KeyStore.load` and Devise's `config.pepper`. It also stopped
+  hiding `password: process.env.DB_PASSWORD,`, Helm Secret-object names (`existingSecret: db-creds`)
+  and lists of class names. Scans got faster: PEM armor lines are no longer searched for
+  assignments, and the costliest command-line rules run only when their anchor text is present.
+- `repo2graph query <index-or-repo-dir> "..."` failed with the top-level usage; it now takes the
+  same leading target as `rag`, without building.
+- Cited blocks showed what they did not cite: a decorated symbol kept its `# decorated by:` header
+  line in the quoted body, and a file's leftover text ran its lines together across the symbols
+  cut out of it under one range. The cut now reads `... (lines X-Y cited separately)`.
+- A bare call bound at confidence 1.0 to a function nested inside another function in another file
+  (click's 345 `echo(...)` calls landed on a test's local `echo`). A function-local def is no
+  longer a cross-file candidate.
+- `.pdf`, `.ai`, `.eps`, `.psd` and `.xcf` files are skipped as binary: an Illustrator file opens
+  as PostScript text with no NUL byte, and `rag` served its bytes as code.
+- Two builds of different repositories into one `-o` at the same time both passed the ownership
+  check; the ownership check now runs again under the build lock.
+- `diff --affected-tests` returned no tests, and called that complete, for Jest `__tests__/*.js`,
+  cargo `tests/*.rs`, PHPUnit `*Test.php`, C# `*Tests.cs` and Swift `*Tests.swift`: they are
+  selected now. A test defined inside a source file (Rust `#[cfg(test)] mod tests`) marks the
+  selection incomplete, since no file list can run it.
+- `diff --affected-tests` follows a changed method override to the tests that call the base
+  method, and no longer calls an edit inside a test file an "inline test". A fixture defined
+  outside `conftest.py` (loaded through `pytest_plugins`) marks the selection incomplete, as a
+  conftest fixture already did.
+- `diff --affected-tests` and MCP `repo_blast_radius` step from a constructor (`__init__`,
+  `__new__`, `__post_init__`, `constructor`) to the callers of its class: `Client()` is a call of
+  `Client`, so a change reaching `Client.__init__` selected none of the tests that build a client.
+- A method of a class defined inside a function is no longer a call target from another file:
+  `t.convert(v)` bound at confidence 1.0 to a test's local `Doubling.convert`, so an edit to the
+  real `convert` lost its tests.
+- Redaction covers Dockerfile `ENV NAME value` (the space form), secret command-line flags
+  (`deploy --password X`, `aws --secret-key X`) and `mysql -pX`; `$VAR` and `${{ ... }}`
+  placeholders are left alone.
+- `diff --affected-tests` selects AVA/Mocha tests named the default way (`test/main.ts`, every
+  script under `test/` except `_`-prefixed files and `helpers`/`fixtures` folders), Python files
+  that pytest's configured `python_files` matches (paramiko: `python_files = *`) and that
+  define `test_*` functions or `Test*` classes, and Django's `tests.py`. ky's suite was walked through as helpers: a
+  change to its request code selected no tests and called that complete.
+- A JavaScript/TypeScript `await import('../source/index.js')` is an import edge, and so is a
+  destructured CommonJS `const { add } = require('./math')`: its names were bound as local
+  values, the call stayed external, and the tests of its callers were missed as complete.
+- `diff --affected-tests` follows importers through a file that defines no function or class (a
+  barrel `export * from './a'`, a module of constants, Express app/router wiring): the tests behind
+  it were missed and the selection called complete. A package `__init__.py` is not followed
+  this way; calls through its re-exports are already call edges.
+- Secrets inside a chained call's receiver (`boto3.client(..., aws_secret_access_key="...").list()`)
+  are redacted in `parse.cache.json`, which the Action uploads with the index.
+- Redaction covers `persistence.xml` `<property name="...password" value="...">`,
+  `props.setProperty("password", ...)`, `setPassword("...")`/`.password("...")` setters and
+  builders, `new BasicAWSCredentials(id, "...")`, `signWith(alg, "...")`, and requests/httpx
+  positional auth (`auth=("user", "...")`, `BasicAuth("user", "...")`).
+- A method call on a receiver of unknown type is no longer bound with confidence 1.0 to the one
+  same-named method in a file the caller imports: Rust's `pub use shapes::circle::Circle` made
+  `s.area()` on a `dyn Shape` a sure call of `Circle.area`, so a change to `Rect.area` selected no
+  tests. It now fans out over the candidates with the imported method first, so a Go or Java
+  call on a typed receiver (`var c zz.Client; c.Do()`) still reaches it under the candidate cap.
+- Library code is no longer bound to a function defined in a test file: a TypeScript test's
+  object literal `{ async text() {...} }` made `response.text()` in `src/` a call into the test.
+- A JS/TS name imported from a module outside the repository stays external:
+  `import {join} from 'node:path'` no longer made `join(...)` a call of the repository's own
+  `join`, nor `setTimeout as delay` one of its `delay`. A package importing itself by its
+  `package.json` name (`from 'ky'`) still resolves into the repository.
+- A JS/TS import of the repository's own package (`from 'mylib'`, `from '@acme/core/models'`)
+  now resolves to its source file through `package.json` `exports`, `main` and the usual
+  `src/` layout. Tests importing that way were never selected by `--affected-tests`, which
+  still reported the list complete.
+- `--affected-tests` walks through a barrel's `export * from` even when the barrel defines
+  functions of its own; tests importing such a barrel were missed.
+- pytest's `python_files` now selects matching test files outside a test folder
+  (`shop/models_tests.py` under pytest-django's recipe), not only inside one.
+- A call on a JS/TS runtime global (`JSON.parse`, `Promise.all`, `Object.create`), on a name
+  imported from an outside package (`yaml.parse`), or on a Go package from outside the
+  repository (`json.Marshal`, `fmt.Println`, `exec.Command`) is no longer a sure call of a
+  same-named repository method.
+- Redaction covers Terraform `variable` defaults, `=>` pairs (PHP arrays, Ruby, Perl),
+  PowerShell `ConvertTo-SecureString "..."`, .NET `<add key="...Password" value="...">`,
+  Spring `${DB_PASSWORD:...}` and shell `${DB_PASSWORD:-...}` fallbacks, SQL `WITH PASSWORD`
+  and `IDENTIFIED BY`, vendor `*_KEY` constants with key-shaped values, and `.netrc`. A
+  PowerShell cmdlet after `$password =` is no longer redacted in place of the secret.
+- `--affected-tests` recognises Maven Surefire/Failsafe test classes under `src/test/`
+  (`TestRepo`, `RepoIT`, `ITRepo`, `*TestCase`, `*ITCase`) and Jasmine's `*Spec.js` under
+  `spec/`; they were walked through as helpers and dropped from a list reported complete.
+- A package-name import binds to the real package, not a fixture or example copy sharing its
+  `package.json` name; `exports` patterns (`"./utils/*": "./dist/helpers/*.js"`) and the
+  `imports` field (`#priv/*`) resolve too.
+- CommonJS barrels (`module.exports = {...require('./impl'), own}`,
+  `Object.assign(exports, require('./impl'))`) are walked through like `export * from`.
+- A Rust `pub use calc::double_it as dbl;` keeps its callers: `rsone::dbl(3)` calls `double_it`.
+- Redaction also covers Terraform defaults after a nested `validation {}` block or in a
+  heredoc, multi-line and value-first .NET `<add>` entries, `<setting><value>`, Perl
+  bareword `=>` keys and `DBI->connect`, Rails `ENV.fetch(...)`/`ENV[...] ||` fallbacks,
+  `${DB_PASS:...}`, more SQL forms (`LOGIN PASSWORD`, `N'...'`, `SET PASSWORD FOR`,
+  `OPTIONS (password ...)`), Laravel `base64:` keys, `SetEnvironmentVariable`, API-key
+  headers, Gradle `password "..."` and Jinja `| default('...')`. Laravel validation rules
+  and translation strings after `=>`, cache and storage `*_KEY` names, and shell defaults
+  that are paths or references are no longer redacted.
+- `exports.x = require('./y')` records its import again; it was read as an ES `export` and lost.
+  CommonJS barrels that forward through `require('./x').name`, an object pair, or a variable
+  later spread into `module.exports` are walked through as well.
+- A Rust `use ... as alias` is resolved per file, and beats a repository function of the same
+  name: two files aliasing `op` to different functions no longer both bind to the first.
+- `--affected-tests` selects test files that runners collect by content or layout: XCTest
+  sources under `Tests/`, googletest sources under a test folder, cargo `tests/<dir>/main.rs`,
+  Kotlin/Groovy/Scala classes under `src/test/` (Kotest `*Spec`), and .NET test projects.
+- A reached unexported Go function with no callers (one used as a value: `RunE: run`,
+  `map[string]func{...}`) marks the selection incomplete instead of reporting it complete.
+- Every file a conditional `exports`/`imports` entry can load is a dependency, not only the
+  first that exists.
+- Redaction covers Android `strings.xml`, `AndroidManifest` `meta-data`, iOS `Info.plist`,
+  `buildConfigField`, Gradle `storePassword`/`keyPassword`, Go `Header.Set` and `http.Header`
+  literals, `.header(...)`, PowerShell header hashtables and subscription keys. ORM
+  `.options(...)` calls, `Type::member` paths and names such as `secret_name`,
+  `OAUTH_TOKEN_URI` and `TOKEN_TTL` are no longer redacted.
+- `query` and `rag` on an index named by `-o` warn when it is stale, as `rag <folder>` already
+  did: they served moved line numbers with no sign of it.
+- MCP `repo_neighbours` shows each neighbour under its surest link: a 0.2 guess that `_auth`
+  calls `send` (`flow.send(...)`) turned `send`'s confident call of `_auth` into "CALLS in",
+  cited at the outbound call's line.
+- Redaction covers PHP `define('DB_PASSWORD', '...')`, the password argument of `new PDO`,
+  `new mysqli`, `pymysql.connect`/`psycopg2.connect`, `new Sequelize`, Go `SetBasicAuth` and Spring
+  `UsernamePasswordAuthenticationToken`, and a Markdown inline-code `` `export API_TOKEN=...` ``
+  (the closing backtick made the whole value read as reST markup).
+- Redaction covers Maven-style `<password>`/`<passphrase>` tags, `docker`/`podman`/`az login -p`,
+  `echo X | docker login --password-stdin`, JDBC `getConnection(url, user, "X")`, `vault login`,
+  `htpasswd -b` and `openssl -k`/`pass:`.
+- Redaction covers `curl -u user:pass`, `smbclient -U user%pass`, `sshpass -p` and `redis-cli -a`.
+  It no longer hides `--token=$GITHUB_TOKEN`-style references, short hex constants
+  (`POLICY_CREATE_SECRET = 0x00000020`), `{ACCESS_TOKEN: token_struct}` or a Dockerfile
+  `ENV API_KEY_HEADER X-Api-Key`.
+- Redaction no longer hides `passive=`, `passive_deletes=False`, `passthrough_errors=True` or
+  Sphinx roles after the word "pass" (60 arguments in SQLAlchemy alone).
+- `diff --base-commit` no longer marks every symbol of a file modified for a hunk that only adds
+  blank lines or line comments.
+- A cp1252 source file is decoded as cp1252, not as UTF-8 with replacement characters.
+- MCP `repo_read` refused the module-level lines (imports, license headers) of a file whose
+  leftover text was split into parts: each part but the last counted its final newline as one
+  more line, and lines where parts overlap were dropped as fragments.
+- A file indexed whole (docs, config, a small script) kept the `\r` of CRLF line endings, so a
+  pack read in text mode showed a blank line after every line.
+- A function on one huge minified line is one chunk, not hundreds of 4 KB slices of that line.
+- Redaction leaves `secret_key = self.secret_keys[-1]` and `f(password=auth[2], b=1)` alone: an
+  integer subscript is code, not a credential. A bare `*_pass` key (`db_pass = "..."`) is now
+  treated as a password, and so are `pwd`/`pw` values, quoted or not (`DB_PW=...` in compose
+  files and Dockerfiles). An assignment to a subscript key (`settings["password"] = "..."`,
+  `os.environ["DB_PASSWORD"] = "..."`) is redacted too; it used to be indexed verbatim.
+- Redaction also covers a literal token in an `Authorization: Bearer/Basic` header in any
+  language, a literal fallback for a secret-named environment variable
+  (`os.environ.get("SECRET_KEY", "django-insecure-...")`, django-environ `env(..., default=...)`,
+  decouple `config(...)`, `process.env.TOKEN || "..."`), the `Authorization: Token` scheme, and
+  `private_key`/`access_key`/`signing_key`-style names, Spring-style dotted `stripe.api.key`, and a k8s or ECS env entry whose name
+  says it is a secret (`- name: DB_PASSWORD` / `value: "..."`). These were indexed verbatim.
+  A black-formatted keyword argument on its own line (`password=password,`) is no longer redacted.
+- A `repo_read` cut at the size ceiling cited the whole range asked for; it now cites the lines
+  it shows.
+- `build`'s refusal of a foreign `-o` said `--force` allowed "overwriting"; it deletes everything
+  in the directory, and now says so.
+- Query words ending in `-ied` and doubled consonants (`verified`, `formatted`) now also match
+  `verify` and `format`.
+- A budgeted pack no longer prints a method and its class (or a nested function and its parent)
+  both, and no longer spends budget on neighbours of a seed the budget cut. `rag` now says how
+  many matching blocks the budget left out.
+- `--max-files N` keeps library source before examples, docs, tests and dotfiles.
+- `build` warns when files could not be read, and `build --watch` prints a line per rebuild and
+  flushes its report when stdout is redirected.
+- `build` warns when `--git-history` finds no commits and when `secret-policy` is `off`; a
+  repository config's `max-file-mb = inf` is refused.
+- `rag` labels read `(DEFINES X)` instead of `(DEFINES in of X)`.
+- `rag <source-dir> "q"` without `-o` built into the current directory's `.r2g`, replacing the
+  index of whatever repo you stood in (the one `setup` and `.mcp.json` use). It now builds into
+  `<source-dir>/.r2g`, refuses an `-o` holding another repository's index, and reuses a current
+  index instead of re-indexing on every call (9 s to 1.5 s on this repo). A stale index it built
+  itself is rebuilt; a stale one built by hand is used as it is, with the command to refresh it.
+- Secret redaction missed a credential assigned with a type annotation or walrus:
+  `password: str = "..."`, `const dbPassword: string = "..."`, `let password: &str = "..."`,
+  `password := "..."`.
+- `explain node` and `explain edge` take a name as `query` prints it (`Index.pack_context`,
+  `path::qualname`) and list the candidates for an ambiguous one, instead of "not found".
+- MCP: `repo_search` matching nothing said so only without the repo map; with it, the reply ended
+  in a bare `---`. A paged search whose seed was larger than the page said "nothing matched" while
+  results remained. `repo_cache_stats` was annotated as possibly building an index.
+  `include_cochange` got two contradicting notes, and a one-string `edge_types` a wrong one. An
+  error reply during a refresh now carries the refresh note. An ambiguous node is reported as
+  `ambiguous node`, not `node not found`.
+- `rag` said "no indexed code matched" when matches existed but the budget fit none of them; it now
+  says to raise the budget. `rag --answer` with no code in the pack no longer calls the LLM (exit 1).
+- `--max-file-mb nan` or `inf` raised a traceback instead of an argument error.
+- A minified `.ipynb` was dropped from the index entirely; it is now indexed as text.
+- `diff --affected-tests` listed helper modules under a test directory (`tests/_server.py`,
+  `src/test/fixture.ts`) as tests to run; it now walks through them to the tests that call them.
+- `doctor` reported a Rust extension that was present but failed to import as "not built"; it
+  warns with the import error. `make build-rust` pins `PYO3_PYTHON` to the active interpreter, so
+  the extension links the Python that imports it.
+- The large-graph memory warning fired at 50,000 edges, which a 400-file repo with tests reaches;
+  it now fires at 500,000.
+- `demo` printed commands against a temp repo it then deleted; it says so and names `--keep`.
+- Pre-commit's ruff hook matches the locked ruff (it flagged code CI passes), and a test keeps them
+  equal. Docs: the `--vectors` read side needs the extra that built the vectors, `explain-path`
+  takes size flags, `github` does not take `--scip`, `--incremental`, `--watch` or `--neo4j-uri`,
+  `--embed-backend` defaults to the index's backend, `explain retrieval` traces `query`'s ranking
+  rather than `rag`'s, the Python API build example runs under a `__main__` guard, and `demo` has
+  its expected output.
 - `build` refuses to overwrite an index of a different source tree without `--force`.
 - A call through a name the function binds itself (assignment, parameter, loop or `with` target)
   no longer resolves to another module's function of that name, and an edge picked from several

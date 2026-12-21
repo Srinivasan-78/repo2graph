@@ -45,7 +45,7 @@ reviews:
     - label: security
       instructions: PR touches security.py, secret redaction, path traversal guards, or subprocess calls.
     - label: performance
-      instructions: PR changes rust-scanner, parse.py, graph.py, chunks.py or the benchmarks.
+      instructions: PR changes parse.py, graph.py, chunks.py or the benchmarks.
     - label: mcp
       instructions: PR changes repo2graph/mcp/** or server.json.
     - label: docs
@@ -82,10 +82,6 @@ reviews:
         and affected editors/vscode callers. Check protocol compatibility with editors/vscode.
         Require server.json updates when registry package or transport metadata changes.
         Tool errors must be ToolError, never raw tracebacks to the client.
-    - path: "rust-scanner/**/*.rs"
-      instructions: >-
-        PyO3 extension. Flag unwrap/expect on untrusted input, panics across the FFI
-        boundary, and any output that diverges from the pure-Python fallback path.
     - path: "editors/vscode/**/*.ts"
       instructions: >-
         Strict TypeScript. Keep protocol constants in sync with repo2graph/mcp. Flag

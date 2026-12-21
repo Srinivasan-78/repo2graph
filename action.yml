@@ -540,7 +540,7 @@ runs:
         git remote add origin "${server_url}/${GITHUB_REPOSITORY}.git"
         # Credential via config, never argv or URL (argv is visible in `ps`).
         git config --local "http.${server_url}/.extraheader" \
-          "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+          "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
         force_flag="$(printf '%s' "${R2G_COMMIT_FORCE:-false}" | tr '[:upper:]' '[:lower:]')"
         if [ "$force_flag" = "true" ]; then
           case "$R2G_BRANCH" in

@@ -5,12 +5,12 @@ from __future__ import annotations
 import difflib
 import re
 import weakref
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Container, Iterable
 from typing import Any
 
 from ..edgemeta import cite as edge_cite
-from ..edgemeta import is_test_path
+from ..edgemeta import constructor_class, is_test_path
 from ..query import (
     ALL_EDGE_DIRS,
     CONFIDENCE_GATED_EDGE_TYPES,
@@ -140,6 +140,25 @@ def tool_repo_map(index: Index) -> str:
     return _staleness_note(index) + index.map_prepend(secret_path)
 
 
+def _say_when_empty(text: str, pack: dict[str, Any], paged: bool, budget: int) -> str:
+    """`text`, saying why when it holds no code: no match, a page whose seed was
+    too large, or a budget too small for one line."""
+    no_match = "No matches. Try other words, or a symbol name."
+    if not text.strip() and paged and pack.get("skipped_seeds"):
+        # Matches remain: SEARCH_SEED_SKIPPED already says why this page is empty.
+        return "Nothing else fit on this page; continue with next_cursor."
+    if not text.strip():
+        return (
+            EMPTY_RESULT.format(budget=budget, ceiling=MCP_MAX_BUDGET_TOKENS)
+            if pack.get("chunks") or pack.get("truncated")
+            else no_match
+        )
+    if not pack.get("chunks") and not pack.get("truncated"):
+        # The repo map alone: say so, or an agent reads the map as the answer.
+        return text.rstrip().removesuffix("---").rstrip() + "\n\n" + no_match
+    return text
+
+
 def tool_repo_search(
     index: Index,
     query: str,
@@ -259,12 +278,7 @@ def tool_repo_search(
         fit = max(1, room - (len(cut_note) + 3) // 4)
         if count_tokens(text) > fit:
             text = _fit_lines(text, fit, count_tokens)
-    if not text.strip():
-        text = (
-            EMPTY_RESULT.format(budget=budget, ceiling=MCP_MAX_BUDGET_TOKENS)
-            if pack.get("chunks") or pack.get("truncated")
-            else "No matches. Try other words, or a symbol name."
-        )
+    text = _say_when_empty(text, pack, paged, budget)
     if not paged:
         return note + text
     if lines_cut:
@@ -335,13 +349,13 @@ def _neighbour_format(value: Any) -> tuple[bool, str]:
 
 def _neighbour_line(index: Index, row: tuple[str, str, str, str]) -> str:
     dst, etype, direction, src = row
-    return f"- {etype} {direction}: {_label(index, dst)}{_edge_note(index, src, dst, etype)}"
+    return f"- {etype} {direction}: {_label(index, dst)}{_edge_note(index, src, dst, etype, direction)}"
 
 
 def _neighbour_record(index: Index, row: tuple[str, str, str, str]) -> dict[str, Any]:
     """One `repo_neighbours` row as JSON: the edge, then the node it reaches."""
     dst, etype, direction, src = row
-    edge = _edge_record(index, src, dst, etype) or {}
+    edge = _edge_record(index, src, dst, etype, direction) or {}
     conf = edge.get("confidence")
     candidates = edge.get("candidate_count")
     count = edge.get("count")
@@ -515,15 +529,20 @@ def _first_hop(
     # helper that is also called is a callee.
     rank = {name: i for i, name in enumerate(_NEIGHBOUR_ORDER)}
     best: dict[str, tuple[str, str]] = {}
+    # The surest link wins, the reading order only between equals: a 0.2 guess that
+    # `_auth` calls `send` must not hide that `send` surely calls `_auth`.
+    held_key: dict[str, tuple[float, int]] = {}
     # The edge records already read, so ranking below never re-reads the adjacency.
-    direct: dict[tuple[str, str], dict[str, Any]] = {}
+    direct: dict[tuple[str, str, str], dict[str, Any]] = {}
     for dst, etype, way, edge in index.store.neighbours(node_id):
-        direct.setdefault((dst, etype), edge)
-        sure = _min_confidence(edge.get("confidence", 1.0)) >= floor
-        if etype in _NEIGHBOUR_EDGES and (sure or etype not in CONFIDENCE_GATED_EDGE_TYPES):
-            held = " ".join(best.get(dst, ()))
-            if rank.get(f"{etype} {way}", 99) < rank.get(held, 100):
-                best[dst] = (etype, way)
+        direct.setdefault((dst, etype, way), edge)
+        conf = _min_confidence(edge.get("confidence", 1.0))
+        if etype in _NEIGHBOUR_EDGES and (
+            conf >= floor or etype not in CONFIDENCE_GATED_EDGE_TYPES
+        ):
+            score = (-conf, rank.get(f"{etype} {way}", 99))
+            if score < held_key.get(dst, (1.0, 100)):
+                best[dst], held_key[dst] = (etype, way), score
     totals: dict[str, int] = {}
     counted: set[str] = set()
     expanded_dsts: set[str] = set()
@@ -555,7 +574,7 @@ def _first_hop(
             counted.add(dst)
 
     def unsure(row: tuple[str, str, str, str]) -> tuple[float, bool]:
-        edge = direct.get((row[0], row[1])) or {}
+        edge = direct.get((row[0], row[1], row[2])) or {}
         path = (index.store.node(row[0]) or {}).get("path") or ""
         confidence = edge.get("confidence", 1.0)
         sure = confidence if isinstance(confidence, (int, float)) else 0.0
@@ -782,9 +801,15 @@ def _chunks_by_path(index: Index) -> dict[str, list[dict[str, Any]]]:
         runs = [r for c in parts for r in _residual_runs(index, c, whole=len(parts) == 1)]
         # One over-long line is split across chunks under the same number: each
         # piece is a fragment, not the line, so that line is not served at all.
-        seen = Counter(n for r in runs for n in range(r["start_line"], r["end_line"] + 1))
+        # Parts also overlap by a few lines; those agree and are served.
+        texts: dict[int, set[str]] = defaultdict(set)
+        for r in runs:
+            for n, line in enumerate(r["lines"], r["start_line"]):
+                texts[n].add(line)
         by_path[p].extend(
-            r for r in runs if all(seen[n] == 1 for n in range(r["start_line"], r["end_line"] + 1))
+            r
+            for r in runs
+            if all(len(texts[n]) == 1 for n in range(r["start_line"], r["end_line"] + 1))
         )
     for entries in by_path.values():
         entries.sort(key=lambda e: (e["start_line"], e["end_line"]))
@@ -810,8 +835,13 @@ def _residual_runs(index: Index, c: dict[str, Any], whole: bool) -> list[dict[st
 
     # Before slicing: a line range could cut a PEM body from the markers that
     # identify it, and the index may have been built with redaction off.
-    lines = redact_content(c.get("text") or "")[0].split("\n")
-    body = lines[_header_len(lines) :]
+    text = redact_content(c.get("text") or "")[0]
+    # A part before the last keeps its final newline: not one more line.
+    lines = text.removesuffix("\n").split("\n")
+    from ..chunks import CUT_MARKER_RE
+
+    # The markers stand for symbol lines, which `covered` below leaves out.
+    body = [ln for ln in lines[_header_len(lines) :] if not CUT_MARKER_RE.fullmatch(ln)]
     total = (index.store.node(f"file:{path}") or {}).get("lines")
     last = total if whole and isinstance(total, int) and total >= end else end
     first = 1 if whole else start
@@ -931,7 +961,7 @@ def resolve_node(index: Index, given: str) -> str:
     if found:
         shown = ", ".join(found[:MAX_CANDIDATES])
         more = f" and {len(found) - MAX_CANDIDATES} more" if len(found) > MAX_CANDIDATES else ""
-        return ToolError(f"node not found: {given!r} is several things; pass one of {shown}{more}.")
+        return ToolError(f"ambiguous node: {given!r} is several things; pass one of {shown}{more}.")
     close = named[:MAX_CANDIDATES] or _similar(index, name)
     hint = f" Did you mean {', '.join(close)}?" if close else " Try repo_search."
     return ToolError(
@@ -1152,7 +1182,11 @@ def tool_repo_read(
         note += (
             "_note: the index holds only the lines shown; read the file itself for the rest._\n\n"
         )
-    text = "\n\n".join(f"### [cite: {norm}:{lo}-{hi}]\n\n{body}" for lo, hi, body in parts)
+    # A body line posing as a cite header is disarmed as `query._cite_block` does,
+    # so neither a client nor `_shrink_last_cite` takes it for a real header.
+    text = "\n\n".join(
+        f"### [cite: {norm}:{lo}-{hi}]\n\n{_disarm_cites(body)}" for lo, hi, body in parts
+    )
 
     # Serve-time redaction, as `Index._served` does for search, and always: the
     # manifest's policy may describe another generation than the chunks read
@@ -1169,9 +1203,32 @@ def tool_repo_read(
             f"ceiling; truncated at a line boundary. Narrow the range._\n\n"
         )
         # The notes count against the ceiling too.
-        text = _fit_lines(text, ceiling - len(note), len)
+        text = _shrink_last_cite(_fit_lines(text, ceiling - len(note), len))
 
     return note + text
+
+
+def _disarm_cites(body: str) -> str:
+    """Prefix a backslash to body lines that start like a cite header (same rule as the ask path)."""
+    return "\n".join(
+        "\\" + ln if ln.lstrip().startswith("### [cite:") else ln for ln in body.split("\n")
+    )
+
+
+_READ_CITE_RE = re.compile(r"^### \[cite: (?P<path>.+):(?P<lo>\d+)-(?P<hi>\d+)\]\n\n", re.M)
+
+
+def _shrink_last_cite(text: str) -> str:
+    """Make the last citation of a cut `repo_read` reply claim only the lines it still shows."""
+    found = list(_READ_CITE_RE.finditer(text))
+    if not found:
+        return text
+    last = found[-1]
+    shown = text[last.end() :].rstrip("\n").count("\n") + 1
+    lo, hi = int(last["lo"]), int(last["hi"])
+    end = min(hi, lo + shown - 1)
+    head = f"### [cite: {last['path']}:{lo}-{end}]\n\n"
+    return text[: last.start()] + head + text[last.end() :]
 
 
 def _spans_text(chunks: list[dict[str, Any]], most: int = 20) -> str:
@@ -1424,7 +1481,10 @@ def _reverse_closure(
         hop += 1
         nxt: list[str] = []
         for nid in frontier:
-            for dst, et, direction, _edge in index.store.neighbours(nid):
+            cls = constructor_class(nid, index.store.node) if etype == "CALLS" else None
+            # `Client()` is a call edge to `Client`: its callers are the constructor's callers.
+            edges = [e for s in ([nid, cls] if cls else [nid]) for e in index.store.neighbours(s)]
+            for dst, et, direction, _edge in edges:
                 if et != etype or direction != "in" or dst in seen:
                     continue
                 if _path_secret(index, dst):

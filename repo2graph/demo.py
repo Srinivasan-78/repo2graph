@@ -670,6 +670,9 @@ def run_demo(
             )
             emit(f"  open {index_dir / 'human' / 'graph.html'}")
         else:
+            emit(
+                f"The demo repo is deleted now; `{run} demo --keep` keeps it for the commands above."
+            )
             emit("Now run it on your own code:")
             emit(f"  {run} build . -o .r2g")
             emit(f'  {run} rag "where is authentication enforced?" -o .r2g')

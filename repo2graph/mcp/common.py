@@ -380,10 +380,13 @@ def _compute_staleness_note(index: Index) -> str:
     )
 
 
-def _edge_record(index: Index, src: str, dst: str, etype: str) -> dict[str, Any] | None:
-    """The `etype` edge between `src` and `dst`, as `src`'s adjacency holds it."""
-    for other, other_type, _direction, record in index.store.neighbours(src):
-        if other == dst and other_type == etype:
+def _edge_record(
+    index: Index, src: str, dst: str, etype: str, direction: str | None = None
+) -> dict[str, Any] | None:
+    """The `etype` edge between `src` and `dst`, as `src`'s adjacency holds it; with
+    `direction`, only that way round (`send` calls `_auth`, and a guess calls `send`)."""
+    for other, other_type, way, record in index.store.neighbours(src):
+        if other == dst and other_type == etype and direction in (None, way):
             return record
     return None
 
@@ -415,8 +418,8 @@ def _cochange_pairs(index: Index, file_id: str) -> list[tuple[str, dict[str, Any
     return pairs
 
 
-def _edge_note(index: Index, src: str, dst: str, etype: str) -> str:
-    edge = _edge_record(index, src, dst, etype)
+def _edge_note(index: Index, src: str, dst: str, etype: str, direction: str | None = None) -> str:
+    edge = _edge_record(index, src, dst, etype, direction)
     if edge is None:
         return ""
 
@@ -526,6 +529,25 @@ def _has_index(out_path: Path) -> bool:
     return out_path.exists() and artifact_path(out_path, "chunks.jsonl").is_file()
 
 
+def _load_index(out_path: Path, replaced: Index | None = None) -> Index:
+    """`Index` on the build's sqlite cache when it is current, as `repo2graph query` opens it.
+
+    Otherwise the JSONL, as before. `replaced` is the instance this one supersedes.
+    """
+    from ..store import SqliteGraphStore, open_graph_store
+
+    if replaced is not None and isinstance(replaced.store, SqliteGraphStore):
+        replaced.store.close()  # Windows cannot replace a graph.sqlite that is still open
+    store = open_graph_store(out_path, "auto")
+    if store is None:
+        # Stale (a refresh could not replace it while it was open) or never written.
+        from ..cli_build import _save_query_cache  # here: it loads the parser
+
+        _save_query_cache(out_path)
+        store = open_graph_store(out_path, "auto")
+    return Index(out_path, store=store)
+
+
 def open_index(
     out: str | Path,
     repo: str | Path | None = None,
@@ -564,7 +586,8 @@ def open_index(
         if index is not None and _has_index(out_path):
             if cache is not None:
                 cache.clear()
-            index = _INDEXES[key] = Index(out_path)
+            del _INDEXES[key]  # its store is closed below, so it must not be served again
+            index = _INDEXES[key] = _load_index(out_path, index)
             _INDEX_MTIMES[key] = current_mtime
             _INDEX_BUILD_IDS[key] = current_build_id
             if repo is not None:
@@ -590,7 +613,7 @@ def open_index(
                 cache.clear()
             current_mtime = _index_mtime(out_path)
             current_build_id = _index_build_id(out_path)
-        index = _INDEXES[key] = Index(out_path)
+        index = _INDEXES[key] = _load_index(out_path)
         _INDEX_MTIMES[key] = current_mtime
         _INDEX_BUILD_IDS[key] = current_build_id
         if repo is not None:

@@ -101,6 +101,35 @@ def test_rag_auto_build_can_replace_an_index_it_wrote(tmp_path):
     assert main(["rag", str(repo), "hello", "-o", str(out)]) == 0
 
 
+def test_rag_of_another_repo_never_replaces_the_cwds_index(tmp_path, monkeypatch):
+    """`rag <other> q` without -o used to rebuild the cwd's `.r2g` from <other>."""
+    import json
+
+    (tmp_path / "mine").mkdir()
+    (tmp_path / "other").mkdir()
+    mine = write_simple_repo(tmp_path / "mine")
+    other = write_simple_repo(tmp_path / "other")
+    assert main(["build", str(mine), "-o", str(mine / ".r2g")]) == 0
+    monkeypatch.chdir(mine)
+    assert main(["rag", str(other), "hello"]) == 0
+    local = json.loads((mine / ".r2g" / "local.json").read_text(encoding="utf-8"))
+    assert Path(local["source_root"]).resolve() == mine.resolve()
+    assert (other / ".r2g" / "agent" / "manifest.json").is_file()
+    # An -o naming another repo's index is refused, not overwritten.
+    with pytest.raises(SystemExit, match="holds the index of"):
+        main(["rag", str(other), "hello", "-o", str(mine / ".r2g")])
+
+
+def test_rag_reuses_a_current_index_of_the_same_repo(tmp_path, monkeypatch):
+    from repo2graph import cli_build
+
+    (tmp_path / "repo").mkdir()
+    repo = write_simple_repo(tmp_path / "repo")
+    assert main(["rag", str(repo), "hello"]) == 0
+    monkeypatch.setattr(cli_build, "auto_build", lambda *a: pytest.fail("rebuilt a fresh index"))
+    assert main(["rag", str(repo), "hello"]) == 0
+
+
 # --------------------------------------------------------------------------
 # MCP must not infer a repository from an arbitrary working directory
 # --------------------------------------------------------------------------
@@ -251,3 +280,57 @@ def test_the_in_target_merge_swaps_agent_last(tmp_path):
         "human",
         "local.json",
     ]
+
+
+def test_rag_keeps_a_stale_hand_built_index_and_says_how_to_refresh(tmp_path, capsys, monkeypatch):
+    """Its flags are its owner's; an auto-build would drop them (as `setup` reasons)."""
+    from repo2graph import cli_build
+
+    (tmp_path / "repo").mkdir()
+    repo = write_simple_repo(tmp_path / "repo")
+    assert main(["build", str(repo), "-o", str(repo / ".r2g")]) == 0
+    (repo / "app.py").write_text("def later():\n    return 2\n", encoding="utf8")
+    capsys.readouterr()
+    monkeypatch.setattr(cli_build, "auto_build", lambda *a: pytest.fail("replaced it"))
+    assert main(["rag", str(repo), "hello"]) == 0
+    assert "built by hand" in capsys.readouterr().err
+
+
+def test_rag_refreshes_a_stale_index_it_built_itself(tmp_path):
+    import json
+
+    (tmp_path / "repo").mkdir()
+    repo = write_simple_repo(tmp_path / "repo")
+    assert main(["rag", str(repo), "hello"]) == 0
+    (repo / "app.py").write_text("def later():\n    return 2\n", encoding="utf8")
+    assert main(["rag", str(repo), "later"]) == 0
+    chunks = (repo / ".r2g" / "agent" / "chunks.jsonl").read_text(encoding="utf-8")
+    assert "def later" in chunks
+    assert json.loads((repo / ".r2g" / "local.json").read_text(encoding="utf-8"))["auto_built"]
+
+
+def test_a_rag_built_index_in_the_repo_is_ignored_whole(tmp_path):
+    """It holds full source text and nobody chose to commit it."""
+    from repo2graph.tasks import AUTO_BUILD_GITIGNORE
+
+    (tmp_path / "repo").mkdir()
+    repo = write_simple_repo(tmp_path / "repo")
+    assert main(["rag", str(repo), "hello"]) == 0
+    assert (repo / ".r2g" / ".gitignore").read_text(encoding="utf8") == AUTO_BUILD_GITIGNORE
+
+
+def test_a_build_racing_another_trees_build_into_one_dir_is_refused(tmp_path, monkeypatch):
+    """`build a -o x & build b -o x`: both passed the ownership check before
+    either held the lock, so the second silently replaced the first."""
+    from repo2graph import cli_build
+
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    a = write_simple_repo(tmp_path / "a")
+    b = write_simple_repo(tmp_path / "b")
+    out = tmp_path / "x"
+    assert main(["build", str(a), "-o", str(out)]) == 0
+    # b checked before a's build had published anything.
+    monkeypatch.setattr(cli_build, "_check_previous_index", lambda *_: True)
+    with pytest.raises(SystemExit, match="holds the index of"):
+        main(["build", str(b), "-o", str(out)])

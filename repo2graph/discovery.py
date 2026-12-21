@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import re
 import stat as statmod
-import subprocess
 import sys
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -13,9 +12,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from ._native import get_rust_core
 from .events import diagnostic
-from .integrity import GIT_HARDENING_ARGS, _clean_git_env
+from .integrity import run_git
 from .parse import (
     _SWAP_DIR_RE,
     DEFAULT_SKIP_DIRS,
@@ -60,31 +58,14 @@ def _output_rel_prefix(root: Path, config: BuildConfig) -> tuple[str, ...] | Non
 
 
 def _git_files(root: Path) -> list[Path] | None:
-    try:
-        # stdin=DEVNULL: otherwise git inherits our stdin, which under the MCP
-        # server is the client's JSON-RPC pipe.
-        out = subprocess.run(
-            [
-                "git",
-                *GIT_HARDENING_ARGS,
-                "-C",
-                str(root),
-                "ls-files",
-                "-z",
-                "-co",
-                "--exclude-standard",
-            ],
-            capture_output=True,
-            stdin=subprocess.DEVNULL,
-            timeout=60,
-            env=_clean_git_env(),
-        )
-        if out.returncode != 0:
-            return None
-        names = out.stdout.decode("utf8", "surrogateescape").split("\0")
-        return [root / p for p in names if p]
-    except (OSError, subprocess.SubprocessError):
-        return None
+    out = run_git(
+        root,
+        ["ls-files", "-z", "-co", "--exclude-standard"],
+        timeout=60,
+        allow_empty=True,
+        strip=False,
+    )
+    return None if out is None else [root / p for p in out.split("\0") if p]
 
 
 def _walk_files(
@@ -95,36 +76,27 @@ def _walk_files(
     if skip_dirs is None:
         skip_dirs = DEFAULT_SKIP_DIRS
     skip_set = set(skip_dirs)
-    # An extension built before `walk_files_counted` cannot count: walk in Python.
-    walk = getattr(get_rust_core(), "walk_files_counted", None)
-    if walk is not None:
-        # An extension built before the prune count returns two values.
-        found, errors, *pruned_dirs = walk(str(root), list(skip_set))
-        files = [Path(p) for p in found]
-        if pruned_dirs and pruned_dirs[0] and stats is not None:
-            stats["skipped_vendor_dir"] = stats.get("skipped_vendor_dir", 0) + pruned_dirs[0]
-    else:
-        unlisted: list[OSError] = []
-        files = []
-        pruned = 0
-        for dirpath, dirnames, filenames in os.walk(root, onerror=unlisted.append):
-            dirpath_p = Path(dirpath)
-            pruned += sum(1 for d in dirnames if d in skip_set and not d.startswith("."))
-            # Exclude skip_dirs and submodules (.git inside subdirectories) so walk matches git discovery (W14).
-            # os.path.exists, not Path.exists: before 3.14 the latter raises on a directory
-            # that cannot be searched, where the walk should count it via `onerror` instead.
-            dirnames[:] = [
-                d
-                for d in dirnames
-                if d not in skip_set
-                and not _is_dir_link(os.path.join(dirpath, d))
-                and not os.path.exists(os.path.join(dirpath, d, ".git"))
-            ]
-            for fn in filenames:
-                files.append(dirpath_p / fn)
-        errors = len(unlisted)
-        if pruned and stats is not None:
-            stats["skipped_vendor_dir"] = stats.get("skipped_vendor_dir", 0) + pruned
+    unlisted: list[OSError] = []
+    files = []
+    pruned = 0
+    for dirpath, dirnames, filenames in os.walk(root, onerror=unlisted.append):
+        dirpath_p = Path(dirpath)
+        pruned += sum(1 for d in dirnames if d in skip_set and not d.startswith("."))
+        # Exclude skip_dirs and submodules (.git inside subdirectories) so walk matches git discovery (W14).
+        # os.path.exists, not Path.exists: before 3.14 the latter raises on a directory
+        # that cannot be searched, where the walk should count it via `onerror` instead.
+        dirnames[:] = [
+            d
+            for d in dirnames
+            if d not in skip_set
+            and not _is_dir_link(os.path.join(dirpath, d))
+            and not os.path.exists(os.path.join(dirpath, d, ".git"))
+        ]
+        for fn in filenames:
+            files.append(dirpath_p / fn)
+    errors = len(unlisted)
+    if pruned and stats is not None:
+        stats["skipped_vendor_dir"] = stats.get("skipped_vendor_dir", 0) + pruned
     if errors and stats is not None:
         stats["skipped_unreadable_dir"] = stats.get("skipped_unreadable_dir", 0) + errors
     return files
@@ -251,6 +223,11 @@ def _read_header(path: Path) -> bytes:
         return fh.read(4096)
 
 
+# Binary formats whose first 4 KiB can hold no NUL (an Illustrator file opens as
+# PostScript text): the NUL sniff passed them and their bytes were served as code.
+BINARY_DOC_EXTS = (".pdf", ".ai", ".eps", ".psd", ".xcf")
+
+
 def _header_is_binary(header: bytes) -> bool:
     if not header:
         return False
@@ -275,7 +252,6 @@ def is_binary(path: Path) -> bool:
 
 
 _ORIG_IS_BINARY = is_binary
-_ORIG_PATH_LSTAT = Path.lstat
 
 
 def _count_gitignored(root: Path) -> int:
@@ -283,32 +259,15 @@ def _count_gitignored(root: Path) -> int:
 
     A count for the overview only; it never changes what `discover()` yields.
     """
-    try:
-        out = subprocess.run(
-            [
-                "git",
-                *GIT_HARDENING_ARGS,
-                "-C",
-                str(root),
-                "ls-files",
-                "-z",
-                "--others",
-                "--ignored",
-                "--exclude-standard",
-                # One entry per ignored directory, not per file in it.
-                "--directory",
-            ],
-            capture_output=True,
-            stdin=subprocess.DEVNULL,
-            timeout=60,
-            env=_clean_git_env(),
-        )
-        if out.returncode != 0:
-            return 0
-        names = out.stdout.decode("utf8", "surrogateescape").split("\0")
-        return sum(1 for n in names if n)
-    except (OSError, subprocess.SubprocessError):
-        return 0
+    out = run_git(
+        root,
+        # `--directory`: one entry per ignored directory, not per file in it.
+        ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"],
+        timeout=60,
+        allow_empty=True,
+        strip=False,
+    )
+    return 0 if out is None else sum(1 for n in out.split("\0") if n)
 
 
 def candidate_files(root: Path, skip_dirs: Iterable[str]) -> list[Path]:
@@ -509,36 +468,6 @@ def _inspect_candidates_python(
                     yield rp, abspath
 
 
-def _inspect_candidates_rust(
-    rust: Any,
-    candidates: list[tuple[str, Path]],
-    config: BuildConfig,
-    stats: dict[str, Any] | None,
-) -> Iterator[tuple[str, Path]]:
-    inspected = rust.inspect_files(
-        [str(p) for _, p in candidates],
-        config.max_file_bytes,
-        config.chunk_large_files,
-        0,
-    )
-    for (rp, abspath), (status, _size, _lines, _sha, _raw) in zip(
-        candidates, inspected, strict=True
-    ):
-        if status == 0:
-            yield rp, abspath
-        elif status == 1 and stats is not None and os.path.lexists(abspath):
-            # Absent is not unreadable: git still lists a tracked file deleted from the tree.
-            stats["skipped_unreadable"] = stats.get("skipped_unreadable", 0) + 1
-        elif status == 2 and stats is not None:
-            stats["skipped_not_regular"] = stats.get("skipped_not_regular", 0) + 1
-        elif status == 3 and stats is not None:
-            stats["skipped_too_large"] += 1
-        elif status == 4 and stats is not None:
-            stats["skipped_lfs"] = stats.get("skipped_lfs", 0) + 1
-        elif status == 5 and stats is not None:
-            stats["skipped_binary"] += 1
-
-
 def _say_nothing(message: str) -> None:
     pass
 
@@ -637,17 +566,12 @@ def discover(
         elif listed_by_git and "build" in rel.parts[:-1] and "build" in skip_dirs:
             git_build_skipped += 1
     candidates = _drop_linked_out(candidates, root, stats)
+    kept = [c for c in candidates if not c[0].lower().endswith(BINARY_DOC_EXTS)]
+    if stats is not None and len(kept) < len(candidates):
+        stats["skipped_binary"] = stats.get("skipped_binary", 0) + len(candidates) - len(kept)
+    candidates = kept
 
-    rust = get_rust_core()
-    if (
-        rust is not None
-        and candidates
-        and Path.lstat is _ORIG_PATH_LSTAT
-        and is_binary is _ORIG_IS_BINARY
-    ):
-        yield from _inspect_candidates_rust(rust, candidates, config, stats)
-    else:
-        yield from _inspect_candidates_python(candidates, config, stats)
+    yield from _inspect_candidates_python(candidates, config, stats)
 
     _tell_skipped_source(tell, stats, secret_dir_source, git_build_skipped)
 
@@ -711,25 +635,10 @@ def _explain_path_text(rel_str: str) -> tuple[str, str] | None:
 def _git_ignores(root_path: Path, target_path: Path) -> bool:
     if not (root_path / ".git").exists():
         return False
-    try:
-        p = subprocess.run(
-            [
-                "git",
-                *GIT_HARDENING_ARGS,
-                "-C",
-                str(root_path),
-                "check-ignore",
-                "-q",
-                str(target_path),
-            ],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=5,
-            env=_clean_git_env(),
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return p.returncode == 0
+    return (
+        run_git(root_path, ["check-ignore", "-q", str(target_path)], timeout=5, allow_empty=True)
+        is not None
+    )
 
 
 def _explain_not_first(
@@ -843,6 +752,19 @@ def explain_path(
     return res
 
 
+def _leaf_unresolved(path: Path) -> Path:
+    """`path` with its parent resolved and its leaf left as typed.
+
+    `discover()` lstats the leaf unresolved, so a symlink must stay a symlink.
+    A trailing `..` names a different leaf: it is collapsed first, the way the
+    OS will when it stats (Win32 lexically, POSIX physically), or `F/x/..`
+    would be judged by its literal spelling and not as `F`.
+    """
+    if path.name == "..":
+        path = Path(os.path.normpath(path)) if os.name == "nt" else path.resolve()
+    return path.parent.resolve() / path.name
+
+
 def _judge_path(
     root: Path | str,
     target: Path | str,
@@ -857,9 +779,7 @@ def _judge_path(
     target_path = Path(target)
     if not target_path.is_absolute():
         target_path = root_path / target_path
-    # Resolve the parent only: `discover()` lstats the leaf unresolved, so a
-    # symlink must stay a symlink here too.
-    target_path = target_path.parent.resolve() / target_path.name
+    target_path = _leaf_unresolved(target_path)
 
     try:
         rel = target_path.relative_to(root_path)

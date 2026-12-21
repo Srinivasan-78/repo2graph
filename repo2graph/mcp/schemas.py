@@ -122,7 +122,8 @@ TOOL_DESCRIPTIONS = {
     ),
 }
 
-BUILD_CAPABLE_TOOLS = frozenset(TOOL_DESCRIPTIONS) - {"repo_build_status"}
+# The two that never open an index (server._INDEX_FREE_TOOLS), so never build one.
+BUILD_CAPABLE_TOOLS = frozenset(TOOL_DESCRIPTIONS) - {"repo_build_status", "repo_cache_stats"}
 
 # Paging is opt-in (#389): omitting `cursor` returns exactly the unpaged answer.
 _CURSOR_DESCRIPTION = (

@@ -768,7 +768,10 @@ def _js_bare_parameter(b: Bindings, node: Node, owner: Symbol | None) -> None:
 def _js_declarator(b: Bindings, node: Node, owner: Symbol | None) -> None:
     name = node.child_by_field_name("name")
     if name is None or name.type != "identifier":
-        b.bind_all(owner, name)
+        # `const { add } = require('./math')` binds imports, as `import { add }` does.
+        b.bind_all(
+            owner, name, FREE if _is_require(b, node.child_by_field_name("value")) else UNKNOWN
+        )
         return
     value = node.child_by_field_name("value")
     is_fn = value is not None and value.type in (
@@ -783,6 +786,16 @@ def _js_declarator(b: Bindings, node: Node, owner: Symbol | None) -> None:
     if not hint and value is not None:
         hint = UNKNOWN if is_fn else b.value(value)
     b.bind_all(owner, name, hint)
+
+
+def _is_require(b: Bindings, value: Node | None) -> bool:
+    """`require('./m')` or `await import('./m')`."""
+    if value is not None and value.type == "await_expression" and value.named_children:
+        value = value.named_children[0]
+    if value is None or value.type != "call_expression":
+        return False
+    fn = value.child_by_field_name("function")
+    return fn is not None and (fn.type == "import" or _text(b.src, fn) == "require")
 
 
 def _js_assignment(b: Bindings, node: Node, owner: Symbol | None) -> None:

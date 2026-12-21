@@ -260,9 +260,8 @@ def _dispatch_tool(
         reserve = _ceil_tokens(_incomplete_note(index)) + stale
     text = dispatch(index, name, args, cache=cache, tasks=tasks, reserve_tokens=reserve)
     # repo_map already leads with this note; every tool citing lines or edges
-    # is as wrong on a stale index, so it carries the same warning. A failure
-    # gets no note but still schedules the refresh: a symbol the old index
-    # cannot find may be one the working tree just gained.
+    # is as wrong on a stale index, so it carries the same warning, a failure
+    # included: a symbol the old index cannot find may be one the tree just gained.
     if index is None or name not in _STALENESS_NOTED_TOOLS or not isinstance(text, str):
         return text
     if not _has_index(Path(index_dir)):
@@ -286,7 +285,8 @@ def _dispatch_tool(
             if refreshing:
                 note = REFRESHING_NOTE
     if isinstance(text, ToolError):
-        return text
+        # A symbol a stale or replaced index cannot find may be one the tree just gained.
+        return ToolError(note + text) if note else text
     if name == "repo_map":
         # It leads with the stale note it was built with, possibly from the cache:
         # swap in the current one (or none), never stack them.
@@ -335,11 +335,11 @@ def _generation_moved(index: Any, index_dir: str | Path) -> bool:
     from ..status import _read_json
 
     on_disk = _read_json(artifact_path(Path(index_dir), "manifest.json")).get("build_id")
-    try:
-        held = index.manifest
-    except (OSError, ValueError, AttributeError):
-        return False
-    return bool(on_disk) and isinstance(held, dict) and on_disk != held.get("build_id")
+    # What it was opened on, not `index.manifest`: an instance opened while the
+    # manifest was mid-publish reads it lazily, i.e. the new generation's, and
+    # then a reply from the old data looked current.
+    held = getattr(index, "opened_build_id", None)
+    return bool(on_disk) and on_disk != held
 
 
 # Need no index: answering them must not start a build.
@@ -913,7 +913,8 @@ def _bounded(kind: Any, low: float, high: float | None = None) -> Any:
 def main(argv: list[str] | None = None) -> int:
     """Main CLI entrypoint for repo2graph-mcp."""
     p = argparse.ArgumentParser(
-        prog="repo2graph-mcp", description="Serve a repo2graph index over MCP on stdio"
+        prog="repo2graph-mcp",
+        description="Serve a repo2graph index over MCP (stdio by default; --transport sse)",
     )
     p.add_argument(
         "repo",
