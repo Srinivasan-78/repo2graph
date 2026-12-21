@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-10-12T08:39:55Z",
+  "generated_at": "2026-12-21T15:37:00Z",
   "results": [
     {
       "repository": "https://github.com/django/django",
@@ -143,6 +143,17 @@
       "clone_seconds": 5.2,
       "build_seconds": 33.5,
       "generated_at": "2026-10-12T08:39:54Z"
+    },
+    {
+      "repository": "https://github.com/nvm-sh/nvm",
+      "commit": "2c3c81460220c3164d991cfcd68f130dc85e25e2",
+      "repo2graph_version": "5.3.0",
+      "files": 675,
+      "nodes": 1029,
+      "edges": 1949,
+      "clone_seconds": 1.2,
+      "build_seconds": 1.9,
+      "generated_at": "2026-12-21T15:37:00Z"
     }
   ]
 }
