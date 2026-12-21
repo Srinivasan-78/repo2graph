@@ -28,6 +28,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 - MCP replies from such an incomplete index lead with `_note: this index is incomplete: ..._`, since
   an empty answer from it may be a gap rather than absence.
 
+- Add Terraform (HCL) example: terraform-aws-modules/terraform-aws-vpc (#612).
+
 ### Changed
 
 - Methods are `kind: "method"` in every language; Python, Swift and Kotlin methods used to be

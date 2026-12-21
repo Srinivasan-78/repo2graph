@@ -1,6 +1,6 @@
 # Real-world repository examples
 
-Thirteen public repositories, each analyzed by `repo2graph` at a pinned commit, with the exact
+Fourteen public repositories, each analyzed by `repo2graph` at a pinned commit, with the exact
 reproduction command for every one. This is evidence, not a demo: every number below came from an
 actual run recorded in [`../benchmarks/results.json`](../benchmarks/results.json), never typed in
 by hand.
@@ -31,7 +31,7 @@ The registry that drives generation is [`repositories.yaml`](repositories.yaml);
 [`../docs/architecture.md`](../docs/architecture.md) for how the pipeline works and
 [`ATTRIBUTIONS.md`](ATTRIBUTIONS.md) for what is and is not committed from each repository.
 
-## The thirteen repositories
+## The fourteen repositories
 
 | Repository | Language(s) | Scope | Files | Nodes | Edges | repo2graph | Example |
 |---|---|---|---:|---:|---:|---|---|
@@ -48,6 +48,7 @@ The registry that drives generation is [`repositories.yaml`](repositories.yaml);
 | [Jekyll](https://github.com/jekyll/jekyll) | Ruby | full repository, with git history | 771 | 2,888 | 10,403 | 3.0.0+ | [examples/jekyll](jekyll/) |
 | [Rails](https://github.com/rails/rails) | Ruby | scoped (`actionpack`, `activerecord`, `activesupport`, `railties` — `lib/` only) | 1,276 | 18,774 | 99,912 | 3.0.0+ | [examples/rails](rails/) |
 | [Spring Framework](https://github.com/spring-projects/spring-framework) | Java | scoped (bean container and web stack, production source) | 2,121 | 27,469 | 136,027 | 3.0.0+ | [examples/spring-framework](spring-framework/) |
+| [Terraform AWS VPC](https://github.com/terraform-aws-modules/terraform-aws-vpc) | HCL | full repository | 111 | 2,076 | 4,857 | 5.3.0 | [examples/terraform-aws-vpc](terraform-aws-vpc/) |
 
 `3.0.0+` is the second batch above: `develop` at `23bf953`, not the 3.0.0 release.
 
