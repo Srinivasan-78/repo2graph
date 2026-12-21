@@ -27,7 +27,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
-from . import _native as _native_export
 from .edgemeta import EDGE_SCHEMA_VERSION, METHOD_SCIP, counts_as_call, is_test_path
 from .events import diagnostic
 from .security import escape_hidden_unicode, sanitize_url
@@ -365,12 +364,10 @@ def _jsonl_line(row: Any) -> str:
 def write_jsonl(path: Path, rows: Iterable[Any]) -> int:
     """Stream rows to `path` as LF-terminated JSONL, atomically. Returns the row count."""
     with atomic_write(path, "w", encoding="utf8", errors="surrogateescape", newline="\n") as fh:
-        n = _native_export.write_jsonl_rows(fh, rows, _jsonl_line)
-        if n is None:
-            n = 0
-            for r in rows:
-                fh.write(_jsonl_line(r))
-                n += 1
+        n = 0
+        for r in rows:
+            fh.write(_jsonl_line(r))
+            n += 1
     return n
 
 
@@ -632,7 +629,6 @@ def write_graphml(g: Graph, path: Path) -> None:
     labels = {nid: node_label(n) for nid, n in g.nodes.items()}
     sizes = {nid: _node_size(labels[nid], degree.get(nid, 0)) for nid in g.nodes}
     pos = _layout(g, sizes)
-    native = _native_export.graphml(g.nodes, g.edges, labels, sizes, pos, NODE_COLORS, OTHER_COLOR)
 
     # One data key per attribute name, typed from the first value it carries
     # and declared in first-seen order, ahead of the graph.
@@ -667,7 +663,7 @@ def write_graphml(g: Graph, path: Path) -> None:
         return _xml_attr(_xml_safe(nid))
 
     body: list[str] = []
-    for nid, n in () if native else g.nodes.items():
+    for nid, n in g.nodes.items():
         attrs = _flat(n)
         x, y = pos.get(nid, (0.0, 0.0))
         width, height = sizes[nid]
@@ -689,7 +685,7 @@ def write_graphml(g: Graph, path: Path) -> None:
             "      </data>\n"
             "    </node>\n"
         )
-    for e in () if native else g.edges:
+    for e in g.edges:
         attrs = _flat(e)
         del attrs["src"], attrs["dst"]
         body.append(f'    <edge source="{xml_id(e["src"])}" target="{xml_id(e["dst"])}">\n')
@@ -698,23 +694,17 @@ def write_graphml(g: Graph, path: Path) -> None:
 
     graph_open = f'  <graph id="{_xml_attr(_xml_safe(str(g.name)))}" edgedefault="directed"'
     # The yFiles namespace is declared only when something uses it.
-    has_body = bool(native[1] if native else body)
+    has_body = bool(body)
     y_ns = f' xmlns:y="{Y_NS}"' if has_body else ""
     # xmlcharrefreplace: a lone surrogate in an attribute name must not abort the export.
     with atomic_write(path, "w", encoding="utf-8", errors="xmlcharrefreplace", newline="\n") as fh:
         fh.write(
             f"<?xml version='1.0' encoding='utf-8'?>\n<graphml xmlns=\"{GRAPHML_NS}\"{y_ns}>\n"
         )
-        if native:
-            _native_export.emit(fh, native[0])
-        else:
-            fh.writelines(key_lines)
+        fh.writelines(key_lines)
         if has_body:
             fh.write(graph_open + ">\n")
-            if native:
-                _native_export.emit(fh, native[1])
-            else:
-                fh.writelines(body)
+            fh.writelines(body)
             fh.write("  </graph>\n")
         else:
             fh.write(graph_open + " />\n")
@@ -748,11 +738,6 @@ def _cy_label(value: str) -> str:
 
 def write_cypher(g: Graph, path: Path) -> None:
     """Export the graph as an idempotent Cypher MERGE script for Neo4j."""
-    native = _native_export.cypher(g.nodes, g.edges)
-    if native is not None:
-        with atomic_write(path, "w", encoding="utf8", newline="\n") as fh:
-            _native_export.emit(fh, native)
-        return
     lines = ["CREATE CONSTRAINT r2g_id IF NOT EXISTS FOR (n:R2G) REQUIRE n.id IS UNIQUE;"]
     for nid, n in g.nodes.items():
         lab = _cy_label(n["type"].capitalize())
@@ -1936,7 +1921,7 @@ def check_no_foreign_files(target: Path, staging_dir: Path | None = None) -> Non
             continue
         raise ValueError(
             f"Output directory exists and contains non-repo2graph files: {target} ({entry.relative_to(target)}). "
-            "Pass --force to allow overwriting an existing foreign directory."
+            "Pick another -o; --force replaces the directory, deleting everything in it."
         )
 
 

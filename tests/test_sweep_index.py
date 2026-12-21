@@ -19,27 +19,12 @@ from typing import Any
 import pytest
 
 from repo2graph import discovery
-from repo2graph._native import get_rust_core
 from repo2graph.cli import main
 from repo2graph.discovery import _walk_files, discover
 from repo2graph.export import _SKIP_STAT_LABELS
 from repo2graph.mcp.server import run_tool
 from repo2graph.status import _SKIP_LABELS, format_status, index_status
 from tests.conftest import build_mini_index, write_mini_repo
-
-_ENGINES = [
-    pytest.param(False, id="python"),
-    pytest.param(
-        True,
-        id="rust",
-        marks=pytest.mark.skipif(get_rust_core() is None, reason="native core not built"),
-    ),
-]
-
-
-def _engine(monkeypatch: pytest.MonkeyPatch, native: bool) -> None:
-    if not native:
-        monkeypatch.setenv("REPO2GRAPH_NO_RUST", "1")
 
 
 def _discover_stats(root: Path) -> tuple[list[str], dict[str, Any]]:
@@ -64,11 +49,9 @@ def _git(repo: Path, *args: str) -> None:
 # --- 11: symlinks and submodule entries are counted, not silently dropped
 
 
-@pytest.mark.parametrize("native", _ENGINES)
 def test_a_tracked_submodule_entry_is_counted(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _engine(monkeypatch, native)
     (tmp_path / "a.py").write_text("x = 1\n", encoding="utf8")
     (tmp_path / "sub").mkdir()
     _git(tmp_path, "init", "-q")
@@ -83,11 +66,7 @@ def test_a_tracked_submodule_entry_is_counted(
     assert stats.get("skipped_not_regular") == 1
 
 
-@pytest.mark.parametrize("native", _ENGINES)
-def test_a_symlinked_file_is_counted(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native: bool
-) -> None:
-    _engine(monkeypatch, native)
+def test_a_symlinked_file_is_counted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "a.py").write_text("x = 1\n", encoding="utf8")
     try:
         (tmp_path / "link.py").symlink_to(tmp_path / "a.py")
@@ -102,11 +81,9 @@ def test_a_symlinked_file_is_counted(
 # --- 13: a directory the walk cannot list is counted
 
 
-@pytest.mark.parametrize("native", _ENGINES)
 def test_walking_an_unlistable_root_counts_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _engine(monkeypatch, native)
     stats: dict[str, Any] = {}
     assert _walk_files(tmp_path / "missing", stats=stats) == []
     assert stats == {"skipped_unreadable_dir": 1}
@@ -115,7 +92,6 @@ def test_walking_an_unlistable_root_counts_it(
 def test_a_directory_the_python_walk_cannot_list_is_counted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("REPO2GRAPH_NO_RUST", "1")
     (tmp_path / "a.py").write_text("x = 1\n", encoding="utf8")
     (tmp_path / "locked").mkdir()
     (tmp_path / "locked" / "b.py").write_text("y = 2\n", encoding="utf8")
@@ -137,13 +113,11 @@ def test_a_directory_the_python_walk_cannot_list_is_counted(
 
 
 @pytest.mark.skipif(os.name == "nt" or not hasattr(os, "geteuid"), reason="POSIX permissions")
-@pytest.mark.parametrize("native", _ENGINES)
 def test_an_unreadable_directory_is_counted_by_both_walks(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     if os.geteuid() == 0:
         pytest.skip("root reads every directory")
-    _engine(monkeypatch, native)
     (tmp_path / "a.py").write_text("x = 1\n", encoding="utf8")
     locked = tmp_path / "locked"
     locked.mkdir()
@@ -370,20 +344,6 @@ def test_no_reply_is_longer_than_the_budget_it_used(
             raised = re.search(r"budget_tokens=\d+ is below the minimum; used (\d+)", reply)
             used = int(raised.group(1)) if raised else budget
             assert used >= 256 and count_tokens(reply) <= used, (budget, paging, reply[:300])
-
-
-def test_an_extension_without_walk_files_counted_falls_back_to_python(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from types import SimpleNamespace
-
-    (tmp_path / "a.py").write_text("x = 1\n")
-    old = SimpleNamespace(walk_files=lambda *a: pytest.fail("the old walk cannot count"))
-    monkeypatch.setattr(discovery, "get_rust_core", lambda: old)
-    stats: dict[str, Any] = {}
-    files = _walk_files(tmp_path / "missing", stats=stats)
-    assert files == [] and stats.get("skipped_unreadable_dir") == 1
-    assert [p.name for p in _walk_files(tmp_path, stats={})] == ["a.py"]
 
 
 def test_a_complete_fresh_index_reserves_nothing_from_the_budget(

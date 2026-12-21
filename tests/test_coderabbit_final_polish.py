@@ -59,7 +59,7 @@ def test_sources_retain_drops_empty_entries(tmp_path):
         file_hashes: dict[str, str] = {}
         stats: dict[str, int] = {"files_changed_during_build": 0}
 
-    sources = _Sources(FakeGraph(), True)
+    sources = _Sources(FakeGraph())
     sources._cache["a.py"] = ""
     sources.retain("a.py")
     assert "a.py" not in sources._cache

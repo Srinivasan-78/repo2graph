@@ -171,6 +171,9 @@ def build_chunks(g: Any, include_files: bool = True) -> list[dict[str, Any]]:
     return list(iter_chunks(g, include_files))
 
 
+_UTF8_PAIR_RE = re.compile(rb"[\xc2-\xf4][\x80-\xbf]")
+
+
 def _decode_source(raw: bytes) -> str:
     """Decode source bytes into string, respecting UTF BOMs (UTF-8, UTF-16, UTF-32)."""
     if raw.startswith(
@@ -181,7 +184,18 @@ def _decode_source(raw: bytes) -> str:
                 return raw.decode(enc)
             except (UnicodeDecodeError, LookupError):
                 continue
-    return raw.decode("utf-8", "replace")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    if _UTF8_PAIR_RE.search(raw):
+        return raw.decode("utf-8", "replace")  # UTF-8 with a stray byte: keep its text
+    try:
+        # Legacy Windows/Latin text: decoded as UTF-8 it quoted `naïve €` as
+        # `na�ve �`. One byte per character, so line numbers are unchanged.
+        return raw.decode("cp1252")
+    except UnicodeDecodeError:
+        return raw.decode("utf-8", "replace")
 
 
 def _decode_raw(path: str, raw: bytes) -> str:
@@ -189,55 +203,29 @@ def _decode_raw(path: str, raw: bytes) -> str:
         # The code cells at their own lines, not the JSON around them (#398).
         from .parse import notebook_code
 
-        raw = notebook_code(raw)
+        code = notebook_code(raw)
+        # A minified notebook yields no cells: keep its text searchable rather than drop it.
+        raw = code if code.strip() else raw
     return _decode_source(raw)
 
 
-_PREFETCH_BATCH = 256
 # Decoded source the symbol pass may leave cached for the file pass, in
 # characters. Within it each file is read once; past it the file pass re-reads.
 _RETAIN_CHARS = 32 * 1024 * 1024
 
 
 class _Sources:
-    """Decoded source text per path, read in batches through the Rust core when present."""
+    """Decoded source text per path."""
 
-    def __init__(self, g: Any, include_files: bool) -> None:
-        from ._native import get_rust_core
-
+    def __init__(self, g: Any) -> None:
         self._g = g
-        self._rust = get_rust_core()
         self._cache: dict[str, str] = {}
         self._retained: dict[str, int] = {}
         self._retained_chars = 0
         self._split: tuple[str, list[str]] | None = None
-        # Paths in the order the passes will ask for them, for batch prefetch.
-        self._order: list[str] = []
-        self._next = 0
-        if self._rust is not None:
-            seen: set[str] = set()
-            for kind in ("symbol", "file") if include_files else ("symbol",):
-                for n in g.nodes.values():
-                    p = n.get("path")
-                    if n["type"] == kind and p and p not in seen:
-                        seen.add(p)
-                        self._order.append(p)
 
     def get(self, path: str) -> str:
         if path in self._cache:
-            return self._cache[path]
-        if self._rust is not None and self._next < len(self._order):
-            end = min(self._next + _PREFETCH_BATCH, len(self._order))
-            batch = [p for p in self._order[self._next : end] if p not in self._cache and p != path]
-            self._next = end
-            batch.append(path)
-            raw_list = self._rust.read_files_bytes([str(self._g.root / p) for p in batch])
-            for bp, raw in zip(batch, raw_list, strict=True):
-                if raw is None:
-                    self._unreadable(bp)
-                self._cache[bp] = (
-                    _decode_raw(bp, self._as_parsed(bp, raw)) if raw is not None else ""
-                )
             return self._cache[path]
         from .graph import _safe_read_bytes
 
@@ -389,12 +377,18 @@ def _symbol_chunks(
         header.append(f"# calls (outside the repo): {', '.join(body_ext)}")
     if n.get("docstring"):
         # Already redacted at graph-build time (`graph._redact_metadata`).
-        header.append("# doc: " + n["docstring"].replace("\n", " ")[:300])
+        header.append("# doc: " + " ".join(n["docstring"].splitlines())[:300])
     # Scan and redact the whole body *before* splitting: a secret straddling a
     # split boundary (e.g. a PEM key) escapes per-slice scanning. Redaction is
     # line-preserving, so citations stay intact.
     proc_body, _ = _process_chunk_content(body, nid, n["path"], policy, g)
     body_spans = _split_spans(proc_body) if proc_body is not None else []
+    if len(body_spans) > 1 and all(hi == 0 for _, _, hi in body_spans):
+        # One huge line (minified code): a one-line function on it became
+        # hundreds of 4 KB chunks of its neighbours. Keep the parts from its name
+        # through the brace that closes its body.
+        named = re.compile(rf"(?<![\w$]){re.escape(n['name'])}(?![\w$])")  # `f1`, not `f10`
+        body_spans = _own_parts(proc_body or "", body_spans, named) or body_spans[:1]
     for i, (part, lo, hi) in enumerate(body_spans):
         # Clamped to the symbol's own end, in case redaction changed the count.
         p_start = min(n["end_line"], n["start_line"] + lo)
@@ -428,27 +422,63 @@ def _symbol_chunks(
         }
 
 
+def _own_parts(
+    body: str, parts: list[tuple[str, int, int]], named: re.Pattern[str]
+) -> list[tuple[str, int, int]]:
+    """The parts of a one-line `body` from the symbol's name to the `}` closing it.
+
+    shortcut: braces inside strings count too, so a `"}"` literal can end the span early;
+    upgrade with a JS tokenizer if a real minified bundle splits that way."""
+    m = named.search(body)
+    if m is None:
+        return []
+    depth, end, opened = 0, len(body), False
+    for i in range(m.end(), len(body)):
+        c = body[i]
+        if c == "{":
+            depth, opened = depth + 1, True
+        elif c == "}" and opened:
+            depth -= 1
+            if depth == 0:
+                end = i + 1
+                break
+    kept, pos = [], 0
+    for part in parts:
+        a = body.find(part[0], pos)
+        a = pos if a < 0 else a
+        if a + len(part[0]) > m.start() and a < end:
+            kept.append(part)
+        pos = a + 1
+    return kept
+
+
+#: Stands in a file's leftover text for a symbol cut out of it (`_residual`).
+CUT_MARKER = "... (lines {}-{} cited separately)"
+CUT_MARKER_RE = re.compile(r"\.\.\. \(lines \d+-\d+ cited separately\)")
+
+
 def _residual(lines: list[str], spans: list[tuple[int, int]]) -> tuple[str, list[int]] | None:
     """(body, source line of each body line) of a file with its symbol spans cut
-    out, or None when under 40 characters remain."""
-    keep: list[str] = []
-    line_indices: list[int] = []
+    out, or None when under 40 characters remain. A cut between kept lines leaves
+    a marker line: without it the residual read as contiguous lines under a cite
+    that spans the cuts."""
+    rows: list[tuple[str, int, bool]] = []  # (text, source line, is a marker)
     cur = 1
     for s, e in spans:
-        if s > cur:
-            keep += lines[cur - 1 : s - 1]
-            line_indices.extend(range(cur, s))
+        # Bounded by the source as read now: a file shortened during the build.
+        rows += [(lines[i - 1], i, False) for i in range(cur, min(s, len(lines) + 1))]
+        if e >= cur:
+            rows.append((CUT_MARKER.format(max(s, cur), e), max(s, cur), True))
         cur = max(cur, e + 1)
-    if cur <= len(lines):
-        keep += lines[cur - 1 :]
-        line_indices.extend(range(cur, len(lines) + 1))
-    joined = "\n".join(keep)
-    body = joined.strip()
-    if len(body) < 40:
+    rows += [(lines[i - 1], i, False) for i in range(cur, len(lines) + 1)]
+    real = [i for i, (text, _, marker) in enumerate(rows) if text.strip() and not marker]
+    if not real:
         return None
-    # `.strip()` dropped leading blank lines, which shifts the correspondence.
-    lead = joined[: len(joined) - len(joined.lstrip())].count("\n")
-    return body, line_indices[lead:]
+    rows = rows[real[0] : real[-1] + 1]
+    if len("\n".join(text for text, _, marker in rows if not marker).strip()) < 40:
+        return None
+    body = "\n".join(text for text, _, _ in rows)
+    return body, [line for _, line, _ in rows]
 
 
 _MD_HEADING_RE = re.compile(r"^(#{1,6})\s+(\S.*)$")
@@ -521,7 +551,7 @@ def _file_chunks(
         span_start = line_map[0] if line_map else None
         span_end = line_map[-1] if line_map else None
     else:
-        body, label_kind = src, "file"
+        body, label_kind = "\n".join(_lines(src)), "file"  # CRLF: no stray `\r` per line
         span_start, span_end = 1, n.get("lines", 0)
         line_map = list(range(1, body.count("\n") + 2))
     imports = [e.get("target", "") for e in out_edges[nid] if e["type"] == "IMPORTS"][:MAX_IMPORTS]
@@ -629,7 +659,7 @@ def iter_chunks(
     # Content redaction is governed by --secret-policy alone: --include-secrets
     # only lifts the secret-PATH refusal and must never turn off text scanning.
     policy = getattr(getattr(g, "config", None), "secret_policy", "redact-match")
-    sources = _Sources(g, include_files)
+    sources = _Sources(g)
     covered: dict[str, list[tuple[int, int]]] = defaultdict(list)
     # Symbols left per file, so its source can leave the cache once done.
     pending = Counter(n["path"] for n in g.nodes.values() if n["type"] == "symbol")

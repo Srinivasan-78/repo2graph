@@ -406,9 +406,9 @@ def test_a_string_boolean_the_handler_accepts_gets_no_default_note():
     from repo2graph.mcp.tools import _arg_notes
 
     assert _arg_notes("repo_blast_radius", {"node_id": "x", "include_cochange": "false"}) == ""
-    assert "not true or false" in _arg_notes(
-        "repo_blast_radius", {"node_id": "x", "include_cochange": "maybe"}
-    )
+    # The handler notes a non-boolean itself, naming the default it used; a
+    # generic note on top contradicted it (test_self_checked_arguments_get_one_true_note).
+    assert _arg_notes("repo_blast_radius", {"node_id": "x", "include_cochange": "maybe"}) == ""
 
 
 def test_repo_read_ceiling_counts_the_dispatch_notes(built):

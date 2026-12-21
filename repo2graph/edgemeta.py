@@ -23,6 +23,20 @@ _TEST_BASENAME_SUFFIXES = (
     ".spec.js",
     ".spec.tsx",
     ".spec.jsx",
+    ".test.mjs",
+    ".test.cjs",
+    ".test.mts",
+    ".spec.mjs",
+    ".spec.cjs",
+    ".spec.mts",
+    ".test.cts",
+    ".spec.cts",
+    # Deno's `{*_,*.,}test.*` and Bun's `*_test.*` / `*_spec.*`.
+    *(
+        f"_{kind}.{ext}"
+        for kind in ("test", "spec")
+        for ext in ("ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs")
+    ),
 )
 # Matched against the basename as written. JVM convention is a capitalised
 # `FooTest.java`; lowercasing first would also claim `Latest.java` and
@@ -32,6 +46,13 @@ _TEST_BASENAME_SUFFIXES_CASED = (
     "Tests.java",
     "Test.kt",
     "Tests.kt",
+    "Test.php",
+    "Tests.php",
+    "Test.cs",
+    "Tests.cs",
+    "Tests.swift",
+    "Test.scala",
+    "Spec.scala",
 )
 
 
@@ -49,7 +70,7 @@ def is_test_path(path: str) -> bool:
         return True
     base = parts[-1]
     return (
-        base in ("test.py", "conftest.py")
+        base in ("test.py", "tests.py", "conftest.py")  # `tests.py`: Django's app tests
         or base.startswith("test_")
         or base.endswith(_TEST_BASENAME_SUFFIXES)
         or raw[-1].endswith(_TEST_BASENAME_SUFFIXES_CASED)
@@ -142,6 +163,23 @@ def evidence(path: str | None, line: int | None) -> dict[str, Any] | None:
     if not path or not line or line < 1:
         return None
     return {"path": path, "line": int(line)}
+
+
+_CONSTRUCTORS = frozenset({"__init__", "__new__", "__post_init__", "constructor", "initialize"})
+
+
+def constructor_class(node_id: str, node: Any) -> str | None:
+    """The class a constructor method builds: `Client()` is a call edge to `Client`, not `__init__`.
+
+    `node` looks a node up by id. Covers `__init__`-style names and Java/C# `Foo.Foo`.
+    """
+    cls, dot, name = node_id.rpartition(".")
+    if not dot or "::" not in cls:
+        return None
+    if name not in _CONSTRUCTORS and name != cls.rpartition("::")[2].rpartition(".")[2]:
+        return None
+    rec = node(cls) or {}
+    return cls if rec.get("kind") in ("class", "struct", "object") else None
 
 
 def file_of(node_id: str) -> str | None:

@@ -75,6 +75,33 @@ _T = TypeVar("_T")
 # BM25 term -> [(chunk position, count in that chunk)].
 Postings = dict[str, list[tuple[int, int]]]
 
+
+def _redact_once(text: str) -> str | None:
+    """`text` redacted, or None when it holds nothing to redact."""
+    red, n = redact_content(text)
+    return red if n else None
+
+
+# Serve-time redaction re-ran on every packed chunk of every query (94% of query
+# CPU). It is a pure function of the text, so a memo keyed on the exact text is
+# safe. Bounded by count and size: 2048 chunks of up to 8 K chars, plus 32
+# rejoined split symbols of up to 256 K, so at most 24 M chars of keys (an
+# unredacted value is the key itself; a redacted one at most doubles that).
+_SERVED_MEMO_MAX_CHARS = 8192
+_SERVED_MEMO_MAX_LARGE_CHARS = 262_144
+_redact_small = functools.lru_cache(maxsize=2048)(_redact_once)
+_redact_large = functools.lru_cache(maxsize=32)(_redact_once)
+
+
+def _redact_served(text: str) -> str | None:
+    """`_redact_once`, memoised for texts within the size bounds above."""
+    if len(text) <= _SERVED_MEMO_MAX_CHARS:
+        return _redact_small(text)
+    if len(text) <= _SERVED_MEMO_MAX_LARGE_CHARS:
+        return _redact_large(text)
+    return _redact_once(text)
+
+
 TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]+")
 # IDENT_RE permits single-character identifiers (e.g. generic type params).
 IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -148,6 +175,7 @@ def strip_question_frame(query: str) -> str:
 # index vocabulary has them.
 _STEM_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("ation", ("ate",)),
+    ("ied", ("y",)),
     ("ing", ("", "e")),
     ("ed", ("", "e")),
     ("es", ("", "e")),
@@ -163,6 +191,8 @@ def stem_variants(term: str) -> list[str]:
         if len(term) > len(suffix) + 3 and term.endswith(suffix) and not term.endswith("ss"):
             base = term[: -len(suffix)]
             out.extend(base + r for r in repls if base + r != term)
+            if suffix in ("ing", "ed") and _doubled(base):
+                out.append(base[:-1])  # "formatted" -> "format"
             break
     return out
 
@@ -188,14 +218,22 @@ MAX_INNER_TERMS = 12
 COVERAGE_WEIGHT = 0.5
 # Chunks over this many terms are scaled down: one big one costs several small ones.
 COMPACT_TERMS = 150
-_ENDINGS = (("ies", "y"), ("ing", ""), ("ed", ""), ("es", ""), ("s", ""))
+_ENDINGS = (("ies", "y"), ("ied", "y"), ("ing", ""), ("ed", ""), ("es", ""), ("s", ""))
+
+
+def _doubled(base: str) -> bool:
+    """`base` ends in a doubled consonant a suffix added ("formatt", "stopp")."""
+    return len(base) >= 4 and base[-1] == base[-2] and base[-1] not in "aeioufslz"
 
 
 def word_form(term: str) -> str:
     """What different forms of one word share."""
     for ending, instead in _ENDINGS:
         if term.endswith(ending) and len(term) - len(ending) >= 3:
-            return term[: -len(ending)] + instead
+            base = term[: -len(ending)]
+            if ending in ("ing", "ed") and _doubled(base):
+                base = base[:-1]
+            return base + instead
     return term
 
 
@@ -541,11 +579,6 @@ def _token_terms(token: str) -> tuple[str, ...]:
 
 
 def tokenize(text: str) -> list[str]:
-    from ._native import get_rust_core
-
-    rust = get_rust_core()
-    if rust is not None:
-        return rust.tokenize(text)
     out: list[str] = []
     for t in TOKEN_RE.findall(text):
         out += _token_terms(t)  # source repeats its identifiers; expand each once
@@ -555,20 +588,15 @@ def tokenize(text: str) -> list[str]:
 def _chunk_term_counts(c: Record) -> Counter[str]:
     """BM25 term counts of one chunk: its text, its qualname weighted 3x, and a
     single-character declared name (e.g. a generic type param) weighted 3x."""
-    from ._native import get_rust_core
-
     text, qualname = c.get("text") or "", c.get("qualname") or ""
-    if get_rust_core() is not None:
-        counts = Counter(tokenize(text) + tokenize(qualname) * 3)
-    else:
-        # Count first, then expand each distinct token once.
-        counts = Counter()
-        words = Counter(TOKEN_RE.findall(text))
-        for t in TOKEN_RE.findall(qualname):
-            words[t] += 3
-        for t, n in words.items():
-            for term in _token_terms(t):
-                counts[term] += n
+    # Count first, then expand each distinct token once.
+    counts: Counter[str] = Counter()
+    words = Counter(TOKEN_RE.findall(text))
+    for t in TOKEN_RE.findall(qualname):
+        words[t] += 3
+    for t, n in words.items():
+        for term in _token_terms(t):
+            counts[term] += n
     name = c.get("name") or ""
     if len(name) == 1 and IDENT_RE.fullmatch(name):
         counts[name.lower()] += 3
@@ -653,13 +681,10 @@ def write_bm25(
         meta_path: Target path for bm25.meta.json.
         build_id: Build UUID binding this lexical index to manifest.json.
     """
-    from . import _native as _native_export
-
     chunk_ids = [str(c.get("id") or "") for c in chunks]
-    native = _native_export.bm25(chunks)
-    lengths: list[int] = native[0] if native else []
+    lengths: list[int] = []
     postings: dict[str, list[str]] = defaultdict(list)  # each pair as its JSON
-    for i, c in enumerate(() if native else chunks):
+    for i, c in enumerate(chunks):
         counts = _chunk_term_counts(c)
         lengths.append(sum(counts.values()) or 1)
         for term, n in counts.items():
@@ -681,8 +706,6 @@ def write_bm25(
         fh.write(json.dumps(meta, indent=2) + "\n")
 
     with atomic_write(bm25_path, "w", encoding="utf8", newline="\n") as fh:
-        if native:
-            _native_export.emit(fh, native[1])
         for term in sorted(postings):
             # A term is [a-z0-9_], so it needs no escaping.
             fh.write(f'{{"t": "{term}", "p": [{", ".join(postings[term])}]}}\n')
@@ -887,6 +910,9 @@ class Index:
         # tied to this build (a refresh must not change what `manifest` says it
         # answered from). `or None` keeps an unreadable manifest lazy.
         self._manifest: dict[str, Any] | None = self._load_manifest() or None
+        # The generation this instance was opened on, None if its manifest was
+        # unreadable then (mid-publish): `manifest`, read later, may name a newer one.
+        self.opened_build_id: str | None = (self._manifest or {}).get("build_id")
         # Every graph read goes through `self.store` (store.py, #306).
         self.store: GraphStore = store or MemoryGraphStore(
             read_jsonl(artifact_path(self.dir, "nodes.jsonl")),
@@ -935,24 +961,9 @@ class Index:
 
     def _build_bm25(self) -> None:
         """Compute the BM25 inverted index dynamically across all chunks."""
-        from ._native import get_rust_core
-
         df: Counter[str] = Counter()
         postings: Postings = defaultdict(list)
         lengths: list[int] = []
-
-        rust = get_rust_core()
-        if rust is not None and self.chunks:
-            texts = [c.get("text") or "" for c in self.chunks]
-            qualnames = [c.get("qualname") or "" for c in self.chunks]
-            names = [c.get("name") or "" for c in self.chunks]
-            df_map, postings_map, self.lengths, self.avgdl = rust.build_bm25(
-                texts, qualnames, names, BM25_AVG_LEN
-            )
-            self.df = Counter(df_map)
-            self.postings = defaultdict(list, postings_map)
-            self.N = len(self.chunks)
-            return
 
         for i, c in enumerate(self.chunks):
             counts = _chunk_term_counts(c)
@@ -1145,8 +1156,8 @@ class Index:
         text = c.get("text")
         if not isinstance(text, str) or not text:
             return c
-        red, n = redact_content(text)
-        return {**c, "text": red} if n else c
+        red = _redact_served(text)
+        return c if red is None else {**c, "text": red}
 
     def score(self, query: str) -> list[tuple[float, int]]:
         """Rank indexed chunks against query using BM25 with identifier boosting.
@@ -2071,11 +2082,13 @@ class Index:
         min_confidence: float,
         max_neighbours: int | None,
         secret: Callable[[str], bool] | None,
+        roots: dict[Any, Any] | None = None,
     ) -> list[Record]:
         """Graph neighbours of the seeds, first chunk per node, at most `max_neighbours`.
 
         `per_seed` (precision-first) expands each seed on its own, in seed order;
-        otherwise all seeds share one walk. Mutates `seen`.
+        otherwise all seeds share one walk. Mutates `seen`, and fills `roots`
+        with the seed node each neighbour was reached from.
         """
         out: list[Record] = []
         seed_ids = [c["node_id"] for c in seeds]
@@ -2092,6 +2105,8 @@ class Index:
             ):
                 if nid in seen:
                     continue
+                if roots is not None:
+                    roots[nid] = roots.get(src, src)
                 node_chunks = self.by_node.get(nid, [])
                 if not node_chunks:
                     continue
@@ -2290,6 +2305,7 @@ class Index:
 
         t_expand = time.perf_counter()
         graph_neighbours: list[Record] = []
+        roots: dict[Any, Any] = {}
         # A page is a prefix of the seed order: only the seeds that fit it bring
         # neighbours, or the page pays for context of seeds a later page shows.
         on_page = (
@@ -2308,6 +2324,7 @@ class Index:
                 min_confidence=min_confidence,
                 max_neighbours=max_neighbours,
                 secret=secret,
+                roots=roots,
             )
             graph_neighbours = [c for c in graph_neighbours if _scoped(c, path_prefix, lang)]
         expand_ms = (time.perf_counter() - t_expand) * 1000.0
@@ -2346,6 +2363,7 @@ class Index:
             budget,
             measure,
             paged,
+            roots,
         )
         if head and budget > 0 and not repo_map:
             ordered = picked if order == "relevance" else _pack_order(picked)
@@ -2522,6 +2540,22 @@ def _join_parts(parts: Sequence[Record]) -> str | None:
     return "\n".join(lines) if lines else None
 
 
+def _held_by(rec: Record, picked: list[tuple[Record, str]]) -> set[int]:
+    """Indexes of picked symbols whose lines a whole symbol `rec` contains."""
+    if rec.get("type") != "symbol" or rec.get("citation_only") or rec.get("excerpt_of"):
+        return set()
+    path, lo, hi = rec.get("path"), rec.get("start_line") or 0, rec.get("end_line") or 0
+    return {
+        i
+        for i, (p, _t) in enumerate(picked)
+        if p.get("type") == "symbol"
+        and p.get("path") == path
+        and lo <= (p.get("start_line") or 0)
+        and (p.get("end_line") or 0) <= hi
+        and p.get("id") != rec.get("id")
+    }
+
+
 def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budget order
     head: str,
     seeds: list[list[Record]],
@@ -2531,6 +2565,7 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
     budget: int,
     measure: Callable[[str], int],
     paged: bool,
+    roots: Mapping[Any, Any] | None = None,
 ) -> tuple[list[tuple[Record, str]], int, bool]:
     """(picked (record, text) pairs, seeds fitted, truncated) under `budget`.
 
@@ -2579,6 +2614,10 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
         cid = c.get("id")
         if cid is not None and cid in picked_ids:
             return True
+        if bounded and _held_by(c, picked):
+            # The class of a method already packed: the method was the answer, and
+            # the class would print its lines twice.
+            return True
         if c.get("type") == "symbol":
             c_start = c.get("start_line") or 0
             c_end = c.get("end_line") or 0
@@ -2588,9 +2627,15 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
         return False
 
     fitted_seeds = 0
+    fitted_nodes: set[Any] = set()
     for forms in seeds:
+        if bounded and any(shown(c) for c in forms):
+            fitted_seeds += 1  # a method of a class already packed, or a copy: shown
+            fitted_nodes.add(forms[0].get("node_id"))  # its neighbours stay context
+            continue
         if take_any(forms):
             fitted_seeds += 1
+            fitted_nodes.add(forms[0].get("node_id"))
             continue
         truncated = True
         if paged:
@@ -2602,6 +2647,11 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
         # lexical fill below stands on its own and is still tried.
         graph_neighbours = []
         truncated = True
+    if roots:
+        # A neighbour of a seed the budget cut is context for code not shown.
+        kept = [f for f in graph_neighbours if roots.get(f[-1].get("node_id")) in fitted_nodes]
+        truncated = truncated or len(kept) < len(graph_neighbours)
+        graph_neighbours = kept
     if cite_neighbours:
         for forms in graph_neighbours:
             c = forms[-1]
@@ -2734,6 +2784,7 @@ _HEADER_PREFIXES = (
     "# entry point:",
     "# inherits: ",
     "# called by: ",
+    "# decorated by: ",
     "# calls: ",
     "# calls (outside the repo): ",
     "# doc: ",
@@ -2801,7 +2852,8 @@ def _cite_block(chunk: Record, text: str) -> str:
         nid_tag += f" [handles {chunk['route']}]"
     head = (
         f"### [cite: {chunk.get('path') or ''}:{start}-{end}] `{qual}`{nid_tag}{mark} "
-        f"({chunk.get('why') or ''})"
+        # "DEFINES in of X" reads as "DEFINES X": the neighbour defines (calls) X.
+        f"({(chunk.get('why') or '').replace(' in of ', ' ', 1)})"
     )
     disarmed = "\n".join(
         "\\" + ln if ln.lstrip().startswith("### [cite:") else ln for ln in text.split("\n")

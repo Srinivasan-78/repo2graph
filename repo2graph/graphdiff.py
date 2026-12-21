@@ -19,17 +19,18 @@ Two choices make the output readable rather than merely complete:
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
 import re
 import subprocess
 from collections import defaultdict
 from collections.abc import Iterable
-from functools import partial
-from pathlib import Path
+from functools import lru_cache, partial
+from pathlib import Path, PurePosixPath
 from typing import Any
 
-from .edgemeta import counts_as_call
+from .edgemeta import constructor_class, counts_as_call, is_test_path
 from .export import AGENT_DIR, atomic_write, make_path
 from .export import path as artifact_path
 from .graph import Graph
@@ -374,10 +375,117 @@ class DiffSpans(dict[str, list[tuple[int, int]]]):
     #: Why these spans may miss a change; each makes a test selection incomplete.
     incomplete: list[str]
 
+    #: path -> names of definitions the diff removes and does not add back.
+    removed_defs: dict[str, set[str]]
+    #: path -> (name, old line) of each of those, to tell `A.f` from `B.f` in one file.
+    removed_at: dict[str, set[tuple[str, int]]]
+
     def __init__(self) -> None:
         super().__init__()
         self.deleted = set()
         self.incomplete = []
+        self.removed_defs = {}
+        self.removed_at = {}
+
+
+# The line-comment marker of a file type, for hunks that change no code.
+_LINE_COMMENT = {
+    **dict.fromkeys((".py", ".pyi", ".rb", ".sh", ".bash"), "#"),
+    **dict.fromkeys(
+        (
+            ".js",
+            ".jsx",
+            ".mjs",
+            ".cjs",
+            ".ts",
+            ".tsx",
+            ".go",
+            ".rs",
+            ".java",
+            ".kt",
+            ".cs",
+            ".swift",
+            ".c",
+            ".h",
+            ".cc",
+            ".cpp",
+            ".hpp",
+            ".scala",
+            ".php",
+            ".dart",
+        ),
+        "//",
+    ),
+}
+
+
+def _inert(path: str, body: list[str], hunk: list[str]) -> bool:
+    """Whether a hunk's added and removed lines are all blank or line comments.
+
+    Not when the hunk may sit in a string (a triple-quoted return value, a JS template), whose
+    `#` or `//` is text, nor for Rust doc comments, whose examples run as doc tests.
+    shortcut: the string test reads only the hunk and its context lines; a string opened
+    further up still passes, upgrade by reading the file if that bites."""
+    marker = _LINE_COMMENT.get(PurePosixPath(path).suffix.lower())
+    if marker is None or any(q in ln for ln in hunk for q in ('"""', "'''", "`")):
+        return False
+    return all(
+        not (text := ln[1:].strip())
+        or (text.startswith(marker) and not text.startswith(("///", "//!")))
+        for ln in body
+    )
+
+
+#: A definition line: `def f`, `function f`, `func (r *T) F`, `pub fn f`, `class C`, Kotlin
+#: `private suspend fun f`, Swift `public func f`, Rust `pub const unsafe fn f`.
+_DEF_LINE_RE = re.compile(
+    r"^\s*(?:(?:export|default|pub(?:\([^)]*\))?|async|static|public|private|internal|protected"
+    r"|override|suspend|open|inline|const|unsafe|final|abstract)\s+)*"
+    r"(?:def|function\*?|func|fun|fn|class)\s+(?:<[^>]*>\s*)?(?:\([^)]*\)\s*)?(?P<name>[A-Za-z_$][\w$]*)"
+)
+#: A type declaration, whose indented body is no module code: `public static class X {`,
+#: `internal sealed class X`, Kotlin `data class` / `object`, `interface`, Rust `impl X {`.
+_TYPE_LINE_RE = re.compile(
+    r"^\s*(?:(?:public|private|protected|internal|static|final|abstract|sealed|open|data|partial"
+    r"|export|default|inline|value|annotation|readonly|pub(?:\([^)]*\))?)\s+)*"
+    r"(?:class|interface|object|struct|enum|record|trait|impl|namespace)\b"
+)
+#: A removed line at column 0 that is not part of a definition: module code went with it.
+_MODULE_LINE_RE = re.compile(r"[^\s@#/})\]*]")
+
+
+def _removed_defs(hunk: list[str], old_start: int) -> tuple[set[tuple[str, int]], bool]:
+    """((name, old line) of each definition a hunk removes and does not add back, whether
+    the hunk changes nothing but whole definitions removed)."""
+    gone: set[tuple[str, int]] = set()
+    old = old_start
+    for ln in hunk:
+        if ln[:1] == "-" and (m := _DEF_LINE_RE.match(ln[1:])):
+            gone.add((m["name"], old))
+        old += ln[:1] != "+"
+    back = {m["name"] for ln in hunk if ln[:1] == "+" and (m := _DEF_LINE_RE.match(ln[1:]))}
+    body = [ln for ln in hunk if ln[:1] in ("+", "-")]
+    whole = bool(gone) and all(
+        ln[:1] == "-" and (_DEF_LINE_RE.match(ln[1:]) or not _MODULE_LINE_RE.match(ln[1:2]))
+        for ln in body
+    )
+    return {g for g in gone if g[0] not in back}, whole
+
+
+def _note_removed_defs(
+    spans: DiffSpans, current: list[tuple[int, int]], path: str, hunk: list[str], old_start: int
+) -> bool:
+    """Record the definitions a hunk removes; drop its span (True) when it removed only them."""
+    gone, whole = _removed_defs(hunk, old_start)
+    if gone:
+        spans.removed_defs.setdefault(path, set()).update(n for n, _ in gone)
+        spans.removed_at.setdefault(path, set()).update(gone)
+    if whole and current[-1][1] == current[-1][0] + 1:
+        # Whole definitions deleted: the gap span is the blank line between two
+        # neighbours, which read as module code and marked the file's every symbol.
+        current.pop()
+        return True
+    return False
 
 
 def parse_git_diff_ranges(diff_text: str) -> DiffSpans:
@@ -388,15 +496,36 @@ def parse_git_diff_ranges(diff_text: str) -> DiffSpans:
     """
     spans = DiffSpans()
     current: list[tuple[int, int]] | None = None
+    current_path = ""
     header: list[str] = []
     live: set[str] = set()
+    hunk: list[str] = []  # the open hunk's lines, context too, to count old line numbers
+    old_start = [0]
+    quiet: set[str] = set()  # paths with a hunk that changed no code
+
+    def end_hunk() -> None:
+        body = [ln for ln in hunk if ln[:1] != " "]  # the changed lines
+        # A blank-line or comment-only hunk changes no symbol; at module level it
+        # used to mark every symbol of the file modified.
+        if current and body and _inert(current_path, body, hunk):
+            current.pop()
+            quiet.add(current_path)
+        elif (
+            current
+            and body
+            and _note_removed_defs(spans, current, current_path, hunk, old_start[0])
+        ):
+            quiet.add(current_path)
+        hunk.clear()
 
     def end_header() -> None:
-        nonlocal current
+        nonlocal current, current_path
+        end_hunk()
         if header:
             path = _header_path(header)
             norm_path = None if path is None else path.replace("\\", "/")
             current = None if norm_path is None else spans.setdefault(norm_path, [])
+            current_path = norm_path or ""
             is_deleted = norm_path is not None and any(
                 line.startswith("deleted file mode") or line == "+++ /dev/null" for line in header
             )
@@ -427,6 +556,7 @@ def parse_git_diff_ranges(diff_text: str) -> DiffSpans:
             end_header()
             m = _HUNK_RE.match(line)
             if m and current is not None:
+                old_start[0] = int(m.group(1))
                 start = int(m.group(3))
                 count = int(m.group(4)) if m.group(4) is not None else 1
                 if count == 0 and start > 0:
@@ -437,7 +567,12 @@ def parse_git_diff_ranges(diff_text: str) -> DiffSpans:
                     current.append((start, start + max(1, count) - 1))
         elif header:
             header.append(line)
+        elif current is not None and line[:1] in ("+", "-", " "):
+            hunk.append(line)
     end_header()
+    for path in quiet:
+        if not spans.get(path) and path not in spans.deleted:
+            del spans[path]  # nothing but comments changed: no span means "all symbols"
     return spans
 
 
@@ -521,11 +656,13 @@ def _under_prefix(spans: DiffSpans, prefix: str) -> DiffSpans:
         out[rel(path)] = line_spans
     out.deleted = {rel(p) for p in spans.deleted}
     out.incomplete = list(spans.incomplete)
+    out.removed_defs = {rel(p): v for p, v in getattr(spans, "removed_defs", {}).items()}
+    out.removed_at = {rel(p): v for p, v in getattr(spans, "removed_at", {}).items()}
     return out
 
 
 #: Edge types a reverse walk follows from a node to the things that depend on it.
-_WALKED_EDGE_TYPES = ("TESTS", "CALLS", "INHERITS", "ROUTES_TO", "USES_FIXTURE")
+_WALKED_EDGE_TYPES = ("TESTS", "CALLS", "INHERITS", "ROUTES_TO", "USES_FIXTURE", "INJECTS")
 
 
 def _read_json(index_dir: str | Path, name: str) -> dict[str, Any]:
@@ -562,6 +699,12 @@ def _spans_to_check(
         given = DiffSpans()  # keeps `.deleted` when a caller passes a parsed diff
         given.update({k.replace("\\", "/"): v for k, v in modified_spans.items()})
         given.deleted = {p.replace("\\", "/") for p in getattr(modified_spans, "deleted", ())}
+        given.removed_defs = {
+            p.replace("\\", "/"): v for p, v in getattr(modified_spans, "removed_defs", {}).items()
+        }
+        given.removed_at = {
+            p.replace("\\", "/"): v for p, v in getattr(modified_spans, "removed_at", {}).items()
+        }
         return given
     if base_commit is not None:
         return get_git_diff_spans(base_commit, repo_path=repo_path or ".")
@@ -656,6 +799,10 @@ def _drop_index_output(
     out.update({p: v for p, v in spans.items() if not output(p)})
     out.deleted = {p for p in getattr(spans, "deleted", ()) if not output(p)}
     out.incomplete = list(getattr(spans, "incomplete", ()))
+    out.removed_defs = {
+        p: v for p, v in getattr(spans, "removed_defs", {}).items() if not output(p)
+    }
+    out.removed_at = {p: v for p, v in getattr(spans, "removed_at", {}).items() if not output(p)}
     return out
 
 
@@ -675,6 +822,35 @@ def _outside_symbols(line_spans: list[tuple[int, int]], sym_nodes: list[Record])
     return any(not any(lo <= a and b <= hi for lo, hi in ranges) for a, b in line_spans)
 
 
+def _inline_test(index: Any, nid: str) -> bool:
+    """Whether `nid` is a test function defined in a non-test file (`mod tests { fn t() }`)."""
+    node = index.store.node(nid) or {}
+    from .edgemeta import is_test_path
+
+    path = str(node.get("path") or nid[4:].split("::")[0])
+    if is_test_path(path) or path.endswith((".py", ".pyi")):
+        # A test file's tests the file list selects; pytest collects no other Python file.
+        return False
+    if path.endswith(".rs") and any(  # a doc test: `cargo test --doc` runs its fence
+        set(m[1].split(",")) <= _RUST_DOCTEST_TAGS
+        for m in _RUST_FENCE_RE.finditer(str(node.get("docstring") or ""))
+    ):
+        return True
+    qual = str(node.get("qualname") or "")
+    parts = qual.split(".")
+    return node.get("kind") in ("function", "method") and (
+        "tests" in parts[:-1] or parts[-1].startswith("test_")
+    )
+
+
+#: A fence opening in a Rust doc comment (`/// ```rust,no_run`): its info string.
+_RUST_FENCE_RE = re.compile(r"^[ \t]*(?://[/!]|\*)?[ \t]*```([\w,]*)[ \t]*\r?$", re.M)
+_RUST_DOCTEST_TAGS = frozenset(
+    {"", "rust", "should_panic", "no_run", "compile_fail", "edition2015", "edition2018"}
+    | {"edition2021", "edition2024"}
+)
+
+
 def _is_code_file(index: Any, path: str) -> bool:
     """Whether `path` is indexed as code: a data, config or doc file has no edges to tests."""
     node = index.nodes.get(f"file:{path}")
@@ -688,8 +864,229 @@ def _looks_like_code(path: str) -> bool:
     return Path(path).suffix.lower() in EXT_LANG
 
 
+def _mocked_module_users(index: Any, walk: _TestWalk, spans: Iterable[str]) -> set[str]:
+    """A jest manual mock (`src/__mocks__/api.js`) stands in for `src/api.js` in every test
+    that calls `jest.mock('../api')`: its edit reaches the module's own users."""
+    files = {(n.get("path") or "").replace("\\", "/") for n in index.nodes.values()}
+    real = set()
+    for rel in spans:
+        folder, sep, name = rel.replace("\\", "/").partition("/__mocks__/")
+        if sep and "/" not in name:
+            stem = name.rsplit(".", 1)[0]
+            real |= {f for f in files if f.rsplit(".", 1)[0] == f"{folder}/{stem}"}
+    if not real:
+        return set()
+    own = {
+        n["id"] for n in index.nodes.values() if n.get("type") == "symbol" and n.get("path") in real
+    }
+    return own | _importer_symbols(index, walk, real)
+
+
+_URL_NAME_RE = re.compile(r"""\bname\s*=\s*["']([\w.:-]+)["']""")
+
+
+#: A Spring handler's path: `@GetMapping("/pay")`, `@RequestMapping(value = "/api")`.
+_JVM_MAPPING_RE = re.compile(
+    r"""@(?:Get|Post|Put|Delete|Patch|Request)Mapping\s*\(\s*(?:(?:value|path)\s*=\s*)?[{\[]?\s*["']([^"']*)"""
+)
+#: A Laravel route: `Route::get('/cart/{id}', [CartController::class, 'show'])`.
+_LARAVEL_ROUTE_RE = re.compile(r"""\bRoute::\w+\(\s*["']([^"']+)""")
+
+
+def _handler_paths(index: Any, near: set[str], root: Any) -> set[str]:
+    """URL paths of edited Spring handlers (a class `@RequestMapping` joined to the method's
+    `@GetMapping`) and of Laravel controller methods a `routes/*.php` line names: the parser
+    makes no route edge for either."""
+    out: set[str] = set()
+    for nid in near:
+        node = index.store.node(nid) or {}
+        path = str(node.get("path") or "").replace("\\", "/")
+        cls, _, meth = str(node.get("qualname") or "").rpartition(".")
+        if node.get("kind") != "method" or not cls:
+            continue
+        if path.endswith((".java", ".kt")):
+            if m := _JVM_MAPPING_RE.search(str(node.get("signature") or "")):
+                owner = index.store.node(f"sym:{path}::{cls}") or {}
+                base = _JVM_MAPPING_RE.search(str(owner.get("signature") or ""))
+                out.add((base[1].rstrip("/") if base else "") + "/" + m[1].lstrip("/"))
+        elif path.endswith(".php"):
+            short = cls.rpartition(".")[2]
+            for f in Path(root).glob("routes/*.php") if root else ():
+                for ln in (_source(root, f"routes/{f.name}") or "").splitlines():
+                    if re.search(
+                        rf"\b{re.escape(short)}\b(?:::class\s*,\s*|@)['\"]?{re.escape(meth)}\b", ln
+                    ):
+                        out.update(m[1] for m in _LARAVEL_ROUTE_RE.finditer(ln))
+    return out
+
+
+def _url_tests(index: Any, walk: _TestWalk, near: set[str], root: Any) -> set[str]:
+    """Tests that request a reached route by URL (`client.get("/shop/")`) or by its name
+    (`reverse("item-list")`, `url_for("shop.list")`), or run an edited Django management
+    command (`call_command("restock")`): neither leaves a call edge.
+    Routes come from `--framework-edges`; a Django URL table names its views either way."""
+    prefixes: set[str] = set()
+    names: set[str] = set()
+    lines: list[str] = []
+    for e in index.edges:
+        if e.get("type") == "ROUTES_TO" and str(e.get("src")) in walk.visited:
+            path = str(e.get("src")).partition(" ")[2]
+            prefix = re.split(r"[<{:*]", path, maxsplit=1)[0]
+            if len(prefix) > 1:
+                prefixes.add(prefix)
+            ev = e.get("evidence") or {}
+            text = (_source(root, str(ev.get("path") or "")) or "").splitlines()
+            line = int(ev.get("line") or 0)
+            if 0 < line <= len(text):
+                lines.append(text[line - 1])
+    for nid in near:  # a view in a `urls.py` table, routes or not: `path("", views.item_list,`
+        node = index.store.node(nid) or {}
+        fn = str(node.get("name") or "")
+        folder = str(node.get("path") or "").replace("\\", "/").rpartition("/")[0]
+        if node.get("kind") in ("function", "class") and fn:
+            urls = _source(root, f"{folder}/urls.py" if folder else "urls.py") or ""
+            lines += [ln for ln in urls.splitlines() if re.search(rf"\b{re.escape(fn)}\b", ln)]
+    names |= {m[1] for ln in lines for m in _URL_NAME_RE.finditer(ln)}
+    prefixes |= {
+        p for h in _handler_paths(index, near, root) if len(p := re.split(r"[<{:*]", h)[0]) > 1
+    }
+    commands = {  # Django `call_command("restock")` runs `management/commands/restock.py`
+        m[1]
+        for nid in near
+        if (m := re.search(r"/management/commands/(\w+)\.py$", walk._path_of(nid) or ""))
+    }
+    if not prefixes and not names and not commands:
+        return set()
+    alts = [re.escape(f'"{p}') for p in prefixes] + [re.escape(f"'{p}") for p in prefixes]
+    alts += [
+        rf"""\b(?:reverse|url_for|reverse_lazy|resolve_url)\(\s*["'](?:[\w.-]+[:.])?{re.escape(n)}["']"""
+        for n in names
+    ]
+    alts += [rf"""\bcall_command\(\s*["']{re.escape(c)}["']""" for c in commands]
+    rx = re.compile("|".join(alts))
+    out = set()
+    for f in {str(n.get("path") or "").replace("\\", "/") for n in index.nodes.values()}:
+        if walk._test_like(f) and rx.search(_source(root, f) or ""):
+            out.add(f)
+    return out
+
+
+#: A class named as a value in a test: Java `PayController.class`, Kotlin `Greeter::class`,
+#: C# `typeof(Greeter)`; `{0}` its name.
+_CLASS_LITERAL = r"\b{0}(?:\.class\b|::class\b)|\btypeof\(\s*(?:[\w.]+\.)?{0}\s*\)"
+_CLASS_LITERAL_EXTS = (".java", ".kt", ".kts", ".cs")
+
+
+def _tests_naming_classes(index: Any, walk: _TestWalk, near: set[str], root: Any) -> set[str]:
+    """Test files that name an edited class without a call the graph links: a class literal
+    (`@WebMvcTest(PayController.class)`, `getBean(...)`, `typeof(X)`), or, in Ruby, the
+    constant itself (`RSpec.describe Author`), which Rails autoloads with no `require`."""
+    names: dict[str, set[str]] = defaultdict(set)  # extension group -> class names
+    for nid in near:
+        node = index.store.node(nid) or {}
+        path = str(node.get("path") or "")
+        qual = str(node.get("qualname") or "")
+        cls = qual if node.get("kind") == "class" else qual.rpartition(".")[0]
+        cls = cls.rpartition(".")[2]
+        if not cls or not cls[:1].isupper():
+            continue
+        if path.endswith(_CLASS_LITERAL_EXTS):
+            names["typed"].add(cls)
+        elif path.endswith(".rb"):
+            names["ruby"].add(cls)
+    if not names:
+        return set()
+    typed = [re.compile(_CLASS_LITERAL.format(re.escape(c))) for c in names["typed"]]
+    ruby = [re.compile(rf"\b{re.escape(c)}\b") for c in names["ruby"]]
+    out = set()
+    for f in {str(n.get("path") or "").replace("\\", "/") for n in index.nodes.values()}:
+        rxs = typed if f.endswith(_CLASS_LITERAL_EXTS) else ruby if f.endswith(".rb") else []
+        if rxs and walk._test_like(f) and any(r.search(_source(root, f) or "") for r in rxs):
+            out.add(f)
+    return out
+
+
+def _record_snapshot_test(walk: _TestWalk, rel: str) -> None:
+    """jest: `__tests__/__snapshots__/X.test.tsx.snap` belongs to `__tests__/X.test.tsx`."""
+    folder, sep, snap = rel.rpartition("/__snapshots__/")
+    if sep and snap.endswith(".snap"):
+        walk.record_test_path(f"{folder}/{snap.removesuffix('.snap')}")
+
+
+def _type_users(index: Any, walk: _TestWalk, ids: set[str], root: Any) -> set[str]:
+    """For an edited TS interface or type: the code of the files that import it and name it.
+    A type leaves no call edge, yet a type-checking runner (ts-jest) fails on it."""
+    out: set[str] = set()
+    for nid in ids:
+        node = index.store.node(nid) or {}
+        path = str(node.get("path") or "").replace("\\", "/")
+        name = str(node.get("name") or "")
+        if node.get("kind") not in ("interface", "type") or not path.endswith((".ts", ".tsx")):
+            continue
+        named = re.compile(rf"\b{re.escape(name)}\b")
+        for sid in _importer_symbols(index, walk, {path}):
+            spath = str((index.store.node(sid) or {}).get("path") or "")
+            if named.search(_source(root, spath) or ""):
+                out.add(sid)
+    return out - ids
+
+
+def _load_time_members(index: Any, near: set[str], root: Any) -> set[str]:
+    """Every member of a class built at load time (`CONF = Conf()`, `static final Conf
+    INSTANCE = new Conf()`, an enum constant, a Kotlin `object`) when an edit reaches its
+    constructor or class-level code: that runs before any member is used."""
+    out: set[str] = set()
+    for nid in near:
+        node = index.store.node(nid) or {}
+        path = str(node.get("path") or "").replace("\\", "/")
+        qual = str(node.get("qualname") or "")
+        if node.get("kind") in ("class", "object", "enum"):
+            cls_id, name = nid, qual.rpartition(".")[2]
+        elif node.get("kind") == "method" and "." in qual:
+            owner, _, meth = qual.rpartition(".")
+            name = owner.rpartition(".")[2]
+            if meth not in _CONSTRUCTORS and meth not in (name, "init"):
+                continue
+            cls_id = nid.rpartition(".")[0]
+        else:
+            continue
+        n = re.escape(name)
+        if not name or not re.search(
+            rf"(?m)^[A-Za-z_]\w*[ \t]*=[ \t]*{n}\(|\bstatic\b[^\n;=]*=[ \t]*new[ \t]+{n}[ \t]*[(<]"
+            rf"|^[ \t]*(?:(?:public|internal|private|data)[ \t]+)*(?:object|enum(?:[ \t]+class)?)[ \t]+{n}\b",
+            _source(root, path) or "",
+        ):
+            continue
+        prefix = cls_id + "."
+        out |= {
+            str(m["id"]) for m in index.nodes.values() if str(m.get("id", "")).startswith(prefix)
+        }
+    return out
+
+
+def _trait_impl_users(index: Any, ids: set[str]) -> set[str]:
+    """The type's own methods for an edited Rust `impl Add for Point`: `a + b`, `{}` and
+    `.into()` call it with no edge, so whoever builds or holds a `Point` may run it."""
+    types = set()
+    for nid in ids:
+        n = index.store.node(nid) or {}
+        if n.get("kind") == "impl" and " for " in str(n.get("signature") or ""):
+            types.add(str(n.get("name") or ""))
+    if not types:
+        return set()
+    return {
+        str(n["id"])
+        for n in index.nodes.values()
+        if n.get("lang") == "rust"
+        and n.get("kind") == "method"
+        and str(n.get("qualname") or "").partition(".")[0] in types
+    }
+
+
 def _modified_symbols(
-    index: Any, spans: dict[str, list[tuple[int, int]]]
+    index: Any,
+    spans: dict[str, list[tuple[int, int]]],
+    reverse_edges: dict[str, list[Record]] | None = None,
 ) -> tuple[set[str], set[str]]:
     """(symbols overlapping a changed span, files whose module-level code changed).
 
@@ -709,22 +1106,61 @@ def _modified_symbols(
             module_level.add(rel)
             ids.update(s["id"] for s in sym_nodes)
             continue
-        ids.update(
-            s["id"]
-            for s in sym_nodes
-            if isinstance(s.get("start_line"), int)
-            and isinstance(s.get("end_line"), int)
-            and any(
-                not (end < s["start_line"] or start > s["end_line"]) for start, end in line_spans
-            )
-        )
+        for start, end in line_spans:
+            hit = [
+                s
+                for s in sym_nodes
+                if isinstance(s.get("start_line"), int)
+                and isinstance(s.get("end_line"), int)
+                and not (end < s["start_line"] or start > s["end_line"])
+            ]
+            ids.update(s["id"] for s in _narrowest(reverse_edges or {}, hit, start, end))
     return ids, module_level
+
+
+def _has_sure_caller(reverse_edges: dict[str, list[Record]], nid: str) -> bool:
+    """Whether the graph knows a caller of `nid`. A name-only guess (`@app.endpoint(...)`
+    linked to the `Request.endpoint` property) is no evidence of how it is reached."""
+    return any(
+        e.get("type") in _CALLER_EDGES
+        and not e.get("ambiguous")
+        and float(e.get("confidence", 1.0)) >= 0.8
+        for e in reverse_edges.get(nid, ())
+    )
+
+
+def _narrowest(
+    reverse_edges: dict[str, list[Record]], hit: list[Record], start: int, end: int
+) -> list[Record]:
+    """`hit` without the containers of the one symbol that holds the whole edit.
+
+    A body edit to `Box.perim` seeds `Box.perim`, not every user of `Box`, when the
+    graph has callers of `perim` itself. shortcut: with none (a method reached only
+    through untyped receivers), the class stays a seed, so its users are not lost.
+    """
+    inner = [s for s in hit if s["start_line"] <= start and end <= s["end_line"]]
+    if not inner:
+        return hit
+    best = min(inner, key=lambda s: s["end_line"] - s["start_line"])
+    name = str(best.get("name") or "")
+    if name.startswith("__") and name.endswith("__"):
+        return hit  # `len(bag)` reaches `__len__` with no edge: its class stays a seed
+    if not _has_sure_caller(reverse_edges, best["id"]):
+        return hit
+    return [
+        s
+        for s in hit
+        if s is best
+        or not (s["start_line"] <= best["start_line"] and best["end_line"] <= s["end_line"])
+    ]
 
 
 _REEXPORT_FILES = frozenset({"__init__.py", "index.js", "index.ts", "index.mjs", "mod.rs"})
 
 
-def _importer_symbols(index: Any, walk: _TestWalk, paths: set[str]) -> set[str]:
+def _importer_symbols(
+    index: Any, walk: _TestWalk, paths: set[str], through_reexports: bool = True
+) -> set[str]:
     """Every symbol of the non-test files importing `paths`, through re-exporting files.
 
     A module-level name (a constant) is read without a call, so the code that
@@ -744,9 +1180,1001 @@ def _importer_symbols(index: Any, walk: _TestWalk, paths: set[str]) -> set[str]:
                 continue
             seen.add(src)
             out.update(by_path.get(src, []))
-            if src.rsplit("/", 1)[-1] in _REEXPORT_FILES:
+            if through_reexports and src.rsplit("/", 1)[-1] in _REEXPORT_FILES:
                 queue.append(src)
     return out
+
+
+#: Methods of Python's and JS's built-in containers, strings and files.
+_BUILTIN_METHOD_NAMES = frozenset(
+    "pop clear get items keys values update append extend insert remove add discard copy "
+    "setdefault popitem sort reverse index count join split strip format replace close read "
+    "write push shift unshift splice slice has set delete forEach map filter".split()
+)
+
+
+def _uses_pytest_relaxed(root: str | Path | None) -> bool:
+    """Whether the project depends on pytest-relaxed, which collects spec-style names."""
+    for name in (
+        "pyproject.toml",
+        "setup.cfg",
+        "setup.py",
+        "tox.ini",
+        "dev-requirements.txt",
+        "requirements-dev.txt",
+        "requirements.txt",
+    ):
+        try:
+            text = (Path(root or ".") / name).read_text("utf8", "replace")
+        except OSError:
+            continue
+        if re.search(r"pytest[-_]relaxed", text, re.IGNORECASE):
+            return True
+    return False
+
+
+def pytest_python_files(start: str | Path | None) -> tuple[str, ...]:
+    """pytest's `python_files` globs from the nearest config at or above `start`, else ().
+
+    The defaults (`test_*.py`, `*_test.py`) are `is_test_path`'s own; this is only
+    a widened setting (paramiko: `python_files = *`).
+    """
+    import configparser
+    import tomllib
+
+    here = Path(start or ".").resolve()
+    for d in (here, *here.parents):
+        for name, section in (
+            ("pytest.ini", "pytest"),
+            ("pyproject.toml", ""),
+            ("tox.ini", "pytest"),
+            ("setup.cfg", "tool:pytest"),
+        ):
+            f = d / name
+            if not f.is_file():
+                continue
+            try:
+                if not section:
+                    opts = tomllib.loads(f.read_text(encoding="utf-8"))
+                    opts = opts.get("tool", {}).get("pytest", {}).get("ini_options")
+                    if opts is None:
+                        continue
+                    value = opts.get("python_files", "")
+                else:
+                    cp = configparser.ConfigParser(interpolation=None)
+                    cp.read(f, encoding="utf-8")
+                    if not cp.has_section(section):
+                        continue
+                    value = cp.get(section, "python_files", fallback="")
+            except (OSError, ValueError, configparser.Error):
+                continue
+            # pytest stops at the first config that has the section, set or not.
+            return tuple(value.split() if isinstance(value, str) else map(str, value))
+        if (d / ".git").exists():
+            break
+    return ()
+
+
+_JS_TEST_EXTS = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx")
+
+
+#: Maven Surefire's and Failsafe's default includes: `Test*`, `*Test(s)`, `*TestCase`,
+#: `IT*`, `*IT`, `*ITCase`.
+_JVM_TEST_CLASS_RE = re.compile(r"Test\w*|\w*Tests?|\w*TestCase|IT\w*|\w*IT|\w*ITCase|\w*Spec")
+
+
+#: Runners that collect by content, not file name, so any source file in a test location is
+#: a test: XCTest (`Tests/`), googletest, xUnit/NUnit test projects, Gradle under `src/test`.
+_CONTENT_COLLECTED_EXTS = frozenset(
+    {"swift", "c", "cc", "cpp", "cxx", "cs", "kt", "kts", "groovy", "scala", "m", "mm"}
+)
+
+
+_CALLER_EDGES = frozenset({"CALLS", "REFERENCES", "READS", "TESTS", "INJECTS"})
+_CLASS_KINDS = frozenset({"class", "struct", "object", "interface", "trait"})
+#: Decorators that register a handler for a framework to call: `@bp.route`, `@app.get`,
+#: `@celery.task`, `@receiver(post_save)`, `@app.on_event`.
+_REGISTERING_RE = re.compile(
+    r"route|get|post|put|patch|delete|head|options|websocket|api_route|task|shared_task"
+    r"|receiver|connect|listener|listens_for|on|on_event|event|handler|errorhandler"
+    r"|before_request|after_request|teardown_request|before_app_request|app_errorhandler"
+    r"|context_processor|template_filter|template_global|job|scheduled_job"
+    r"|subscribe|subscriber|register|hook|callback|middleware|exception_handler"
+)
+#: `class X(Base, Mixin):`, the bases of a Python class signature.
+_CLASS_BASES_RE = re.compile(r"^\s*class\s+\w+\s*\(([^)]*)\)")
+#: Bases no framework instantiates for the user.
+_PLAIN_BASES = frozenset(
+    "object Exception BaseException ValueError TypeError RuntimeError KeyError ABC Protocol "
+    "Enum IntEnum StrEnum Flag NamedTuple TypedDict Generic dict list str int tuple set "
+    "BaseModel".split()
+)
+
+
+def _uncalled_go_functions(walk: _TestWalk) -> list[str]:
+    """Reached Go functions and methods nothing calls: almost always a function value
+    (`map[string]func(int) int{"a": handleA}`, `h.List`), whose users have no edge."""
+    out = []
+    for nid in walk.visited:
+        node = walk.index.store.node(nid) or {}
+        path = str(node.get("path") or "")
+        name = str(node.get("name") or "")
+        if (
+            node.get("kind") in ("function", "method")
+            and path.endswith(".go")
+            and name not in ("main", "init")
+            and not is_test_path(path)
+            and not any(e.get("type") in _CALLER_EDGES for e in walk.reverse_edges.get(nid, ()))
+        ):
+            out.append(nid)
+    return sorted(out)
+
+
+#: Languages whose files share a namespace with no import naming each other.
+_NAMESPACE_EXTS = frozenset({"cs", "go", "java", "kt", "kts", "scala", "swift"})
+#: The end of a definition's parameter list: `):`, `) -> T:`, `) {`.
+_SIGNATURE_END_RE = re.compile(r"\)\s*(?:->[^:{\n]*)?[:{]")
+#: A function given as a parameter's default or injected dependency, `{0}` its name.
+#: Where a one-line def's body starts: after `)`, a return type, and `{` or `=`.
+_DEF_BODY_RE = re.compile(r"\)[^(){}=\n]*?(?:\{|=(?![=>]))")
+_DEFAULT_USE = r"(?:=[ \t]*|\b(?:Depends|Security|Inject|Provide)\([ \t]*)(?:\w+\.)?{0}[ \t]*[,)]"
+_CHUNK_HEADER_RE = re.compile(r"\A(?:# [^\n]*\n)+")
+_COMMENT_LINE_RE = re.compile(r"^\s*(?:#|//|/?\*|--|;)")
+
+#: Lines whose mention of a name is no use of its value.
+_IMPORT_LINE_RE = re.compile(
+    r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:import|from|use|using|export\s*\{|export\s+\*|#include"
+    r"|require|package)\b"
+)
+
+
+def _value_ref_re(
+    node: Record, local: bool = False, module: str | None = None
+) -> re.Pattern[str] | None:
+    """How a value use of `node` reads, or None when none can be told from other text.
+    `local`: in the method's own file, where `self.m` / `this.m` is the method too.
+    `module`: the use must name it (`users::list`), for a Rust file no import ties to it."""
+    name = str(node.get("name") or "")
+    path = str(node.get("path") or "").replace("\\", "/")
+    kind = node.get("kind")
+    # Kotlin's `::g` is unambiguous at any length.
+    short = len(name) < 3 and not (path.endswith((".kt", ".kts")) and kind == "function")
+    if kind not in ("function", "method", "class") or not name or short or is_test_path(path):
+        return None
+    qual = str(node.get("qualname") or name)
+    if kind == "class":
+        return _class_value_re(name, path, qual)
+    if path.endswith(".go"):
+        if kind != "method":
+            return None  # Go functions have their own fallback (`_uncalled_go_functions`)
+        # A method value through any receiver: `mux.HandleFunc("/x", h.List)`.
+        ref = rf"(?<![\w$.])[A-Za-z_]\w*\.{re.escape(name)}\b"
+    elif kind == "method":  # only `Owner.method` reads as the method itself
+        owner = qual.rpartition(".")[0].rpartition(".")[2]
+        if not owner:
+            return None
+        # `Calculator.Gross`, Java/Kotlin/C++ `Fmt::shout`
+        owners = rf"(?:{re.escape(owner)}|self|this)" if local else re.escape(owner)
+        ref = rf"(?<![\w$]){owners}(?:\.|::){re.escape(name)}\b"
+        if path.endswith((".java", ".kt", ".kts")):  # a bound reference: `mapper::toDto`
+            ref += rf"|(?<![\w$])[A-Za-z_$][\w$.]*::{re.escape(name)}\b"
+        elif path.endswith(_JS_SOURCE_EXTS):  # `xs.map(this.mapper.toDto)`
+            # Through a field only: any `x.value` in value position is mostly a property.
+            ref += rf"|(?<![\w$.])this\.[A-Za-z_$][\w$]*\.{re.escape(name)}\b"
+    elif "." in qual:
+        return None  # nested (`run_command.app`): only its parent can name it
+    elif module:
+        ref = rf"(?<![\w$.:])(?:[A-Za-z_]\w*::){{0,3}}{re.escape(module)}::{re.escape(name)}\b"
+    else:
+        # `fmt`, or through its module: `fmt.fmt_lower`, `fmt::shout`
+        ref = rf"(?<![\w$.:])(?:[A-Za-z_$][\w$]*(?:\.|::)){{0,4}}{re.escape(name)}\b"
+    # In value position only (`map(fmt, xs)`, `= fmt`, `return fmt`), so prose and
+    # docstrings that say "put" or "quote" are no use of `put` or `quote`.
+    if path.endswith((".kt", ".kts")) and kind == "function":
+        # A Kotlin function reference: `xs.map(::transform)`, `mapOf("a" to ::handleA)`.
+        # Only `::`: a bare `price` is a variable, `item.price` a property.
+        ref = rf"(?<![\w$.:])(?:[A-Za-z_]\w*)?::{re.escape(name)}\b"
+        return re.compile(r"(?:[(,=\[{:]|\breturn|\bto)[ \t]*" + ref + r"[ \t]*(?=[,)\]};]|$)")
+    if path.endswith(".swift") and kind == "function":
+        ref = rf"(?<![\w$.:]){re.escape(name)}\b"  # `xs.map(price)`; `item.price` is a property
+    return re.compile(r"(?:[(,=\[{:]|\breturn)[ \t]*" + ref + r"[ \t]*(?=[,)\]};]|$)")
+
+
+_CONSTRUCTORS = frozenset({"__init__", "__new__", "__post_init__", "constructor"})
+#: Files where a class names its type in a value position: a dispatch table
+#: (`{"gzip": GzipDecoder}`), a default (`retry_cls=Retry`), an argument, a `return`.
+_CLASS_VALUE_EXTS = (".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx")
+
+
+def _class_value_re(name: str, path: str, qual: str) -> re.Pattern[str] | None:
+    """A class used as a value. Not an annotation (`x: Pager`), a generic (`List[Pager]`) or a
+    TypeVar bound; an untyped JS object key (`{ gzip: GzipDecoder }`) is a value."""
+    if not path.endswith(_CLASS_VALUE_EXTS) or "." in qual:
+        return None
+    key = r"|\w[ \t]*:" if path.endswith((".js", ".jsx", ".mjs", ".cjs")) else ""
+    ref = rf"(?<![\w$.:])(?:[A-Za-z_$][\w$]*\.){{0,4}}{re.escape(name)}\b"
+    return re.compile(
+        rf"(?:(?<![\w\]])\[|[(,{{]|(?<!\bbound)=|(?<=[\"'])[ \t]*:{key}|\breturn)[ \t]*{ref}[ \t]*(?=[,)\]}};]|$)"
+    )
+
+
+_TYPE_KINDS = frozenset(
+    {"class", "enum", "struct", "interface", "object", "record", "type", "trait"}
+)
+
+
+def _class_attr_readers(index: Any, walk: _TestWalk, near: set[str]) -> set[str]:
+    """Code reading a member of an edited type whose methods are untouched (`Cfg.MAX`,
+    `Color.Red`, `Cfg::LIMIT`): an edit to the type's body changes what it reads, and an
+    attribute read leaves no edge. Looked for where the type can be named, and for Java and
+    Kotlin in every file of its package (`src/test/...` shares the package of `src/main/...`)."""
+    types = [
+        n
+        for n in near
+        if (index.store.node(n) or {}).get("kind") in _TYPE_KINDS
+        and not any(m.startswith(n + ".") for m in near)
+    ]
+    if not types:
+        return set()
+    by_path: dict[str, list[Record]] = defaultdict(list)
+    for c in index.chunks:
+        by_path[str(c.get("path") or "").replace("\\", "/")].append(c)
+    out: set[str] = set()
+    for nid in types:
+        node = index.store.node(nid) or {}
+        name = str(node.get("name") or "")
+        path = str(node.get("path") or "").replace("\\", "/")
+        if not name:
+            continue
+        scope = _value_scope(index, walk, by_path, path)
+        if path.endswith((".java", ".kt")):
+            pkg = re.sub(r"^(?:.*?/)?(?:java|kotlin)/", "", path.rpartition("/")[0])
+            scope |= {
+                f
+                for f in by_path
+                if f.endswith((".java", ".kt"))
+                and re.sub(r"^(?:.*?/)?(?:java|kotlin)/", "", f.rpartition("/")[0]) == pkg
+            }
+        rx = re.compile(rf"(?<![\w.]){re.escape(name)}[ \t]*(?:\.|::)[ \t]*[A-Za-z_]")
+        if path.endswith(".go") and "interface" in str(node.get("signature") or ""):
+            # A Go interface or constraint is used as a type (`s st.Store`, `[T Number]`),
+            # never through a member: an edit to it changes what satisfies it.
+            rx = re.compile(rf"(?<![\w.]){re.escape(name)}\b|\b[A-Za-z_]\w*\.{re.escape(name)}\b")
+        for f in scope:
+            for c in by_path.get(f, ()):
+                user = str(c.get("node_id") or "")
+                if user and user != nid and not user.startswith(nid + "."):
+                    if rx.search(_code_of(str(c.get("text") or ""))):
+                        out.add(user)
+    return out
+
+
+def _dynamic_importers(index: Any, near: set[str]) -> set[str]:
+    """Code loading an edited Python module by name, `importlib.import_module("app.x")`,
+    which leaves no IMPORTS edge (a plugin loader)."""
+    mods = set()
+    for n in near:
+        path = str((index.store.node(n) or {}).get("path") or "").replace("\\", "/")
+        if path.endswith(".py"):
+            dotted = path[:-3].removesuffix("/__init__").replace("/", ".")
+            mods |= {dotted, dotted.removeprefix("src.")}
+    if not mods:
+        return set()
+    rx = re.compile(
+        r"import_module\(\s*[\"'](" + "|".join(map(re.escape, sorted(mods))) + r")[\"']"
+    )
+    return {
+        str(c.get("node_id"))
+        for c in index.chunks
+        if c.get("node_id")
+        and "import_module" in (c.get("text") or "")
+        and rx.search(c.get("text") or "")
+    }
+
+
+def _value_scope(index: Any, walk: _TestWalk, by_path: dict[str, Any], path: str) -> set[str]:
+    """Files that can name `path`'s functions: itself, its importers and theirs through a
+    re-export (`__init__.py`, a barrel), and its folder where files share a namespace."""
+    files = {path}
+    if path.rpartition(".")[2] in _NAMESPACE_EXTS:  # no per-file import names the user
+        files |= {p for p in by_path if p.rpartition("/")[0] == path.rpartition("/")[0]}
+        defined = {
+            str(c.get("node_id") or "").rpartition("::")[2].partition(".")[0]
+            for c in by_path.get(path, ())
+        }
+        files |= _package_importers(walk, path, frozenset(defined - {""}))
+        if path.endswith(".swift") and (target := re.match(r"(.*?Sources/[^/]+/)", path)):
+            files |= {p for p in by_path if p.startswith(target[1])}  # one Swift module
+    queue = [path]
+    while queue:
+        for e in walk.reverse_edges.get(f"file:{queue.pop()}", []):
+            if e.get("type") != "IMPORTS":
+                continue
+            src = str(e.get("src") or "")
+            imp = str((index.store.node(src) or {}).get("path") or src.removeprefix("file:"))
+            imp = imp.replace("\\", "/")
+            if imp not in files:
+                files.add(imp)
+                if e.get("reexport") or imp.endswith("__init__.py"):
+                    queue.append(imp)
+    return files
+
+
+def _package_importers(walk: _TestWalk, path: str, defined: frozenset[str]) -> set[str]:
+    """Files importing `path`'s package or namespace, wherever they live: Kotlin
+    `import util.logIt`, C# `using App.Util;`, Java `import com.x.util.*;`. Their
+    import names a module node, so no IMPORTS edge reaches `path` itself. A symbol import
+    counts only for a symbol `path` defines: `com.acme.BuildConfig` is no import of it."""
+    if walk.packages is None:
+        walk.packages = []
+        for dst, edges in walk.reverse_edges.items():
+            if dst.startswith("module:"):
+                segs = [x.lower() for x in re.split(r"[.:/\\]+", dst[7:]) if x and x != "*"]
+                srcs = {str(e.get("src") or "").removeprefix("file:") for e in edges}
+                last = re.split(r"[.:/\\]+", dst[7:])[-1]
+                walk.packages.append((segs, srcs, last))
+    folder = path.lower().split("/")[:-1]
+
+    def under(segs: list[str]) -> bool:
+        n = len(segs)
+        return n > 0 and any(folder[i : i + n] == segs for i in range(len(folder) - n + 1))
+
+    out: set[str] = set()
+    for segs, srcs, last in walk.packages:
+        if under(segs) or (len(segs) > 1 and last in defined and under(segs[:-1])):
+            out |= srcs
+    return out
+
+
+def _rust_crate_files(by_path: dict[str, Any], path: str) -> set[str]:
+    """The `.rs` files of `path`'s crate (its `src/` tree)."""
+    if not (path.endswith(".rs") and "src/" in path):
+        return set()
+    crate = path[: path.rfind("src/") + 4]
+    return {p for p in by_path if p.startswith(crate) and p.endswith(".rs")}
+
+
+def _rust_module(path: str) -> str:
+    """The module name a Rust file is used by: `routes/users.rs` and `users/mod.rs` are
+    `users`, a crate root is `crate`."""
+    folder, _, stem = path.removesuffix(".rs").rpartition("/")
+    if stem in ("lib", "main"):
+        return "crate"
+    return folder.rpartition("/")[2] if stem == "mod" else stem
+
+
+def _value_line(rx: re.Pattern[str], text: str) -> str | None:
+    """The first code line of `text` with a value use: not an import, a def, a comment or
+    inside a string."""
+    for ln in text.splitlines():
+        hit = rx.search(ln)
+        if hit and _DEF_LINE_RE.match(ln):
+            # A one-line body counts: Kotlin `fun f() = xs.map(::g)`, Swift `{ return h(g) }`.
+            body = _DEF_BODY_RE.search(ln)
+            hit = rx.search(ln, body.end()) if body else None
+        if (
+            hit
+            and not _IMPORT_LINE_RE.match(ln)
+            and not _COMMENT_LINE_RE.match(ln)
+            and ln[: hit.start()].count('"') % 2 == 0
+            and ln[: hit.start()].count("'") % 2 == 0
+        ):
+            return ln
+    return None
+
+
+def _value_users(index: Any, walk: _TestWalk, near: set[str], root: Any = None) -> set[str]:
+    """Symbols that use a reached function as a value (`xs.map(fmt)`, `map(fmt, xs)`,
+    `Sum(Calculator.Gross)`): no CALLS edge records that, so the walk stops short.
+    Looked for in the function's own file, its importers and its folder. Go has its own
+    fallback (`_uncalled_go_functions`)."""
+    by_path: dict[str, list[Record]] = defaultdict(list)
+    for c in index.chunks:
+        by_path[str(c.get("path") or "").replace("\\", "/")].append(c)
+    out: set[str] = set()
+    for nid in sorted(near):
+        node = index.store.node(nid) or {}
+        if node.get("kind") == "class":
+            out |= _dependency_users(index, walk, by_path, nid, root)
+            # A class value (`{"gzip": GzipDecoder}`) is built elsewhere: only its
+            # constructor or class body runs there, not an edited `flush`.
+            edited = {m.rpartition(".")[2] for m in near if m.startswith(nid + ".")}
+            if edited and not edited & _CONSTRUCTORS:
+                continue
+        name = str(node.get("name") or "")
+        path = str(node.get("path") or "").replace("\\", "/")
+        # Go functions have no value-use regex, but a package-level `var x = f()` call.
+        go_fn = path.endswith(".go") and node.get("kind") == "function" and len(name) >= 3
+        if _value_ref_re(node) is None and not go_fn:
+            continue
+        scope = _value_scope(index, walk, by_path, path)
+        for f in sorted(scope | _rust_crate_files(by_path, path)):
+            # `mod x;` is no import edge: the rest of the crate must name the module.
+            module = None if f in scope else _rust_module(path)
+            rx = _value_ref_re(node, local=f == path, module=module)
+            aliases = _import_aliases(root, f, name) if f != path else ()
+            rxs = [rx] if rx else []
+            rxs += [r for a in aliases if (r := _value_ref_re({**node, "name": a, "qualname": a}))]
+            for c in by_path.get(f, ()):
+                user = c.get("node_id")
+                if not user or user == nid or (user in walk.visited and user[:5] != "file:"):
+                    continue
+                # Without the chunk's `# calls: src/core/Button.tsx::...` header lines.
+                text = _code_of(str(c.get("text") or ""))
+                if (index.store.node(user) or {}).get("kind") == "class":
+                    # A class window's method lines belong to the methods; its own
+                    # statements (`serializer_class = UserSerializer`) to the class.
+                    code, decorators = _class_level_code(text, f)
+                    if (
+                        ln := next(filter(None, (_value_line(r, code) for r in rxs)), None)
+                    ) is not None:
+                        out.add(str(user))
+                        out |= _field_readers(by_path.get(f, ()), str(user), code, ln)
+                    for line, method in decorators:  # `@cached(key=cache_key)` on a method
+                        if any(_value_line(r, line) for r in rxs):
+                            mid = f"{user}.{method}"
+                            out.add(mid if index.store.node(mid) else str(user))
+                    continue
+                sig = _SIGNATURE_END_RE.search(text)
+                head = text[: sig.start() + 1] if sig else ""  # with the `)`: `cb=helper)`
+                if re.search(_DEFAULT_USE.format(re.escape(name)), head):
+                    # `def run(x, cb=helper)`, FastAPI `db = Depends(get_db)`: a default.
+                    out.add(str(user))
+                    continue
+                if re.search(rf"\b{re.escape(name)}\b", head) or re.search(
+                    rf"\b(?:let|var|val|const)[ \t]+{re.escape(name)}\b|^[ \t]*{re.escape(name)}[ \t]*=(?!=)",
+                    text,
+                    re.M,
+                ):
+                    continue  # a parameter or local of that name shadows it: `let price = n + 1`
+                if (
+                    ln := next(filter(None, (_value_line(r, text) for r in rxs)), None)
+                ) is not None:
+                    out.add(_decorated(index, root, f, ln) or str(user))
+            # Module code using it: a small file has no chunk for that, and a module-level
+            # call (`FLAGS = load_flags()`) leaves no edge.
+            code = _module_code(root, f)
+            if f.endswith(".go"):  # `type Shape interface{ Area() float64 }` declares, never calls
+                code = re.sub(r"\binterface\s*\{[^{}]*\}", "interface{}", code)
+            hits = (_value_line(r, code) for r in [*rxs, _call_re([name, *aliases])])
+            if (ln := next(filter(None, hits), None)) is not None:
+                out.add(f"file:{f}")
+                walk.holder_lines[f].add(ln)
+    return out
+
+
+#: A class injected by FastAPI: `Depends(Pager)`, `p: Pager = Depends()`,
+#: `Annotated[Pager, Depends()]`; `{0}` its name.
+_CLASS_DEPENDS = (
+    r"\b(?:Depends|Security)\([ \t]*(?:\w+\.)?{0}[ \t]*[,)]"
+    r"|:[ \t]*(?:\w+\.)?{0}[ \t]*=[ \t]*(?:\w+\.)?Depends\([ \t]*\)"
+    r"|Annotated\[[ \t]*(?:\w+\.)?{0}[ \t]*,[ \t]*(?:\w+\.)?Depends\("
+)
+
+
+#: The name a module-level line assigns: `CONFIG = load()`, `static CONFIG: LazyLock<C> =`,
+#: `var defaultClient = newClient()`, `static final Config CFG = load();`.
+_ASSIGNED_NAME_RE = re.compile(
+    r"^\s*(?:(?:pub(?:\([^)]*\))?|static|const|let|var|export|final|private|public|readonly)\s+)*"
+    r"(?:[\w.?\[\]]+(?:<[^=\n]*>)?[\[\]?]*\s+)?(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=\n]*)?=(?!=)"
+)
+
+
+def _field_readers(chunks: Iterable[Record], cls: str, code: str, line: str) -> set[str]:
+    """The methods of class `cls` that read the field whose statement holds `line`
+    (`FMTS = Map.of(` ... `"lower", Fmt::lower,`): a static method's callers build nothing."""
+    lines = code.splitlines()
+    name = next(
+        (
+            m["name"]
+            for ln in reversed(lines[: lines.index(line) + 1])
+            if (m := _ASSIGNED_NAME_RE.match(ln))
+        ),
+        None,
+    )
+    if name is None:
+        return set()
+    rx = re.compile(rf"\b{re.escape(name)}\b")
+    return {
+        str(c["node_id"])
+        for c in chunks
+        if str(c.get("node_id") or "").startswith(cls + ".")
+        and rx.search(_CHUNK_HEADER_RE.sub("", str(c.get("text") or "")))
+    }
+
+
+def _holder_readers(index: Any, walk: _TestWalk, files: set[str]) -> set[str]:
+    """The functions of a holder file that read its module-level value (`def port():
+    return CONFIG["port"]`): their callers, reached through a package `__init__` or a
+    crate path, are no importer of the holder file."""
+    out: set[str] = set()
+    for f in files:
+        names = {
+            m["name"] for ln in walk.holder_lines.get(f, ()) if (m := _ASSIGNED_NAME_RE.match(ln))
+        }
+        if not names:
+            continue
+        rx = re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(names))) + r")\b")
+        for c in index.chunks:
+            user = c.get("node_id")
+            if (
+                user
+                and str(c.get("path") or "").replace("\\", "/") == f
+                and (index.store.node(user) or {}).get("kind") in ("function", "method")
+                and rx.search(_CHUNK_HEADER_RE.sub("", str(c.get("text") or "")))
+            ):
+                out.add(str(user))
+    return out
+
+
+@lru_cache(maxsize=4096)
+def _source(root: Any, path: str) -> str | None:
+    """A file's text, read once per `find_affected_tests` run (which clears the cache)."""
+    try:
+        return (Path(root or ".") / path).read_text("utf8", "replace")
+    except (OSError, TypeError):
+        return None
+
+
+@lru_cache(maxsize=16384)
+def _import_aliases(root: Any, path: str, name: str) -> tuple[str, ...]:
+    """The local names `path` imports `name` under: Python `normalize as norm`, Rust
+    `use crate::util::normalize as norm;`, JS `{ formatUser as fmt }`."""
+    return _alias_map(root, path).get(name, ())
+
+
+@lru_cache(maxsize=4096)
+def _alias_map(root: Any, path: str) -> dict[str, tuple[str, ...]]:
+    """Every `name as alias` in `path`, by name: one pass per file, not one per name."""
+    if root is None or (src := _source(root, path)) is None:
+        return {}
+    found: dict[str, set[str]] = defaultdict(set)
+    for name, alias in re.findall(r"(?<![\w$.])([A-Za-z_$][\w$]*)\s+as\s+([A-Za-z_$][\w$]*)", src):
+        found[name].add(alias)
+    return {k: tuple(sorted(v)) for k, v in found.items()}
+
+
+@lru_cache(maxsize=16384)
+def _imports_module(root: Any, importer: str, path: str) -> bool:
+    """`_TestWalk._imports_whole`, once per file pair: every symbol of an importer asks."""
+    stem = re.escape(path.rpartition("/")[2].rpartition(".")[0])
+    if (src := _source(root, importer)) is None:
+        return True
+    return bool(
+        re.search(
+            rf"^[ \t]*(?:from\s+[\w.]*\s+import\s+[^\n]*\b{stem}\b|import\s+[\w.]*\b{stem}\b"
+            rf"|import\s+['\"][^'\"]*\b{stem}\b)|require\(\s*['\"][^'\"]*\b{stem}\b",
+            src,
+            re.M,
+        )
+    )
+
+
+def _call_re(names: list[str]) -> re.Pattern[str]:
+    """A call of any of `names`, bare or through a module: `load_flags()`, `cfg.load()`."""
+    alt = "|".join(map(re.escape, names))
+    return re.compile(rf"(?<![\w$.])(?:[A-Za-z_$][\w$]*\.)?(?:{alt})[ \t]*\(")
+
+
+def _dependency_users(
+    index: Any, walk: _TestWalk, by_path: dict[str, Any], nid: str, root: Any = None
+) -> set[str]:
+    """Functions that take a Python class as an injected dependency: FastAPI builds it, so
+    no CALLS edge records the use. And modules that build it or alias it at module level
+    (`client = Client()`, `PagerDep = Annotated[Pager, Depends()]`): no edge records that."""
+    node = index.store.node(nid) or {}
+    path = str(node.get("path") or "").replace("\\", "/")
+    name = str(node.get("name") or "")
+    if not path.endswith(".py") or len(name) < 3 or is_test_path(path):
+        return set()
+    rx = re.compile(_CLASS_DEPENDS.format(re.escape(name)))
+    out: set[str] = set()
+    call = _call_re([name])
+    for f in _value_scope(index, walk, by_path, path):
+        for c in by_path.get(f, ()):
+            user = c.get("node_id")
+            if user and user not in walk.visited and rx.search(str(c.get("text") or "")):
+                out.add(str(user))
+        code = _module_code(root, f)
+        if (ln := _value_line(rx, code) or _value_line(call, code)) is not None:
+            out.add(f"file:{f}")
+            walk.holder_lines[f].add(ln)
+    return out
+
+
+_TRIPLE_QUOTED_RE = re.compile(r"(\"{3}|'{3})[\s\S]*?\1")
+_METHOD_NAME_RE = re.compile(r"([A-Za-z_$][\w$]*)\s*(?:<[^()]*>\s*)?\(")
+
+
+def _brace_method(stripped: str) -> str | None:
+    """The name a brace-language member line declares as a method (`public static
+    List<String> process(`, `public int Foo() {`), or None for a field: one with `=` outside
+    brackets (`private fmts: Record<string, (s: string) => string> = {`) or a statement."""
+    if stripped.endswith(";") or "(" not in stripped:
+        return None
+    depth = 0
+    for i, ch in enumerate(stripped):
+        if ch in "([{<":
+            depth += 1
+        elif ch in ")]}>" and depth:
+            depth -= 1
+        elif ch == "=" and not depth and stripped[i + 1 : i + 2] not in ("=", ">"):
+            if stripped[i - 1 : i] not in ("=", "!", "<", ">"):
+                return None
+    m = _METHOD_NAME_RE.search(stripped)
+    return m[1] if m else None
+
+
+@lru_cache(maxsize=8192)
+def _class_level_code(text: str, path: str) -> tuple[str, tuple[tuple[str, str], ...]]:
+    """The statements of a class chunk outside its methods (`fmts = {"lower": lower}`,
+    `private static final Map<...> FMTS = Map.of("lower", Fmt::lower);`), and each member
+    decorator line with the method it decorates (`@cached(key=cache_key)`, `fetch`).
+    Empty for a window that does not start at the class's first line."""
+    python = path.endswith(".py")
+    lines = [ln for ln in _TRIPLE_QUOTED_RE.sub('""', text).splitlines() if ln.strip()]
+    while lines and lines[0].lstrip().startswith(("@", "[", "#", "//")):
+        lines.pop(0)  # decorators, attributes
+    if not lines or not _TYPE_LINE_RE.match(lines[0]):  # a later window starts at a `def`
+        return "", ()
+    base = len(lines[0]) - len(lines[0].lstrip())
+    body = [(len(ln) - len(ln.lstrip()), ln) for ln in lines[1:]]
+    level = min((i for i, _ in body if i > base), default=-1)
+    out: list[str] = []
+    decorators: list[tuple[str, str]] = []
+    pending: list[str] = []  # decorator lines waiting for their method
+    inside = level < 0  # in a method's body; a class with no indented body has no statements
+    for indent, ln in body:
+        stripped = ln.strip()
+        if indent > level or (indent == level and stripped[0] in ")]}{"):
+            if pending:
+                pending.append(ln)  # a decorator's arguments: `retry=retry_if(is_transient),`
+            elif not inside and indent > level:
+                out.append(ln)  # a statement's continuation: `"lower": lower,`
+            continue
+        if indent < level:
+            continue
+        if stripped.startswith("@"):
+            pending.append(ln)
+            continue
+        d = _DEF_LINE_RE.match(ln)
+        method = d["name"] if d else None if python else _brace_method(stripped)
+        decorators += [(p, method) for p in pending if method]
+        pending = []
+        inside = method is not None
+        if not inside:
+            out.append(ln)
+    return "\n".join(out), tuple(decorators)
+
+
+@lru_cache(maxsize=65536)
+def _code_of(chunk_text: str) -> str:
+    """A chunk's code, without its `# calls: src/core/Button.tsx::...` header lines."""
+    return _CHUNK_HEADER_RE.sub("", chunk_text)
+
+
+@lru_cache(maxsize=4096)
+def _module_code(root: Any, path: str) -> str:
+    """The module-level statements of `path`: every line outside a `def`, `class` or
+    decorator, nested ones included (`if WIN:` then `def getchar():`), or a type's body
+    (`public class Util {`, Kotlin `object Util {`)."""
+    if root is None or (text := _source(root, path)) is None:
+        return ""
+    src = _TRIPLE_QUOTED_RE.sub('""', text).splitlines()  # a docstring's examples run nowhere
+    out: list[str] = []
+    inside: int | None = None  # the indent of the definition being skipped
+    for ln in src:
+        body = ln.lstrip()
+        if not body:
+            continue
+        indent = len(ln) - len(body)
+        if inside is not None and (indent > inside or body.startswith((")", "]", "}", "{"))):
+            continue
+        defines = _DEF_LINE_RE.match(ln) or _TYPE_LINE_RE.match(ln) or body.startswith("@")
+        inside = indent if defines else None
+        if inside is None:
+            out.append(ln)
+    return "\n".join(out)
+
+
+def _decorated(index: Any, root: Any, path: str, line: str) -> str | None:
+    """The function a decorator line belongs to (`@click.option(..., callback=f)` above
+    `def main`): read from the source, the line is a decorator's or inside one, and the
+    lines after it run, with no blank line, through decorators to that `def`. None for
+    module code (`HANDLERS = {"up": f}`, `opt = click.Option(callback=f)`), where the
+    file itself holds the value."""
+    if not line[:1].isspace() and not line.startswith("@"):
+        return None
+    try:
+        src = (Path(root) / path).read_text("utf8", "replace").splitlines()
+    except (OSError, TypeError):
+        return None
+    if line not in src:
+        return None
+    for ln in src[src.index(line) + 1 :]:
+        if m := _DEF_LINE_RE.match(ln):
+            want = f"{path}::{m['name']}"
+            return next(
+                (str(n["id"]) for n in index.nodes.values() if str(n.get("id", "")).endswith(want)),
+                None,
+            )
+        if not ln.strip() or not (ln[0].isspace() or ln.startswith(("@", ")"))):
+            return None
+    return None
+
+
+_RUST_TEST_HELPER_RE = re.compile(r"^(?P<tests>(?:.*/)?tests)/(?P<rest>\w+/(?:.*/)?\w+\.rs)$")
+
+
+def _rust_mod_users(index: Any, walk: _TestWalk) -> set[str]:
+    """Rust test targets that load a reached helper module with `mod x;`, a declaration
+    no edge records: `tests/area.rs` with `mod common;` for `tests/common/mod.rs`, and
+    `tests/integration/main.rs` with `mod helpers;` for `tests/integration/helpers/mod.rs`."""
+    want: dict[str, set[str]] = defaultdict(set)  # folder -> module names declared there
+    for nid in walk.visited:
+        path = str((index.store.node(nid) or {}).get("path") or "").replace("\\", "/")
+        if m := _RUST_TEST_HELPER_RE.match(path):
+            folder, parts = m["tests"], m["rest"].removesuffix(".rs").split("/")
+            for part in parts:
+                if part != "mod":
+                    want[folder].add(part)
+                folder = f"{folder}/{part}"
+    out: set[str] = set()
+    if not want:
+        return out
+    for c in index.chunks:
+        path = str(c.get("path") or "").replace("\\", "/")
+        folder, _, base = path.rpartition("/")
+        mods = want.get(folder)
+        # A target is a file directly in `tests/` or a `tests/<target>/main.rs`.
+        target = folder.endswith("tests") or base == "main.rs"
+        if (
+            mods
+            and target
+            and base.endswith(".rs")
+            and any(
+                re.search(rf"^\s*(?:pub\s+)?mod\s+{m}\s*;", str(c.get("text") or ""), re.M)
+                for m in mods
+            )
+        ):
+            out.add(path)
+    return out
+
+
+def _go_tests_naming(index: Any, funcs: list[str]) -> set[str]:
+    """Same-package `_test.go` files naming one of `funcs`: `getCommand(NoArgs, false)`
+    passes the function as a value, which leaves no edge."""
+    want: dict[str, re.Pattern[str]] = {}
+    for nid in funcs:
+        node = index.store.node(nid) or {}
+        folder = str(node.get("path") or "").replace("\\", "/").rpartition("/")[0]
+        want[folder] = re.compile(
+            "|".join(
+                [p.pattern for p in (want.get(folder),) if p]
+                + [rf"\b{re.escape(str(node.get('name') or ''))}\b"]
+            )
+        )
+    out = set()
+    for c in index.chunks:
+        path = str(c.get("path") or "").replace("\\", "/")
+        rx = want.get(path.rpartition("/")[0])
+        if rx and path.endswith("_test.go") and rx.search(c.get("text") or ""):
+            out.add(path)
+    return out
+
+
+_RSPEC_REQUIRE_RE = re.compile(r"(?:^|\s)(?:-r|--require)[ \t=]+(\S+)")
+
+
+def _seed_removed_defs(
+    index: Any,
+    walk: _TestWalk,
+    removed: dict[str, set[str]],
+    removed_at: dict[str, set[tuple[str, int]]],
+    seeds: set[str],
+    root: Any = None,
+) -> list[str]:
+    """Seed the definitions a diff deleted; return the names the index no longer holds.
+
+    An index of the old tree still has them: they seed the walk. One of the new tree lost
+    them with their edges, so the test files naming one are selected by their text.
+    """
+    gone: dict[str, str] = {}
+    for path, names in removed.items():
+        rel = path.replace("\\", "/")
+        syms = [
+            n
+            for n in index.nodes.values()
+            if n.get("type") == "symbol"
+            and str(n.get("path") or "").replace("\\", "/") == rel
+            and n.get("name") in names
+        ]
+        no_line: set[tuple[str, int | None]] = {(n, None) for n in names}
+        where: set[tuple[str, int | None]] = set(removed_at.get(path, ())) or no_line
+        for name, line in where:
+            # The old line tells `Request.summary` from `Response.summary` in an old-tree
+            # index (a decorator may start the symbol a few lines above its `def`).
+            hit = [
+                str(n["id"])
+                for n in syms
+                if n.get("name") == name
+                and (
+                    line is None
+                    or (
+                        isinstance(n.get("start_line"), int) and line - 5 <= n["start_line"] <= line
+                    )
+                )
+            ]
+            seeds.update(hit)
+            # A namesake the working tree still defines at that line is the new tree's
+            # (`B.summary` moved up into the deleted lines): the deletion is still unseen.
+            if not hit or (line is not None and _defined_now(root, rel, name, syms, hit)):
+                gone[f"{rel}::{name}"] = name
+    if gone:
+        rx = re.compile(r"\b(?:" + "|".join(map(re.escape, set(gone.values()))) + r")\b")
+        for c in index.chunks:
+            path = str(c.get("path") or "").replace("\\", "/")
+            if walk._test_like(path) and rx.search(c.get("text") or ""):
+                walk.record_test_path(path)
+    return sorted(gone)
+
+
+def _defined_now(root: Any, rel: str, name: str, syms: list[Record], hit: list[str]) -> bool:
+    """Whether the working tree's `rel` defines `name` at a line where `hit` starts."""
+    text = _source(root, rel) if root else None
+    if text is None:
+        return False
+    lines = text.split("\n")
+    rx = re.compile(rf"\b{re.escape(name)}\b")
+    for n in syms:
+        start = n.get("start_line")
+        if str(n["id"]) in hit and isinstance(start, int):
+            if any(rx.search(ln) for ln in lines[max(0, start - 1) : start + 5]):
+                return True
+    return False
+
+
+def _rspec_requires(root: Any) -> set[str]:
+    """`spec/<name>.rb` for each `--require <name>` in the repo's `.rspec`."""
+    try:
+        text = (Path(root) / ".rspec").read_text("utf8", "replace") if root else ""
+    except OSError:
+        return set()
+    return {f"spec/{name.removesuffix('.rb')}.rb" for name in _RSPEC_REQUIRE_RE.findall(text)}
+
+
+def _rspec_files(index: Any) -> list[str]:
+    """Every `spec/**/*_spec.rb` in the index: what `rspec` runs by default."""
+    return [
+        p
+        for p in (str(n.get("path") or "").replace("\\", "/") for n in index.nodes.values())
+        if p.startswith("spec/") and p.endswith("_spec.rb")
+    ]
+
+
+_JS_SOURCE_EXTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+
+
+#: A bundler or test-runner alias (`@/x`, `~/x`, `#x`, Jest's `@lib/x`): its tail after the prefix.
+_JS_ALIAS_RE = re.compile(r"^(?:[@~]/|~|#|(@[\w.-]+)/)(.+)$")
+
+
+def _alias_imports(index: Any, walk: _TestWalk, spans: Any, root: Any) -> list[str]:
+    """Select the tests importing a reached JS/TS file through an alias the resolver never
+    bound (Vite `resolve.alias`, Jest `moduleNameMapper`), matched by path suffix; the
+    match is a guess, so say so."""
+    reached = {p.replace("\\", "/") for p in spans} | {walk._path_of(n) for n in walk.visited}
+    stems = {
+        p.rsplit(".", 1)[0].removesuffix("/index") for p in reached if p.endswith(_JS_SOURCE_EXTS)
+    }
+    if not stems:
+        return []
+    declared = _source(root, "package.json") or ""
+    hits: dict[str, set[str]] = defaultdict(set)
+    for e in index.edges:
+        target = str(e.get("target") or "")
+        if e.get("type") != "IMPORTS" or e.get("internal") is not False:
+            continue
+        m = _JS_ALIAS_RE.match(target)
+        src = str(e.get("src", "")).removeprefix("file:")
+        if not m or not src.endswith(_JS_SOURCE_EXTS):
+            continue
+        if m[1] and f'"{m[1]}/' in declared:
+            continue  # a real scoped package, `@acme/core`
+        tail = m[2].rsplit(".", 1)[0] if m[2].endswith(_JS_SOURCE_EXTS) else m[2]
+        own = _package_root(root, src)
+        if any(
+            (s == tail or s.endswith(f"/{tail}")) and _package_root(root, s) == own for s in stems
+        ):
+            hits[target].add(src)
+    for t in {f for srcs in hits.values() for f in srcs if walk._test_like(f)}:
+        walk.record_test_path(t)
+    if not hits:
+        return []
+    return [
+        f"{len(hits)} import(s) through an alias the index did not resolve "
+        f"({', '.join(sorted(hits)[:5])}) were matched to edited files by path suffix"
+    ]
+
+
+def _package_root(root: Any, path: str) -> str:
+    """The folder of the nearest `package.json` above `path`: a monorepo package, whose
+    aliases (`~/utils`) name its own files, not another package's."""
+    parts = path.split("/")[:-1]
+    while parts:
+        if (Path(root or ".") / "/".join(parts) / "package.json").is_file():
+            return "/".join(parts)
+        parts.pop()
+    return ""
+
+
+def _in_source_tests(index: Any, walk: _TestWalk, spans: Any) -> set[str]:
+    """Reached JS/TS files carrying Vitest in-source tests (`if (import.meta.vitest)`)."""
+    reached = {p.replace("\\", "/") for p in spans}
+    reached |= {walk._path_of(n) for n in walk.visited | walk.impacted}
+    reached = {p for p in reached if p.endswith(_JS_SOURCE_EXTS)}
+    if not reached:
+        return set()
+    # Like a test file, an in-source test runs whatever it imports (`xs.reduce(add, 0)`).
+    reached |= {
+        str(e.get("src", "")).removeprefix("file:")
+        for p in list(reached)
+        for e in walk.reverse_edges.get(f"file:{p}", ())
+        if e.get("type") == "IMPORTS"
+    }
+    return {
+        str(c.get("path") or "").replace("\\", "/")
+        for c in index.chunks
+        if str(c.get("path") or "").replace("\\", "/") in reached
+        and "import.meta.vitest" in (c.get("text") or "")
+    }
+
+
+_GRADLE_TEST_SET_RE = re.compile(r"/src/[a-z]\w*Test/")
+_C_FAMILY_EXTS = frozenset({"c", "cc", "cpp", "cxx", "m", "mm"})
+_C_TEST_STEM_RE = re.compile(r"\w*(?:_(?:unit)?tests?|_spec|Tests?)")
+
+
+def _runner_collects(path: str) -> bool:
+    """A test file by its runner's default: Surefire/Failsafe names for Java under `src/test/`,
+    Jasmine's `**/*[sS]pec.?(m)js` under `spec/`, cargo's `tests/<dir>/main.rs`, and
+    content-collected languages anywhere under a test folder or test project."""
+    parent, _, base = path.rpartition("/")
+    stem, dot, ext = base.rpartition(".")
+    folders = parent.lower().split("/") if parent else []
+    if dot and ext == "java" and "src/test/" in f"{parent}/":
+        return _JVM_TEST_CLASS_RE.fullmatch(stem) is not None
+    # Gradle/KMP test source sets: `src/integrationTest/`, `src/commonTest/`, `src/jvmTest/`.
+    gradle_set = _GRADLE_TEST_SET_RE.search(f"/{parent}/") is not None
+    if dot and ext in ("java", "kt", "kts", "groovy", "scala") and gradle_set:
+        return True
+    if dot and ext in _CONTENT_COLLECTED_EXTS:
+        if "src/test/" in f"{parent}/" or is_test_path(path):
+            return True
+        if ext in _C_FAMILY_EXTS and _C_TEST_STEM_RE.fullmatch(stem):
+            return True  # gtest's colocated `util/coding_test.cc` (LevelDB, Abseil)
+        # .NET test projects: `Calc.Tests/`, `Calc.UnitTests/`, `CalcTests/`.
+        return ext == "cs" and any(f.endswith(("tests", ".test")) for f in folders)
+    if base == "main.rs" and len(folders) >= 2 and folders[-2] == "tests":
+        return True  # cargo `tests/integ/main.rs`
+    lower = base.lower()
+    return "spec" in folders and lower.endswith(("spec.js", "spec.mjs", "spec.cjs", "spec.ts"))
+
+
+def _ava_collects(path: str) -> bool:
+    """AVA's and Mocha's default: every script under `test/`, `tests/` or `__tests__/`,
+    except `_`-prefixed files and folders and `helpers`/`fixtures` folders (ky: `test/main.ts`)."""
+    parts = path.lower().split("/")
+    if not parts[-1].endswith(_JS_TEST_EXTS) or parts[-1].endswith(".d.ts"):
+        return False
+    for i, p in enumerate(parts[:-1]):
+        if p in ("test", "tests", "__tests__"):
+            rest = parts[i + 1 :]
+            return not any(
+                (q.startswith("_") and q != "__tests__") or q in ("helpers", "fixtures")
+                for q in rest
+            )
+    return False
 
 
 class _TestWalk:
@@ -769,11 +2197,62 @@ class _TestWalk:
         # Each edge is weighed once, whichever way it was reached, so the
         # pruned and skipped counts count edges, not visits.
         self.edges_seen: set[int] = set()
+        # A subclass's bases: `self.m()` in a base method resolves to the base's `m`,
+        # so an override is reached only through the callers of what it overrides.
+        self.bases: dict[str, list[str]] = defaultdict(list)
+        self.fixtures: set[str] = set()
+        self.decorated: set[str] = set()  # symbols under a registering decorator
+        self.root: Any = index.repo_root  # the checkout `find_affected_tests` reads
+        # Module-level lines holding a reached function's result (`CONFIG = load()`), by file.
+        self.holder_lines: dict[str, set[str]] = defaultdict(set)
+        self.packages: list[tuple[list[str], set[str], str]] | None = None  # `_package_importers`
+        # Reached handlers a framework calls (`@bp.route`, a Django view class), not code.
+        self.registered: set[str] = set()
         for e in index.edges:
             self.reverse_edges[e["dst"]].append(e)
+            if e.get("type") == "INHERITS":
+                self.bases[e["src"]].append(e["dst"])
+            elif (
+                e.get("call_kind") == "decorator"
+                and re.split(r"[.:]", e.get("dst", ""))[-1] == "fixture"
+            ):
+                self.fixtures.add(e["src"])  # `@pytest.fixture`, with or without --framework-edges
+            if e.get("call_kind") == "decorator" and _REGISTERING_RE.fullmatch(
+                re.split(r"[.:]", str(e.get("dst", "")))[-1]
+            ):
+                self.decorated.add(e["src"])
             if e.get("capped_candidates") and e.get("type") == "CALLS":
                 self.capped_by_name[self._name(e.get("dst", ""))].append(e)
         self.tests: set[str] = set()
+        # Files that define a function or class: one that defines none (a barrel, a config
+        # module, Express wiring) can only pass on what it imports, so importers walk through it.
+        self.has_symbols = {
+            str(n.get("path") or "").replace("\\", "/")
+            for n in index.nodes.values()
+            if n.get("kind") in ("function", "method", "class")
+        }
+        # Helpers `.rspec` loads into every spec (`spec/spec_helper.rb`), set by `find_affected_tests`.
+        self.rspec_requires: set[str] = set()
+        # pytest's widened `python_files`, set by `find_affected_tests`.
+        self.python_files: tuple[str, ...] = ()
+        # Files that define a `test_*` function or `Test*` class: what pytest collects
+        # from a file `python_files` matches (paramiko: `python_files = *`).
+        self.defines_tests = {
+            str(n.get("path") or "").replace("\\", "/")
+            for n in index.nodes.values()
+            if (
+                n.get("kind") in ("function", "method")
+                and str(n.get("name", "")).startswith("test")
+            )
+            or (n.get("kind") == "class" and str(n.get("name", "")).startswith("Test"))
+        }
+        self.pytest_relaxed = False  # set by `find_affected_tests`
+        self.has_public_defs = {
+            str(n.get("path") or "").replace("\\", "/")
+            for n in index.nodes.values()
+            if n.get("kind") in ("function", "class")
+            and not str(n.get("name", "_")).startswith("_")
+        }
         # Kept out of `tests`: pytest collects nothing from a conftest, but
         # reaching one means fixture consumers may be invisible (#513).
         self.conftests: set[str] = set()
@@ -786,12 +2265,52 @@ class _TestWalk:
         self.next_frontier: list[str] = []
         self.pruned_low_confidence = 0
         self.shadowed_builtin_skipped = 0
+        self.members: dict[str, list[str]] = defaultdict(list)  # class -> its methods
+        for n in index.nodes.values():
+            if n.get("kind") == "method":
+                self.members[str(n["id"]).rpartition(".")[0]].append(str(n["id"]))
+        self._texts: dict[str, str] | None = None
 
     def record_test_path(self, path: str) -> None:
-        if path.rsplit("/", 1)[-1] == "conftest.py":
+        parent, _, base = path.rpartition("/")
+        folder = parent.rpartition("/")[2]
+        if base == "conftest.py":
             self.conftests.add(path)
-        else:
+        elif base in ("test_helper.rb", "spec_helper.rb", "rails_helper.rb"):
+            pass  # loaded by the tests, never run itself
+        elif (
+            self.is_test_path(base)
+            # Jest collects every file in `__tests__`; cargo every `tests/*.rs`.
+            or folder == "__tests__"
+            or (folder == "tests" and base.endswith(".rs"))
+            or _ava_collects(path)
+            or _runner_collects(path)
+            or self._pytest_collects(path)
+        ):
             self.tests.add(path)
+        # else a helper under a test directory (`tests/_server.py`, `test/fixtures/x.ts`):
+        # no runner collects it, and the walk still passes through it to its callers.
+
+    def _pytest_collects(self, path: str) -> bool:
+        """A `.py` file the configured `python_files` names that defines a test."""
+        base = path.rpartition("/")[2]
+        # pytest-relaxed collects every public class and function of a spec file
+        # (paramiko `tests/pkey.py`: `class PKey_:` with `def loads_from_str`).
+        defines = path in self.defines_tests or (
+            self.pytest_relaxed
+            and not base.startswith("_")
+            and self.is_test_path(path)
+            and path in self.has_public_defs
+        )
+        return (
+            base.endswith(".py")
+            and defines
+            and any(fnmatch.fnmatch(base, pat) for pat in self.python_files)
+        )
+
+    def _test_like(self, path: str) -> bool:
+        """Under the usual test layout, or collected by pytest's own `python_files` (`shop/x_tests.py`)."""
+        return self.is_test_path(path) or self._pytest_collects(path) or _runner_collects(path)
 
     def _name(self, nid: str) -> str:
         n = self.index.store.node(nid) or {}
@@ -806,15 +2325,29 @@ class _TestWalk:
         src_path = self._path_of(src)
         if not src_path and src.startswith("sym:"):
             src_path = src[4:].split("::")[0].replace("\\", "/")
-        if src_path and self.is_test_path(src_path):
+        if src_path and self._test_like(src_path):
             # Not a sink: fixtures and helpers under `tests/` define no test of
             # their own, and the real tests are their callers.
             self.record_test_path(src_path)
+            fixture = src in self.fixtures or (self.index.store.node(src) or {}).get("is_fixture")
+            if fixture and src_path not in self.tests:  # a test file's own fixture feeds only it
+                # A fixture outside conftest.py (`pytest_plugins = [...]`): its
+                # consumers are injected, exactly as a conftest's are.
+                self.conftests.add(src_path)
         else:
             self.impacted.add(src)
         if src not in self.expanded:
             self.expanded.add(src)
             self.next_frontier.append(src)
+
+    def _builtin_method_guess(self, e: Record) -> bool:
+        """A long-shot guess at a container method (`kwargs.pop(k)` linked to one of 36
+        project `pop`s at 0.009): the builtin `dict.pop` is what ran."""
+        return (
+            bool(e.get("ambiguous"))
+            and float(e.get("confidence", 1.0)) < 0.1
+            and self._name(str(e.get("dst", ""))) in _BUILTIN_METHOD_NAMES
+        )
 
     def follows(self, e: Record) -> bool:
         """Whether the walk crosses `e`; counts what it declines to cross."""
@@ -826,7 +2359,9 @@ class _TestWalk:
         # Dropped unconditionally, unlike the confidence floor: an ambiguous edge
         # is a candidate call, a shadowed-builtin edge almost certainly went to
         # the builtin (an edit to a local `len` must not select every test).
-        if e.get("shadowed_builtin") and not self.follow_shadowed_builtins:
+        if not self.follow_shadowed_builtins and (
+            e.get("shadowed_builtin") or self._builtin_method_guess(e)
+        ):
             self.shadowed_builtin_skipped += 1
             return False
         if self.min_confidence > 0:
@@ -838,6 +2373,187 @@ class _TestWalk:
                 self.pruned_low_confidence += 1
                 return False
         return True
+
+    def _uncalled_owner(self, nid: str) -> str | None:
+        """What holds a reached function nothing calls by name. A method's class: a
+        property, a getter, a protocol dunder (`__exit__`, `__iter__`) or a bound-method
+        value runs through the class's users. A closure's enclosing function: the
+        decorator factory (`route` returning `decorator`) is what its users call."""
+        kind = (self.index.store.node(nid) or {}).get("kind")
+        holder = nid.rpartition(".")[0]
+        if kind not in ("method", "function") or "::" not in holder:
+            return None
+        if _has_sure_caller(self.reverse_edges, nid) and not self._called_only_within(nid, holder):
+            return None
+        hk = (self.index.store.node(holder) or {}).get("kind")
+        if hk in ("function", "method") or (kind == "method" and hk in _CLASS_KINDS):
+            return holder
+        return None
+
+    def _handler_names(self, nid: str) -> set[str]:
+        """The names code that registers `nid` reads: its own, and its decorators' objects
+        (`bp` of `@bp.route`, `router` of `@router.get`)."""
+        node = self.index.store.node(nid) or {}
+        names = {str(node.get("name") or nid.rpartition(".")[2].rpartition("::")[2])}
+        try:
+            lines = (
+                (Path(self.root or ".") / self._path_of(nid))
+                .read_text("utf8", "replace")
+                .splitlines()
+            )
+        except (OSError, TypeError):
+            lines = []
+        i = int(node.get("start_line") or 1) - 2
+        while 0 <= i < len(lines) and lines[i].lstrip().startswith(("@", ")")):
+            if m := re.match(r"\s*@([A-Za-z_]\w*)\.", lines[i]):
+                names.add(m[1])
+            i -= 1
+        return names
+
+    def _imports_whole(self, importer: str, path: str) -> bool:
+        """Whether `importer` imports `path` as a module (`from . import views`, `import
+        app.views`, `require('./views')`): its import registers the handlers."""
+        return _imports_module(self.root, importer, path)
+
+    def _reads_names(self, imp: str, names: set[str]) -> bool:
+        """Whether `imp`'s code reads one of `names`, or the local name its file imports it
+        under (`from app.main import bp as main_bp`)."""
+        local = set(names)
+        for n in names:
+            local.update(_import_aliases(self.root, self._path_of(imp), n))
+        rx = r"\b(?:" + "|".join(map(re.escape, sorted(local))) + r")\b"
+        return re.search(rx, self._text(imp)) is not None
+
+    def _walk_handler_module(self, path: str, names: set[str] | None = None) -> None:
+        """Note the code importing a handler's module, through files that only import
+        (`app/main/__init__.py` doing `from app.main import routes`) but not past a file
+        that defines code: past a package `__init__` is every user of it. Of an importer
+        that takes names from the handler's own file, only code reading `names` (the
+        registrar, the handler): `from app.api import slugify` is no route registration.
+        Past a file that only imports, the names are its own (`api_router`): not filtered."""
+        files, done = [path], set()
+        while files:
+            f = files.pop()
+            if f in done:
+                continue
+            done.add(f)
+            for imp in _importer_symbols(self.index, self, {f}, False):
+                if (
+                    names is not None
+                    and f == path
+                    and not (
+                        self._reads_names(imp, names) or self._imports_whole(self._path_of(imp), f)
+                    )
+                ):
+                    continue
+                if imp not in self.visited or imp not in self.expanded:
+                    self.note(imp)
+            for e in self.reverse_edges.get(f"file:{f}", ()):
+                src = str(e.get("src") or "").removeprefix("file:").replace("\\", "/")
+                if e.get("type") == "IMPORTS" and src and src not in self.has_symbols:
+                    self.note_test_importers(src)
+                    if not self._test_like(src):
+                        files.append(src)
+
+    def _registered_handler(self, nid: str) -> bool:
+        """A function under a registering decorator (`@bp.route`, `@app.task`): the framework
+        calls it, whatever else does (`send_welcome.delay()` next to a CLI's direct call)."""
+        return (
+            nid in self.decorated
+            and (self.index.store.node(nid) or {}).get("kind") == "function"
+            and not self._test_like(self._path_of(nid))
+        )
+
+    def _has_code_caller(self, nid: str) -> bool:
+        """A sure caller outside tests: a unit test calling a handler directly
+        (`index()`, `send_email("a")`) is not how the app reaches it."""
+        edges = [
+            e
+            for e in self.reverse_edges.get(nid, ())
+            if not self._test_like(self._path_of(str(e.get("src") or "")))
+        ]
+        return _has_sure_caller({nid: edges}, nid)
+
+    def _framework_class(self, nid: str) -> bool:
+        """A reached class nothing builds (no caller, no factory): a framework does, as with
+        a Django view routed by `views.PostDetail.as_view()`."""
+        node = self.index.store.node(nid) or {}
+        # Python's `class V(DetailView)`; Kotlin's `class V(val r: Int)` is a constructor.
+        py = str(node.get("path") or "").endswith((".py", ".pyi"))
+        bases = _CLASS_BASES_RE.search(str(node.get("signature") or "")) if py else None
+        named = [b for b in re.split(r"[\s,]+", bases[1]) if b] if bases else []
+        # Only a framework's base (`DetailView`, `APIView`) is the framework's to build.
+        external = len(named) > len(self.bases.get(nid, ())) and not all(
+            b.rpartition(".")[2] in _PLAIN_BASES for b in named
+        )
+        return (
+            node.get("kind") == "class"
+            and external
+            and not self._test_like(self._path_of(nid))
+            and not self._has_code_caller(nid)
+            and not self.factories(nid)
+            # A base class is reached through its subclasses' users instead.
+            and not any(e.get("type") == "INHERITS" for e in self.reverse_edges.get(nid, ()))
+        )
+
+    def _called_only_within(self, nid: str, holder: str) -> bool:
+        """Whether every caller of `nid`, followed back, is another member of `holder`: a
+        cycle of methods (`get_source` <-> `_get_source_fast`) entered from outside only
+        through code the graph has no edge for (Jinja calling the loader)."""
+        seen, queue = {nid}, [nid]
+        while queue:
+            for e in self.reverse_edges.get(queue.pop(), ()):
+                src = str(e.get("src") or "")
+                if src in seen or not _has_sure_caller({src: [e]}, src):
+                    continue  # not a sure caller edge
+                if not src.startswith(f"{holder}.") or len(seen) > 200:
+                    return False
+                seen.add(src)
+                queue.append(src)
+        return True
+
+    def factories(self, cls: str) -> list[str]:
+        """`cls`'s methods that build it (`Bag.of` returning `cls(...)`, Rust `Label::new`,
+        Java `Money.of`): with a private constructor or a struct literal, their callers are
+        the class's only users the graph names."""
+        if (self.index.store.node(cls) or {}).get("kind") not in _CLASS_KINDS:
+            return []
+        name = re.escape(cls.rpartition("::")[2].rpartition(".")[2])
+        builds = re.compile(rf"\b(?:cls|Self|{name})[ \t]*[({{]")
+        return [
+            m
+            for m in self.members.get(cls, ())
+            if builds.search(str((self.index.store.node(m) or {}).get("text") or self._text(m)))
+        ]
+
+    def _text(self, nid: str) -> str:
+        if self._texts is None:
+            self._texts = {
+                str(c.get("node_id")): str(c.get("text") or "") for c in self.index.chunks
+            }
+        return self._texts.get(nid, "")
+
+    def overridden(self, nid: str) -> list[str]:
+        """The base-class methods `nid` overrides, nearest first (`Square.area` -> `Shape.area`)."""
+        cls, dot, name = nid.rpartition(".")
+        if not dot or "::" not in cls or not self.bases.get(cls):
+            return []
+        if (name.startswith("__") and name.endswith("__")) or name in ("constructor", "new"):
+            # `Base(...)` never runs `Sub.__init__`, and every sibling's `super().__init__()`
+            # calls the base's: walking up fanned out over a whole exception hierarchy.
+            return []
+        out: list[str] = []
+        seen = {cls}
+        queue = list(self.bases[cls])
+        while queue:
+            base = queue.pop(0)
+            if base in seen:
+                continue
+            seen.add(base)
+            if self.index.store.node(f"{base}.{name}") is not None:
+                out.append(f"{base}.{name}")
+            queue.extend(self.bases.get(base, ()))
+        return out
 
     def note_test_importers(self, path: str) -> None:
         """Record the test files that import `path`."""
@@ -851,9 +2567,23 @@ class _TestWalk:
                 "file:"
             )
             imp_path = imp_path.replace("\\", "/")
-            if imp_path and self.is_test_path(imp_path):
+            if imp_path and self._test_like(imp_path):
                 self.record_test_path(imp_path)
+                if imp_path not in self.tests and imp_src not in self.visited:
+                    # A helper (`spec/spec_helper.rb`, `test/helpers.ts`): the tests that load it.
+                    self.note_test_importers(imp_path)
+                    if imp_path in self.rspec_requires:  # `.rspec`: `--require spec_helper`
+                        self.tests.update(_rspec_files(self.index))
                 self.visited.add(imp_src)
+            elif (
+                imp_path
+                and imp_src not in self.visited
+                # A barrel that re-exports `path` forwards it, symbols of its own or not.
+                and (imp_path not in self.has_symbols or e.get("reexport") or e.get("alternate"))
+                # A package's `__init__` re-exports for callers the call edges already find.
+                and not imp_path.endswith("__init__.py")
+            ):
+                self.note_test_importers(imp_path)
 
     def run(self, start: set[str], max_hops: int) -> list[str]:
         """Walk up to `max_hops`; return the frontier still unexpanded at the limit."""
@@ -884,6 +2614,20 @@ class _TestWalk:
                         or src not in self.expanded
                     ):
                         self.note(src)
+                cls = constructor_class(u, self.index.store.node) or self._uncalled_owner(u)
+                if cls and (cls not in self.visited or cls not in self.expanded):
+                    self.note(cls)  # `Client()` is a call edge to `Client`, never to `__init__`
+                if self._registered_handler(u) or self._framework_class(u):
+                    # The app that registers it imports its module (`create_app` doing
+                    # `from . import views`): that code, and its tests, reach it.
+                    self.registered.add(u)
+                    self._walk_handler_module(self._path_of(u), self._handler_names(u))
+                for f in self.factories(u):
+                    if f not in self.visited or f not in self.expanded:
+                        self.note(f)
+                for base_m in self.overridden(u):
+                    if base_m not in self.visited or base_m not in self.expanded:
+                        self.note(base_m)
                 u_path = self._path_of(u)
                 if u_path:
                     self.note_test_importers(u_path)
@@ -904,8 +2648,8 @@ class _TestWalk:
         if not tracking:
             return [
                 f"the walk reached {reached}, and a test that consumes a fixture by "
-                "injection rather than by calling it has no call edge to follow, so such tests "
-                "cannot be detected"
+                "injection rather than by calling it has no call edge to follow: rebuild with "
+                "`--framework-edges` to track pytest fixtures"
             ]
         conftest_set = {cf.replace("\\", "/") for cf in conftests}
         reachable_conftest_syms = [
@@ -943,6 +2687,38 @@ class _TestWalk:
                 f"({', '.join(sorted(unconsumed))}) have no identified test consumers"
             ]
         return []
+
+
+def _ruby_reasons(spans: Any, walk: _TestWalk) -> list[str]:
+    ruby = [p for p in (k.replace("\\", "/") for k in spans) if p.endswith(".rb")]
+    if not ruby or any(t.endswith(".rb") for t in walk.tests):
+        return []
+    return [
+        f"{len(ruby)} Ruby file(s) changed and no Ruby test reached them; code loaded by "
+        "autoloading (Rails, Zeitwerk) or a block-level call (`it { ... }`) has no edge"
+    ]
+
+
+def _uncalled_reasons(index: Any, walk: _TestWalk) -> list[str]:
+    """Notes for reached code nothing in the graph calls: framework entry points and Go
+    function values (whose same-package tests are selected by name)."""
+    reasons: list[str] = []
+    if walk.registered:
+        shown = ", ".join(_format_sym(n) for n in sorted(walk.registered)[:5])
+        reasons.append(
+            f"{len(walk.registered)} reached function(s) or class(es) are registered with a "
+            f"framework, which calls them where the graph cannot see ({shown}); a test that reaches one through a "
+            "framework (a test client, a URL, a task queue) is found only if it uses the "
+            "code that imports the handler's module"
+        )
+    if uncalled := _uncalled_go_functions(walk):
+        walk.tests.update(_go_tests_naming(index, uncalled))
+        reasons.append(
+            f"{len(uncalled)} Go function(s) reached have no callers in the graph "
+            f"({', '.join(_format_sym(n) for n in uncalled[:5])}); one used as a value "
+            "(`RunE: run`, `map[string]func{...}`) has users the call graph cannot see"
+        )
+    return reasons
 
 
 def find_affected_tests(
@@ -985,6 +2761,13 @@ def find_affected_tests(
     """
     from .query import Index
 
+    _source.cache_clear()  # the files may have changed since the last run
+    _import_aliases.cache_clear()
+    _alias_map.cache_clear()
+    _imports_module.cache_clear()
+    _class_level_code.cache_clear()
+    _code_of.cache_clear()
+    _module_code.cache_clear()
     index = index_or_dir if isinstance(index_or_dir, Index) else Index(index_or_dir)
     spans = _spans_to_check(
         index, base_commit, repo_path, modified_files, modified_spans, old_index_dir
@@ -992,6 +2775,12 @@ def find_affected_tests(
     spans = _drop_index_output(spans, index.dir, repo_path)
 
     walk = _TestWalk(index, min_confidence, follow_shadowed_builtins)
+    walk.root = repo_path or index.repo_root
+    walk.python_files = pytest_python_files(repo_path or index.repo_root)
+    walk.rspec_requires = _rspec_requires(repo_path or index.repo_root)
+    walk.pytest_relaxed = bool(walk.python_files) and _uses_pytest_relaxed(
+        repo_path or index.repo_root
+    )
     for rel_path in spans:
         rel_norm = rel_path.replace("\\", "/")
         # Data under `tests/` is no test to start: it falls to the untraceable files.
@@ -1001,18 +2790,74 @@ def find_affected_tests(
             or (f"file:{rel_norm}" not in index.nodes and _looks_like_code(rel_norm))
         ):
             walk.record_test_path(rel_norm)
-    modified_sym_ids, module_level = _modified_symbols(index, spans)
+    modified_sym_ids, module_level = _modified_symbols(index, spans, walk.reverse_edges)
+    removed = {  # a deleted file's definitions have the deleted-file note
+        p: v
+        for p, v in getattr(spans, "removed_defs", {}).items()
+        if p not in getattr(spans, "deleted", ())
+    }
+    removed_at = getattr(spans, "removed_at", {})
+    gone = _seed_removed_defs(
+        index, walk, removed, removed_at, modified_sym_ids, repo_path or index.repo_root
+    )
     importers = _importer_symbols(index, walk, module_level) - modified_sym_ids
+    importers |= _trait_impl_users(index, modified_sym_ids) - modified_sym_ids
+    importers |= _mocked_module_users(index, walk, spans) - modified_sym_ids
+    importers |= _type_users(index, walk, modified_sym_ids, repo_path or index.repo_root)
     walk.impacted |= importers
     frontier = walk.run(modified_sym_ids | importers, max_hops)
+    # The edited symbols and their direct callers only, one round: from whatever a long
+    # walk reached, a value use fans out over the whole package.
+    near = modified_sym_ids | {
+        str(e.get("src"))
+        for nid in modified_sym_ids
+        for e in walk.reverse_edges.get(nid, ())
+        if e.get("type") in _CALLER_EDGES
+    }
+    reasons_early = _alias_imports(index, walk, spans, repo_path or index.repo_root)
+    raw = _value_users(index, walk, near, repo_path or index.repo_root)
+    raw |= _load_time_members(index, near, repo_path or index.repo_root)
+    raw |= _class_attr_readers(index, walk, near)
+    raw |= _dynamic_importers(index, near)
+    if users := {u for u in raw if u.startswith("file:")} | (raw - walk.visited):
+        # Module code holds it (`HANDLERS = {"up": fmt}`): what imports that file reads it.
+        files = {u.removeprefix("file:") for u in users if u.startswith("file:")}
+        for f in [f for f in files if walk._test_like(f)]:
+            walk.record_test_path(f)  # a test's own module code: the test file itself
+            files.discard(f)
+        if files:
+            reasons_early.append(
+                f"{len(files)} module(s) hold an edited function in a module-level value "
+                f"({', '.join(sorted(files)[:5])}); every importer of them was walked"
+            )
+        users = (
+            (users - {f"file:{f}" for f in files})
+            | _importer_symbols(index, walk, files)
+            | _holder_readers(index, walk, files)
+        )
+        for f in files:
+            walk.note_test_importers(f)
+        users -= walk.visited
+        for u in users:  # `CliRunner().invoke(cli)` in a test: the user is the test
+            if walk._test_like(u_path := walk._path_of(u)):
+                walk.record_test_path(u_path)
+        walk.impacted |= users
+        frontier += walk.run(users, max_hops)
     for rel_path in spans:
         walk.note_test_importers(rel_path.replace("\\", "/"))
+        _record_snapshot_test(walk, rel_path.replace("\\", "/"))
+
+    walk.tests.update(_in_source_tests(index, walk, spans))
+    root = repo_path or index.repo_root
+    for t in _tests_naming_classes(index, walk, near, root) | _url_tests(index, walk, near, root):
+        walk.record_test_path(t)
+    walk.tests.update(_rust_mod_users(index, walk))
 
     blast_radius = len(walk.visited)
     risk_score = round(min(1.0, len(walk.impacted) * 0.08 + blast_radius * 0.02), 2)
     high_risk = bool(blast_radius >= 20 or len(walk.impacted) >= 8)
 
-    reasons: list[str] = list(getattr(spans, "incomplete", ()))
+    reasons: list[str] = list(getattr(spans, "incomplete", ())) + reasons_early
     if cuts := _build_cuts(index):
         reasons.append(
             f"the index's own build was cut ({', '.join(cuts)}), so code it left out "
@@ -1026,6 +2871,7 @@ def find_affected_tests(
         and p not in deleted
         and p not in walk.tests
         and p not in walk.conftests
+        and not (p.endswith(".snap") and "/__snapshots__/" in p)
     )
     if unindexed:
         shown = ", ".join(unindexed[:10]) + (" ..." if len(unindexed) > 10 else "")
@@ -1046,11 +2892,26 @@ def find_affected_tests(
     if walk.shadowed_builtin_skipped:
         reasons.append(
             f"{walk.shadowed_builtin_skipped} CALLS edge(s) were skipped as calls to a "
-            "shadowed builtin, which is a heuristic"
+            "shadowed builtin or a builtin container method, which is a heuristic"
+        )
+    inline = sorted(n for n in walk.impacted | set(modified_sym_ids) if _inline_test(index, n))
+    if inline:
+        # Rust `#[cfg(test)] mod tests` and the like: a test no file selection runs.
+        reasons.append(
+            f"{len(inline)} test function(s) live inside source files "
+            f"({', '.join(_format_sym(n) for n in inline[:5])}), which a file list cannot select"
         )
     conftests = sorted(walk.conftests)
     if conftests:
         reasons += walk.fixture_reasons(conftests)
+    reasons += _uncalled_reasons(index, walk)
+    reasons += _ruby_reasons(spans, walk)
+    if gone:
+        reasons.append(
+            f"{len(gone)} deleted definition(s) the index no longer holds "
+            f"({', '.join(gone[:5])}); tests naming them were selected by text, and callers "
+            "reaching them indirectly are not seen"
+        )
     if deleted:
         # The index is of the new tree: a deleted file's symbols, and so the
         # callers and tests that reached them, cannot seed the walk.
@@ -1071,6 +2932,9 @@ def find_affected_tests(
         "incomplete_reason": "; ".join(reasons),
         "shadowed_builtin_skipped": walk.shadowed_builtin_skipped,
         "conftests_reached": conftests,
+        # Files changed outside any function or class (an import, a constant, a
+        # `{ post: () => ... }` property): every symbol in them counts as modified.
+        "module_level_changes": sorted(p for p in module_level if p in walk.has_symbols),
     }
 
 
@@ -1097,6 +2961,11 @@ def render_pr_summary_text(result: dict[str, Any]) -> str:
         f"  Blast radius nodes: {nodes}",
         f"  Risk assessment: {risk_label} (score: {risk_score:g})",
     ]
+    if wide := result.get("module_level_changes"):
+        lines.append(
+            f"  Note: {', '.join(wide[:5])} changed outside any function or class, so every "
+            "symbol there counts as modified."
+        )
     if result.get("truncated"):
         lines.append(
             "  WARNING: this test selection is incomplete -- "

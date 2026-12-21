@@ -94,7 +94,23 @@ def auto_build(args: argparse.Namespace, repo: Path, out: Path) -> None:
     cfg = BuildConfig(output_dir=str(out), **config_kw)
     with _build_lock(out, args):
         g = build(repo, config=cfg, **build_kw)
-        dump_all(g, iter_chunks(g), out, {"jsonl", "overview"})
+        # Marked like the MCP/setup auto-build: the next stale `rag` may rebuild it. Not
+        # with `--secret-dir`/`--secret-keyword`: a refresh reads only the config file, so it
+        # would index the paths those flags kept out.
+        cli_only = bool(
+            getattr(args, "extra_secret_dirs", None) or getattr(args, "extra_secret_keywords", None)
+        )
+        dump_all(g, iter_chunks(g), out, {"jsonl", "overview"}, auto_built=not cli_only)
+        # Nobody chose to commit it either: ignore all of it, as the MCP auto-build does.
+        from .export import LOCAL_GITIGNORES, atomic_write
+        from .tasks import AUTO_BUILD_GITIGNORE
+
+        ignore = out / ".gitignore"
+        if not ignore.exists() or ignore.read_text(encoding="utf8", errors="replace") in (
+            LOCAL_GITIGNORES
+        ):
+            with atomic_write(ignore, "w", encoding="utf8", newline="\n") as fh:
+                fh.write(AUTO_BUILD_GITIGNORE)
 
 
 def _build_config(args: argparse.Namespace, **extra: Any) -> BuildConfig:
@@ -221,6 +237,9 @@ def cmd_build(args: argparse.Namespace) -> int:
     chunk_chars = [0]
     chunk_list: list[dict[str, Any]] = []
     with _build_lock(outdir, args):
+        # Again under the lock: a build of another tree may have finished into
+        # `outdir` since the check above, and would be silently replaced.
+        _refuse_foreign_index(args, repo_path, outdir)
         g = build(
             repo_path,
             include=args.include,
@@ -280,11 +299,28 @@ def _check_previous_index(args: argparse.Namespace, repo_path: Path, outdir: Pat
 
     Returns whether this is the first build into `outdir`.
     """
-    from .export import AGENT_DIR
-    from .status import _read_json, stored_source_root
+    from .status import _read_json
 
     if not artifact_path(outdir, "manifest.json").is_file():
         return True
+    _refuse_foreign_index(args, repo_path, outdir)
+    cochange = _read_json(artifact_path(outdir, "stats.json")).get("edge:CO_CHANGE", 0)
+    if cochange and not args.git_history:
+        diagnostic(
+            f"warning: the previous build of {outdir} had {cochange} CO_CHANGE edges from "
+            "--git-history; this build has none. Pass --git-history N (or set git-history "
+            "in the repo's config file) to keep them"
+        )
+    return False
+
+
+def _refuse_foreign_index(args: argparse.Namespace, repo_path: Path, outdir: Path) -> None:
+    """Exit when `outdir` holds another tree's index and --force was not given."""
+    from .export import AGENT_DIR
+    from .status import stored_source_root
+
+    if not artifact_path(outdir, "manifest.json").is_file():
+        return
     built_from = stored_source_root(outdir / AGENT_DIR)
     if built_from is not None and not getattr(args, "force", False):
         try:
@@ -296,14 +332,6 @@ def _check_previous_index(args: argparse.Namespace, repo_path: Path, outdir: Pat
                 f"error: {outdir} holds the index of {built_from}, not of {repo_path.resolve()}; "
                 "pick another -o, or pass --force to replace it"
             )
-    cochange = _read_json(artifact_path(outdir, "stats.json")).get("edge:CO_CHANGE", 0)
-    if cochange and not args.git_history:
-        diagnostic(
-            f"warning: the previous build of {outdir} had {cochange} CO_CHANGE edges from "
-            "--git-history; this build has none. Pass --git-history N (or set git-history "
-            "in the repo's config file) to keep them"
-        )
-    return False
 
 
 def _hint_uncommitted_index(repo_path: Path, outdir: Path) -> None:
@@ -346,6 +374,25 @@ def _finish_build(
         diagnostic(
             f"built {outdir}: {stats.get('files', 0)} files, {stats.get('nodes', 0)} nodes, "
             f"{stats.get('edges', 0)} edges, {report.get('chunks', 0)} chunks"
+        )
+    if (
+        built
+        and stats.get("cochange_requested_commits")
+        and not stats.get("cochange_sampled_commits")
+    ):
+        diagnostic(
+            f"warning: --git-history found no commits under {repo_path} (not a git "
+            "repository, or a depth-1 clone), so the index has no CO_CHANGE edges"
+        )
+    if built and stats.get("skipped_unreadable"):
+        diagnostic(
+            f"warning: {stats['skipped_unreadable']} file(s) could not be read (locked or "
+            "no permission) and are missing from the index"
+        )
+    if built and getattr(config, "secret_policy", "") == "off":
+        diagnostic(
+            f"warning: secret-policy is off: credentials in the source are stored "
+            f"unredacted in {outdir}"
         )
     _save_query_cache(outdir, *built)
     if built:
@@ -420,10 +467,18 @@ def _watch_and_rebuild(
         "the last change (Ctrl-C to stop)"
     )
     again = argparse.Namespace(**{**vars(args), "watch": False, "incremental": True})
+
+    def rebuild() -> int:
+        rc = cmd_build(again)
+        sys.stdout.flush()  # redirected stdout is block-buffered: the report sat unwritten
+        diagnostic(f"rebuilt {outdir} at {time.strftime('%H:%M:%S')}")
+        return rc
+
+    sys.stdout.flush()
     try:
         watch(
             take,
-            lambda: cmd_build(again),
+            rebuild,
             interval=interval,
             quiet=args.watch_quiet,
             baseline=baseline,

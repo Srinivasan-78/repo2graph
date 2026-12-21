@@ -19,25 +19,10 @@ from typing import Any
 
 import pytest
 
-from repo2graph._native import get_rust_core
 from repo2graph.cli import main
 from repo2graph.discovery import _walk_files, discover
 from repo2graph.export import register_written
 from repo2graph.status import format_status, index_status
-
-_ENGINES = [
-    pytest.param(False, id="python"),
-    pytest.param(
-        True,
-        id="rust",
-        marks=pytest.mark.skipif(get_rust_core() is None, reason="native core not built"),
-    ),
-]
-
-
-def _engine(monkeypatch: pytest.MonkeyPatch, native: bool) -> None:
-    if not native:
-        monkeypatch.setenv("REPO2GRAPH_NO_RUST", "1")
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -186,11 +171,9 @@ def _link_dir(link: Path, target: Path) -> None:
             pytest.skip(f"cannot create a directory link: {exc}")
 
 
-@pytest.mark.parametrize("native", _ENGINES)
 def test_the_walk_does_not_follow_a_directory_link(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _engine(monkeypatch, native)
     root = tmp_path / "root"
     _write(root / "pkg" / "a.py", "x = 1\n")
     _write(tmp_path / "elsewhere" / "b.py", "y = 2\n")
@@ -203,11 +186,9 @@ def test_the_walk_does_not_follow_a_directory_link(
 # --- 5: walk mode counts the vendor/build directories it prunes
 
 
-@pytest.mark.parametrize("native", _ENGINES)
 def test_both_walks_count_pruned_vendor_dirs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _engine(monkeypatch, native)
     _write(tmp_path / "a.py", "x = 1\n")
     _write(tmp_path / "node_modules" / "m.js", "var m;\n")
     _write(tmp_path / "pkg" / "build" / "b.py", "y = 2\n")
@@ -219,11 +200,9 @@ def test_both_walks_count_pruned_vendor_dirs(
 # --- 6: a tracked file deleted from the tree is not "unreadable"
 
 
-@pytest.mark.parametrize("native", _ENGINES)
 def test_a_deleted_tracked_file_is_not_unreadable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _engine(monkeypatch, native)
     _write(tmp_path / "a.py", "x = 1\n")
     _write(tmp_path / "b.py", "y = 2\n")
     _git(tmp_path, "init", "-q")

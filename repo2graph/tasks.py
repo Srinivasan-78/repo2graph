@@ -141,9 +141,7 @@ AUTO_BUILD_FORMATS = {"jsonl", "overview"}
 AUTO_BUILD_GIT_HISTORY = 200
 
 #: Written into an index built on the tool's own initiative.
-AUTO_BUILD_GITIGNORE = (
-    "# written by repo2graph-mcp: an auto-built index holds full source text\n*\n"
-)
+AUTO_BUILD_GITIGNORE = "# written by repo2graph: an auto-built index holds full source text\n*\n"
 
 #: An organisation's own secret rules (`repo2graph-mcp --secret-keyword/--secret-dir`).
 #: Process-wide, set once by `mcp.server.main` before the first tool call: one
@@ -286,6 +284,10 @@ def build_index(
     ):
         with atomic_write(ignore, "w", encoding="utf8", newline="\n") as fh:
             fh.write(AUTO_BUILD_GITIGNORE)
+    # As `repo2graph build` does, after the lock (the cache takes it): the server opens it.
+    from .cli_build import _save_query_cache
+
+    _save_query_cache(out)
     return True
 
 

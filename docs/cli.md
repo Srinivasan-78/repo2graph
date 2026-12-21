@@ -57,6 +57,24 @@ Each answer prints its citation table — `path:start-end`, the symbol, and
 followed by the head of the first cited block. The five questions themselves
 are listed in [the README](../README.md#five-questions-to-start-with).
 
+Expected output, abridged (the temp path differs):
+
+```
+1/3  Writing the bundled demo repository to /tmp/repo2graph-demo-lzycmr54
+     9 files: README.md, app/__init__.py, app/auth.py, ... tests/test_orders.py, web/client.js
+
+2/3  Building the graph (no network, no API key, no config file)
+     8 files parsed -> 64 nodes, 129 edges, 43 chunks
+
+3/3  Five questions you can copy onto your own repository
+
+  --- 1/5  Where is authentication enforced?
+      8 cited blocks, 4130 chars:
+        app/auth.py:27-37            require_token                  seed
+        app/routes.py:22-27          create_order                   CALLS in of require_token
+        ...
+```
+
 ## `setup` — connect your coding agents
 
 ```bash
@@ -105,7 +123,7 @@ repo2graph build /path/to/project -o .r2g --git-history 200
 | `--framework-edges` | off | Also record `ROUTES_TO` from each decorator-declared HTTP route to its handler, `INJECTS` for FastAPI `Depends`/`Security`, and `MODELS` between ORM models, for Python and JS/TS, and `USES_FIXTURE` from a pytest test or fixture to the fixtures it receives. Adds a `route` node per endpoint, named `<METHOD> <path>` with the controller's mount prefix joined on. Decorator-declared routing only (FastAPI, Flask, Starlette, Sanic, NestJS) -- a route registered by a call, like Express `app.get("/x", handler)` or Django `urlpatterns`, gets no edge. Limits: docs/architecture.md, *Framework edges*. Also `framework-edges = true` in `.repo2graph.toml`. |
 | `--scip` | unset | Path to a [SCIP](https://github.com/sourcegraph/scip) index (e.g. from `scip-python index` run at the repository root). For the files it covers, each call site and base class it names gets an exact `CALLS`/`INHERITS` edge (`method`/`resolution_kind` `scip`, confidence 1.0) or a `CALLS_EXTERNAL` edge; call sites it does not name, and files it does not cover, keep their name-resolved edges. `stats.json` then reports coverage (`scip_documents`, `scip_files_covered`, `scip_call_sites_resolved`, `scip_call_sites_heuristic`, `scip_calls_ambiguous`, ...). A missing, oversized (over 256 MiB) or malformed index is a warning plus a `scip_index_rejected` event on stderr and `scip_error` in `stats.json`, never a failed build. Never auto-detected: an `index.scip` shipped in a repository is ignored unless asked for. Also `scip = "index.scip"` in the config file (relative to, and confined to, the repository; `build` only — `rag <source-dir>` and the MCP auto-build never read an index). Regenerate the index when the code changes: a stale one only falls back to name resolution where a name no longer sits on the line it recorded. Details: docs/architecture.md, *Exact resolution from SCIP*. |
 | `--cochange-min` | `3` | Minimum co-edits across git history required to emit a `CO_CHANGE` edge. |
-| `--max-files` | `0` (all) | Stop after N files, for very large projects. |
+| `--max-files` | `0` (all) | Stop after N files, for very large projects. Source files are kept before docs and config, each in path order. |
 | `--max-bytes` | `0` (no limit) | Stop once discovered files exceed N bytes in total. Keeps a *prefix* of discovery order, so the selection is reproducible; a file that would cross the budget stops the build rather than being skipped over. |
 | `--max-total-bytes` | `0` (no limit) | Alias for `--max-bytes`: stop once discovered files exceed N bytes in total. |
 | `--max-edges` | `0` (no limit) | Keep at most N edges. Edges grow with how interconnected the code is, not with file count, so this is the bound that matters on a dense repository. |
@@ -132,7 +150,7 @@ repo2graph build /path/to/project -o .r2g --git-history 200
 | `--secret-keyword` | none | Custom substring keyword for secret file matching (repeatable). |
 | `--secret-dir` | none | Custom directory name for secret directory matching (repeatable). |
 | `--allow-symlink-out` | off | Allow `-o` to point through a symbolic link. Off by default to prevent accidental writes outside the repo tree. |
-| `--force` | off | Allow overwriting an existing directory that was not created by repo2graph, or an index built from a different source tree. Without this flag, build refuses to write into any non-empty directory that does not contain a recognised index, and refuses `-o` pointing at another project's index (its recorded source root still exists and is not this one). |
+| `--force` | off | Allow replacing an existing directory that was not created by repo2graph, or an index built from a different source tree. The directory is replaced whole: every file in it is deleted, not only repo2graph's. Without this flag, build refuses to write into any non-empty directory that does not contain a recognised index, and refuses `-o` pointing at another project's index (its recorded source root still exists and is not this one). |
 | `--lock-timeout` | `60` | Seconds to wait for the per-output-directory build lock before failing. Increase this when several CI jobs share the same network-mounted output path. A lock file that cannot be created at all fails immediately instead of waiting out the timeout — a read-only mount, a full disk or a missing parent directory does not clear by itself. The exception is Windows, where a permission error is also what a transient sharing violation raises while OneDrive, an antivirus scanner or the search indexer holds a new index's files open; there it keeps retrying for the full timeout and reports the permission error only once that is spent. |
 | `--debug` | off | Enable debug mode: re-raise unexpected internal errors instead of swallowing them (also controlled via `REPO2GRAPH_DEBUG=1`). |
 
@@ -291,7 +309,8 @@ repo2graph github psf/requests -o out/requests --git-history 200
 
 Downloads to a temp directory, builds the map, tidies up, and writes an extra
 `agent/index.json` recording exactly which project and which commit it read. `gh`
-is an alias, and full web URLs work. Takes every `build` flag, plus:
+is an alias, and full web URLs work. Takes every `build` flag except `--scip`,
+`--incremental`, `--watch*` and `--neo4j-*` (each fetch is a fresh checkout), plus:
 
 | Flag | Default | What it does |
 | --- | --- | --- |
@@ -326,7 +345,7 @@ functions around each answer come along too.
 | `--conditional-expansion` | off | **Retired no-op.** Measured worse than the default on 40 held-out lexical and 40 held-out structural questions; still parses so existing commands do not break, and emits a `retired_flag_ignored` warning when set. See [benchmarks/real/README.md](../benchmarks/real/README.md). |
 | `--vectors` / `--no-vectors` | off | `--vectors` fuses the index's dense vectors into the ranking (an error if they are missing or the model does not match); `--no-vectors` forces word matching only. Same meaning as on `rag`. |
 | `--embed-model` | the `embed` default | Model used to embed the query for `--vectors`; must match the index. |
-| `--embed-backend` | `sentence-transformers` | Which embedder embeds your question for `--vectors`. Must match the backend the index was embedded with. `static` is a model2vec table — no transformer forward pass, no torch — and needs the `rag-static` extra. The recorded model id is prefixed per backend, so an index embedded with one backend is refused by the other rather than silently fused. |
+| `--embed-backend` | the index's backend | Which embedder embeds your question for `--vectors`. Left out, the one the index was embedded with; given, it must match it. `static` is a model2vec table — no transformer forward pass, no torch — and needs the `rag-static` extra. The recorded model id is prefixed per backend, so an index embedded with one backend is refused by the other rather than silently fused. |
 | `--rerank` / `--rerank-model` | off / `cross-encoder/ms-marco-MiniLM-L-6-v2` | Re-order the top 50 candidates with a local cross-encoder before they are picked. Same meaning as on `rag`. |
 | `--store` | automatic | How the index is read. By default `query` and `rag` use `<index>/graph.sqlite` when it is current, reading only what the question needs, and otherwise load the whole index. `build` and `github` save that cache for larger indexes (not in CI). `sqlite` always uses it, building it on first use; `memory` never does. All three give byte-identical output. The database is a local cache: never published with the index, rebuilt when the artifacts change, and safe to delete. |
 
@@ -340,7 +359,7 @@ Picks the best matching pieces, follows the arrows out to their neighbours, and
 stamps every block with an exact citation header:
 
 ```
-### [cite: repo2graph/cli.py:22-28] `parse_formats` (CALLS out of cmd_build)
+### [cite: repo2graph/cli_common.py:289-296] `parse_formats` (CALLS out of cmd_build)
 def parse_formats(spec: str) -> set[str]:
 ...
 ```
@@ -360,7 +379,7 @@ repo2graph rag psf/requests "how are redirects followed"    # download, index, a
 
 | Flag | Default | What it does |
 | --- | --- | --- |
-| `-o`, `--out` | `.r2g` | Index folder to read, or to write when a target has to be indexed first. |
+| `-o`, `--out` | `.r2g`; `<target>/.r2g` for a source-folder target | Index folder to read, or to write when a target has to be indexed first. A source-folder target reuses its index while it is current; when stale, one `rag` built is rebuilt and one built by hand is used with a warning naming the refresh command. An `-o` holding another repository's index is refused. With no target, `rag` (and `query`) still warns on stderr when the index is stale, since its line numbers may have moved. |
 | `--index` | unset | Search this index; repeat it to search several repositories at once (replaces `-o`). Results are merged by rank, held to one budget, and each names its repository: `billing:invoice.py`, `[cite: billing:invoice.py:1-2]`. A missing index is skipped with a warning. Not with `--vectors`. |
 | `-k` | `8` | Pieces the text search starts with. |
 | `--hops` | `1` | Steps to walk along the arrows. |
@@ -373,7 +392,7 @@ repo2graph rag psf/requests "how are redirects followed"    # download, index, a
 | `--min-conf`, `--min-confidence` | `1.0` | Drop `CALLS` arrows the parser was less than this sure about. |
 | `--vectors` / `--no-vectors` | off | `--vectors` adds meaning-based search on top of the word matching. An error if the index has no vectors, the `rag` extra is missing, or the model does not match. Off unless you ask: turning it on loads a model and downloads ~90 MB the first time. An index that happens to carry vectors is not permission to go and fetch one. |
 | `--embed-model` | the `embed` default | Which sentence-transformers model embeds your question for `--vectors`. Must match the one the index was built with. Not `--model`. |
-| `--embed-backend` | `sentence-transformers` | Which embedder embeds your question for `--vectors`. Must match the backend the index was embedded with. `static` is a model2vec table — no transformer forward pass, no torch — and needs the `rag-static` extra. The recorded model id is prefixed per backend, so an index embedded with one backend is refused by the other rather than silently fused. |
+| `--embed-backend` | the index's backend | Which embedder embeds your question for `--vectors`. Left out, the one the index was embedded with; given, it must match it. `static` is a model2vec table — no transformer forward pass, no torch — and needs the `rag-static` extra. The recorded model id is prefixed per backend, so an index embedded with one backend is refused by the other rather than silently fused. |
 | `--rerank` | off | Re-order the top 50 candidates with a cross-encoder that reads your question and each chunk together, before the budget is spent; it breaks the near-ties word matching leaves. Runs locally and needs the `rag` extra (the model, ~90 MB, downloads on first use). If it cannot load or fails, you get the answer you would have got without it, plus one `rag_rerank_disabled` line on stderr saying why. |
 | `--rerank-model` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | Which sentence-transformers CrossEncoder `--rerank` uses. Append `@<commit>` to pin the revision. |
 | `--store` | automatic | How the index is read. By default `query` and `rag` use `<index>/graph.sqlite` when it is current, reading only what the question needs, and otherwise load the whole index. `build` and `github` save that cache for larger indexes (not in CI). `sqlite` always uses it, building it on first use; `memory` never does. All three give byte-identical output. The database is a local cache: never published with the index, rebuilt when the artifacts change, and safe to delete. |
@@ -454,10 +473,11 @@ Three things worth knowing:
 - **Re-running it is cheap.** A chunk's vector is reused unless the chunk's own
   text changed, so a rebuild after editing one file re-embeds one file's chunks.
   The report says how many: `{"vectors": 412, "reused": 408, "embedded": 4, ...}`.
-- **Reading the vectors needs nothing.** `vectors.npy` is a plain NumPy file, but
-  repo2graph reads it with the standard library alone. A machine that only
-  *queries* a shipped index does not need the `rag` extra — only the machine that
-  *creates* the vectors does.
+- **Reading the vectors needs the embedder that made them.** `vectors.npy` is
+  read with the standard library alone, but `--vectors` embeds your *question*
+  with the same model, so a machine that only queries a shipped index still needs
+  the extra that built it: `rag` for the default backend, `rag-static` for
+  `--embed-backend static`.
 - **A model mismatch is refused, not papered over.** The model name and vector
   width are stored beside the vectors. `--vectors` stops with an error naming both
   sides rather than fusing two models' geometry into a plausible-looking wrong
@@ -571,7 +591,6 @@ is the whole configuration surface.
 | --- | --- | --- |
 | `REPO2GRAPH_DEBUG` | unset | `1` re-raises unexpected internal errors instead of swallowing them. Same as `--debug`. |
 | `REPO2GRAPH_CACHE_DIR` | alongside the index | Moves the SQLite query cache out of the index directory. Set it when the index lives on a read-only or network volume. The path must be a usable directory — a file standing where a directory must go is a hard error naming the variable, not a silent fallback. |
-| `REPO2GRAPH_NO_RUST` | unset | `1` ignores the optional native extension and uses the pure-Python paths. |
 | `NEO4J_USER` / `NEO4J_PASSWORD` | `neo4j` / unset | Credentials for `build --neo4j-uri`. |
 | `REPO2GRAPH_MCP_AUTH_TOKEN` | unset | Bearer token for the MCP SSE transport, equivalent to `--auth-token`. See [docs/mcp.md](mcp.md). |
 | `REPO2GRAPH_ALLOW_INSECURE_OLLAMA` | unset | **A security control, not a convenience.** `1` disables the SSRF guard on `OLLAMA_HOST`, allowing `rag --answer` to post your code pack to a loopback, link-local, private-range or otherwise blocked address. Set it only when such a host is genuinely your own Ollama server. Leaving it unset is what keeps a crafted `OLLAMA_HOST` from turning `--answer` into a request against your internal network. |
@@ -896,8 +915,6 @@ can tell two entries apart without learning what they are.
 The commit sha *is* included: it makes a wrong edge reproducible against a
 public repo and reveals nothing a private repo's own history does not.
 
-Full contents and the reasoning: **[below](#bug-report--a-bundle-that-is-safe-to-paste-into-a-public-issue)**.
-
 ## `doctor` — diagnose the environment and artifacts
 
 ```bash
@@ -927,9 +944,6 @@ Inspects the runtime environment and, if one is present, the index's artifacts.
   and the Action never import it. It does **not** read your client's
   configuration files; those belong to other tools and `doctor --json` is meant
   to be safe to paste into a bug report.
-- **Rust Core**: reports whether the optional native PyO3 Rust extension
-  (`repo2graph._rust`) is active for parallel discovery, hashing, BM25 indexing,
-  and hidden-Unicode scanning, or whether the pure-Python fallback is in use.
 - **Permissions**: verifies the target directory can be created and written to,
   cleaning up anything it had to create to find out.
 
@@ -952,8 +966,9 @@ and safe to gate a pipeline on.
 
 ```bash
 repo2graph explain-path <path> [-r REPO] [-o OUT] [--include GLOB] [--exclude GLOB]
-                         [--exclude-group NAME] [--include-vendor] [--include-secrets]
-                         [--json]
+                         [--exclude-group NAME] [--exclude-dir NAME] [--include-vendor]
+                         [--include-secrets] [--secret-keyword KEYWORD] [--secret-dir DIR]
+                         [--max-file-mb MB] [--chunk-large-files] [--json]
 ```
 
 Evaluates one path against the same rules `build`'s discovery uses, and reports
@@ -965,10 +980,10 @@ directory a build would write to: discovery never indexes it, nor any directory
 holding a repo2graph `agent/manifest.json` (an earlier build's index), and
 `explain-path` reports those as `output_dir` / `index_dir` at step 2 — so
 `explain-path .r2g/agent/nodes.jsonl` says EXCLUDED, as the build behaves. It
-never opens the index. It also takes no size flags, so it cannot explain a build that used them: the size check
-below is evaluated against the 1.5 MB `--max-file-mb` default with
-`--chunk-large-files` off, whatever the build was actually run with, unless the
-repo's [config file](#config-file) sets them. A decision made by a config-file
+never opens the index, so it does not know the flags the build was run with:
+pass the same `--max-file-mb` and `--chunk-large-files` (default 1.5 MB, off)
+for the size check below to match that build, unless the repo's
+[config file](#config-file) sets them. A decision made by a config-file
 setting names that file in `reason` and in an extra `source` field.
 
 ```bash
@@ -1054,8 +1069,12 @@ repo2graph explain retrieval "how does authentication work" -o .r2g -k 8 --hops 
 ```
 
 All explain subcommands support `--json` for machine-readable output. `explain
-retrieval` defaults to `-k 8`, the same as `rag` and `query`, so it traces the
-retrieval they actually run; `--min-conf` is accepted as an alias of
+node` and `explain edge` take an id, or a name as `query` prints it (`Runner.run`,
+`src/main.py::Runner.run`); a name that means several nodes lists them. `explain
+retrieval` defaults to `-k 8`, the same as `query`, and traces the retrieval
+`query` runs. `rag` re-ranks its seeds after that (tests and large containers
+are demoted, answerable blocks raised), so for a `rag` pack read the `seeds` list of
+`rag --format json` instead; `--min-conf` is accepted as an alias of
 `--min-confidence`. Like `rag` and `query`, `explain retrieval` leaves
 secret-looking paths (`.env`, keys, credentials) out of the trace -- they are
 neither listed as candidates, walked to, nor retrieved, and the text report

@@ -810,3 +810,29 @@ def test_retired_retrieval_parameters_are_neither_advertised_nor_forwarded(mini_
     assert out.endswith("ok") and "ignored unknown argument(s) neighbours, max_neighbours" in out
     assert "neighbours" not in seen, seen
     assert "max_neighbours" not in seen, seen
+
+
+def test_neighbours_keeps_a_sure_call_over_a_guess_the_other_way(tmp_path):
+    """httpx `Client.send` calls `_send_handling_auth` (1.0); a 0.2 guess that the latter's
+    `auth_flow.send(...)` calls `send` turned the row into "CALLS in" with the wrong cite."""
+    from repo2graph.cli import main
+    from repo2graph.mcp.retrieval import tool_repo_neighbours
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "client.py").write_text(
+        "class Client:\n    def send(self, request):\n        auth = self.auth\n"
+        "        return self._handle_auth(request, auth)\n\n"
+        "    def _handle_auth(self, request, auth):\n        flow = auth.flow(request)\n"
+        "        response = None\n        while True:\n            request = flow.send(response)\n"
+        "            if request is None:\n                return response\n",
+        encoding="utf-8",
+    )
+    (repo / "other.py").write_text(
+        "class Pipe:\n    def send(self, data):\n        return data\n", encoding="utf-8"
+    )
+    out = tmp_path / "idx"
+    main(["build", str(repo), "-o", str(out)])
+    text = tool_repo_neighbours(Index(out), "sym:client.py::Client.send")
+    row = next(line for line in text.splitlines() if "_handle_auth" in line)
+    assert row.startswith("- CALLS out:") and "client.py:4" in row, text

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from .cli_common import (
+    DefaultIndex,
     _effective_exclude,
     _emit,
     _require_graph_index,
@@ -190,10 +191,11 @@ def cmd_query(args: argparse.Namespace) -> int:
             rerank=_resolve_reranker(args),
         )
     else:
-        out = Path(args.out)
+        out = _query_index_dir(args.target) if getattr(args, "target", None) else Path(args.out)
         _require_graph_index(out)
+        _warn_if_stale(out)
         idx = _open_index(out, args)
-        vectors, embedder = _resolve_vectors(idx, args)
+        vectors, embedder = _resolve_vectors(idx, args, out)
         _warn_exclude_secrets_deprecated(args)
         res = idx.retrieve(
             args.query,
@@ -224,11 +226,105 @@ RAG_TARGET_HELP = (
 )
 
 
+def _reusable_index(repo: Path, out: Path, args: argparse.Namespace | None = None) -> bool:
+    """True when `out` already indexes `repo` and is not stale; exits rather than
+    replace an index of some other repository."""
+    from .export import AGENT_DIR, LOCAL_FILE
+    from .status import _read_json, compute_freshness
+
+    if not artifact_path(out, "manifest.json").is_file():
+        return False
+    root = _read_json(out / LOCAL_FILE).get("source_root")
+    if not isinstance(root, str) or Path(root).resolve() != repo.resolve():
+        raise SystemExit(
+            f"error: {out} holds the index of {root or 'another repository'}, not {repo}; "
+            f"pass -o to choose where {repo}'s index goes"
+        )
+    from .tasks import _is_auto_built
+
+    if args is not None and _is_auto_built(out):
+        # As auto_build applies them: the flags given, then the repo's config file.
+        if not _same_secret_filters(out, _with_repo_config(args, repo)[0]):
+            return False  # `--include-secrets` asked of an index built without it: rebuild
+    fresh = compute_freshness(repo, out, out / AGENT_DIR)
+    if fresh.status != "stale":
+        return True
+
+    if _is_auto_built(out):
+        return False
+    # Built by hand, as `setup` treats it: only its owner knows the flags a rebuild must keep.
+    diagnostic(
+        f"warning: {out} is stale ({', '.join(fresh.reasons)}) and was built by hand, so it "
+        f"is used as it is; refresh it with `repo2graph build {repo} -o {out} --incremental` "
+        "and your usual flags"
+    )
+    return True
+
+
+def _same_secret_filters(out: Path, args: argparse.Namespace) -> bool:
+    """Whether `out` was built with the secret filters `args` asks for."""
+    from .export import AGENT_DIR
+    from .status import _read_json
+
+    built = _read_json(out / AGENT_DIR / "index.state.json").get("filters")
+    if not isinstance(built, dict):
+        return False
+    want = {
+        "include_secrets": bool(getattr(args, "include_secrets", False)),
+        "extra_secret_keywords": sorted(getattr(args, "extra_secret_keywords", None) or []),
+        "extra_secret_dirs": sorted(getattr(args, "extra_secret_dirs", None) or []),
+    }
+    have = {
+        "include_secrets": bool(built.get("include_secrets")),
+        "extra_secret_keywords": sorted(built.get("extra_secret_keywords") or []),
+        "extra_secret_dirs": sorted(built.get("extra_secret_dirs") or []),
+    }
+    return want == have
+
+
+def _warn_if_stale(out: Path) -> None:
+    """Warn when the source `out` was built from has changed: its cites may point at moved lines."""
+    from .export import AGENT_DIR, LOCAL_FILE
+    from .status import _read_json, indexed_files_changed
+
+    root = _read_json(out / LOCAL_FILE).get("source_root")
+    if not isinstance(root, str) or not Path(root).is_dir():
+        return  # an index without its source here (CI artifact, another machine)
+    if changed := indexed_files_changed(Path(root), out / AGENT_DIR):
+        diagnostic(
+            f"warning: {out} is stale ({len(changed)} indexed file(s) changed, e.g. {changed[0]}): "
+            "its line numbers may be off; "
+            f"refresh it with `repo2graph build {root} -o {out} --incremental` and your usual flags"
+        )
+
+
+def _query_index_dir(target: str) -> Path:
+    """`query`'s target: an index, or a repo holding its own `.r2g`. Never builds."""
+    from .export import LOCAL_FILE
+    from .status import _read_json
+
+    tpath = Path(target)
+    for cand in (tpath, tpath / ".r2g"):
+        if artifact_path(cand, "manifest.json").is_file():
+            return cand
+    # `repo2graph build proj` with no -o writes `./.r2g`, recording `proj` as its source.
+    here = Path(".r2g")
+    root = _read_json(here / LOCAL_FILE).get("source_root")
+    if isinstance(root, str) and Path(root).resolve() == tpath.resolve():
+        return here
+    raise SystemExit(
+        f"{target!r} holds no index: build it with `repo2graph build {target}`, "
+        f"or run `repo2graph rag {target} <question>`, which builds one"
+    )
+
+
 def _rag_index_dir(args: argparse.Namespace) -> Path:
     """Resolve the `rag` target to an index directory, building it if needed."""
     out = Path(args.out)
     target = args.target
     if not target:
+        if artifact_path(out, "manifest.json").is_file():
+            _warn_if_stale(out)
         return out
     tpath = Path(target)
     if artifact_path(tpath, "manifest.json").exists():
@@ -236,6 +332,11 @@ def _rag_index_dir(args: argparse.Namespace) -> Path:
     if tpath.is_dir():
         from .cli_build import auto_build
 
+        if isinstance(args.out, DefaultIndex):
+            # The target's own `.r2g`, never the one in the cwd: that belongs to another repo.
+            out = tpath / ".r2g"
+        if _reusable_index(tpath, out, args):
+            return out
         auto_build(args, tpath, out)
         return out
     from .fetch import index_github, parse_spec
@@ -363,11 +464,25 @@ def cmd_rag(args: argparse.Namespace) -> int:
 
 
 def _rag_output(args: argparse.Namespace, pack: dict[str, Any]) -> int:
-    if not pack.get("chunks"):
+    if not pack.get("chunks") and pack.get("omitted_chunk_count"):
+        diagnostic(
+            f"note: {pack['omitted_chunk_count']} matching block(s) did not fit the budget, so the "
+            "pack holds none; raise --budget or --budget-tokens"
+        )
+    elif pack.get("omitted_chunk_count"):
+        diagnostic(
+            f"note: {pack['omitted_chunk_count']} more matching block(s) did not fit the "
+            "budget; raise --budget or --budget-tokens to see them"
+        )
+    elif not pack.get("chunks"):
         diagnostic(
             "note: no indexed code matched this question; the pack holds only the repo map "
             "(rephrase with names from the code, or check `repo2graph stats` for an empty index)"
         )
+    if args.answer and not pack.get("chunks"):
+        # Nothing to ground an answer in: sending the map alone costs a call for a guess.
+        diagnostic("note: --answer not sent: the pack holds no code to ground an answer in")
+        return 1
     if args.answer:
         from .answer import stream_answer, verify_grounding
 

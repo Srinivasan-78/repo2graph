@@ -1,8 +1,8 @@
 #
-# Install once with:  pip install pre-commit && pre-commit install
+# Install once with:  uv run pre-commit install   (pre-commit comes with the dev extra)
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.14.2
+    rev: v0.16.7  # keep equal to ruff in uv.lock, or the hook and CI disagree
     hooks:
       - id: ruff
         name: ruff check
@@ -21,7 +21,8 @@ repos:
       - id: end-of-file-fixer
         exclude: ^(tests/golden/|benchmarks/corpus/|examples/[^/]+/overview\.md$)
       - id: trailing-whitespace
-        exclude: ^(tests/golden/|benchmarks/corpus/)
+        # docs/fonts/: upstream licence text, kept byte-for-byte.
+        exclude: ^(tests/golden/|benchmarks/corpus/|docs/fonts/)
       - id: check-yaml
       - id: check-json
       - id: check-toml

@@ -257,7 +257,14 @@ def tool_build_status(tasks: Any, task_id: str) -> str:
 
 
 # Arguments whose handler already notes a bad value, or refuses it outright.
-_SELF_CHECKED = frozenset({("repo_neighbours", "format")})
+# Arguments whose handler writes its own note (or accepts the shape) instead.
+_SELF_CHECKED = frozenset(
+    {
+        ("repo_neighbours", "format"),
+        ("repo_blast_radius", "include_cochange"),  # notes the default it used
+        ("repo_path_between", "edge_types"),  # one string is a one-type list
+    }
+)
 # String arguments a handler drops, rather than coerces, when given another type.
 _DROPPED_IF_NOT_STR = frozenset({("repo_search", "path_prefix"), ("repo_search", "lang")})
 

@@ -181,7 +181,12 @@ The resolution rules differ per edge, deliberately:
   edge's evidence matching the line it cites. A class-level mount decorator
   (`@Controller('users')`, `@Blueprint`, `@APIRouter`) prefixes the routes its
   methods declare, so NestJS's `@Controller('users')` plus `@Get(':id')` is
-  one route, `GET /users/:id`.
+  one route, `GET /users/:id`. A router's own literal prefix
+  (`APIRouter(prefix="/items")`) is applied too, but a prefix given where the
+  router is mounted (`app.include_router(router, prefix="/v1")`,
+  `register_blueprint(bp, url_prefix=...)`) is in another file and is not: that
+  route is recorded as `/items/...`. Route nodes are keyed by method and path
+  alone, so two apps in one repository that both serve `GET /` share one node.
 - **`INJECTS`** binds a name the way reference edges do: a symbol at the top
   level of the same file, or one the file imports by that name. There is no
   repository-wide fallback, so an unbound dependency is counted in
@@ -478,21 +483,21 @@ language has been exercised against real code".
 | Language | Tier | Overall | Parsing | Symbols | Calls | Imports | Tests Link | Framework | Repo Tests |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **tsx** | Tier 1 | **94 (A)** | 95 (A) | 100 (A) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 1 funcs |
-| **typescript** | Tier 1 | **94 (A)** | 95 (A) | 100 (A) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 3 funcs |
-| **javascript** | Tier 1 | **90 (A-)** | 95 (A) | 80 (B) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 6 funcs |
-| **python** | Tier 1 | **85 (B+)** | 95 (A) | 55 (D) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 19 funcs |
-| **java** | Tier 2 | **73 (B-)** | 90 (A-) | 65 (C+) | 75 (B-) | 80 (B) | 92 (A-) | 20 (F) | 1 funcs |
-| **go** | Tier 2 | **72 (B-)** | 95 (A) | 65 (C+) | 55 (D) | 100 (A) | 86 (B+) | 0 (F) | 5 funcs |
-| **kotlin** | Tier 2 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 4 funcs |
-| **php** | Tier 3 | **75 (B-)** | 90 (A-) | 85 (B+) | 80 (B) | 90 (A-) | 64 (C) | 0 (F) | 5 funcs |
-| **rust** | Tier 3 | **70 (B-)** | 90 (A-) | 75 (B-) | 55 (D) | 100 (A) | 56 (D) | 0 (F) | 3 funcs |
+| **typescript** | Tier 1 | **94 (A)** | 95 (A) | 100 (A) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 5 funcs |
+| **javascript** | Tier 1 | **90 (A-)** | 95 (A) | 80 (B) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 7 funcs |
+| **python** | Tier 1 | **85 (B+)** | 95 (A) | 55 (D) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 21 funcs |
+| **java** | Tier 2 | **73 (B-)** | 90 (A-) | 65 (C+) | 75 (B-) | 80 (B) | 92 (A-) | 20 (F) | 8 funcs |
+| **go** | Tier 2 | **72 (B-)** | 95 (A) | 65 (C+) | 55 (D) | 100 (A) | 86 (B+) | 0 (F) | 13 funcs |
+| **kotlin** | Tier 2 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 10 funcs |
+| **php** | Tier 3 | **78 (B)** | 90 (A-) | 85 (B+) | 80 (B) | 90 (A-) | 94 (A) | 0 (F) | 8 funcs |
+| **csharp** | Tier 3 | **70 (B-)** | 90 (A-) | 60 (C) | 65 (C+) | 90 (A-) | 90 (A-) | 0 (F) | 6 funcs |
+| **rust** | Tier 3 | **70 (B-)** | 90 (A-) | 75 (B-) | 55 (D) | 100 (A) | 56 (D) | 0 (F) | 13 funcs |
 | **ruby** | Tier 3 | **68 (C+)** | 90 (A-) | 45 (F) | 80 (B) | 80 (B) | 94 (A) | 0 (F) | 3 funcs |
-| **csharp** | Tier 3 | **67 (C+)** | 90 (A-) | 60 (C) | 65 (C+) | 90 (A-) | 60 (C) | 0 (F) | 3 funcs |
 | **c** | Tier 3 | **60 (C)** | 75 (B-) | 60 (C) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 1 funcs |
 | **cpp** | Tier 3 | **60 (C)** | 75 (B-) | 60 (C) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 16 funcs |
+| **scala** | Tier 4 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 0 funcs |
+| **swift** | Tier 4 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 4 funcs |
 | **objc** | Tier 4 | **67 (C+)** | 85 (B+) | 85 (B+) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 2 funcs |
-| **scala** | Tier 4 | **67 (C+)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 56 (D) | 0 (F) | 0 funcs |
-| **swift** | Tier 4 | **67 (C+)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 56 (D) | 0 (F) | 4 funcs |
 | **bash** | Tier 4 | **57 (D)** | 85 (B+) | 35 (F) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 3 funcs |
 | **hcl** | Tier 4 | **46 (F)** | 85 (B+) | 10 (F) | 55 (D) | 50 (D) | 56 (D) | 0 (F) | 3 funcs |
 | **lua** | Tier 4 | **41 (F)** | 85 (B+) | 35 (F) | 55 (D) | 0 (F) | 56 (D) | 0 (F) | 2 funcs |
@@ -552,7 +557,7 @@ citation opens on the right line.
 | `.m` | Objective-C with `@interface`, `@implementation`, `@protocol` or `#import`; otherwise MATLAB, which is indexed as text |
 | `.mm` | Objective-C (the Objective-C++ in it parses with errors, best-effort) |
 | `.vue`, `.svelte` | The `<script>` blocks, as TypeScript when any has `lang="ts"`, else JavaScript. The template is blank lines to the parser, so bindings like `@click="save"` make no edge |
-| `.ipynb` | The code cells, as Python, at the JSON lines they occupy. Magics and `!` shell lines are dropped; a chunk names its cell (`# notebook cell 3`) and its text is the code, not the JSON or the outputs. A minified notebook (not one source line per JSON line) yields no symbols |
+| `.ipynb` | The code cells, as Python, at the JSON lines they occupy. Magics and `!` shell lines are dropped; a chunk names its cell (`# notebook cell 3`) and its text is the code, not the JSON or the outputs. A minified notebook (not one source line per JSON line) yields no symbols and is indexed as its raw JSON text |
 
 **HCL / Terraform** (`.tf`, `.hcl`): every top-level block with a label is a symbol named by its
 Terraform address — `aws_s3_bucket.logs` (kind `resource`), `data.aws_iam_policy_document.read`,
@@ -579,7 +584,6 @@ Sizes are a rough guide to where the complexity is, not a target.
 | `cochange.py` | 217 | `CO_CHANGE` (and `--git-authors`) from a bounded, timed read of `git log`. |
 | `parse.py` | 2144 | The language table (`LANG_CFG`, `EXT_LANG`), content sniffing, tree-sitter invocation, symbol and import extraction, `_callee_name`. Also: The incremental parse cache: one file's parse result to JSON and back (`PARSE_CACHE_FORMAT`). |
 | `discovery.py` | 769 | Which files a build indexes (`discover`, `_git_files`, `_walk_files`, exclusions) and `explain_path`. |
-| `_native.py` | 151 | Optional loader for the compiled PyO3 Rust core (`repo2graph._rust`) with `REPO2GRAPH_NO_RUST` opt-out and pure-Python fallback. Also: Native renderers for JSONL, GraphML, Cypher and BM25; each declines (returns None) so the Python writer runs instead. |
 | `export.py` | 1774 | Every artifact writer — JSONL, GraphML, Cypher, manifest, overview — plus the `.r2g` directory layout. Also: `build --neo4j-uri`: pushing `graph.cypher` to Neo4j's transactional endpoint in batches. A leaf. |
 | `query.py` | 2221 | `Index`: BM25 scoring, RRF fusion, `expand()` graph traversal, `retrieve()`, `pack_context()`. The whole retrieval layer, used identically by CLI, MCP and the Action. Also: The token counters `--tokenizer` selects, each carrying the `token_count_method` it reports. A leaf. |
 | `store.py` | 777 | `GraphStore`: the one interface traversal and retrieval read the graph through (node by id, a node's incident edges, nodes and edges in file order). `MemoryGraphStore` is the default; `SqliteGraphStore` is a stdlib-only on-disk backend, selected with `query`/`rag --store sqlite` and cached at `<index>/graph.sqlite` (keyed on the index's `build_id`, never on mtime). It also carries a `chunks` table, so `--store sqlite` answers retrieval without holding `chunks.jsonl` resident. `open_graph_store` owns the cache's lifecycle: one builder at a time behind `BuildLock`, a per-process staging name so concurrent materialisation cannot collide, a symlink refusal on both the primary and relocated paths, and a per-uid `0700` fallback under the system temp directory when the index directory is read-only. Order is part of the contract. |

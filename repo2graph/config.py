@@ -437,8 +437,8 @@ def _viz_nodes(v: Any) -> int | None:
 
 
 def _max_file_mb(v: Any) -> float:
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not v >= 0.1:
-        raise TypeError("expected a number >= 0.1")
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0.1 <= v < float("inf"):
+        raise TypeError("expected a finite number >= 0.1")
     return float(v)
 
 

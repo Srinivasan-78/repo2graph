@@ -572,3 +572,111 @@ def test_a_router_prefix_is_joined_onto_its_routes(tmp_path):
         ("route:GET /users/{uid}", "sym:api.py::show"),
         ("route:GET /ping", "sym:api.py::ping"),
     }
+
+
+def test_a_go_typed_receiver_keeps_its_imported_method_under_the_candidate_cap(tmp_path):
+    files = {
+        "go.mod": "module example.com/g\n\ngo 1.21\n",
+        "zz/alpha.go": "package zz\n\ntype Client struct{}\n\nfunc (c Client) Do(x int) int {\n\treturn x\n}\n",
+        "run/run.go": (
+            'package run\n\nimport "example.com/g/zz"\n\n'
+            "func Typed(x int) int {\n\tvar c zz.Client\n\treturn c.Do(x)\n}\n"
+        ),
+    }
+    for i in range(6):
+        files[f"p{i}/p.go"] = (
+            f"package p{i}\n\ntype T struct{{}}\n\nfunc (t T) Do(x int) int {{\n\treturn x\n}}\n"
+        )
+    g = make(tmp_path, files, max_call_candidates=3)
+    assert "sym:zz/alpha.go::Client.Do" in targets(g, "run/run.go::Typed")
+
+
+def test_library_code_is_not_bound_to_a_function_in_a_test_file(tmp_path):
+    g = make(
+        tmp_path,
+        {
+            "package.json": '{"name": "tsfix"}\n',
+            "src/read.ts": "export async function readBody(r: Response): Promise<string> {\n  return r.text();\n}\n",
+            "test/read.test.ts": (
+                "import { readBody } from '../src/read.js';\n"
+                "const like = { async text() { return 'ok'; } };\n"
+                "export async function check() { return readBody(like as unknown as Response); }\n"
+            ),
+        },
+    )
+    assert not any(dst.startswith("sym:test/") for dst in targets(g, "src/read.ts::readBody"))
+
+
+def test_a_name_imported_from_outside_the_repository_stays_external(tmp_path):
+    g = make(
+        tmp_path,
+        {
+            "package.json": '{"name": "tsalias"}\n',
+            "src/delay.ts": "export function delay(ms: number): number {\n  return ms;\n}\n",
+            "src/join.ts": "export function join(a: string, b: string): string {\n  return a + b;\n}\n",
+            "src/where.ts": "import {join} from 'node:path';\n\nexport function where() {\n  return join('a', 'b');\n}\n",
+            "test/wait.test.ts": (
+                "import {setTimeout as delay} from 'node:timers/promises';\n\n"
+                "export async function pause() {\n  await delay(1);\n}\n"
+            ),
+        },
+    )
+    assert "sym:src/join.ts::join" not in targets(g, "src/where.ts::where")
+    assert "sym:src/delay.ts::delay" not in targets(g, "test/wait.test.ts::pause")
+
+
+def test_a_package_importing_itself_by_name_still_resolves(tmp_path):
+    g = make(
+        tmp_path,
+        {
+            "package.json": '{"name": "ky"}\n',
+            "source/errors.ts": "export function makeError(m: string): Error {\n  return new Error(m);\n}\n",
+            "test-d/use.ts": "import {makeError} from 'ky';\n\nexport function check() {\n  return makeError('x');\n}\n",
+        },
+    )
+    assert "sym:source/errors.ts::makeError" in targets(g, "test-d/use.ts::check")
+
+
+def test_a_package_subpath_export_resolves_to_its_source_file(tmp_path):
+    g = make(
+        tmp_path,
+        {
+            "package.json": '{"name": "@acme/core", "exports": {"./models": "./dist/models/index.js"}}\n',
+            "src/models/index.ts": "export function makeUser(n: string) {\n  return n;\n}\n",
+            "tests/user.test.ts": "import {makeUser} from '@acme/core/models';\n",
+        },
+    )
+    assert any(
+        e["type"] == "IMPORTS"
+        and e["src"] == "file:tests/user.test.ts"
+        and e["dst"] == "file:src/models/index.ts"
+        for e in g.edges
+    )
+
+
+@pytest.mark.parametrize(
+    ("files", "caller", "bogus"),
+    [
+        (
+            {
+                "src/parser.js": "export class Parser {\n  parse(s) {\n    return s;\n  }\n}\n",
+                "src/use.js": "import yaml from 'js-yaml';\n\nexport function g(s) {\n  return [JSON.parse(s), Date.parse(s), yaml.parse(s)];\n}\n",
+            },
+            "src/use.js::g",
+            "sym:src/parser.js::Parser.parse",
+        ),
+        (
+            {
+                "go.mod": "module example.com/g\n\ngo 1.21\n",
+                "store/codec.go": "package store\n\ntype Codec struct{}\n\nfunc (c Codec) Marshal(v any) []byte {\n\treturn nil\n}\n",
+                "svc/enc.go": 'package svc\n\nimport "encoding/json"\n\nfunc Enc(v any) []byte {\n\tb, _ := json.Marshal(v)\n\treturn b\n}\n',
+            },
+            "svc/enc.go::Enc",
+            "sym:store/codec.go::Codec.Marshal",
+        ),
+    ],
+)
+def test_a_builtin_or_external_package_receiver_is_not_a_repo_method(
+    tmp_path, files, caller, bogus
+):
+    assert bogus not in targets(make(tmp_path, files), caller)

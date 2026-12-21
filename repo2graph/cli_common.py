@@ -84,8 +84,10 @@ def _nonneg_float(value: str) -> float:
 
 def _max_file_mb(value: str) -> float:
     f = _float(value)
-    if f < 0.1:
-        raise argparse.ArgumentTypeError("--max-file-mb must be at least 0.1")
+    if not math.isfinite(f) or f < 0.1:  # nan passes `< 0.1`, then breaks int()
+        raise argparse.ArgumentTypeError(
+            f"--max-file-mb must be a finite number >= 0.1, got {value!r}"
+        )
     return f
 
 
