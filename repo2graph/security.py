@@ -601,7 +601,10 @@ WRAPPED_VALUE_RE = re.compile(
     r"""(?i)"(?P<name>[\w.-]{0,60}?(?:password|passwd|secret|token|api[-_]?key)[\w.-]{0,40})"\s*:\s*"""
     r"""\{\s*"value"\s*:\s*"(?P<value>[^"\s]{6,1024})(?=")"""
     r"""|--name[ \t=]+["']?(?P<name2>[\w./-]{0,120}?(?:password|passwd|secret|token|api[-_]?key)[\w.-]{0,40})"""
-    r"""["']?(?:[ \t]+--[\w-]+(?:[ \t=]+\S+)?)*?[ \t]+--value[ \t=]+["']?(?P<value2>[^"'\s]{6,1024})"""
+    # Each step matches one way only: a flag is not `--value`, its value starts with neither
+    # `--` nor `=` (CodeQL py/redos on the earlier `(?:...\S+)?)*?`).
+    r"""["']?(?:[ \t]+--(?!value\b)[\w-]+(?:[ \t=]+(?!--)[^\s=]\S*)?)*"""
+    r"""[ \t]+--value[ \t=]+["']?(?P<value2>[^"'\s]{6,1024})"""
 )
 # Dockerfile `ENV DB_PASSWORD value` (the space form; `ENV X=...` is an assignment).
 DOCKER_ENV_RE = re.compile(

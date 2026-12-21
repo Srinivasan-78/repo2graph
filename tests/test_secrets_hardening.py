@@ -3432,3 +3432,13 @@ def test_only_rules_that_cannot_span_lines_are_scanned_from_keyword_lines():
     assert not security._line_local(r"a\Wb")
     multi = [rx for rx in security._CLI_KEYWORD_RULES if not security._line_local(rx.pattern)]
     assert multi == []
+
+
+def test_a_name_then_value_flag_pair_is_scanned_in_linear_time():
+    # CodeQL py/redos: the flags between `--name` and `--value` once matched many ways
+    start = time.perf_counter()
+    list(security.WRAPPED_VALUE_RE.finditer("--name password" + "\t=!\t---" * 5000))
+    list(security.WRAPPED_VALUE_RE.finditer("--name password" + " --a =b" * 20000))
+    assert time.perf_counter() - start < 1.0
+    text = f"aws ssm put-parameter --name /prod/db/password --type SecureString --value {_R49}"
+    assert _R49 not in redact_content(text)[0]
