@@ -56,6 +56,28 @@ makes keeping it current a release-blocking step rather than a good intention.
   faster on real code, with the same output on the regression repos. The Terraform
   `variable "x_password" { ... default = "X" }` form, which the keyword-line scan had cut
   short, is redacted again.
+- A GitHub, Slack or other vendor token assigned to a name like `pass_through` was left in clear
+  by the weak-password-name filter; the filter now applies only to generic password matches.
+- A PEM key written as short quoted string fragments is redacted, and a long run of backslashes
+  before a quote no longer makes the escaped-quote scan recurse.
+- A Rust macro call's receiver is redacted before it is shortened for the parse cache.
+- `rag` no longer auto-refreshes an index built with CLI-only `--secret-dir` or
+  `--secret-keyword` (the refresh would drop them), and rebuilds an auto-built index whose
+  secret filters differ from the ones asked for.
+- `explain-path` excluded a binary document (`.pdf`, `.docx`) only after reading it; the extension
+  alone now decides.
+- A Go import alias binds its alias, not the package leaf; a Rust `pub use ... as` alias no longer
+  binds a call in a JavaScript file of the same name.
+- An index capped by `--max-files` read as stale on an unchanged tree; freshness now picks the same
+  first files the build kept. A malformed `index.state.json` no longer crashes a query.
+- package.json `#imports` resolve inside the importer's own package in a monorepo.
+- A one-line function kept only its signature in a chunk; a residual read of a file that got shorter
+  ran past its end.
+- An MCP page that came back empty said to continue with `next_cursor` when there was no next page.
+- `diff --affected-tests`: a comment-like line inside a string or a Rust `///` doc comment no longer
+  marks a hunk as inert, an edited dunder method keeps its class seeded, and a deleted function whose
+  name the working tree still defines at that place keeps its deletion warning.
+- The MCP server reloads an index whose SQLite graph is from a different build than its manifest.
 - Redaction missed these secret values:
   - An XML secret element with attributes, a `<Value>` child or a short tag name: FileZilla
     `<Pass encoding="base64">`, WS-Security `<wsse:Password Type=...>`, Windows unattend
@@ -644,9 +666,6 @@ makes keeping it current a release-blocking step rather than a good intention.
 - A minified `.ipynb` was dropped from the index entirely; it is now indexed as text.
 - `diff --affected-tests` listed helper modules under a test directory (`tests/_server.py`,
   `src/test/fixture.ts`) as tests to run; it now walks through them to the tests that call them.
-- `doctor` reported a Rust extension that was present but failed to import as "not built"; it
-  warns with the import error. `make build-rust` pins `PYO3_PYTHON` to the active interpreter, so
-  the extension links the Python that imports it.
 - The large-graph memory warning fired at 50,000 edges, which a 400-file repo with tests reaches;
   it now fires at 500,000.
 - `demo` printed commands against a temp repo it then deleted; it says so and names `--keep`.
@@ -773,13 +792,11 @@ makes keeping it current a release-blocking step rather than a good intention.
   that command with `--incremental`.
 - A HEAD move is staleness only when an indexed path really changed: committing edits the index
   already holds, or a commit to a sibling of a subdirectory index, no longer reads stale.
-- The Python directory walk (no native core) no longer follows Windows junctions, so a junction
+- The directory walk no longer follows Windows junctions, so a junction
   loop cannot hang a build.
-- A directory walk counts the vendor and build directories it prunes as `skipped_vendor_dir`, in
-  both the Python and the Rust walker.
+- A directory walk counts the vendor and build directories it prunes as `skipped_vendor_dir`.
 - A tracked file deleted from the working tree is no longer counted as unreadable.
 - A build removes the staging directories that killed builds left beside the index.
-- The Rust core passes `cargo fmt --check` and `cargo clippy -D warnings`, and CI now runs both.
 
 **A result that was cut no longer reads as complete.** Each case below used to drop part of a result
 while reporting nothing:

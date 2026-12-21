@@ -867,9 +867,14 @@ def _judge_path(
         )
         return _verdict(target_path, rel_str, "not_found", reason, 1, would_include=True)
 
-    # Step 10: Binary check
-    if is_binary(target_path):
-        reason = "File content detected as binary (contains null bytes in header)"
+    # Step 10: Binary check, by extension as discovery skips them (`logo.ai`), then content
+    by_ext = rel_str.lower().endswith(BINARY_DOC_EXTS)
+    if by_ext or is_binary(target_path):
+        reason = (
+            "File extension marks a binary document format; it is never indexed"
+            if by_ext
+            else "File content detected as binary (contains null bytes in header)"
+        )
         return _verdict(target_path, rel_str, "binary", reason, 10)
 
     reason = "Path passed all exclusion checks and is eligible for indexing"

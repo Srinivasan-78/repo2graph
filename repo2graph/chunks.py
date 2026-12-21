@@ -385,9 +385,10 @@ def _symbol_chunks(
     body_spans = _split_spans(proc_body) if proc_body is not None else []
     if len(body_spans) > 1 and all(hi == 0 for _, _, hi in body_spans):
         # One huge line (minified code): a one-line function on it became
-        # hundreds of 4 KB chunks of its neighbours. Keep the parts naming it.
+        # hundreds of 4 KB chunks of its neighbours. Keep the parts from its name
+        # through the brace that closes its body.
         named = re.compile(rf"(?<![\w$]){re.escape(n['name'])}(?![\w$])")  # `f1`, not `f10`
-        body_spans = [p for p in body_spans if named.search(p[0])] or body_spans[:1]
+        body_spans = _own_parts(proc_body or "", body_spans, named) or body_spans[:1]
     for i, (part, lo, hi) in enumerate(body_spans):
         # Clamped to the symbol's own end, in case redaction changed the count.
         p_start = min(n["end_line"], n["start_line"] + lo)
@@ -421,6 +422,36 @@ def _symbol_chunks(
         }
 
 
+def _own_parts(
+    body: str, parts: list[tuple[str, int, int]], named: re.Pattern[str]
+) -> list[tuple[str, int, int]]:
+    """The parts of a one-line `body` from the symbol's name to the `}` closing it.
+
+    shortcut: braces inside strings count too, so a `"}"` literal can end the span early;
+    upgrade with a JS tokenizer if a real minified bundle splits that way."""
+    m = named.search(body)
+    if m is None:
+        return []
+    depth, end, opened = 0, len(body), False
+    for i in range(m.end(), len(body)):
+        c = body[i]
+        if c == "{":
+            depth, opened = depth + 1, True
+        elif c == "}" and opened:
+            depth -= 1
+            if depth == 0:
+                end = i + 1
+                break
+    kept, pos = [], 0
+    for part in parts:
+        a = body.find(part[0], pos)
+        a = pos if a < 0 else a
+        if a + len(part[0]) > m.start() and a < end:
+            kept.append(part)
+        pos = a + 1
+    return kept
+
+
 #: Stands in a file's leftover text for a symbol cut out of it (`_residual`).
 CUT_MARKER = "... (lines {}-{} cited separately)"
 CUT_MARKER_RE = re.compile(r"\.\.\. \(lines \d+-\d+ cited separately\)")
@@ -434,7 +465,8 @@ def _residual(lines: list[str], spans: list[tuple[int, int]]) -> tuple[str, list
     rows: list[tuple[str, int, bool]] = []  # (text, source line, is a marker)
     cur = 1
     for s, e in spans:
-        rows += [(lines[i - 1], i, False) for i in range(cur, s)]
+        # Bounded by the source as read now: a file shortened during the build.
+        rows += [(lines[i - 1], i, False) for i in range(cur, min(s, len(lines) + 1))]
         if e >= cur:
             rows.append((CUT_MARKER.format(max(s, cur), e), max(s, cur), True))
         cur = max(cur, e + 1)

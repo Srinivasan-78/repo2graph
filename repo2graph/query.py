@@ -2631,6 +2631,7 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
     for forms in seeds:
         if bounded and any(shown(c) for c in forms):
             fitted_seeds += 1  # a method of a class already packed, or a copy: shown
+            fitted_nodes.add(forms[0].get("node_id"))  # its neighbours stay context
             continue
         if take_any(forms):
             fitted_seeds += 1

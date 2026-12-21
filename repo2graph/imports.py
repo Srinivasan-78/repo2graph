@@ -179,15 +179,17 @@ def _nested(ctx: dict[str, Any], filename: str, suffix: str = "") -> list[str]:
     return []
 
 
-_HOLDER_CACHE: dict[int, tuple[int, list[str]]] = {}
+#: Keyed by `id(files)`, holding the set itself: a released set's id can be reused by the
+#: next repository's, so a hit must be that very object.
+_HOLDER_CACHE: dict[int, tuple[set[str], int, list[str]]] = {}
 
 
 def _package_holders(files: set[str]) -> list[str]:
     """Top-level folders that hold a package without being one (`lib/` of `lib/sqlalchemy/`):
     the `where = ["lib"]` a setuptools project declares, found from the files themselves."""
     hit = _HOLDER_CACHE.get(id(files))
-    if hit is not None and hit[0] == len(files):
-        return hit[1]
+    if hit is not None and hit[0] is files and hit[1] == len(files):
+        return hit[2]
     holders = sorted(
         {
             p.split("/", 1)[0]
@@ -198,8 +200,8 @@ def _package_holders(files: set[str]) -> list[str]:
         }
         - {"src", "tests", "test", "docs", "examples"}
     )
-    _HOLDER_CACHE.clear()  # one repo at a time; keyed by identity, checked by size
-    _HOLDER_CACHE[id(files)] = (len(files), holders)
+    _HOLDER_CACHE.clear()  # one repo at a time
+    _HOLDER_CACHE[id(files)] = (files, len(files), holders)
     return holders
 
 
@@ -648,10 +650,14 @@ def _subpath_row(key: str, targets: list[str]) -> tuple[str, str, bool, list[str
 
 
 def _package_paths(
-    root: Path, files: Iterable[str], alternates: dict[str, list[str]] | None = None
+    root: Path,
+    files: Iterable[str],
+    alternates: dict[str, list[str]] | None = None,
+    scoped: dict[str, list[tuple[str, str, bool, list[str]]]] | None = None,
 ) -> list[tuple[str, str, bool, list[str]]]:
     """Each package's own name as an alias (`import {x} from 'mylib'`), as Node resolves it,
-    and its `imports` field (`#internal/*`)."""
+    and its `imports` field (`#internal/*`). A nested package's `imports` also go into
+    `scoped[pkg_dir]`: `#internal` names a file of the importer's own package."""
     rows = []
     seen: set[str] = set()
     # The root package first, then real ones before fixture and example copies of the same name.
@@ -663,6 +669,10 @@ def _package_paths(
         imports = data.get("imports")
         if isinstance(imports, dict):
             for key, spec in imports.items():
+                if isinstance(key, str) and key.startswith("#") and pkg_dir and scoped is not None:
+                    scoped.setdefault(pkg_dir, []).append(
+                        _subpath_row(key, _entry_targets(pkg_dir, spec))
+                    )
                 if isinstance(key, str) and key.startswith("#") and key not in seen:
                     seen.add(key)
                     rows.append(_subpath_row(key, _entry_targets(pkg_dir, spec)))
@@ -707,6 +717,28 @@ def js_condition_targets(target: str, lang: str, files: set[str], ctx: dict[str,
     return out
 
 
+def _js_alias_tables(
+    root: Path, files: list[str], alternates: dict[str, list[str]], ctx: dict[str, Any]
+) -> None:
+    """`js_paths`, the repo-wide alias rows, and `js_scoped_paths`: per monorepo package,
+    deepest first, its own tsconfig paths and `package.json` `imports`, which `_js_cands`
+    asks before the repo-wide table."""
+    by_dir: dict[str, list[tuple[str, str, bool, list[str]]]] = {}
+    for d in {posixpath.dirname(f) for f in files if posixpath.basename(f) in _TS_CONFIGS} - {""}:
+        if "node_modules" not in d.split("/") and (rows := _tsconfig_paths(root, d)):
+            by_dir[d] = rows
+    nested = [row for rows in by_dir.values() for row in rows]
+    pkg_imports: dict[str, list[tuple[str, str, bool, list[str]]]] = {}
+    package_rows = _package_paths(root, files, alternates, pkg_imports)
+    for d, rows in pkg_imports.items():  # a package's `#internal` beside its tsconfig paths
+        if "node_modules" not in d.split("/"):
+            by_dir[d] = sorted(by_dir.get(d, []) + rows, key=lambda row: -len(row[0]))
+    if by_dir:
+        ctx["js_scoped_paths"] = sorted(by_dir.items(), key=lambda kv: -kv[0].count("/"))
+    if js_paths := _tsconfig_paths(root) + package_rows + nested:
+        ctx["js_paths"] = sorted(js_paths, key=lambda row: -len(row[0]))
+
+
 def repo_context(root: Path, files: Iterable[str] = ("package.json",)) -> dict[str, Any]:
     """Repo-level facts used to resolve imports (Go module path, Rust crate name, JS aliases)."""
     ctx: dict[str, Any] = {}
@@ -747,18 +779,7 @@ def repo_context(root: Path, files: Iterable[str] = ("package.json",)) -> dict[s
         ctx["rust_crates"] = crates
     # A monorepo package's own tsconfig (`apps/web/tsconfig.json`), deepest first, so
     # `_js_cands` asks the importer's package before the repo-wide table.
-    scoped = []
-    for d in sorted(
-        {posixpath.dirname(f) for f in files if posixpath.basename(f) in _TS_CONFIGS} - {""},
-        key=lambda d: -d.count("/"),
-    ):
-        if "node_modules" not in d.split("/") and (rows := _tsconfig_paths(root, d)):
-            scoped.append((d, rows))
-    if scoped:
-        ctx["js_scoped_paths"] = scoped
-    nested = [row for _, rows in scoped for row in rows]
-    if js_paths := _tsconfig_paths(root) + _package_paths(root, files, alternates) + nested:
-        ctx["js_paths"] = sorted(js_paths, key=lambda row: -len(row[0]))
+    _js_alias_tables(root, files, alternates, ctx)
     if alternates:
         ctx["js_alias_alternates"] = alternates
     return ctx

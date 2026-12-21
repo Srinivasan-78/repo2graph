@@ -2118,7 +2118,7 @@ def test_a_page_whose_seed_was_too_large_does_not_claim_nothing_matched(big_inde
         if "was skipped" in out:
             seen_skip = True
         if out.next_cursor:
-            assert "nothing matched" not in out, out[:400]
+            assert "No matches. Try other words" not in out, out[:400]
         cursor = out.next_cursor
         if not cursor:
             break

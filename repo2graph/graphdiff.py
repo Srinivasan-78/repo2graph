@@ -419,11 +419,20 @@ _LINE_COMMENT = {
 }
 
 
-def _inert(path: str, body: list[str]) -> bool:
-    """Whether a hunk's added and removed lines are all blank or line comments."""
+def _inert(path: str, body: list[str], hunk: list[str]) -> bool:
+    """Whether a hunk's added and removed lines are all blank or line comments.
+
+    Not when the hunk may sit in a string (a triple-quoted return value, a JS template), whose
+    `#` or `//` is text, nor for Rust doc comments, whose examples run as doc tests.
+    shortcut: the string test reads only the hunk and its context lines; a string opened
+    further up still passes, upgrade by reading the file if that bites."""
     marker = _LINE_COMMENT.get(PurePosixPath(path).suffix.lower())
-    return marker is not None and all(
-        not (text := ln[1:].strip()) or text.startswith(marker) for ln in body
+    if marker is None or any(q in ln for ln in hunk for q in ('"""', "'''", "`")):
+        return False
+    return all(
+        not (text := ln[1:].strip())
+        or (text.startswith(marker) and not text.startswith(("///", "//!")))
+        for ln in body
     )
 
 
@@ -498,7 +507,7 @@ def parse_git_diff_ranges(diff_text: str) -> DiffSpans:
         body = [ln for ln in hunk if ln[:1] != " "]  # the changed lines
         # A blank-line or comment-only hunk changes no symbol; at module level it
         # used to mark every symbol of the file modified.
-        if current and body and _inert(current_path, body):
+        if current and body and _inert(current_path, body, hunk):
             current.pop()
             quiet.add(current_path)
         elif (
@@ -1133,6 +1142,9 @@ def _narrowest(
     if not inner:
         return hit
     best = min(inner, key=lambda s: s["end_line"] - s["start_line"])
+    name = str(best.get("name") or "")
+    if name.startswith("__") and name.endswith("__"):
+        return hit  # `len(bag)` reaches `__len__` with no edge: its class stays a seed
     if not _has_sure_caller(reverse_edges, best["id"]):
         return hit
     return [
@@ -1960,6 +1972,7 @@ def _seed_removed_defs(
     removed: dict[str, set[str]],
     removed_at: dict[str, set[tuple[str, int]]],
     seeds: set[str],
+    root: Any = None,
 ) -> list[str]:
     """Seed the definitions a diff deleted; return the names the index no longer holds.
 
@@ -1993,7 +2006,9 @@ def _seed_removed_defs(
                 )
             ]
             seeds.update(hit)
-            if not hit:
+            # A namesake the working tree still defines at that line is the new tree's
+            # (`B.summary` moved up into the deleted lines): the deletion is still unseen.
+            if not hit or (line is not None and _defined_now(root, rel, name, syms, hit)):
                 gone[f"{rel}::{name}"] = name
     if gone:
         rx = re.compile(r"\b(?:" + "|".join(map(re.escape, set(gone.values()))) + r")\b")
@@ -2002,6 +2017,21 @@ def _seed_removed_defs(
             if walk._test_like(path) and rx.search(c.get("text") or ""):
                 walk.record_test_path(path)
     return sorted(gone)
+
+
+def _defined_now(root: Any, rel: str, name: str, syms: list[Record], hit: list[str]) -> bool:
+    """Whether the working tree's `rel` defines `name` at a line where `hit` starts."""
+    text = _source(root, rel) if root else None
+    if text is None:
+        return False
+    lines = text.split("\n")
+    rx = re.compile(rf"\b{re.escape(name)}\b")
+    for n in syms:
+        start = n.get("start_line")
+        if str(n["id"]) in hit and isinstance(start, int):
+            if any(rx.search(ln) for ln in lines[max(0, start - 1) : start + 5]):
+                return True
+    return False
 
 
 def _rspec_requires(root: Any) -> set[str]:
@@ -2767,7 +2797,9 @@ def find_affected_tests(
         if p not in getattr(spans, "deleted", ())
     }
     removed_at = getattr(spans, "removed_at", {})
-    gone = _seed_removed_defs(index, walk, removed, removed_at, modified_sym_ids)
+    gone = _seed_removed_defs(
+        index, walk, removed, removed_at, modified_sym_ids, repo_path or index.repo_root
+    )
     importers = _importer_symbols(index, walk, module_level) - modified_sym_ids
     importers |= _trait_impl_users(index, modified_sym_ids) - modified_sym_ids
     importers |= _mocked_module_users(index, walk, spans) - modified_sym_ids

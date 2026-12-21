@@ -195,7 +195,7 @@ def cmd_query(args: argparse.Namespace) -> int:
         _require_graph_index(out)
         _warn_if_stale(out)
         idx = _open_index(out, args)
-        vectors, embedder = _resolve_vectors(idx, args)
+        vectors, embedder = _resolve_vectors(idx, args, out)
         _warn_exclude_secrets_deprecated(args)
         res = idx.retrieve(
             args.query,
@@ -226,7 +226,7 @@ RAG_TARGET_HELP = (
 )
 
 
-def _reusable_index(repo: Path, out: Path) -> bool:
+def _reusable_index(repo: Path, out: Path, args: argparse.Namespace | None = None) -> bool:
     """True when `out` already indexes `repo` and is not stale; exits rather than
     replace an index of some other repository."""
     from .export import AGENT_DIR, LOCAL_FILE
@@ -240,10 +240,15 @@ def _reusable_index(repo: Path, out: Path) -> bool:
             f"error: {out} holds the index of {root or 'another repository'}, not {repo}; "
             f"pass -o to choose where {repo}'s index goes"
         )
+    from .tasks import _is_auto_built
+
+    if args is not None and _is_auto_built(out):
+        # As auto_build applies them: the flags given, then the repo's config file.
+        if not _same_secret_filters(out, _with_repo_config(args, repo)[0]):
+            return False  # `--include-secrets` asked of an index built without it: rebuild
     fresh = compute_freshness(repo, out, out / AGENT_DIR)
     if fresh.status != "stale":
         return True
-    from .tasks import _is_auto_built
 
     if _is_auto_built(out):
         return False
@@ -254,6 +259,27 @@ def _reusable_index(repo: Path, out: Path) -> bool:
         "and your usual flags"
     )
     return True
+
+
+def _same_secret_filters(out: Path, args: argparse.Namespace) -> bool:
+    """Whether `out` was built with the secret filters `args` asks for."""
+    from .export import AGENT_DIR
+    from .status import _read_json
+
+    built = _read_json(out / AGENT_DIR / "index.state.json").get("filters")
+    if not isinstance(built, dict):
+        return False
+    want = {
+        "include_secrets": bool(getattr(args, "include_secrets", False)),
+        "extra_secret_keywords": sorted(getattr(args, "extra_secret_keywords", None) or []),
+        "extra_secret_dirs": sorted(getattr(args, "extra_secret_dirs", None) or []),
+    }
+    have = {
+        "include_secrets": bool(built.get("include_secrets")),
+        "extra_secret_keywords": sorted(built.get("extra_secret_keywords") or []),
+        "extra_secret_dirs": sorted(built.get("extra_secret_dirs") or []),
+    }
+    return want == have
 
 
 def _warn_if_stale(out: Path) -> None:
@@ -309,7 +335,7 @@ def _rag_index_dir(args: argparse.Namespace) -> Path:
         if isinstance(args.out, DefaultIndex):
             # The target's own `.r2g`, never the one in the cwd: that belongs to another repo.
             out = tpath / ".r2g"
-        if _reusable_index(tpath, out):
+        if _reusable_index(tpath, out, args):
             return out
         auto_build(args, tpath, out)
         return out

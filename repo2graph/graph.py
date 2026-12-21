@@ -219,8 +219,14 @@ def _external_names(
     names: dict[str, set[str]] = defaultdict(set)
     for rel, pf in parsed.items():
         if pf.lang == "go":
-            # `encoding/json` binds `json`; `gopkg.in/yaml.v3` `yaml`; `.../cobra/v2` `cobra`.
+            # `encoding/json` binds `json`; `gopkg.in/yaml.v3` `yaml`; `.../cobra/v2` `cobra`;
+            # `stdjson "encoding/json"` binds `stdjson`, and `_` or `.` bind no name.
+            aliases = {i.module: i.alias for i in getattr(pf, "import_details", []) if i.alias}
             for spec in external_specs.get(rel, ()):
+                if spec in aliases:
+                    if aliases[spec] not in ("_", "."):
+                        names[rel].add(aliases[spec])
+                    continue
                 parts = spec.split("/")
                 leaf = (
                     parts[-2] if len(parts) > 1 and _GO_MAJOR_RE.fullmatch(parts[-1]) else parts[-1]
@@ -1391,6 +1397,14 @@ def _cap_file_count(
         f"repo2graph: warning: file ceiling reached at {max_files} files; "
         f"further files are dropped and the graph is partial",
     )
+    return first_files(files, max_files)
+
+
+def first_files(files: list[tuple[str, Path]], max_files: int) -> list[tuple[str, Path]]:
+    """The `max_files` files a capped build keeps, in discovery order. Shared with the
+    freshness check, which must cut the same files the build cut."""
+    if max_files <= 0 or len(files) <= max_files:
+        return files
     from .parse import EXT_LANG
 
     # Library source first: in path order a cap of 20 kept flask's dotfiles, docs
@@ -2560,8 +2574,10 @@ class _CallResolver:
         all_cands = self.by_name.get(callee, [])
         # The file's own `use ... as op` names `op` even over a same-named repo function;
         # a crate `pub use ... as dbl` only when nothing else is called that.
-        orig = self.rust_aliases.get(rel, {}).get(callee)
-        if orig is None and not all_cands:
+        # Rust callers only: a JS `import {dbl} from 'pkg'` is no Rust `pub use ... as dbl`.
+        rust = getattr(self.parsed.get(rel), "lang", None) == "rust"
+        orig = self.rust_aliases.get(rel, {}).get(callee) if rust else None
+        if orig is None and rust and not all_cands:
             orig = self.rust_pub_aliases.get(callee)
         if orig:
             # `pub use calc::double_it as dbl;` then `rsone::dbl(3)`: the alias names `double_it`.

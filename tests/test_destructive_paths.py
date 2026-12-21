@@ -311,12 +311,12 @@ def test_rag_refreshes_a_stale_index_it_built_itself(tmp_path):
 
 def test_a_rag_built_index_in_the_repo_is_ignored_whole(tmp_path):
     """It holds full source text and nobody chose to commit it."""
-    from repo2graph.tasks import AUTO_BUILD_GITIGNORE
-
     (tmp_path / "repo").mkdir()
     repo = write_simple_repo(tmp_path / "repo")
     assert main(["rag", str(repo), "hello"]) == 0
-    assert (repo / ".r2g" / ".gitignore").read_text(encoding="utf8") == AUTO_BUILD_GITIGNORE
+    assert (repo / ".r2g" / ".gitignore").read_text(encoding="utf8") == (
+        "# written by repo2graph: an auto-built index holds full source text\n*\n"
+    )
 
 
 def test_a_build_racing_another_trees_build_into_one_dir_is_refused(tmp_path, monkeypatch):

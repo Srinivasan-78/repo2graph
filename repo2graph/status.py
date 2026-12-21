@@ -293,7 +293,9 @@ def _rediscover(repo: Path, filters: dict[str, Any], out_dir: Path) -> set[str]:
     # cut is not new, and a rebuild would cut it again.
     max_files = int(filters.get("max_files") or 0)
     if max_files > 0:
-        found = found[:max_files]
+        from .graph import first_files
+
+        found = first_files(found, max_files)
     max_bytes = int(filters.get("max_bytes") or 0)
     if max_bytes > 0:
         found = byte_budget_prefix(found, max_bytes)[0]
@@ -309,6 +311,8 @@ def indexed_files_changed(repo: Path, agent_dir: Path) -> list[str]:
         recorded: dict[str, str] = dict(state.get("files") or {})
     except (OSError, ValueError, TypeError, AttributeError):
         return []
+    if not all(isinstance(k, str) for k in recorded):
+        return []  # malformed state (`[[1, "x"]]`): no freshness, never a crashed query
     if len(recorded) > MAX_FRESHNESS_FILES:
         return []
     present = {rel for rel in recorded if (repo / rel).is_file()}

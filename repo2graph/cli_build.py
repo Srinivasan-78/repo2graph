@@ -94,8 +94,13 @@ def auto_build(args: argparse.Namespace, repo: Path, out: Path) -> None:
     cfg = BuildConfig(output_dir=str(out), **config_kw)
     with _build_lock(out, args):
         g = build(repo, config=cfg, **build_kw)
-        # Marked like the MCP/setup auto-build: the next stale `rag` may rebuild it.
-        dump_all(g, iter_chunks(g), out, {"jsonl", "overview"}, auto_built=True)
+        # Marked like the MCP/setup auto-build: the next stale `rag` may rebuild it. Not
+        # with `--secret-dir`/`--secret-keyword`: a refresh reads only the config file, so it
+        # would index the paths those flags kept out.
+        cli_only = bool(
+            getattr(args, "extra_secret_dirs", None) or getattr(args, "extra_secret_keywords", None)
+        )
+        dump_all(g, iter_chunks(g), out, {"jsonl", "overview"}, auto_built=not cli_only)
         # Nobody chose to commit it either: ignore all of it, as the MCP auto-build does.
         from .export import LOCAL_GITIGNORES, atomic_write
         from .tasks import AUTO_BUILD_GITIGNORE

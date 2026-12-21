@@ -145,8 +145,11 @@ def _say_when_empty(text: str, pack: dict[str, Any], paged: bool, budget: int) -
     too large, or a budget too small for one line."""
     no_match = "No matches. Try other words, or a symbol name."
     if not text.strip() and paged and pack.get("skipped_seeds"):
-        # Matches remain: SEARCH_SEED_SKIPPED already says why this page is empty.
-        return "Nothing else fit on this page; continue with next_cursor."
+        # SEARCH_SEED_SKIPPED already says why this page is empty.
+        if pack.get("next_seed_offset") is not None:
+            return "Nothing else fit on this page; continue with next_cursor."
+        # The last seed was the one too large: no later page holds it.
+        return EMPTY_RESULT.format(budget=budget, ceiling=MCP_MAX_BUDGET_TOKENS)
     if not text.strip():
         return (
             EMPTY_RESULT.format(budget=budget, ceiling=MCP_MAX_BUDGET_TOKENS)
@@ -806,10 +809,17 @@ def _chunks_by_path(index: Index) -> dict[str, list[dict[str, Any]]]:
         for r in runs:
             for n, line in enumerate(r["lines"], r["start_line"]):
                 texts[n].add(line)
+        # Identical pieces (a run of `#`) agree too: a line as long as a split piece
+        # may itself be a piece, so it is not served as the whole line.
+        from ..chunks import MAX_CHARS
+
         by_path[p].extend(
             r
             for r in runs
-            if all(len(texts[n]) == 1 for n in range(r["start_line"], r["end_line"] + 1))
+            if all(
+                len(texts[n]) == 1 and len(next(iter(texts[n]))) < MAX_CHARS - 1
+                for n in range(r["start_line"], r["end_line"] + 1)
+            )
         )
     for entries in by_path.values():
         entries.sort(key=lambda e: (e["start_line"], e["end_line"]))

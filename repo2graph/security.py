@@ -483,7 +483,9 @@ def _ansible_vault_spans(text: str) -> list[tuple[int, int]]:
     return spans
 
 
-_PEM_BODY_RUN_RE = re.compile(r"[A-Za-z0-9+/]{40,}")
+#: Key body beside a marker: a long base64 run, or a shorter quoted base64 fragment
+#: (`"MIIEvQIBADANBgkqhkiG9w0BAQEFAASC" +`, a 32-character line per literal).
+_PEM_BODY_RUN_RE = re.compile(r"[A-Za-z0-9+/]{40,}|[\"'`][A-Za-z0-9+/]{16,}={0,2}(?:\\[rn])*[\"'`]")
 
 
 def _quoted_alone(text: str, m: re.Match[str]) -> bool:
@@ -2079,7 +2081,7 @@ def _doc_secret_spans(text: str, windows: list[tuple[int, int, int]]) -> list[tu
     return out
 
 
-def scan_content_secrets(text: str) -> list[tuple[str, int, int]]:
+def scan_content_secrets(text: str, *, _unescaped: bool = False) -> list[tuple[str, int, int]]:
     """Scan string for known credential patterns.
 
     The matched text is deliberately not returned, so a findings list can never
@@ -2156,7 +2158,7 @@ def scan_content_secrets(text: str) -> list[tuple[str, int, int]]:
     )
 
     findings.extend(_unquoted_spans(text, windows))
-    if '\\"' in text:
+    if '\\"' in text and not _unescaped:  # one level: a backslash run must not recurse
         findings.extend(_escaped_quote_spans(text, findings))
 
     findings = _drop_weak_pass_names(text, findings)
@@ -2210,6 +2212,9 @@ def _drop_weak_pass_names(
     """Findings under a weak `*pass` name whose value is a label, not a password."""
     out = []
     for kind, start, end in findings:
+        if not kind.isupper():  # `github_token`, `private_key`: one whatever its name
+            out.append((kind, start, end))
+            continue
         # A bounded look back: a long one-line JSON file holds thousands of findings.
         line = max(text.rfind("\n", max(0, start - 200), start) + 1, start - 200)
         window = text[line:start]
@@ -2253,7 +2258,7 @@ def _escaped_quote_spans(
             shift += 1
             offsets.append(len(offsets) + shift)
     out: list[tuple[str, int, int]] = []
-    for kind, start, end in scan_content_secrets(plain):
+    for kind, start, end in scan_content_secrets(plain, _unescaped=True):
         if end <= start:
             continue
         a, b = base[offsets[start]], base[offsets[end - 1]] + 1

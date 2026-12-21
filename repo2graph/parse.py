@@ -1954,7 +1954,7 @@ def _record_call(
     owner.call_details.append(detail)
     binds.call(owner, detail, node)
     if node.type == "macro_invocation":
-        _record_macro_calls(src, node, owner)
+        _record_macro_calls(src, node, owner, redact)
 
 
 _JSX_ELEMENTS = frozenset({"jsx_self_closing_element", "jsx_opening_element"})
@@ -1971,7 +1971,7 @@ def _is_component(src: bytes, node: Node) -> bool:
     return name is not None and _text(src, name).rpartition(".")[2][:1].isupper()
 
 
-def _record_macro_calls(src: bytes, node: Node, owner: Symbol) -> None:
+def _record_macro_calls(src: bytes, node: Node, owner: Symbol, redact: bool = True) -> None:
     """Calls inside a Rust macro's arguments (`assert_eq!(tokenize("a").len(), 1)`), which
     tree-sitter leaves as an unparsed token tree: `name(`, `path::name(`, `recv.name(`."""
     stack = [c for c in node.children if c.type == "token_tree"]
@@ -2002,7 +2002,9 @@ def _record_macro_calls(src: bytes, node: Node, owner: Symbol) -> None:
                 j -= 2
             if not head and i >= 2 and toks[i - 1].type == ".":
                 # `Rect::square(1).scaled(2)`: a method on an expression, never a free fn.
-                head = [_text(src, toks[i - 2])[:80], "."]
+                # Redacted before the cut, as `_clip` does: `Client::new("ghp_...").send()`.
+                recv = _text(src, toks[i - 2])
+                head = [(redact_content(recv)[0] if redact else recv)[:80], "."]
             sep = head[-1] if head else ""
             detail = {
                 "name": _text(src, tok),

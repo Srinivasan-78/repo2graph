@@ -545,6 +545,16 @@ def _load_index(out_path: Path, replaced: Index | None = None) -> Index:
 
         _save_query_cache(out_path)
         store = open_graph_store(out_path, "auto")
+    for _ in range(3):
+        idx = Index(out_path, store=store)
+        # A refresh published between opening the store and reading the manifest leaves
+        # the old store's graph under the new manifest: reopen until they agree.
+        if not isinstance(store, SqliteGraphStore):
+            return idx
+        if (store.meta("build_id") or None) == (idx.manifest.get("build_id") or None):
+            return idx
+        store.close()
+        store = open_graph_store(out_path, "auto")
     return Index(out_path, store=store)
 
 
