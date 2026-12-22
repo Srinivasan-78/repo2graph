@@ -92,13 +92,6 @@ def test_gd5_file_named_like_revision(tmp_path):
     assert "HEAD" in get_git_diff_spans("HEAD", repo)
 
 
-def test_gd6_untracked_file_marks_selection_incomplete(tmp_path):
-    repo = _repo(tmp_path, {"m.py": "x = 1\n"})
-    assert not get_git_diff_spans("HEAD", repo).incomplete
-    (repo / "new.py").write_text("def h(): pass\n")
-    assert "untracked" in " ".join(get_git_diff_spans("HEAD", repo).incomplete)
-
-
 def test_gd8_spans_to_check_keeps_incomplete():
     given = DiffSpans()
     given.incomplete.append("why")

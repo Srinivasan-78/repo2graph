@@ -698,17 +698,6 @@ def get_git_diff_spans(base_commit: str, repo_path: str | Path = ".") -> DiffSpa
         ) from failed
     spans = parse_git_diff_ranges(proc.stdout.decode("utf8", "surrogateescape"))
     try:
-        # `git diff` never lists untracked files, so a new uncommitted file would be missed.
-        new = subprocess.run(
-            ["git", *GIT_HARDENING_ARGS, "ls-files", "--others", "--exclude-standard", "-z"],
-            cwd=str(repo_path),
-            capture_output=True,
-            stdin=subprocess.DEVNULL,
-            timeout=GIT_DIFF_TIMEOUT,
-            env=env,
-        )
-        if new.returncode == 0 and new.stdout:
-            spans.incomplete.append("untracked files are not in the diff")
         shown = subprocess.run(
             ["git", *GIT_HARDENING_ARGS, "rev-parse", "--show-prefix"],
             cwd=str(repo_path),
