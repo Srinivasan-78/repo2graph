@@ -16,12 +16,14 @@ from .bindings import BINDING_LANGS, SELF_NAMES
 from .parse import (
     _JS_STRING_OR_COMMENT_RE,
     JAVA_IMPORT_RE,
+    PHP_INCLUDE_RE,
     PY_FROM_IMPORT_RE,
     PY_IMPORT_RE,
     RUBY_REQUIRE_RE,
     ImportDetail,
     ParsedFile,
     Symbol,
+    bash_source_target,
     symbol_key,
     symbol_parent_key,
     without_comments,
@@ -54,8 +56,6 @@ _IMPORT_RE = {
     ),
     # Ruby `require "foo"` / `require_relative "bar"` / `load "baz.rb"`
     "ruby": RUBY_REQUIRE_RE,
-    # Bash `source ./lib.sh` / `. ./lib.sh`
-    "bash": re.compile(r"""(?:source|\.)\s+['"]?([^'"\s]+)['"]?"""),
     # Terraform `source = "./modules/vpc"` inside a `module` block
     "hcl": re.compile(r'source\s*=\s*"([^"]+)"'),
 }
@@ -101,9 +101,9 @@ def import_targets(raw: str, lang: str) -> list[str]:
             return [f"./{mod}"]
         return [mod]
     if lang in ("bash", "sh"):
-        m = _IMPORT_RE["bash"].search(raw.strip())
-        if not m:
-            return []
+        source = bash_source_target(raw)
+        return [source] if source else []
+    if lang == "php" and (m := PHP_INCLUDE_RE.match(raw.strip())):
         return [m.group(1)]
     # Kotlin/Scala import with `import a.b.C`, like Java; C# uses
     # `using`, PHP uses `use A\B` — both need their own pattern, not Java's.
@@ -500,7 +500,13 @@ def _csharp_cands(target: str, ctx: dict[str, Any]) -> list[str]:
     return cands
 
 
-def _php_cands(target: str, ctx: dict[str, Any]) -> list[str]:
+def _php_cands(target: str, src_dir: Path, ctx: dict[str, Any]) -> list[str]:
+    if "/" in target or "." in target:  # an include path; a `use` name has neither
+        if target.startswith("/"):
+            return []
+        # `./x` is only the includer's directory; a bare path may also be the root's.
+        local = _relative_base(src_dir, target)
+        return [local] if target.startswith(".") else [local, target]
     clean = target.replace("\\", "/").strip("/")
     cands = []
     for stem in [clean] + ([clean.rsplit("/", 1)[0]] if "/" in clean else []):
@@ -519,6 +525,20 @@ def _jvm_cands(target: str, ctx: dict[str, Any], ext: str, source_root: str) -> 
     for tail in parts[-1:-3:-1]:
         cands += ctx["by_name"].get(f"{tail}.{ext}", [])[:1]
     return cands
+
+
+def swift_module_files(target: str, resolved: str, ctx: dict[str, Any]) -> list[str]:
+    """Every .swift file of the `Sources/<Module>` an import resolved into (first N)."""
+    root = f"Sources/{target.split('.')[0]}"
+    if not resolved.startswith(root + "/"):
+        return []
+    return sorted(
+        p
+        for d, files in ctx["by_dir"].items()
+        if d == root or d.startswith(root + "/")
+        for p in files
+        if p.endswith(".swift")
+    )[:GO_PACKAGE_MAX_FILES]
 
 
 def _swift_cands(target: str, ctx: dict[str, Any]) -> list[str]:
@@ -552,6 +572,10 @@ def _ruby_cands(target: str, src_dir: Path, ctx: dict[str, Any]) -> list[str]:
 def _bash_cands(target: str, src_dir: Path, ctx: dict[str, Any]) -> list[str]:
     if target.startswith((".", "/")):
         return [_relative_base(src_dir, target)]
+    # `"$DIR/x"` is most often the script's own directory.
+    head, sep, rest = target.partition("/")
+    if sep and head.startswith("$"):
+        target = rest
     return [
         str(src_dir / target),
         target,
@@ -588,7 +612,7 @@ def resolve_import(
     elif lang == "csharp":
         cands = _csharp_cands(target, ctx)
     elif lang == "php":
-        cands = _php_cands(target, ctx)
+        cands = _php_cands(target, src_dir, ctx)
     elif lang == "kotlin":
         cands = _jvm_cands(target, ctx, "kt", "src/main/kotlin")
     elif lang == "scala":

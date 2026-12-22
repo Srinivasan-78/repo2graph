@@ -365,6 +365,8 @@ LANG_CFG: dict[str, LangConfig] = {
             "method_declaration": "method",
             "class_declaration": "class",
             "interface_declaration": "interface",
+            "trait_declaration": "trait",
+            "enum_declaration": "enum",
         },
         "call_types": {
             "function_call_expression",
@@ -393,6 +395,10 @@ LANG_CFG: dict[str, LangConfig] = {
             "function_declaration": "function",
             "class_declaration": "class",
             "protocol_declaration": "protocol",
+            "init_declaration": "function",
+            "deinit_declaration": "function",
+            "subscript_declaration": "function",
+            "protocol_function_declaration": "function",
         },
         "call_types": {"call_expression"},
         "import_types": {"import_declaration"},
@@ -723,10 +729,20 @@ def _js_member_assignment(src: bytes, node: Node) -> tuple[str, str] | None:
     return o, _text(src, prop).strip()
 
 
+_SWIFT_UNNAMED = {
+    "init_declaration": "init",
+    "deinit_declaration": "deinit",
+    "subscript_declaration": "subscript",
+}
+
+
 def _name_of(src: bytes, node: Node, lang: str) -> str | None:
     if node.type == "assignment_expression":
         target = _js_member_assignment(src, node)
         return target[1] if target else None
+    if lang == "swift" and node.type in _SWIFT_UNNAMED:
+        # `subscript`'s `name` field holds its return type.
+        return _SWIFT_UNNAMED[node.type]
     n = node.child_by_field_name("name")
     if n is not None:
         return _text(src, n).strip()
@@ -1321,6 +1337,28 @@ def _clause_bases(src: bytes, clause: Node) -> list[dict[str, Any]]:
     return details
 
 
+def _ruby_mixins(src: bytes, node: Node) -> list[dict[str, Any]]:
+    """`include M` / `extend N::O` / `prepend P` written directly in a class or module body."""
+    body = node.child_by_field_name("body") if node.type in ("class", "module") else None
+    details: list[dict[str, Any]] = []
+    for call in body.named_children if body is not None else ():
+        method = call.child_by_field_name("method")
+        args = call.child_by_field_name("arguments")
+        if (
+            call.type != "call"
+            or call.child_by_field_name("receiver") is not None
+            or method is None
+            or args is None
+            or _text(src, method) not in ("include", "extend", "prepend")
+        ):
+            continue
+        for arg in args.named_children:
+            if arg.type in ("constant", "scope_resolution"):
+                name = _text(src, arg)
+                details.append({"name": name, "subtype": "MIXES_IN", "raw": name})
+    return details
+
+
 def _bases_with_details(
     src: bytes, node: Node, lang: str
 ) -> tuple[list[str], list[dict[str, Any]]]:
@@ -1337,6 +1375,8 @@ def _bases_with_details(
                     details.append({"name": clean, "subtype": "INHERITS", "raw": t})
     for clause in _base_clauses(node):
         details += _clause_bases(src, clause)
+    if lang == "ruby":
+        details += _ruby_mixins(src, node)
     seen: set[str] = set()
     uniq: list[dict[str, Any]] = []
     for d in details:
@@ -1624,6 +1664,79 @@ _SWIFT_IMPORT_RE = re.compile(
     r"^(?:@\w+\s+)?import\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?([\w.]+)"
 )
 _BASH_SOURCE_RE = re.compile(r"""^(?:source|\.)\s+['"]?([^'"\s]+)['"]?""")
+# The sourcing script's own path, and the idioms that take its directory.
+_BASH_SELF = r""""?(?:\$0|\$\{0\}|\$BASH_SOURCE|\$\{BASH_SOURCE(?:\[0\])?\})"?"""
+_BASH_DIRNAME = rf"""\$\(\s*dirname\s+(?:--\s+)?{_BASH_SELF}\s*\)"""
+_BASH_OWN_DIR_RE = re.compile(
+    rf"""(?:\$\(\s*cd\s+(?:--\s+)?"?{_BASH_DIRNAME}"?[^&;()]*(?:2>&1\s*)?&&\s*pwd(?:\s+-P)?\s*\)"""
+    rf"""|{_BASH_DIRNAME}|\$\{{(?:BASH_SOURCE(?:\[0\])?|0)%/\*\}})/"""
+)
+_BASH_VAR_DIR_RE = re.compile(r"^\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)/")
+# The form `_php_include` writes; `use` statements never match it.
+PHP_INCLUDE_RE = re.compile(r"(?:require|include)(?:_once)?\s+'([^']+)'")
+
+
+def bash_source_target(raw: str) -> str | None:
+    """The path a `source` / `.` line names, or None when only the shell can know it.
+
+    The script's own directory becomes `./`; a leading `$DIR/` is kept for the
+    resolver.
+    """
+    m = _BASH_SOURCE_RE.match(_BASH_OWN_DIR_RE.sub("./", raw.strip()))
+    if not m:
+        return None
+    rest = _BASH_VAR_DIR_RE.sub("", m.group(1))
+    return None if "$" in rest or "`" in rest else m.group(1)
+
+
+def _php_literal(src: bytes, node: Node) -> str | None:
+    """The value of a PHP string with no interpolation or escapes."""
+    if node.type not in ("string", "encapsed_string"):
+        return None
+    parts = node.named_children
+    if len(parts) != 1 or parts[0].type != "string_content":
+        return None
+    return _text(src, parts[0])
+
+
+def _php_include(src: bytes, node: Node) -> str:
+    """`require __DIR__ . '/b.php'` as `require './b.php'`; "" for a computed path."""
+    expr = node.named_children[0] if node.named_children else None
+    while expr is not None and expr.type == "parenthesized_expression":
+        expr = expr.named_children[0] if expr.named_children else None
+    if expr is None:
+        return ""
+    path = _php_literal(src, expr)
+    if expr.type == "binary_expression":
+        left, right = expr.child_by_field_name("left"), expr.child_by_field_name("right")
+        tail = _php_literal(src, right) if right is not None else None
+        own_dir = left is not None and "".join(_text(src, left).split()) in (
+            "__DIR__",
+            "dirname(__FILE__)",
+        )
+        if own_dir and tail and tail.startswith("/") and any(c.type == "." for c in expr.children):
+            path = "." + tail
+    if not path or "'" in path:
+        return ""
+    return f"{node.type.removesuffix('_expression')} '{path}'"
+
+
+def _php_use_clauses(src: bytes, node: Node) -> list[str]:
+    """`use A\\{B, C};` and `use A, B;` as one `use` statement per name."""
+    group = node.child_by_field_name("body")
+    clauses = [c for c in (group or node).named_children if c.type.startswith("namespace_use_")]
+    if group is None and len(clauses) < 2:
+        return []
+    kinds = ("function", "const")
+    outer = "".join(f"{c.type} " for c in node.children if c.type in kinds)
+    head = next((c for c in node.named_children if c.type == "namespace_name"), None)
+    prefix = f"{_text(src, head)}\\" if group is not None and head is not None else ""
+    out = []
+    for clause in clauses:
+        words = _text(src, clause).split()
+        kind = f"{words.pop(0)} " if words[0] in kinds else outer
+        out.append(f"use {kind}{prefix}{' '.join(words)};")
+    return out
 
 
 def without_comments(raw: str) -> str:
@@ -1754,6 +1867,8 @@ def parse_import_details(raw: str, lang: str) -> list[ImportDetail]:
             details = [ImportDetail(raw=raw_clean, module=m.group(2), alias=m.group(1))]
     elif lang in ("java", "kotlin", "scala"):
         details = _jvm_import_details(raw_clean)
+    elif lang == "php" and (inc := PHP_INCLUDE_RE.match(raw_clean)):
+        details = _path_import_detail(raw_clean, inc)
     elif lang in ("csharp", "php"):
         details = _using_import_details(raw_clean, lang)
     elif lang == "hcl":
@@ -1775,7 +1890,10 @@ def parse_import_details(raw: str, lang: str) -> list[ImportDetail]:
     elif lang == "ruby":
         details = _path_import_detail(raw_clean, RUBY_REQUIRE_RE.search(raw_clean))
     elif lang == "bash":
-        details = _path_import_detail(raw_clean, _BASH_SOURCE_RE.match(raw_clean))
+        target = bash_source_target(raw_clean)
+        if target is None:
+            return []
+        details = [ImportDetail(raw=raw_clean, module=target, name=target.rsplit("/", 1)[-1])]
     if details is None:
         details = [ImportDetail(raw=raw_clean, module=raw_clean)]
     return details
@@ -1832,6 +1950,12 @@ def _cpp_retry_helps(parser: Parser, root: Node, source: bytes, filepath: Path |
 _IMPORTS_BY_TEXT = {
     "ruby": {"call"},
     "bash": {"command"},
+    "php": {
+        "require_expression",
+        "require_once_expression",
+        "include_expression",
+        "include_once_expression",
+    },
     "hcl": {"attribute"},
     # CommonJS `require('./x')`: the module system jest and node tests still use.
     "javascript": {"call_expression"},
@@ -1919,6 +2043,8 @@ def _import_statement(
     ntype = node.type
     if ntype in import_types:
         return _text(src, node).strip()
+    if lang == "php" and ntype in _IMPORTS_BY_TEXT["php"]:
+        return _php_include(src, node)
     if lang == "ruby" and ntype == "call":
         if _callee_name(src, node) in ("require", "require_relative", "load"):
             return _text(src, node).strip()
@@ -1956,6 +2082,16 @@ def _import_statement(
     ):
         return _text(src, node).strip()
     return ""
+
+
+def _import_statements(
+    src: bytes, node: Node, lang: str, import_types: set[str], owner: Symbol | None
+) -> list[str]:
+    """`node`'s import statements: none, one, or one per name of a PHP `use` list."""
+    if node.type == "namespace_use_declaration" and (split := _php_use_clauses(src, node)):
+        return split
+    raw = _import_statement(src, node, lang, import_types, owner)
+    return [raw] if raw else []
 
 
 def _record_call(
@@ -2305,14 +2441,16 @@ def parse_source(
         ntype = node.type
         if ntype == "ERROR":
             final_errors += 1
-        raw = (
-            _import_statement(source, node, lang, import_types, owner) if ntype in importing else ""
+        raws = (
+            _import_statements(source, node, lang, import_types, owner)
+            if ntype in importing
+            else []
         )
-        if raw:
+        for raw in raws:
             raw = _safe_import(raw, lang) if redact else raw
             imports.append(raw[:300])
             imports_full.append((raw, node.start_point[0] + 1))
-        elif (
+        if (
             lang == "hcl"
             and owner is not None
             and ntype == "variable_expr"

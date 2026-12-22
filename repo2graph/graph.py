@@ -55,6 +55,7 @@ from .imports import (
     path_index,
     repo_context,
     resolve_import,
+    swift_module_files,
 )
 from .parse import (  # noqa: F401
     CONFIG_EXT,
@@ -1621,11 +1622,13 @@ def _add_imports(
                 continue  # a file never imports itself
             # A conditional export loads one of several files: each is a dependency.
             # A Go import names a package: every file of it is imported, not one.
-            alts = (
-                go_package_files(target, ctx)
-                if lang == "go"
-                else js_condition_targets(target, lang, file_index, ctx)
-            )
+            # So does a Swift `import Module`.
+            if lang == "go":
+                alts = go_package_files(target, ctx)
+            elif lang == "swift" and resolved:
+                alts = swift_module_files(target, resolved, ctx)
+            else:
+                alts = js_condition_targets(target, lang, file_index, ctx)
             for alt in alts if resolved else ():
                 if alt != resolved and alt != rel:
                     g.add_edge(
@@ -1639,7 +1642,7 @@ def _add_imports(
                         **forwards,
                         # Calls bind to one condition's file; the walk must not stop here.
                         # A Go package's files are each plainly imported: no `alternate`.
-                        **({} if lang == "go" else {"alternate": True}),
+                        **({} if lang in ("go", "swift") else {"alternate": True}),
                     )
             if resolved:
                 g.add_edge(
