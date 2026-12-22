@@ -51,6 +51,10 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- Java, Kotlin and C# `Type.method()` calls bind only that type's methods, never a same-named method of the calling class or directory (`Response.success()` no longer lands on the test's own `success()`); a type with no such method, or a library type like `Task`, is an external call.
+- A Java or Kotlin call of a name static-imported from a package outside the repository (`assertThat` from Truth) is an external call, not a repo method of the same name.
+- A Java, Kotlin or C# `x.m()` on a receiver that names no home for `m` now guesses at a same-directory method at low confidence, not 1.0.
+- A class never gets an INHERITS edge to itself (`class HttpException extends retrofit2.HttpException`, `PredicateBuilder : PredicateBuilder<object>`).
 - A build no longer hangs for minutes on a minified JS file: every symbol on its one long line had that line as its body, and the secret scan reran on it per symbol.
 - `diff --base-commit` and `--pr-mode` no longer mark every symbol of a file modified when a function is added with blank lines around it: blank added lines are module-level lines of no symbol.
 - A bare Python call of a name the file never imports no longer resolves as `imported_symbol` at confidence 1.0 because another name came from the same module.

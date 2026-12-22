@@ -246,6 +246,15 @@ def _external_names(
                 names[rel].add(leaf.split(".", 1)[0])
         if pf.lang == "python":
             names[rel] |= _python_external_names(pf, external_specs.get(rel, ()))
+        if pf.lang in ("java", "kotlin"):
+            # `import static com.google.common.truth.Truth.assertThat;` binds `assertThat`.
+            for imp in getattr(pf, "import_details", []):
+                if (
+                    imp.name
+                    and imp.name != "*"
+                    and f"{imp.module}.{imp.name}" in external_specs.get(rel, ())
+                ):
+                    names[rel].add(imp.alias or imp.name)
         if pf.lang not in ("javascript", "typescript", "tsx"):
             continue
         for imp in getattr(pf, "import_details", []):
@@ -1762,6 +1771,7 @@ class _CallResolver:
     ):
         self.g, self.parsed, self.max_call_candidates = g, parsed, max_call_candidates
         self._declared_types: dict[tuple[str, str], str | None] = {}  # (file, receiver) -> type
+        self._cs_types: dict[tuple[str, str], bool] = {}
         self.imported_files: dict[str, set[str]] = defaultdict(set)
         for e in g.edges:
             if (
@@ -1907,7 +1917,7 @@ class _CallResolver:
         clean_base = (
             base.split("[")[0].split("<")[0].split("::")[-1].split("\\")[-1].split(".")[-1].strip()
         )
-        base_cands = self.by_name.get(clean_base, [])
+        base_cands = [c for c in self.by_name.get(clean_base, []) if c != exclude_sid]
         # `urllib.request.Request` names the package's class, never a repo `Request`.
         head, dot, _ = base.partition(".")
         if dot and head in self.external_names.get(rel, ()):
@@ -2031,7 +2041,13 @@ class _CallResolver:
         self, rel: str, callee: str, sites: Iterable[Record], free_only: bool
     ) -> bool:
         """A bare call of an externally imported name, or every receiver outside the repository."""
-        if free_only and callee in self.external_names.get(rel, ()):
+        # JVM calls are never `free_only`, but a bare one of a static-imported name is free too.
+        bare = free_only or (
+            self.parsed[rel].lang in ("java", "kotlin")
+            and bool(sites)
+            and all(cd.get("receiver") == "none" for cd in sites)
+        )
+        if bare and callee in self.external_names.get(rel, ()):
             return True
         return bool(sites) and all(self._outside_receiver(rel, cd) for cd in sites)
 
@@ -2048,7 +2064,8 @@ class _CallResolver:
             return True
         head = cd.get("receiver_head", "")
         if re.fullmatch(r"[A-Z][a-z]\w*", root) and (
-            lang in ("java", "kotlin") or (lang == "csharp" and head.startswith("new "))
+            lang in ("java", "kotlin")
+            or (lang == "csharp" and (head.startswith("new ") or self._csharp_type_name(rel, root)))
         ):
             return True  # `List.of(...)`, `new List<int>().Add(1)`: a type the repo never defines
         return lang in (
@@ -2058,6 +2075,61 @@ class _CallResolver:
             "go",
             "python",
         ) and root in self.external_names.get(rel, ())
+
+    def _jvm_neighbour_guess(
+        self, rel: str, cands: list[str], sites: Iterable[Record], attr_only: bool
+    ) -> bool:
+        """A Java/Kotlin/C# `x.m()` whose receiver names no home for any same-directory
+        method `m` only guesses at it."""
+        return (
+            attr_only
+            and self.parsed[rel].lang in ("java", "kotlin", "csharp")
+            and all("." in self.g.nodes[c].get("qualname", "") for c in cands)
+            and not any(self.names_home(rel, cd, c) for cd in sites for c in cands)
+        )
+
+    def _csharp_type_name(self, rel: str, root: str) -> bool:
+        """`Task` in `Task.FromResult()`: no repo type, and no member of this file's own named so
+        (`Context.Run()` on a `Context` property is a value, not a type)."""
+        key = (rel, root)
+        if key not in self._cs_types:
+            text = _safe_read_bytes(Path(self.g.root) / rel).decode("utf-8", "replace")
+            member = rf"\b{root}\b\s*(?:\{{|=>|=[^=]|;)|[\w>\]]\s+{root}\s*[,)]"
+            self._cs_types[key] = not re.search(member, text)
+        return self._cs_types[key]
+
+    def _named_target(
+        self, rel: str, callee: str, sites: Sequence[Record], free_only: bool, all_cands: list[str]
+    ) -> tuple[list[str], str, int, bool] | None:
+        """The verdict when the call's own text settles it: external, or a named type's members."""
+        if self._stays_external(rel, callee, sites, free_only):
+            return [], "", 0, False
+        typed = self._type_qualified(rel, callee, sites, all_cands)
+        return None if typed is None else (typed, "static_type", 0, False)
+
+    def _type_qualified(
+        self, rel: str, callee: str, sites: Sequence[Record], all_cands: list[str]
+    ) -> list[str] | None:
+        """`Response.success()` in Java/Kotlin/C# names its type: only that type's members
+        qualify, never a same-named method of the caller's class or directory. None when the
+        call is not of that form; an empty list (external) when the type has no such member."""
+        if self.parsed[rel].lang not in ("java", "kotlin", "csharp") or not sites:
+            return None
+        heads = {str(cd.get("receiver_head") or "") for cd in sites}
+        if len(heads) != 1 or not all(cd.get("receiver") == "other" for cd in sites):
+            return None
+        head = heads.pop()
+        if not re.fullmatch(r"[A-Z]\w*", head) or head not in self.by_name:
+            return None
+        if own := [c for c in all_cands if head in self._cand_home(c)]:
+            return own
+        # `Child.parentStatic()`: a member `Child` inherits from a repo base.
+        return [
+            m
+            for cid in self.by_name[head]
+            if self.g.nodes[cid].get("kind") in ("class", "interface", "object", "struct")
+            for m in self._base_methods_with_uncertainty(cid, callee)[0]
+        ]
 
     def names_home(self, rel: str, cd: Record, cand: str) -> bool:
         """Whether a call's receiver visibly names where `cand` lives.
@@ -2370,8 +2442,8 @@ class _CallResolver:
         )
         if free_only:
             pool = _FreeNames(pool, self.methods)
-        if self._stays_external(rel, callee, sites, free_only):
-            return [], "", 0, False
+        if (early := self._named_target(rel, callee, sites, free_only, all_cands)) is not None:
+            return early
         scope_id = self.scope_of(rel, sym.parent)
         scope_members = self.members.get(scope_id, {}).get(callee, []) if scope_id else []
         if callee in facts.super_calls and callee not in facts.self_calls:
@@ -2454,7 +2526,8 @@ class _CallResolver:
             and not self._sealed_in_module(rel, c)
             and not self._free_on_attr(rel, c, sites)
         ]:
-            return tier4, "same_module", 3, False
+            # `client.newBuilder()` is no call of a neighbouring class's `newBuilder`.
+            return tier4, "same_module", 3, self._jvm_neighbour_guess(rel, tier4, sites, attr_only)
         globals_ = [
             c
             for c in self._drop_nested(all_cands, attr_only)
@@ -2507,7 +2580,9 @@ class _CallResolver:
         is not unique, and a call on a receiver that names no home for it is a guess among them
         (`session.request()`)."""
         if len(all_cands) == 1:
-            return globals_, "unique_global_name", 4, False
+            # `factory.init(null)` on a javax type is no call of the repo's lone `CipherSuite.init`.
+            guess = self._jvm_neighbour_guess(rel, globals_, sites, attr_only)
+            return globals_, "unique_global_name", 4, guess
         guess = attr_only and not any(self.names_home(rel, cd, globals_[0]) for cd in sites)
         return globals_, "ambiguous_global_name", 5, guess
 
@@ -2746,6 +2821,7 @@ class _CallResolver:
             if scip is not None and scip.base(rel, sid, sym, base, subtype, raw_base):
                 continue
             matched_base, base_cands = self.match_bases(rel, base, sym.parent, exclude_sid=sid)
+            matched_base = [c for c in matched_base if c != sid]  # a class never inherits itself
             if not matched_base:
                 self.g.stats["unresolved_bases"] += 1
                 continue
