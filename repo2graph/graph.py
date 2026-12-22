@@ -1819,6 +1819,9 @@ def _name_escapes(text: str | None, idents: dict[str, list[re.Match[str]]], name
     return False
 
 
+_LUA_STDLIB = frozenset({"table", "string", "math", "os", "io", "coroutine", "utf8", "debug"})
+
+
 #: Types every class extends: a call on one may dispatch to any repo override.
 _TOP_TYPES = frozenset({"Object", "Any", "object"})
 
@@ -1900,7 +1903,14 @@ class _CallResolver:
         self.by_name_dir: dict[tuple[str, str], list[str]] = defaultdict(list)
         self.sym_order: dict[str, int] = {}
         for nid, n in g.nodes.items():
-            if n["type"] == "symbol" and n.get("kind") != "property":
+            # By name alone, never an ambient declaration or an anonymous default export.
+            if (
+                n["type"] == "symbol"
+                and n.get("kind") not in ("property", "signature")
+                and not (
+                    n["name"] == "default" and n.get("lang") in ("javascript", "typescript", "tsx")
+                )
+            ):
                 self.by_name[n["name"]].append(nid)
                 path = n.get("path", "")
                 self.by_name_path[(n["name"], path)].append(nid)
@@ -2883,6 +2893,23 @@ class _CallResolver:
         )
         return untyped, shadowed
 
+    def _lua_reachable(self, sym: Symbol, cands: list[str], sites: Sequence[Record]) -> list[str]:
+        """`cands` a Lua call can name: a table's field only through that table, and a
+        stdlib table (`table.insert`) only when the repo defines that very table."""
+
+        def allows(nid: str, cd: Record) -> bool:
+            node = self.g.nodes[nid]
+            name, qualname = node["name"], node.get("qualname", "")
+            table = qualname[: -len(name) - 1] if qualname != name else ""
+            head = cd.get("lua_table", "")
+            if head == "self":
+                return not table or table == sym.parent
+            if head.split(".")[0] in _LUA_STDLIB:
+                return bool(table == head)
+            return not table or (bool(head) and (table == head or table.endswith(f".{head}")))
+
+        return [c for c in cands if not sites or any(allows(c, cd) for cd in sites)]
+
     def _resolve_call(
         self,
         rel: str,
@@ -2942,6 +2969,8 @@ class _CallResolver:
             chosen, res_kind, scope_dist, uncertain_base = self._choose(
                 rel, sym, sid, callee, facts, all_cands, in_type
             )
+        if getattr(self.parsed.get(rel), "lang", None) == "lua":
+            chosen = self._lua_reachable(sym, chosen, facts.details.get(callee, []))
         untyped_builtin, shadowed_builtin = self._guesses(rel, callee, chosen, res_kind, facts)
         if untyped_builtin and self._library_receiver(rel, facts.details.get(callee, [{}])):
             chosen = []  # `List<String> xs; xs.add(s)` is no call of a repo `Calc.add`

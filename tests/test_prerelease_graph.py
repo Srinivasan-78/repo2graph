@@ -226,8 +226,11 @@ def test_an_unknown_default_is_not_a_named_export(tmp_path, default):
         "a.ts": "import helper from './lib/m'\nexport function f() { helper() }\n",
     }
     got = edges(make(tmp_path, files), "a.ts::f")
+    # An anonymous default is its own `default` symbol now; never the named `helper`.
     assert all(
-        e["resolution_kind"] not in ("import_alias", "imported_symbol") for e in got.values()
+        e["resolution_kind"] not in ("import_alias", "imported_symbol")
+        for dst, e in got.items()
+        if dst != "sym:lib/m.ts::default"
     )
 
 

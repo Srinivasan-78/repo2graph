@@ -998,7 +998,8 @@ KIND_OUTSIDE = "external_receiver"
 CLASS_KINDS = frozenset(
     {"class", "interface", "struct", "enum", "protocol", "trait", "object", "type"}
 )
-_FUNC_KINDS = frozenset({"function", "method"})
+# "signature": a TS ambient declaration, reachable by import or typed receiver only.
+_FUNC_KINDS = frozenset({"function", "method", "signature"})
 # The `export` statements that name a module or a default: `export * [as x] [from]`,
 # `export {...} [from]`. Any other declares what its own file defines.
 

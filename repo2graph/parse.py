@@ -287,6 +287,10 @@ LANG_CFG: dict[str, LangConfig] = {
             "class": "class",
             # `export const api = { get: () => 1 }`; see _resolve_kind.
             "pair": "maybe_function",
+            # `export default () => 2`: a symbol only there; see _is_default_export.
+            "arrow_function": "maybe_default",
+            "function_expression": "maybe_default",
+            "generator_function": "maybe_default",
         },
         "call_types": {"call_expression", "new_expression"},
         "import_types": {"import_statement", "export_statement"},
@@ -338,6 +342,11 @@ LANG_CFG: dict[str, LangConfig] = {
             "singleton_method": "method",
             "class": "class",
             "module": "module",
+            # `attr_reader :x`, `define_method(:x)`, `alias`, `S = Struct.new do`.
+            "simple_symbol": "ruby_dsl",
+            "call": "ruby_dsl",
+            "alias": "ruby_dsl",
+            "assignment": "ruby_dsl",
         },
         "call_types": {"call"},
         "import_types": set(),
@@ -390,6 +399,7 @@ LANG_CFG: dict[str, LangConfig] = {
             "member_call_expression",
             "scoped_call_expression",
             "object_creation_expression",
+            "nullsafe_member_call_expression",  # `$a?->help()`
         },
         "import_types": {"namespace_use_declaration"},
         "doc": "jsdoc",
@@ -485,6 +495,9 @@ LANG_CFG["typescript"]["kind_map"] = dict(
     abstract_class_declaration="class",
     internal_module="namespace",
     abstract_method_signature="method",
+    # Ambient `declare function f()` / `declare class C { m() }`; see _is_redundant_stub.
+    function_signature="signature",
+    method_signature="signature",
     # TypeScript's grammar names the class-field node differently from
     # JavaScript's `field_definition`, so inheriting the map is not enough.
     public_field_definition="maybe_function",
@@ -825,6 +838,201 @@ _FIXED_NAMES = {
 }
 
 
+_ANONYMOUS_VALUES = ("arrow_function", "function_expression", "generator_function", "class")
+
+
+def _is_default_export(node: Node) -> bool:
+    """Whether `node` is the function or class of `export default <value>`, `memo()` included."""
+    up = node.parent
+    for _ in range(6):
+        if up is None:
+            break
+        if up.type == "export_statement":
+            value = up.child_by_field_name("value")
+            return value is not None and (value == node or _unwrap_function(value, True) == node)
+        up = up.parent
+    return False
+
+
+def _py_overload(node: Node, src: bytes) -> bool:
+    return node.type == "decorated_definition" and any(
+        c.type == "decorator"
+        and _text(src, c).lstrip("@ ").split("(")[0].strip().rpartition(".")[2] == "overload"
+        for c in node.children
+    )
+
+
+def _definition_of(node: Node) -> Node:
+    """The definition under `@dec`, `export` and `declare` wrappers."""
+    for _ in range(3):
+        if node.type == "decorated_definition":
+            node = node.child_by_field_name("definition") or node
+        elif node.type in ("export_statement", "ambient_declaration"):
+            node = node.child_by_field_name("declaration") or (
+                node.named_children[0] if node.named_children else node
+            )
+        else:
+            break
+    return node
+
+
+def _is_redundant_stub(src: bytes, node: Node) -> bool:
+    """An `@overload` stub or TS signature that a sibling implements, or repeats.
+
+    One symbol per name: the implementation, else the first stub.
+    """
+    if node.type == "decorated_definition":
+        if not _py_overload(node, src):
+            return False
+    elif node.type not in ("function_signature", "method_signature"):
+        return False
+    stub = _definition_of(node)
+    name = stub.child_by_field_name("name")
+    top = node
+    while top.parent is not None and top.parent.type in ("export_statement", "ambient_declaration"):
+        top = top.parent
+    if name is None or top.parent is None:
+        return False
+    for sibling in top.parent.named_children:
+        other = _definition_of(sibling)
+        n = other.child_by_field_name("name")
+        if sibling == top or n is None or _text(src, n) != _text(src, name):
+            continue
+        is_stub = _py_overload(sibling, src) or other.type == stub.type != "function_definition"
+        if not is_stub or sibling.start_byte < top.start_byte:
+            return True
+    return False
+
+
+_RUBY_ATTRS = ("attr_accessor", "attr_reader", "attr_writer", "attr")
+
+
+def _ruby_literal(src: bytes, node: Node | None) -> str:
+    """`:name` or `"name"` -> `name`; "" for anything computed."""
+    if node is None or node.type not in ("simple_symbol", "string", "identifier"):
+        return ""
+    name = _text(src, node).strip("\"'").removeprefix(":")
+    return name if re.fullmatch(r"\w+[?!=]?", name) else ""
+
+
+def _ruby_bare_method(src: bytes, call: Node) -> str:
+    """The method name of a receiverless call, else ""."""
+    method = call.child_by_field_name("method")
+    if method is None or call.child_by_field_name("receiver") is not None:
+        return ""
+    return _text(src, method)
+
+
+def _ruby_dsl(src: bytes, node: Node) -> tuple[str | None, str | None, str]:
+    """(kind, name, aliased method) of a definition Ruby makes without `def`."""
+    if node.type == "simple_symbol":
+        args = node.parent
+        call = args.parent if args is not None and args.type == "argument_list" else None
+        method = _ruby_bare_method(src, call) if call is not None else ""
+        name = _ruby_literal(src, node)
+        if method in _RUBY_ATTRS and name:
+            return "property", name + ("=" if method == "attr_writer" else ""), ""
+    elif node.type == "call":
+        method = _ruby_bare_method(src, node)
+        args = node.child_by_field_name("arguments")
+        if method in ("define_method", "alias_method") and args is not None and args.named_children:
+            values = args.named_children
+            target = _ruby_literal(src, values[1]) if method == "alias_method" else ""
+            return "method", _ruby_literal(src, values[0]) or None, target
+    elif node.type == "alias":
+        name = _ruby_literal(src, node.child_by_field_name("name"))
+        return "method", name or None, _ruby_literal(src, node.child_by_field_name("alias"))
+    elif node.type == "assignment":
+        left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
+        if (
+            left is not None
+            and left.type == "constant"
+            and right is not None
+            and right.type == "call"
+            and right.child_by_field_name("block") is not None
+            and (recv := right.child_by_field_name("receiver")) is not None
+            and _text(src, recv) in ("Struct", "Class", "Module")
+            and (method_node := right.child_by_field_name("method")) is not None
+            and _text(src, method_node) == "new"
+        ):
+            return ("module" if _text(src, recv) == "Module" else "class"), _text(src, left), ""
+    return None, None, ""
+
+
+#: Parents under which a bare Ruby identifier is a whole statement.
+_RUBY_STATEMENTS = frozenset(
+    {"body_statement", "block_body", "then", "else", "do", "begin", "ensure"}
+)
+_RUBY_MODIFIERS = ("if_modifier", "unless_modifier", "while_modifier", "until_modifier")
+
+
+def _ruby_statement(node: Node) -> bool:
+    up = node.parent
+    if up is None:
+        return False
+    if up.type in _RUBY_STATEMENTS:
+        return True
+    return up.type in (*_RUBY_MODIFIERS, "method", "singleton_method") and (
+        up.child_by_field_name("body") == node
+    )
+
+
+def _ruby_locals(src: bytes, node: Node) -> set[str]:
+    """Every name the method around `node` binds: parameters, assignments, patterns."""
+    top = node
+    while top.parent is not None and top.type not in (
+        "method",
+        "singleton_method",
+        "class",
+        "module",
+    ):
+        top = top.parent
+    # A regex's named captures bind locals too.
+    names = set(re.findall(r"\(\?<([a-z_]\w*)>", _text(src, top)))
+    stack = [(top, False)]
+    while stack:
+        cur, binding = stack.pop()
+        if binding and cur.type in ("identifier", "hash_key_symbol"):
+            names.add(_text(src, cur).rstrip(":"))
+        for i, c in enumerate(cur.children):
+            field_name = cur.field_name_for_child(i)
+            binds = (
+                binding
+                or c.type.endswith(("_parameters", "_pattern"))
+                or c.type in ("exception_variable", "left_assignment_list")
+                or (field_name == "left" and cur.type in ("assignment", "operator_assignment"))
+                or (field_name == "pattern" and cur.type != "call")
+            )
+            # `a.b = 1` and `a[i] = 1` read `a`; they bind nothing.
+            stack.append((c, binds and c.type not in ("call", "element_reference")))
+    return names
+
+
+def _add_ruby_bare_calls(
+    src: bytes, symbols: list[Symbol], pending: list[tuple[Symbol, Node | None, str, int]]
+) -> None:
+    """`helper` with no parens or arguments is a call, when the same class defines it."""
+    defined = {
+        (s.parent, s.name, s.signature.startswith("def self."))
+        for s in symbols
+        if s.kind == "method"
+    }
+    local: dict[int, set[str]] = {}
+    for owner, node, name, line in pending:
+        if (owner.parent, name, owner.signature.startswith("def self.")) not in defined:
+            continue
+        if node is not None:
+            key = id(owner)
+            if key not in local:
+                local[key] = _ruby_locals(src, node)
+            if name in local[key]:
+                continue
+        owner.calls.append(name)
+        owner.call_details.append(
+            {"name": name, "kind": "static", "line": line} | _receiver_fields("", False)
+        )
+
+
 def _name_of(src: bytes, node: Node, lang: str) -> str | None:
     if lang == "lua" and node.type == "assignment_statement":
         # shortcut: single assignment only; `a, b = f, g` is skipped.
@@ -836,6 +1044,9 @@ def _name_of(src: bytes, node: Node, lang: str) -> str | None:
         return None  # `[k] = v`: the key is computed
     if lang == "csharp" and (member := _csharp_member_name(src, node)):
         return member
+    if node.type in _ANONYMOUS_VALUES and _is_default_export(node):
+        n = node.child_by_field_name("name")
+        return _text(src, n) if n is not None else "default"
     if node.type == "assignment_expression":
         target = _js_member_assignment(src, node)
         return target[1] if target else None
@@ -1880,6 +2091,11 @@ def _declaration_export(lang: str, node: Node, sym: Symbol) -> list[ImportDetail
         and not any(child.type == "default" for child in parent.children)
     ):
         return [ImportDetail(f"export {{ {sym.name} }}", "", sym.name, line=sym.start_line)]
+    if lang in ("javascript", "typescript", "tsx") and (
+        node.type in _ANONYMOUS_VALUES and _is_default_export(node)
+    ):
+        raw = f"export {{ {sym.name} as default }}"
+        return [ImportDetail(raw, "", sym.name, "default", line=sym.start_line)]
     if (
         lang not in ("javascript", "typescript", "tsx")
         or node.type != "variable_declarator"
@@ -2281,6 +2497,13 @@ def _record_call(
     if redact and any(q in head for q in "\"'`"):
         # A chained call's receiver holds its arguments: `client(key="...").list()`.
         detail["receiver_head"] = redact_content(head)[0]
+    if (
+        lang == "lua"
+        and (target := node.child_by_field_name("name")) is not None
+        and (table := target.child_by_field_name("table")) is not None
+    ):
+        # Its own key: `receiver` stays "none", so name resolution is otherwise unchanged.
+        detail["lua_table"] = _text(src, table)[:200]
     owner.call_details.append(detail)
     binds.call(owner, detail, node)
     if node.type == "macro_invocation":
@@ -2404,6 +2627,12 @@ def _resolve_kind(
     """Settle a provisional `maybe_*` / `hcl` kind into a real kind (or None) and name."""
     if node.type in _C_SPECIFIERS and node.child_by_field_name("body") is None:
         return None, name  # `struct T *x;`, `enum E f(void)`: a use of the type, not its definition
+    if node.type == "method_signature" and (
+        node.parent is None or node.parent.type != "class_body"
+    ):
+        return None, name  # an interface's or type literal's member: not a symbol here
+    if kind == "maybe_default":
+        return (_function_kind(owner) if _is_default_export(node) else None), name
     if kind == "maybe_function":
         if lang == "lua":
             value = node.child_by_field_name("value")
@@ -2524,6 +2753,31 @@ def _add_decorators(
         walk = walk.prev_sibling
 
 
+def _lua_table_name(src: bytes, field_node: Node) -> str | None:
+    """`t` (or `t.sub`) for a field of `t = {...}`; None for a table no name is bound to."""
+    names: list[str] = []
+    node = field_node.parent  # the table_constructor
+    for _ in range(8):
+        up = node.parent if node is not None else None
+        if node is None or up is None:
+            break
+        if up.type == "field" and (key := up.child_by_field_name("name")) is not None:
+            names.append(_text(src, key))
+            node = up.parent
+            continue
+        stmt = up.parent
+        if up.type == "expression_list" and stmt is not None:
+            if stmt.type == "assignment_statement" and stmt.named_child_count == 2:
+                targets = stmt.named_children[0].named_children
+                values = up.named_children
+                i = values.index(node)
+                if i < len(targets):
+                    names.append(_text(src, targets[i]).strip())
+                    return ".".join(reversed(names))
+        break
+    return None
+
+
 def _new_symbol(
     src: bytes,
     node: Node,
@@ -2547,6 +2801,8 @@ def _new_symbol(
         recv_type = _go_receiver_type(src, node)
     elif lang == "kotlin" and ntype == "function_declaration" and not scope:
         recv_type = _kotlin_receiver_type(src, node)
+    elif lang == "lua" and ntype == "field":
+        recv_type = _lua_table_name(src, node)  # `t.insert`, never a bare `insert`
     elif ntype == "assignment_expression" and (t := _js_member_assignment(src, node)):
         recv_type = t[0]
     elif lang in ("c", "cpp", "objc") and ntype == "function_definition":
@@ -2576,6 +2832,47 @@ def _new_symbol(
         if ret is not None:
             sym.returns = annotation_type(_text(src, ret), ts=lang != "python")
     return sym, sym_scope
+
+
+_STUB_TYPES = ("decorated_definition", "function_signature", "method_signature")
+
+
+def _skip_or_note(
+    src: bytes,
+    node: Node,
+    lang: str,
+    owner: Symbol | None,
+    bare: list[tuple[Symbol, Node | None, str, int]],
+) -> bool:
+    """True for a redundant stub, whose parameters must not bind in the enclosing scope
+    either. Also notes a Ruby identifier that may be a call."""
+    if node.type in _STUB_TYPES:
+        return _is_redundant_stub(src, node)
+    if (
+        lang == "ruby"
+        and node.type == "identifier"
+        and owner is not None
+        and owner.kind == "method"
+        and _ruby_statement(node)
+    ):
+        bare.append((owner, node, _text(src, node), node.start_point[0] + 1))
+    return False
+
+
+def _symbol_of(
+    src: bytes,
+    node: Node,
+    lang: str,
+    kind: str,
+    value_name: str | None,
+    owner: Symbol | None,
+    rs: _RefState | None,
+) -> tuple[str | None, str | None, str]:
+    """(kind, name, Ruby aliased method) of a `kind_map` node."""
+    if kind == "ruby_dsl":
+        return _ruby_dsl(src, node)
+    name = value_name or _name_of(src, node, lang)
+    return (*_resolve_kind(src, node, lang, kind, name, owner, rs), "")
 
 
 def parse_source(
@@ -2628,11 +2925,14 @@ def parse_source(
     ref_of = _py_ref if lang == "python" else _js_ref
     binds = Bindings(source, lang)
     importing = import_types | _IMPORTS_BY_TEXT.get(lang, set())
+    # Ruby `helper`: (caller, identifier or None for an alias, name, line).
+    bare: list[tuple[Symbol, Node | None, str, int]] = []
     while stack:
         node, scope, owner = stack.pop()
         ntype = node.type
-        if ntype == "ERROR":
-            final_errors += 1
+        if _skip_or_note(source, node, lang, owner, bare):
+            continue
+        final_errors += ntype == "ERROR"
         raws = (
             _import_statements(source, node, lang, import_types, owner)
             if ntype in importing
@@ -2670,8 +2970,7 @@ def parse_source(
             kind, value_name = _py_value_symbol(source, node, owner)
         child_scope, child_owner = scope, owner
         if kind is not None:
-            name = value_name or _name_of(source, node, lang)
-            kind, name = _resolve_kind(source, node, lang, kind, name, owner, rs)
+            kind, name, aliased = _symbol_of(source, node, lang, kind, value_name, owner, rs)
             if kind and name:
                 sym, sym_scope = _new_symbol(
                     source,
@@ -2695,6 +2994,7 @@ def parse_source(
                     if go_recv:
                         go_self[id(sym)] = frozenset({go_recv})
                 symbols.append(sym)
+                bare.extend([(sym, None, aliased, sym.start_line)] if aliased else [])
                 declaration_exports.extend(_declaration_export(lang, node, sym))
                 if kind not in VALUE_KINDS:
                     child_scope, child_owner = (*sym_scope, sym.name), sym
@@ -2704,6 +3004,7 @@ def parse_source(
         for c in reversed(node.named_children):
             stack.append((c, child_scope, child_owner))
 
+    _add_ruby_bare_calls(source, symbols, bare)
     if rs is not None:
         _finish_refs(symbols, rs)
     binds.finish(symbols)
@@ -2771,7 +3072,7 @@ class ChunkedParsedFile(ParsedFile):
 # Bump whenever extraction output or a cache entry's shape changes: an older
 # cache is ignored wholesale, never half-read, so an incremental build can never
 # differ from a full one. The per-version history is in git.
-PARSE_CACHE_FORMAT = 25  # 25: review round 2 extraction (C/C++ operators, includes, typedefs; C# ctors, enums, members; PHP traits, enums, grouped use, include; Ruby mixins; Bash source; Swift init, protocols, modules; Java/Kotlin/Scala imports, annotations, Scala defs, Lua assigned functions); 24: 23's restriction undone (it dropped `got.extend` and zod's `inst._zod.parse`); 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
+PARSE_CACHE_FORMAT = 26  # 26: default exports, TS ambient, PHP ?->, Ruby bare calls/DSL, @overload; 25: review round 2 extraction (C/C++ operators, includes, typedefs; C# ctors, enums, members; PHP traits, enums, grouped use, include; Ruby mixins; Bash source; Swift init, protocols, modules; Java/Kotlin/Scala imports, annotations, Scala defs, Lua assigned functions); 24: 23's restriction undone (it dropped `got.extend` and zod's `inst._zod.parse`); 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
 
 
 def cache_entry(
