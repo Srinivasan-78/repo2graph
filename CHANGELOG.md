@@ -51,6 +51,9 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- A bare JS/TS package import (`from 'react'`) no longer binds to a same-named repo file
+  (`src/react.ts`, which then imported itself); a tsconfig/jsconfig `baseUrl` now resolves
+  `components/App` under it, as TypeScript does. No file imports itself in any language.
 - JavaScript/TypeScript functions wrapped in `as`, `satisfies`, `!`, or a module-level
   `memo(...)`/`forwardRef(...)`-style call are symbols: zustand's `create` and `createStore`
   were missing, so 204 calls to them read as external.

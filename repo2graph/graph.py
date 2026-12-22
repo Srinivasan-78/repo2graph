@@ -1564,6 +1564,8 @@ def _add_imports(
         )
         for target in import_targets(raw_imp, lang):
             resolved = resolve_import(target, rel, lang, file_index, ctx)
+            if resolved == rel:
+                continue  # a file never imports itself
             # A conditional export loads one of several files: each is a dependency.
             # A Go import names a package: every file of it is imported, not one.
             alts = (

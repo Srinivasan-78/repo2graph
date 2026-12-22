@@ -356,6 +356,8 @@ def _tsconfig_paths(root: Path, rel_dir: str = "") -> list[tuple[str, str, bool,
             paths, paths_dir, base = _ts_paths_chain(root, cfg)
             if paths is not None:
                 table += _ts_table(paths, base or paths_dir or rel_dir or ".")
+            if base is not None:  # `baseUrl` alone resolves `components/App` under it (CRA)
+                table.append(("", "", True, [posixpath.join(base, "*")]))
         if table:
             # Longest prefix first, as TypeScript picks the most specific pattern.
             return sorted(table, key=lambda row: -len(row[0]))
@@ -384,7 +386,7 @@ def _js_cands(
         aliased = (own and js_alias_paths(target, {"js_paths": own})) or js_alias_paths(target, ctx)
         if aliased:
             return [c for a in aliased for c in _js_stem_cands(a, lang)]
-        return [f"src/{target}.ts", f"src/{target}.js"]
+        return []  # a bare specifier is a package, never a same-stem repo file
     return _js_stem_cands(_relative_base(src_dir, target), lang)
 
 
