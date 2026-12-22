@@ -125,7 +125,7 @@ UNTYPED_RECEIVER_BUILTIN_METHODS = frozenset(
         "append", "extend", "insert", "remove", "index", "count", "sort",
         "reverse", "push", "shift", "unshift", "slice", "splice", "concat",
         "map", "filter", "reduce", "forEach", "find", "findIndex", "some",
-        "every", "includes", "indexOf", "contains", "size", "isEmpty",
+        "every", "includes", "indexOf", "contains", "size", "length", "isEmpty",
         # strings
         "join", "split", "strip", "lstrip", "rstrip", "replace", "format",
         "startswith", "endswith", "startsWith", "endsWith", "lower", "upper",
@@ -220,6 +220,11 @@ _RUST_STD_TYPES = frozenset(
     " Arc Mutex RwLock Cell RefCell OnceCell Command Duration Instant SystemTime Option Result"
     " Cow OsString OsStr Ordering Wrapping NonNull PhantomData Weak Condvar Barrier".split()
 )
+#: Receivers that still name the caller's own class, though not classified "self".
+_OWN_CLASS_HEADS = frozenset(
+    {"self.class", "self.__class__", "type(self)", "this.constructor", "$self", "that", "_this"}
+)
+_RUBY_CONSTANT_RE = re.compile(r"(?:::)?(?:[A-Z]\w*::)*([A-Z]\w*)")
 # Declarations that are no call target and no base, in any tier.
 _NEVER_CALLED = frozenset({"property", "extension", "method_signature", "macro"})
 
@@ -2245,6 +2250,10 @@ class _CallResolver:
         call is not of that form; an empty list (external) when the type has no such member."""
         if self.parsed[rel].lang == "rust":
             return self._rust_type_path(rel, sites, all_cands)
+        if self.parsed[rel].lang == "cpp":
+            return self._cpp_std_path(sites, all_cands)
+        if self.parsed[rel].lang == "ruby":
+            return self._ruby_constant(callee, sites, all_cands)
         if self.parsed[rel].lang not in ("java", "kotlin", "csharp") or not sites:
             return None
         heads = {str(cd.get("receiver_head") or "") for cd in sites}
@@ -2271,6 +2280,119 @@ class _CallResolver:
             if any(not self.match_bases(crel, b, exclude_sid=cid)[0] for b in bases):
                 return None
         return []
+
+    def _cpp_std_path(self, sites: Sequence[Record], all_cands: list[str]) -> list[str] | None:
+        """`std::move()` is the standard library's: only what the repo itself declares inside
+        `namespace std` qualifies."""
+        if not sites or not all(
+            cd.get("receiver_static")
+            and str(cd.get("receiver_head") or "").lstrip(":").split("::")[0] == "std"
+            for cd in sites
+        ):
+            return None
+        return [c for c in all_cands if self.g.nodes[c].get("qualname", "").startswith("std.")]
+
+    def _ruby_constant(
+        self, callee: str, sites: Sequence[Record], all_cands: list[str]
+    ) -> list[str] | None:
+        """`IndifferentHash.new` names its class: only that constant's own or inherited methods,
+        never an enclosing class's `self.new`. None when the receiver is no one constant."""
+        found = [
+            _RUBY_CONSTANT_RE.fullmatch(str(cd.get("receiver_head") or ""))
+            for cd in sites
+            if cd.get("receiver") == "other"
+        ]
+        consts = [m.group(1) for m in found if m]
+        if not sites or len(consts) != len(sites):
+            return None
+        targets: dict[str, None] = {}
+        for const in dict.fromkeys(consts):
+            types = [
+                c
+                for c in self.by_name.get(const, ())
+                if self.g.nodes[c]["kind"] in ("class", "module")
+            ]
+            if not types and const.isupper():
+                return None  # `LOGGER.info`: a constant holding a value of unknown type
+            own = [
+                c
+                for c in all_cands
+                if re.split(r"\.|::", self.g.nodes[c].get("qualname", ""))[-2:-1] == [const]
+            ]
+            inherited = [
+                m for c in types for m in self._base_methods_with_uncertainty(c, callee)[0]
+            ]
+            targets.update(dict.fromkeys(own or inherited))
+        return list(targets)
+
+    def _names_own_class(self, rel: str, owner: str, cd: Record) -> bool:
+        """Whether a receiver visibly is the class `owner`: `Owner.m()`, `new Owner().m()`,
+        `self.class.m`, or a name the file declares with that type (`Owner other`)."""
+        head = str(cd.get("receiver_head") or "")
+        o = re.escape(owner)
+        if head in _OWN_CLASS_HEADS or head.endswith(".this"):
+            return True
+        if re.fullmatch(rf"(?:new\s+)?(?:[\w$]+(?:\.|::))*{o}(?:<.*>)?(?:\(\))?", head):
+            return True
+        if not head.isidentifier():
+            return False
+        h = re.escape(head)
+        return bool(
+            re.search(
+                rf"\b{o}(?:<[^;(){{}}=\n]{{0,200}}>)?[ \t&*?\[\]]+{h}\b"
+                rf"|\b{h}[ \t]*:?=?[ \t]*(?:new[ \t]+|mut[ \t]+|[&*])*{o}\b",
+                self._file_text(rel) or "",
+            )
+        )
+
+    def _foreign_receiver(self, rel: str, sym: Symbol, sites: Sequence[Record]) -> bool:
+        """Every call is on an expression that does not visibly name the caller's own class."""
+        owner = _last_segment(sym.parent or "")
+        return bool(sites) and all(
+            cd.get("receiver") == "other" and not self._names_own_class(rel, owner, cd)
+            for cd in sites
+        )
+
+    @staticmethod
+    def _keeps_own_as_guess(
+        sites: Sequence[Record],
+        scope_members: list[str],
+        all_cands: list[str],
+        pool: Container[str],
+    ) -> bool:
+        """Whether a foreign-receiver call still possibly means the caller's own method: there
+        is no other definition, or `$this->a()->b()` may well return the caller's class."""
+        heads = [str(cd.get("receiver_head", "")) for cd in sites]
+        fluent = all(h.startswith(("$this->", "this.", "self.")) and h.endswith(")") for h in heads)
+        return fluent or all(c in scope_members or c not in pool for c in all_cands)
+
+    def _kotlin_unreachable(
+        self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record], all_cands: list[str]
+    ) -> set[str]:
+        """Methods a bare Kotlin call cannot name: those of no enclosing class or its bases.
+        `check()` / `require()` are the stdlib's, not another class's method."""
+        if (
+            self.parsed[rel].lang != "kotlin"
+            or not sites
+            or callee in self.import_bound.get(rel, {})
+            or not all(cd.get("receiver") == "none" and not cd.get("local") for cd in sites)
+        ):
+            return set()
+        enclosing = set(sym.qualname.split("."))  # a class initializer is its own caller
+        reachable = {
+            m
+            for name in enclosing
+            for cid in self.by_name.get(name, ())
+            for m in self._base_methods_with_uncertainty(cid, callee)[0]
+        }
+        return {
+            c
+            for c in all_cands
+            if c in self.methods
+            and self.g.nodes[c].get("kind") in ("function", "method")  # not a nested class
+            and c not in reachable
+            and not enclosing & set(self.g.nodes[c].get("qualname", "").split(".")[:-1])
+        }
 
     def _go_types_on_attr(self, rel: str, cands: list[str], sites: Sequence[Record]) -> set[str]:
         """Go types a member call names no home for: `r.Context()` never calls a `Context`."""
@@ -2639,9 +2761,11 @@ class _CallResolver:
         # The caller is a candidate only when one of its calls can be a self-call.
         sites = facts.details.get(callee, ())
         excluded = self._go_types_on_attr(rel, all_cands, sites)
+        excluded |= self._kotlin_unreachable(rel, sym, callee, sites, all_cands)
         pool: Container[str] = _AllExcept(excluded if recurse_ok else {sid, *excluded})
         # Bare, and not through a local alias, so never one of a type's methods.
-        free_only = self.parsed[rel].lang in BINDING_LANGS and bool(sites)
+        # A bare PHP `substr()` is a function, never a method.
+        free_only = self.parsed[rel].lang in BINDING_LANGS | {"php"} and bool(sites)
         free_only = free_only and all(
             cd.get("receiver") == "none" and not cd.get("local") for cd in sites
         )
@@ -2652,22 +2776,20 @@ class _CallResolver:
         scope_id = self.scope_of(rel, sym.parent)
         scope_members = self.members.get(scope_id, {}).get(callee, []) if scope_id else []
         if callee in facts.super_calls and callee not in facts.self_calls:
-            # `super().m()` names an ancestor's implementation: only a method on a
-            # resolved base qualifies, never the name tiers; else CALLS_EXTERNAL.
-            pkey = symbol_parent_key(sym)
-            if pkey:
-                inherited, uncertain = self._resolve_super_sites(
-                    rel, sym, f"sym:{rel}::{pkey}", callee, sites
-                )
-                if inherited:
-                    return inherited, "base_class", 0, uncertain
-            return [], "", 0, False
+            return self._super_choice(rel, sym, callee, sites)
         if recurse_ok and sid in all_cands:
             # Tier 0: direct recursion; inside a type an overload set comes back whole.
             if sym.parent and len(scope_members) > 1 and sid in scope_members:
                 return scope_members, "same_class", 0, False
             return [sid], "self_recursive", 0, False
-        if scope_id and (tier1 := [c for c in scope_members if c != sid]):
+        tier1 = [c for c in scope_members if c != sid]
+        if in_type and tier1 and self._foreign_receiver(rel, sym, sites):
+            # `new X().A().M()` is no call of the caller's own `M`: other definitions win.
+            if self._keeps_own_as_guess(sites, scope_members, all_cands, pool):
+                return tier1, "same_class", 0, True
+            pool = _AllExcept({sid, *excluded, *scope_members})
+            tier1 = []
+        if scope_id and tier1:
             # Tier 1: same class / enclosing scope (Go: the receiver type's package).
             if not (free_only and in_type):
                 return tier1, "same_class", 0, False
@@ -2745,6 +2867,20 @@ class _CallResolver:
             return self._lone_global(rel, globals_, all_cands, sites, attr_only)
         if len(globals_) > 1:
             return self._jvm_visible(rel, globals_), "ambiguous_global_name", 5, False
+        return [], "", 0, False
+
+    def _super_choice(
+        self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record]
+    ) -> tuple[list[str], str, int, bool]:
+        """`super().m()` names an ancestor's implementation: only a method on a resolved
+        base qualifies, never the name tiers; else CALLS_EXTERNAL."""
+        pkey = symbol_parent_key(sym)
+        if pkey:
+            inherited, uncertain = self._resolve_super_sites(
+                rel, sym, f"sym:{rel}::{pkey}", callee, sites
+            )
+            if inherited:
+                return inherited, "base_class", 0, uncertain
         return [], "", 0, False
 
     def _unbound_python_name(self, rel: str, callee: str, sites: Sequence[Record]) -> bool:
