@@ -1753,17 +1753,16 @@ _JS_TEXT_OR_COMMENT_RE = re.compile(
 )
 
 
-def _name_escapes(path: Path, name: str) -> bool:
-    """Whether `name` is used in `path` other than where a non-exported function
-    defines it and where it is called. Unreadable, or in doubt: it escapes."""
-    try:
-        text = path.read_text("utf8", "replace")
-    except OSError:
+_JS_IDENT_RE = re.compile(r"(?<![\w$.])[A-Za-z_$][\w$]*")
+
+
+def _name_escapes(text: str | None, idents: dict[str, list[re.Match[str]]], name: str) -> bool:
+    """Whether `name` is used in `text` (a file with strings kept and comments blanked;
+    `idents` its bare identifiers by name) other than where a non-exported function
+    defines it and where it is called. Unreadable (None), or in doubt: it escapes."""
+    if text is None or not name or not re.fullmatch(r"[A-Za-z_$][\w$]*", name):
         return True
-    text = _JS_TEXT_OR_COMMENT_RE.sub(lambda m: m.group(1) or " ", text)
-    if not name or not re.fullmatch(r"[A-Za-z_$][\w$]*", name):
-        return True
-    for m in re.finditer(rf"(?<![\w$.]){re.escape(name)}(?![\w$])", text):
+    for m in idents.get(name, ()):
         after = text[m.end() : m.end() + 40].lstrip()
         before = _JS_DEF_BEFORE_RE.search(text[max(0, m.start() - 60) : m.start()])
         if before is not None:
@@ -1868,6 +1867,10 @@ class _CallResolver:
                 self.sym_order[nid] = len(self.sym_order)
         # (file, name) -> whether a JS/TS function's name leaves its file.
         self._escapes: dict[tuple[str, str], bool] = {}
+        # Per-build file text, read once through the hash-checked reader (None: unreadable).
+        self._reader = _reread_as_parsed(g, Path(g.root))
+        self._texts: dict[str, str | None] = {}
+        self._stripped: dict[str, tuple[str | None, dict[str, list[re.Match[str]]]]] = {}
         # target -> the ambiguous CALLS edge to it from the symbol being resolved.
         self._maybes: dict[str, Record] = {}
         # external node -> the CALLS_EXTERNAL edge to it from that symbol.
@@ -2122,6 +2125,15 @@ class _CallResolver:
             )
         )
 
+    def _file_text(self, rel: str) -> str | None:
+        """`rel` as parsed, decoded once per build; None when it vanished or changed."""
+        if rel not in self._texts:
+            try:
+                self._texts[rel] = self._reader(Path(self.g.root) / rel).decode("utf-8", "replace")
+            except (OSError, ParseError):
+                self._texts[rel] = None
+        return self._texts[rel]
+
     def _declared_names(self, rel: str, head: str) -> set[str]:
         """Types `head` is declared or built with in `rel`: `Helper _helper;`, `pet: Pet`,
         `var s = new ParseStatus()`. Scope is not tracked: every declaration in the file."""
@@ -2129,10 +2141,10 @@ class _CallResolver:
         if key not in self._head_types:
             types: set[str] = set()
             if head.isidentifier():
-                text = _safe_read_bytes(Path(self.g.root) / rel).decode("utf-8", "replace")
+                text = self._file_text(rel) or ""
                 h = re.escape(head)
                 for a, b, c in re.findall(
-                    rf"\b([A-Z]\w*)[ \t]*(?:<[^;(){{}}=\n]*>)?[ \t]+{h}[ \t]*[=;,)]"
+                    rf"\b([A-Z]\w*)[ \t]*(?:<[^;(){{}}=\n]{{0,200}}>)?[ \t]+{h}[ \t]*[=;,)]"
                     rf"|\b{h}[ \t]*:[ \t]*([A-Z]\w*)|\b{h}[ \t]*=[ \t]*new[ \t]+([A-Z]\w*)",
                     text,
                 ):
@@ -2515,7 +2527,18 @@ class _CallResolver:
             return False
         key = (path, node.get("name") or "")
         if key not in self._escapes:
-            self._escapes[key] = _name_escapes(Path(self.g.root) / path, key[1])
+            if path not in self._stripped:  # strip and tokenise once per file, not per name
+                raw = self._file_text(path)
+                text = (
+                    None
+                    if raw is None
+                    else _JS_TEXT_OR_COMMENT_RE.sub(lambda m: m.group(1) or " ", raw)
+                )
+                idents: dict[str, list[re.Match[str]]] = defaultdict(list)
+                for m in _JS_IDENT_RE.finditer(text or ""):
+                    idents[m.group(0)].append(m)
+                self._stripped[path] = (text, idents)
+            self._escapes[key] = _name_escapes(*self._stripped[path], key[1])
         return not self._escapes[key]
 
     def _choose(
@@ -2752,12 +2775,12 @@ class _CallResolver:
                 return False
             key = (rel, head)
             if key not in self._declared_types:
-                text = _safe_read_bytes(Path(self.g.root) / rel).decode("utf-8", "replace")
+                text = self._file_text(rel) or ""
                 h = re.escape(head)
                 # Every declaration of the name in the file, since scope is not tracked;
                 # an inferred one (`val x =`, `var x =`) is unknown.
                 decls = re.findall(
-                    rf"\b([A-Z]\w*)[ \t]*(?:<[^;(){{}}=\n]*>)?[ \t]*(?:\[[ \t]*\])?[ \t]+{h}[ \t]*[=;,)]"
+                    rf"\b([A-Z]\w*)[ \t]*(?:<[^;(){{}}=\n]{{0,200}}>)?[ \t]*(?:\[[ \t]*\])?[ \t]+{h}[ \t]*[=;,)]"
                     rf"|\b{h}[ \t]*:[ \t]*([A-Z]\w*)|\b(?:val|var|let|auto|dynamic)[ \t]+({h})[ \t]*=",
                     text,
                 )
@@ -2861,7 +2884,14 @@ class _CallResolver:
         if orig:
             # `pub use calc::double_it as dbl;` then `rsone::dbl(3)`: the alias names `double_it`.
             all_cands = self.by_name.get(orig, [])
-            chosen, res_kind, scope_dist, uncertain_base = list(all_cands), "import_alias", 0, False
+            # Prefer the module the `use` names over every same-named function (and the cap).
+            via_use = self.named_in(orig, self.imported_files.get(rel) or ())
+            chosen, res_kind, scope_dist, uncertain_base = (
+                list(via_use or all_cands),
+                "import_alias",
+                0,
+                False,
+            )
         else:
             chosen, res_kind, scope_dist, uncertain_base = self._choose(
                 rel, sym, sid, callee, facts, all_cands, in_type

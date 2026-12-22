@@ -1883,19 +1883,33 @@ def _cjs_forwarding(src: bytes, call: Node) -> str | None:
     return None
 
 
+_EXPORT_HEAD_RE = re.compile(
+    r"(?:module\.)?exports(?:\.\w+)?\s*=\s*|Object\.assign\(\s*(?:module\.)?exports\s*,"
+)
+
+
+@lru_cache(maxsize=2)
+def _export_tails(src: bytes) -> tuple[str, ...]:
+    """The text after each `exports = ` / `Object.assign(exports,` up to the closing `}` or
+    `)`: the only places `_exported_later` can find a name. Scanned once per file."""
+    text = src.decode("utf8", "replace")
+    tails = []
+    for m in _EXPORT_HEAD_RE.finditer(text):
+        close = ")" if m.group(0).startswith("Object") else "}"
+        end = text.find(close, m.end())
+        tails.append(text[m.start() : len(text) if end < 0 else end + 1])
+    return tuple(tails)
+
+
 def _exported_later(src: bytes, name: str) -> bool:
     """Whether the file hands `name` on: `module.exports = {...name}`, `= name`,
     `exports.x = name`, `Object.assign(module.exports, name)`."""
     n = re.escape(name)
-    text = src.decode("utf8", "replace")
-    return (
-        re.search(
-            rf"(?:module\.)?exports(?:\.\w+)?\s*=\s*(?:{n}\b|\{{[^}}]*\b{n}\b)"
-            rf"|Object\.assign\(\s*(?:module\.)?exports\s*,[^)]*\b{n}\b",
-            text,
-        )
-        is not None
+    rx = re.compile(
+        rf"(?:module\.)?exports(?:\.\w+)?\s*=\s*(?:{n}\b|\{{[^}}]*\b{n}\b)"
+        rf"|Object\.assign\(\s*(?:module\.)?exports\s*,[^)]*\b{n}\b"
     )
+    return any(rx.search(t) for t in _export_tails(src))
 
 
 def _import_statement(
