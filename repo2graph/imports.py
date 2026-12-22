@@ -22,6 +22,7 @@ from .parse import (
     ImportDetail,
     ParsedFile,
     Symbol,
+    scala_import_paths,
     symbol_key,
     symbol_parent_key,
     without_comments,
@@ -105,6 +106,8 @@ def import_targets(raw: str, lang: str) -> list[str]:
         if not m:
             return []
         return [m.group(1)]
+    if lang == "scala":
+        return [path for path, _ in scala_import_paths(raw)]
     # Kotlin/Scala import with `import a.b.C`, like Java; C# uses
     # `using`, PHP uses `use A\B` — both need their own pattern, not Java's.
     key = {
@@ -112,7 +115,6 @@ def import_targets(raw: str, lang: str) -> list[str]:
         "typescript": "js",
         "tsx": "js",
         "kotlin": "java",
-        "scala": "java",
         "cpp": "c",
         "objc": "c",
     }.get(lang, lang)
@@ -510,6 +512,71 @@ def _php_cands(target: str, ctx: dict[str, Any]) -> list[str]:
     return cands + _nested(ctx, f"{clean.split('/')[-1]}.php")
 
 
+#: Language -> (extension, conventional source root).
+_JVM_LAYOUT = {
+    "java": ("java", "src/main/java"),
+    "kotlin": ("kt", "src/main/kotlin"),
+    "scala": ("scala", "src/main/scala"),
+}
+
+
+def _path_hits(parts: list[str], ext: str, ctx: dict[str, Any]) -> list[str]:
+    """`a/b/C.ext` itself, else the first file ending in that whole path."""
+    rel = f"{'/'.join(parts)}.{ext}"
+    named = ctx["by_name"].get(f"{parts[-1]}.{ext}", [])
+    return [rel, *[p for p in named if p.endswith(f"/{rel}")][:1]]
+
+
+def _java_cands(target: str, ctx: dict[str, Any]) -> list[str]:
+    """The type's own file; for a static member or nested type, its enclosing type's."""
+    parts = target.split(".")
+    cands = _path_hits(parts, "java", ctx)
+    while len(parts) > 1 and parts[-2][:1].isupper():  # a type name, never a package
+        parts = parts[:-1]
+        cands += _path_hits(parts, "java", ctx)
+    return cands
+
+
+def jvm_import_files(target: str, lang: str, files: set[str], ctx: dict[str, Any]) -> list[str]:
+    """What a Java/Kotlin/Scala import names: a type's file, else every file of a package
+    (`a.b.*`, or a Kotlin/Scala top-level declaration `a.b.helper`)."""
+    ext, source_root = _JVM_LAYOUT[lang]
+    parts = target.split(".")
+    wildcard = parts[-1] in ("*", "_")
+    if wildcard:
+        parts = parts[:-1]
+    if not parts:
+        return []
+    if lang == "java":
+        cands = _java_cands(".".join(parts), ctx)
+    elif wildcard:  # `a.b.Obj.*`; never the loose basename guess for a package
+        cands = _path_hits(parts, ext, ctx)
+    else:
+        cands = _jvm_cands(".".join(parts), ctx, ext, source_root)
+    hit = next((c for c in cands if c in files), None)
+    if hit:
+        return [hit]
+    if not wildcard:
+        if lang == "java":
+            return []
+        parts = parts[:-1]
+    if len(parts) < 2:  # one segment would match any folder of that name
+        return []
+    if "dirs_by_tail" not in ctx:
+        tails: dict[str, list[str]] = defaultdict(list)
+        for d in sorted(ctx["by_dir"]):
+            tails[d.rsplit("/", 1)[-1]].append(d)
+        ctx["dirs_by_tail"] = tails
+    package = "/" + "/".join(parts)
+    return [
+        p
+        for d in ctx["dirs_by_tail"].get(parts[-1], [])
+        if f"/{d}".endswith(package)
+        for p in ctx["by_dir"][d]
+        if p.endswith(f".{ext}")
+    ][:GO_PACKAGE_MAX_FILES]
+
+
 def _jvm_cands(target: str, ctx: dict[str, Any], ext: str, source_root: str) -> list[str]:
     """Kotlin and Scala: the type's own file, then its package's."""
     parts = target.split(".")
@@ -579,20 +646,14 @@ def resolve_import(
         cands = ctx["by_name"].get(target.split("/")[-1], [])[:1]
     elif lang == "hcl":
         cands = _hcl_cands(target, src_dir, ctx)
-    elif lang == "java":
-        rel = target.replace(".", "/") + ".java"
-        named = ctx["by_name"].get(rel.split("/")[-1], [])
-        cands = [rel, *[p for p in named if p.endswith(rel)][:1]]
+    elif lang in _JVM_LAYOUT:
+        cands = jvm_import_files(target, lang, file_index, ctx)[:1]
     elif lang == "rust":
         cands = _rust_cands(target, src_dir, ctx)
     elif lang == "csharp":
         cands = _csharp_cands(target, ctx)
     elif lang == "php":
         cands = _php_cands(target, ctx)
-    elif lang == "kotlin":
-        cands = _jvm_cands(target, ctx, "kt", "src/main/kotlin")
-    elif lang == "scala":
-        cands = _jvm_cands(target, ctx, "scala", "src/main/scala")
     elif lang == "swift":
         cands = _swift_cands(target, ctx)
     elif lang == "ruby":

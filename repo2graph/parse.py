@@ -321,6 +321,7 @@ LANG_CFG: dict[str, LangConfig] = {
             "record_declaration": "class",
             "interface_declaration": "interface",
             "enum_declaration": "enum",
+            "annotation_type_declaration": "interface",
         },
         "call_types": {"method_invocation", "object_creation_expression"},
         "import_types": {"import_declaration"},
@@ -404,6 +405,9 @@ LANG_CFG: dict[str, LangConfig] = {
             "class_definition": "class",
             "object_definition": "object",
             "trait_definition": "trait",
+            "function_declaration": "function",  # abstract `def abs: Int`
+            "enum_definition": "enum",
+            "package_object": "object",
         },
         "call_types": {"call_expression"},
         "import_types": {"import_declaration"},
@@ -1705,6 +1709,37 @@ def _jvm_import_details(raw: str) -> list[ImportDetail] | None:
     return [ImportDetail(raw=raw, module=module, name=name)]
 
 
+def scala_import_paths(raw: str) -> list[tuple[str, str | None]]:
+    """(path, alias) of everything `import a.{b, c => d, _}, e.F` names."""
+    body = re.sub(r"//[^\n]*|/\*.*?\*/", " ", raw.strip(), flags=re.S).removeprefix("import")
+    paths: list[tuple[str, str | None]] = []
+    for m in re.finditer(r"([\w.*]+)(?:\{([^{}]*)\}|\s+as\s+(\w+))?", body):
+        path, selectors, alias = m.groups()
+        if selectors is None:
+            paths.append((path, alias))
+            continue
+        for sel in selectors.split(","):
+            words = sel.replace("=>", " as ").split()
+            if not words or words[1:] == ["as", "_"]:  # `X => _` hides X
+                continue
+            name = "*" if words[0] in ("_", "*", "given") else words[0]
+            renamed = words[2] if words[1:2] == ["as"] and len(words) > 2 else None
+            paths.append((path + name, renamed))
+    return paths
+
+
+def _scala_import_details(raw: str) -> list[ImportDetail]:
+    details = []
+    for path, alias in scala_import_paths(raw):
+        module, sep, name = path.rpartition(".")
+        details.append(
+            ImportDetail(
+                raw=raw, module=module if sep else path, name=name if sep else None, alias=alias
+            )
+        )
+    return details
+
+
 def _using_import_details(raw: str, lang: str) -> list[ImportDetail]:
     # C# writes `using Alias = Target`; PHP writes `use Target as Alias`.
     body = _USING_PREFIX_RE.sub("", raw).rstrip(";").strip()
@@ -1752,8 +1787,10 @@ def parse_import_details(raw: str, lang: str) -> list[ImportDetail]:
         m = _GO_IMPORT_RE.search(raw_clean)
         if m:
             details = [ImportDetail(raw=raw_clean, module=m.group(2), alias=m.group(1))]
-    elif lang in ("java", "kotlin", "scala"):
+    elif lang in ("java", "kotlin"):
         details = _jvm_import_details(raw_clean)
+    elif lang == "scala":
+        details = _scala_import_details(raw_clean)
     elif lang in ("csharp", "php"):
         details = _using_import_details(raw_clean, lang)
     elif lang == "hcl":
