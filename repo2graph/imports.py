@@ -561,8 +561,39 @@ def _bash_cands(target: str, src_dir: Path, ctx: dict[str, Any]) -> list[str]:
     ]
 
 
+# C standard and POSIX headers: `<string.h>` is not some repo's `lib/x/string.h`.
+_C_SYSTEM_HEADERS = frozenset(
+    f"{n}.h"
+    for n in (
+        "assert complex ctype errno fenv float inttypes iso646 limits locale math setjmp "
+        "signal stdalign stdarg stdatomic stdbool stddef stdint stdio stdlib stdnoreturn "
+        "string tgmath threads time uchar wchar wctype "
+        "dirent dlfcn fcntl netdb pthread sched semaphore strings termios unistd"
+    ).split()
+)
+
+
+def _c_cands(target: str, src_dir: Path, angle: bool, ctx: dict[str, Any]) -> list[str]:
+    """Includer's directory (quoted form), then the whole path, then the basename."""
+    path = posixpath.normpath(target)
+    tail = re.sub(r"^(?:\.\./)+", "", path)
+    named = ctx["by_name"].get(path.rsplit("/", 1)[-1], [])
+    suffixed = [p for p in named if p == tail or p.endswith("/" + tail)]
+    if angle:
+        if tail in _C_SYSTEM_HEADERS:
+            return [tail, f"include/{tail}"]
+        return suffixed[:1]
+    local = posixpath.normpath(posixpath.join(src_dir.as_posix(), path))
+    return [local, *suffixed[:1], *named[:1]]
+
+
 def resolve_import(
-    target: str, from_path: str, lang: str, file_index: set[str], ctx: dict[str, Any] | None = None
+    target: str,
+    from_path: str,
+    lang: str,
+    file_index: set[str],
+    ctx: dict[str, Any] | None = None,
+    raw: str = "",
 ) -> str | None:
     """Map an import target to an in-repo file path when possible."""
     if ctx is None:
@@ -576,7 +607,8 @@ def resolve_import(
     elif lang == "go":
         cands = _go_cands(target, ctx)
     elif lang in ("c", "cpp", "objc"):
-        cands = ctx["by_name"].get(target.split("/")[-1], [])[:1]
+        angle = re.match(r"\s*#\s*\w+\s*<", raw) is not None
+        cands = _c_cands(target, src_dir, angle, ctx)
     elif lang == "hcl":
         cands = _hcl_cands(target, src_dir, ctx)
     elif lang == "java":

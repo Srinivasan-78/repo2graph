@@ -341,6 +341,7 @@ LANG_CFG: dict[str, LangConfig] = {
         "kind_map": {
             "function_definition": "function",
             "struct_specifier": "struct",
+            "union_specifier": "struct",
             "enum_specifier": "enum",
         },
         "call_types": {"call_expression"},
@@ -354,6 +355,16 @@ LANG_CFG: dict[str, LangConfig] = {
             "record_declaration": "class",
             "interface_declaration": "interface",
             "struct_declaration": "struct",
+            "enum_declaration": "enum",
+            "delegate_declaration": "type",
+            "constructor_declaration": "method",
+            "destructor_declaration": "method",
+            # Its own kind: `graph` never takes a property as a call target.
+            "property_declaration": "property",
+            "indexer_declaration": "method",
+            "operator_declaration": "method",
+            "conversion_operator_declaration": "method",
+            "local_function_statement": "function",
         },
         "call_types": {"invocation_expression", "object_creation_expression"},
         "import_types": {"using_directive"},
@@ -416,7 +427,12 @@ LANG_CFG: dict[str, LangConfig] = {
         "doc": "line",
     },
     "lua": {
-        "kind_map": {"function_declaration": "function"},
+        "kind_map": {
+            "function_declaration": "function",
+            # `M.d = function() end` and `{ f = function() end }`.
+            "assignment_statement": "maybe_function",
+            "field": "maybe_function",
+        },
         "call_types": {"function_call"},
         "import_types": set(),
         "doc": "line",
@@ -723,7 +739,75 @@ def _js_member_assignment(src: bytes, node: Node) -> tuple[str, str] | None:
     return o, _text(src, prop).strip()
 
 
+_C_NAMES = frozenset(
+    {
+        "identifier",
+        "field_identifier",
+        "type_identifier",
+        "qualified_identifier",
+        "operator_name",
+        "operator_cast",
+        "destructor_name",
+        "template_function",
+    }
+)
+
+
+def _c_declared(node: Node) -> Node | None:
+    """The name node under a C-family `declarator` chain."""
+    decl = node.child_by_field_name("declarator")
+    while decl is not None and decl.type not in _C_NAMES:
+        # `T& f()` and `(f)` hold their inner declarator in no field.
+        decl = decl.child_by_field_name("declarator") or next(
+            (
+                c
+                for c in decl.named_children
+                if c.type in _C_NAMES or c.type.endswith("_declarator")
+            ),
+            None,
+        )
+    return decl
+
+
+def _c_split_name(src: bytes, n: Node) -> tuple[list[str], str]:
+    """`N::C<T>::f` -> (["N", "C"], "f")."""
+    scope: list[str] = []
+    while n.type == "qualified_identifier" and (inner := n.child_by_field_name("name")):
+        if (outer := n.child_by_field_name("scope")) is not None:
+            scope.append(_text(src, outer).split("<")[0].strip())
+        n = inner
+    if n.type == "operator_cast" and (t := n.child_by_field_name("type")) is not None:
+        return scope, f"operator {_text(src, t)}"
+    if n.type == "template_function":
+        n = n.child_by_field_name("name") or n
+    return scope, _text(src, n).strip()
+
+
+def _csharp_member_name(src: bytes, node: Node) -> str | None:
+    """The name of a member that has no plain `name`; None for every other node."""
+    if node.type == "indexer_declaration":
+        return "this[]"
+    if node.type == "destructor_declaration" and (n := node.child_by_field_name("name")):
+        return "~" + _text(src, n)
+    if node.type == "operator_declaration" and (n := node.child_by_field_name("operator")):
+        return "operator" + _text(src, n)
+    if node.type == "conversion_operator_declaration":
+        t = node.child_by_field_name("type")
+        return f"operator {_text(src, t)}" if t is not None else None
+    return None
+
+
 def _name_of(src: bytes, node: Node, lang: str) -> str | None:
+    if lang == "lua" and node.type == "assignment_statement":
+        # shortcut: single assignment only; `a, b = f, g` is skipped.
+        lhs = node.named_children[0].named_children if node.named_child_count == 2 else []
+        if len(lhs) != 1 or lhs[0].type not in ("identifier", "dot_index_expression"):
+            return None
+        return _text(src, lhs[0]).strip()
+    if lang == "lua" and node.type == "field" and node.children[0].type == "[":
+        return None  # `[k] = v`: the key is computed
+    if lang == "csharp" and (member := _csharp_member_name(src, node)):
+        return member
     if node.type == "assignment_expression":
         target = _js_member_assignment(src, node)
         return target[1] if target else None
@@ -747,17 +831,14 @@ def _name_of(src: bytes, node: Node, lang: str) -> str | None:
         t = node.child_by_field_name("type")
         return _text(src, t) if t is not None else None
     # C-family: dig through declarators for the identifier
-    decl = node.child_by_field_name("declarator")
-    while decl is not None:
-        if decl.type in ("identifier", "field_identifier", "type_identifier"):
-            return _text(src, decl)
-        nxt = decl.child_by_field_name("declarator")
-        if nxt is None:
-            for c in decl.children:
-                if c.type in ("identifier", "field_identifier", "qualified_identifier"):
-                    return _text(src, c)
-            return None
-        decl = nxt
+    if node.child_by_field_name("declarator") is not None:
+        decl = _c_declared(node)
+        return _c_split_name(src, decl)[1] if decl is not None else None
+    # `typedef struct { ... } Pt;`: the typedef names the anonymous type.
+    if node.type in _C_SPECIFIERS and (up := node.parent) and up.type == "type_definition":
+        alias = up.child_by_field_name("declarator")
+        if alias is not None and alias.type == "type_identifier":
+            return _text(src, alias)
     for c in node.children:
         if c.type in ("identifier", "type_identifier", "constant", "property_identifier"):
             return _text(src, c)
@@ -2094,7 +2175,9 @@ _METHOD_OWNERS = frozenset(
 )
 
 
-_C_SPECIFIERS = frozenset({"struct_specifier", "enum_specifier", "class_specifier"})
+_C_SPECIFIERS = frozenset(
+    {"struct_specifier", "union_specifier", "enum_specifier", "class_specifier"}
+)
 
 
 def _resolve_kind(
@@ -2110,6 +2193,13 @@ def _resolve_kind(
     if node.type in _C_SPECIFIERS and node.child_by_field_name("body") is None:
         return None, name  # `struct T *x;`, `enum E f(void)`: a use of the type, not its definition
     if kind == "maybe_function":
+        if lang == "lua":
+            value = node.child_by_field_name("value")
+            if node.type == "assignment_statement" and node.named_child_count == 2:
+                values = node.named_children[1].named_children
+                value = values[0] if len(values) == 1 else None
+            is_function = value is not None and value.type == "function_definition"
+            return (_function_kind(owner) if is_function else None), name
         if node.type == "assignment_expression":
             return (_function_kind(owner), name) if name else (None, name)
         value = node.child_by_field_name("value")
@@ -2226,6 +2316,11 @@ def _new_symbol(
         recv_type = _kotlin_receiver_type(src, node)
     elif ntype == "assignment_expression" and (t := _js_member_assignment(src, node)):
         recv_type = t[0]
+    elif lang in ("c", "cpp", "objc") and ntype == "function_definition":
+        # `void C::f() {}` out of line: `C.f`, so a call to `f` can find it.
+        decl = _c_declared(node)
+        if decl is not None:
+            recv_type = ".".join(_c_split_name(src, decl)[0]) or None
     sym_scope = (*scope, clean_identifier(recv_type)) if recv_type else scope
     qualname = clean_identifier(".".join((*sym_scope, name)), MAX_QUALNAME_CHARS)
     start_line = node.start_point[0] + 1

@@ -1616,7 +1616,7 @@ def _add_imports(
             else {}
         )
         for target in import_targets(raw_imp, lang):
-            resolved = resolve_import(target, rel, lang, file_index, ctx)
+            resolved = resolve_import(target, rel, lang, file_index, ctx, raw_imp)
             if resolved == rel:
                 continue  # a file never imports itself
             # A conditional export loads one of several files: each is a dependency.
@@ -1851,7 +1851,8 @@ class _CallResolver:
                 sid = f"sym:{rel}::{symbol_key(s_)}"
                 if (scope_id := self.scope_of(rel, s_.parent)) is not None:
                     self.declared_members[scope_id].add(s_.name)
-                    if sid in g.nodes:
+                    # A C# property is never called: `new Color()` is not `Color Color`.
+                    if sid in g.nodes and s_.kind != "property":
                         self.members[scope_id][s_.name].append(sid)
         # Same-named symbols per file and per directory, so the scoped tiers
         # never filter every same-named symbol in the repo (#456).
@@ -1859,7 +1860,7 @@ class _CallResolver:
         self.by_name_dir: dict[tuple[str, str], list[str]] = defaultdict(list)
         self.sym_order: dict[str, int] = {}
         for nid, n in g.nodes.items():
-            if n["type"] == "symbol":
+            if n["type"] == "symbol" and n.get("kind") != "property":
                 self.by_name[n["name"]].append(nid)
                 path = n.get("path", "")
                 self.by_name_path[(n["name"], path)].append(nid)
