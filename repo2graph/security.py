@@ -337,12 +337,22 @@ CONTENT_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     # A bare `sig=` (Azure SAS without `sv=` first) or a presigned S3/GCS signature.
     (
         "url_signature",
-        re.compile(r"(?:(?<=[?&])sig|\bX-(?:Amz|Goog)-Signature)=[A-Za-z0-9%+/=_-]{16,}"),
+        re.compile(
+            r"(?:(?<=[?&])sig|\bX-(?:Amz|Goog)-Signature)="
+            r"(?!(?i:your|example|placeholder|change[-_]?me|x{8}))[A-Za-z0-9%+/=_-]{16,}"
+        ),
     ),
     # A session value in an HTTP header dump.
     (
         "session_cookie",
-        re.compile(r"(?i)\b(?:Set-)?Cookie:[ \t]*[\w.-]+=[^\s;]{6,}[^\r\n]*"),
+        # Stops at a quote (the string it sits in) and skips `{x}`, `${x}`, `<x>` values;
+        # a `name="value"` pair further on is taken whole.
+        re.compile(
+            r"""(?i)\b(?:Set-)?Cookie:[ \t]*[\w.-]+="""
+            r"""(?!"?(?:[{$<%]|your|example|placeholder|change[-_]?me))"""
+            r"""(?:"[^\s;"]{6,}"|[^\s;"'`]{6,})"""
+            r"""(?:="[^"\r\n]*"|[^\r\n"'`])*"""
+        ),
     ),
     ("slack_webhook_url", re.compile(r"https://hooks\.slack\.com/services/[A-Za-z0-9/+]{20,}")),
     (
@@ -2454,6 +2464,20 @@ _MULTILINE_KEY_RE = re.compile(
 _YAML_BLOCK_HEAD_RE = re.compile(r"(?:[|>][-+0-9]*)?[ \t]*(?:#[^\n]*)?\r?")
 _TRIPLE_HEAD_RE = re.compile(r"[rRuUbBfF]{0,2}(\"\"\"|''')\r?")
 _MAX_MULTILINE_CHARS = 8192
+#: A call or subscript: `getToken()`, `os.environ["X"]`.
+_CALL_VALUE_RE = re.compile(r"[A-Za-z_][\w.]*[(\[].*[)\]]")
+
+
+def _multiline_value_ok(value: str) -> bool:
+    """One token that looks like a credential, not prose, SQL or a code reference."""
+    value = value.rstrip(",;")
+    if value[:1] in ("'", '"'):
+        value = value.strip("\"'")  # a literal: only its content is judged
+    elif _CALL_VALUE_RE.fullmatch(value) or (
+        _CODE_SHAPED_VALUE_RE.fullmatch(value) and not _LETTERS_SECRET_RE.fullmatch(value)
+    ):
+        return False  # `process.env.API_KEY,`, `hashedPassword,`
+    return not re.search(r"\s", value) and _json_secret_value_ok(value)
 
 
 def _multiline_secret_spans(
@@ -2470,7 +2494,12 @@ def _multiline_secret_spans(
         if t := _TRIPLE_HEAD_RE.fullmatch(rest):
             body = end - (1 if rest.endswith("\r") else 0)
             close = text.find(t[1], body, body + _MAX_MULTILINE_CHARS)
-            if close > body and text[body:close].strip():
+            lines = [s for ln in text[body:close].split("\n") if (s := ln.strip())]
+            if (
+                close > body
+                and not any(re.search(r"\s", s) for s in lines)
+                and any(_multiline_value_ok(s) for s in lines)
+            ):
                 out.append(("CREDENTIAL_ASSIGNMENT", body, close))
                 skip_to = close
             continue
@@ -2497,9 +2526,17 @@ def _multiline_secret_spans(
         if first < 0:
             continue
         value = text[first:last]
-        if block or (
-            not re.search(r"\s|^[-#{\[&*!]|:$", value) and _json_secret_value_ok(value.strip("\"'"))
-        ):
+        if block:
+            lines = [s for ln in value.split("\n") if (s := ln.strip())]
+            ok = not any(re.search(r"\s", s) for s in lines) and any(
+                map(_multiline_value_ok, lines)
+            )
+        else:
+            ok = not re.search(r"^[-#{\[&*!]|:$", value) and _multiline_value_ok(value)
+            if ok and value[0] in "\"'":  # redact inside the quotes, keep them
+                first += 1
+                last = first + len(value.rstrip(",;")[1:].rstrip("\"'"))
+        if ok:
             out.append(("CREDENTIAL_ASSIGNMENT", first, last))
             skip_to = last
     return out

@@ -189,7 +189,12 @@ def cmd_build(args: argparse.Namespace) -> int:
     exclude_globs = _effective_exclude(args)
     outdir = _validated_outdir(args, repo_root=repo_path)
     first_build = _check_previous_index(args, repo_path, outdir)
-    if not first_build and "jsonl" not in formats and not getattr(args, "force", False):
+    if (
+        not first_build
+        and "jsonl" not in formats
+        and not getattr(args, "force", False)
+        and any(artifact_path(outdir, n).is_file() for n in ("nodes.jsonl", "edges.jsonl"))
+    ):
         raise SystemExit(
             f"error: {outdir} holds an index and --formats has no jsonl: this build would "
             "remove its nodes.jsonl and edges.jsonl, which query, rag and doctor need. "

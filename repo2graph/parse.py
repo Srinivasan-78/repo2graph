@@ -2151,30 +2151,46 @@ def _cjs_forwarding(src: bytes, call: Node) -> str | None:
 _EXPORT_HEAD_RE = re.compile(
     r"(?:module\.)?exports(?:\.\w+)?\s*=\s*|Object\.assign\(\s*(?:module\.)?exports\s*,"
 )
+_WORD_RE = re.compile(r"\w+")
 
 
 @lru_cache(maxsize=2)
-def _export_tails(src: bytes) -> tuple[str, ...]:
-    """The text after each `exports = ` / `Object.assign(exports,` up to the closing `}` or
-    `)`: the only places `_exported_later` can find a name. Scanned once per file."""
+def _exported_names(src: bytes) -> frozenset[str]:
+    """Every word `_exported_later` can find, collected in one pass over the file."""
     text = src.decode("utf8", "replace")
-    tails = []
+    names: set[str] = set()
+    done = {"}": 0, ")": 0}  # a region starting inside a scanned one ends where it did
     for m in _EXPORT_HEAD_RE.finditer(text):
-        close = ")" if m.group(0).startswith("Object") else "}"
+        if m[0].startswith("Object"):
+            close = ")"
+        elif text.startswith("{", m.end()):
+            close = "}"
+        else:
+            if word := _WORD_RE.match(text, m.end()):
+                names.add(word[0])
+            continue
+        if m.end() < done[close]:
+            continue
         end = text.find(close, m.end())
-        tails.append(text[m.start() : len(text) if end < 0 else end + 1])
-    return tuple(tails)
+        done[close] = len(text) if end < 0 else end
+        names.update(_WORD_RE.findall(text, m.end(), done[close]))
+    return frozenset(names)
 
 
 def _exported_later(src: bytes, name: str) -> bool:
     """Whether the file hands `name` on: `module.exports = {...name}`, `= name`,
     `exports.x = name`, `Object.assign(module.exports, name)`."""
-    n = re.escape(name)
-    rx = re.compile(
-        rf"(?:module\.)?exports(?:\.\w+)?\s*=\s*(?:{n}\b|\{{[^}}]*\b{n}\b)"
-        rf"|Object\.assign\(\s*(?:module\.)?exports\s*,[^)]*\b{n}\b"
+    if _WORD_RE.fullmatch(name):
+        return name in _exported_names(src)
+    n = re.escape(name)  # `$x`: `\b` does not bound it as a word, so search the text
+    return (
+        re.search(
+            rf"(?:module\.)?exports(?:\.\w+)?\s*=\s*(?:{n}\b|\{{[^}}]*\b{n}\b)"
+            rf"|Object\.assign\(\s*(?:module\.)?exports\s*,[^)]*\b{n}\b",
+            src.decode("utf8", "replace"),
+        )
+        is not None
     )
-    return any(rx.search(t) for t in _export_tails(src))
 
 
 def _import_statement(
