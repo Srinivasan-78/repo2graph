@@ -51,6 +51,15 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- `repo2graph github` with a wrong repository or `--ref` prints the clone error, not a traceback.
+- `explain` and `map` on a missing or corrupt index name the problem, as `query` and `rag` do,
+  instead of a traceback.
+- `build --formats ''` is refused: it published an index with no artifacts over a good one.
+- `repo_read` past the end of a file cited one line more than the file has.
+- A source line starting like a `[cite: ...]` header after `\r`, U+2028 or another line break
+  other than `\n` is disarmed in `rag` packs and `repo_read`, as one after `\n` already was.
+- `docs/cli.md` no longer calls `doctor --json` safe to paste in a public issue: it holds
+  absolute paths. `bug-report` is the bundle for that.
 - Secret redaction slowed builds badly: on sqlalchemy it took more than half the build time.
   A rule now skips any text that lacks every literal its matches must contain. The literals
   are read from the rule's own regex, so no match can be missed. Keyword-line scanning is

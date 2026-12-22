@@ -2832,6 +2832,17 @@ def _excerpt_record(chunk: Record, full: str, short: str) -> Record:
     return rec
 
 
+# A line start for any client: every break `str.splitlines` or a JS `^`/m regex honours.
+_BREAKS = "\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029"
+_CITE_LINE_RE = re.compile(f"(^|[{_BREAKS}])([^\\S{_BREAKS}]*### \\[cite:)")
+
+
+def disarm_cites(text: str) -> str:
+    """Prefix a backslash to lines of `text` that start like a cite header, so no
+    client takes one for a real header."""
+    return _CITE_LINE_RE.sub(r"\1\\\2", text)
+
+
 def _cite_block(chunk: Record, text: str) -> str:
     """Format markdown citation block header and disarm nested citations."""
     qual = chunk.get("qualname") or chunk.get("name") or ""
@@ -2855,9 +2866,7 @@ def _cite_block(chunk: Record, text: str) -> str:
         # "DEFINES in of X" reads as "DEFINES X": the neighbour defines (calls) X.
         f"({(chunk.get('why') or '').replace(' in of ', ' ', 1)})"
     )
-    disarmed = "\n".join(
-        "\\" + ln if ln.lstrip().startswith("### [cite:") else ln for ln in text.split("\n")
-    )
+    disarmed = disarm_cites(text)
     return f"{head}\n{disarmed}\n\n" if disarmed else f"{head}\n\n"
 
 

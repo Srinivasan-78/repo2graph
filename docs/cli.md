@@ -942,8 +942,7 @@ Inspects the runtime environment and, if one is present, the index's artifacts.
   failures only as "server failed to start" or an empty tool list, so this is the
   one place they are legible. A missing SDK is a warning, not a failure: the CLI
   and the Action never import it. It does **not** read your client's
-  configuration files; those belong to other tools and `doctor --json` is meant
-  to be safe to paste into a bug report.
+  configuration files; those belong to other tools.
 - **Permissions**: verifies the target directory can be created and written to,
   cleaning up anything it had to create to find out.
 
@@ -959,8 +958,10 @@ owns that answer, so the two cannot drift into disagreeing. See
 
 Pass `--json` for machine-readable output suitable for CI or automation.
 Exits `0` when every check passes or only warns, `1` when a check fails
-outright — so `repo2graph doctor . --json` is safe to attach to a bug report
-and safe to gate a pipeline on.
+outright, so it is safe to gate a pipeline on. Its output holds absolute
+paths (your user name among them): for a public issue, attach
+[`bug-report`](#bug-report--a-bundle-that-is-safe-to-paste-into-a-public-issue)
+instead, which strips them.
 
 ## `explain-path` — explain file inclusion or exclusion
 

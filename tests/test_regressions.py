@@ -1553,3 +1553,31 @@ def test_action_pull_request_summary_asks_for_no_permission() -> None:
     (step,) = [s for s in action["runs"]["steps"] if s.get("name") == "Summarise the pull request"]
     assert "token" not in json.dumps(step).lower()
     assert step["if"] == "${{ github.event_name == 'pull_request' }}"
+
+
+def test_explain_and_map_name_a_missing_or_corrupt_index(built, tmp_path: Path) -> None:
+    """`explain` and `map` tracebacked where `query` names the problem."""
+    with pytest.raises(SystemExit) as exc:
+        main(["explain", "node", "x", "-o", str(tmp_path / "nowhere")])
+    assert "index" in str(exc.value)
+    _repo_dir, out = built
+    (out / "agent" / "nodes.jsonl").write_text("{not json\n", encoding="utf8")
+    for argv in (["explain", "node", "x", "-o", str(out)], ["map", "-o", str(out)]):
+        with pytest.raises(SystemExit) as exc:
+            main(argv)
+        assert "corrupt index" in str(exc.value)
+
+
+def test_github_clone_failure_is_a_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*a: object, **k: object) -> None:
+        raise RuntimeError("git clone failed: repository not found")
+
+    monkeypatch.setattr(fetch, "clone", fail)
+    with pytest.raises(SystemExit, match="error: git clone failed"):
+        main(["github", "owner/nope", "-o", str(tmp_path / "out")])
+
+
+def test_empty_formats_is_refused(tmp_path: Path) -> None:
+    """`--formats ''` published an artifact-less index over a good one."""
+    with pytest.raises(SystemExit, match="--formats is empty"):
+        main(["build", str(tmp_path), "-o", str(tmp_path / "out"), "--formats", ""])

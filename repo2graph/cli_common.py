@@ -293,6 +293,8 @@ def parse_formats(spec: str) -> set[str]:
         raise SystemExit(
             f"unknown format(s): {', '.join(unknown)}; choose from {', '.join(FORMATS)}"
         )
+    if not wanted:  # `--formats ''` would publish an index with no artifacts over a good one
+        raise SystemExit(f"--formats is empty; choose from {', '.join(FORMATS)}")
     return wanted
 
 

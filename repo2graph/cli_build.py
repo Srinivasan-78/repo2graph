@@ -562,29 +562,32 @@ def cmd_github(args: argparse.Namespace) -> int:
     outdir = _validated_outdir(args)
     config = _build_config(args)
     with _build_lock(outdir, args):
-        meta = index_github(
-            args.repo,
-            outdir,
-            ref=args.ref,
-            depth=args.depth,
-            git_history=args.git_history,
-            git_authors=args.git_authors,
-            formats=args.formats,
-            include=args.include,
-            exclude=exclude_globs,
-            max_files=args.max_files,
-            keep_clone=args.keep_clone,
-            token=args.token,
-            viz_nodes=args.viz_nodes,
-            jobs=args.jobs,
-            config=config,
-            max_call_candidates=args.max_call_candidates,
-            no_chunks=args.no_chunks,
-            force=getattr(args, "force", False),
-            allow_symlink=getattr(args, "allow_symlink_out", False),
-            max_chunks=getattr(args, "max_chunks", 0),
-            **_limit_kwargs(args),
-        )
+        try:
+            meta = index_github(
+                args.repo,
+                outdir,
+                ref=args.ref,
+                depth=args.depth,
+                git_history=args.git_history,
+                git_authors=args.git_authors,
+                formats=args.formats,
+                include=args.include,
+                exclude=exclude_globs,
+                max_files=args.max_files,
+                keep_clone=args.keep_clone,
+                token=args.token,
+                viz_nodes=args.viz_nodes,
+                jobs=args.jobs,
+                config=config,
+                max_call_candidates=args.max_call_candidates,
+                no_chunks=args.no_chunks,
+                force=getattr(args, "force", False),
+                allow_symlink=getattr(args, "allow_symlink_out", False),
+                max_chunks=getattr(args, "max_chunks", 0),
+                **_limit_kwargs(args),
+            )
+        except RuntimeError as exc:  # a failed clone: a message, not a traceback
+            raise SystemExit(f"error: {exc}") from None
     _emit(json.dumps(meta, indent=2))
     _save_query_cache(outdir)
     return 0

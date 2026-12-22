@@ -908,15 +908,17 @@ def test_cypher_output_is_quoted(tmp_path, sample_repo):
 
 
 def test_graphml_is_loadable(tmp_path, sample_repo):
-    nx = pytest.importorskip("networkx")
+    import xml.etree.ElementTree as ET
+
     out = tmp_path / "idx"
     main(["build", str(sample_repo), "-o", str(out), "--formats", "graphml"])
-    G = nx.read_graphml(artifact_path(out, "graph.graphml"))
-    assert "sym:pkg/util.py::helper" in G
+    # stdlib: networkx is no dependency
+    root = ET.parse(artifact_path(out, "graph.graphml")).getroot()
+    ids = {n.get("id") for n in root.iter("{http://graphml.graphdrawing.org/xmlns}node")}
+    assert "sym:pkg/util.py::helper" in ids
 
 
 def test_graphml_carries_yfiles_layout(tmp_path, sample_repo):
-    pytest.importorskip("networkx")
     out = tmp_path / "idx"
     main(["build", str(sample_repo), "-o", str(out), "--formats", "graphml"])
     text = (artifact_path(out, "graph.graphml")).read_text()

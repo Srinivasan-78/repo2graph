@@ -769,7 +769,10 @@ def cmd_map(args: argparse.Namespace) -> int | None:
     _require_index(out, "nodes.jsonl")
     _require_index(out, "edges.jsonl")
     html = make_path(out, "graph.html")
-    data = write_html(LoadedGraph(out), html, args.viz_nodes)
+    try:
+        data = write_html(LoadedGraph(out), html, args.viz_nodes)
+    except (KeyError, ValueError) as exc:
+        raise SystemExit(f"error: corrupt index at {out}: {exc}") from None
     register_written(out, [artifact_rel("graph.html")])
     _emit(
         json.dumps(
@@ -1135,6 +1138,15 @@ def cmd_completion(args: argparse.Namespace) -> int:
 
 def cmd_explain(args: argparse.Namespace) -> int:
     """Explain edges, nodes, or retrieval results."""
+    outdir = Path(getattr(args, "out", ".r2g"))
+    _require_index(outdir, "nodes.jsonl")
+    try:
+        return _explain(args, outdir)
+    except (KeyError, ValueError, FileNotFoundError) as exc:
+        raise SystemExit(f"error: corrupt index at {outdir}: {exc}") from None
+
+
+def _explain(args: argparse.Namespace, outdir: Path) -> int:
     from .explain import (
         explain_edge,
         explain_node,
@@ -1144,7 +1156,6 @@ def cmd_explain(args: argparse.Namespace) -> int:
         format_explain_retrieval,
     )
 
-    outdir = Path(getattr(args, "out", ".r2g"))
     subcmd = getattr(args, "explain_cmd", None)
     is_json = getattr(args, "json", False)
 

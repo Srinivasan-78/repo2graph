@@ -212,7 +212,7 @@ the installed version. Grouped by what they change:
 | `--async-build` | off | Build a missing index on a background thread and return a `task_id` immediately instead of blocking the first tool call. Poll it with `repo_build_status`. |
 | `--cache-size` | `256` | Cached tool results before the least recently used is evicted. `0` disables the cache; a negative number is refused. |
 | `--cache-ttl` | `60` | Seconds a cached result is served before it is recomputed. A negative number is refused. |
-| `--staleness-ttl` | `0` | Seconds the working-tree check behind the stale-index note is reused, instead of re-scanning the tree on every tool call (max 300). That scan costs tens of milliseconds per call on a mid-sized repository; an editor that calls on every cursor move (#400) sets this. `0` checks every call. A rebuilt index is checked afresh regardless. |
+| `--staleness-ttl` | `0` | Seconds the working-tree check behind the stale-index note is reused, instead of re-scanning the tree on every tool call (max 300). That scan costs tens of milliseconds per call on a mid-sized repository, and over 100 ms on one of ~1,000 files; an editor that calls on every cursor move (#400) sets this. `0` checks every call. A rebuilt index is checked afresh regardless. |
 | `--secret-keyword` | none | Extra keyword marking a file or path as secret, as `repo2graph build --secret-keyword` takes it. Applied to auto-builds and, at answer time, to every tool and the repo map, so an index built without it is filtered too. Repeatable. |
 | `--secret-dir` | none | Extra directory name treated as secret, applied the same way. Repeatable. |
 
