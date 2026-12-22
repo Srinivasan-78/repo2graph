@@ -469,3 +469,29 @@ repositories:
       - "How do NAT gateways connect private subnets to the internet?"
       - "How are route tables associated with subnets?"
       - "How are VPC endpoints wired into the VPC?"
+
+  - id: nvm
+    name: nvm
+    url: https://github.com/nvm-sh/nvm
+    ref: master
+    clone_depth: 1
+    git_history: 0
+    scope: full
+    sparse_paths: null
+    include: null
+    exclude: []
+    max_files: 0
+    language_focus: [bash]
+    category: [shell, single-language, small]
+    why: >
+      A Bash project of moderate size: nvm is a single sourced shell script
+      plus install and test helpers, with no compiled code. It is the
+      repository in the set that repo2graph parses as Bash, so the examples
+      show the Bash extractor on a real codebase rather than only in the
+      unit tests. The whole repository is small enough to index at once, so
+      it uses full scope.
+    queries:
+      - "How does nvm switch the active Node.js version in the current shell?"
+      - "Which functions does nvm install call to download and unpack a release?"
+      - "Where does nvm read and resolve aliases and .nvmrc files?"
+      - "What calls nvm_ls_remote to list available versions?"

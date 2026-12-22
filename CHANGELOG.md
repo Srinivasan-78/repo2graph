@@ -15,6 +15,7 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Added
 
+- [OpenAI Codex CLI setup](docs/mcp.md#openai-codex-cli) for the MCP server.
 - `repo2graph-mcp --version`; `completion powershell` (needs `argcomplete>=3.3`).
 - `explain-path` answers for a path not on disk yet ("would be INCLUDED/EXCLUDED") and for a directory.
 - `rag`/MCP blocks for a route handler are tagged `[handles GET /path]` when the index has

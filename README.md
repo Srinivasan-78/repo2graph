@@ -42,7 +42,7 @@ together in git. Retrieval starts from BM25 matches and follows those links.
 
 Claude Desktop and other clients: [docs/mcp.md](docs/mcp.md). Step-by-step with expected
 output: [`demo` in docs/cli.md](docs/cli.md#demo--the-first-command-to-run). What it produces on
-fourteen well-known repositories — Django, FastAPI, React, Kubernetes, Linux and others, each at a
+fifteen well-known repositories — Django, FastAPI, React, Kubernetes, Linux and others, each at a
 recorded commit with the command to rerun it: [examples/](examples/README.md).
 
 In VS Code, the extension in [`editors/vscode/`](editors/vscode/README.md) (a preview, built from
