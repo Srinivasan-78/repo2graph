@@ -1610,11 +1610,11 @@ def _json_secret_spans(
 # Bidi overrides/isolates and zero-width characters (CVE-2021-42574, "Trojan
 # Source"). U+FEFF past offset 0 is a zero-width no-break space, not a BOM.
 # Also the Unicode Tag block ("ASCII smuggling"), soft hyphen, fillers and variation
-# selectors. U+FE0E/U+FE0F stay out: they follow ordinary emoji, and chunks.py counts
+# selectors (one astral range: U+E0080-E00FF between them is unassigned). U+FE0E/U+FE0F stay out: they follow ordinary emoji, and chunks.py counts
 # every match as a hidden character.
 HIDDEN_UNICODE_RE = re.compile(
     "[\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069"
-    "\u3164\ufe00-\ufe0d\ufeff\U000e0000-\U000e007f\U000e0100-\U000e01ef]"
+    "\u3164\ufe00-\ufe0d\ufeff\U000e0000-\U000e01ef]"
 )
 # C0 controls (tab included), DEL, C1 controls, and U+2028/U+2029.
 _CONTROL_RE = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
