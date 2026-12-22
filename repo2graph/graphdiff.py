@@ -22,6 +22,7 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import json
+import posixpath
 import re
 import subprocess
 from collections import Counter, defaultdict
@@ -30,7 +31,12 @@ from functools import lru_cache, partial
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from .edgemeta import constructor_class, counts_as_call, is_test_path
+from .edgemeta import (
+    constructor_class,
+    counts_as_call,
+    is_test_path,
+    same_name_constructor,
+)
 from .export import AGENT_DIR, atomic_write, make_path
 from .export import path as artifact_path
 from .graph import Graph
@@ -1317,19 +1323,42 @@ def _record_snapshot_test(walk: _TestWalk, rel: str) -> None:
 def _type_users(index: Any, walk: _TestWalk, ids: set[str], root: Any) -> set[str]:
     """For an edited TS interface or type: the code of the files that import it and name it.
     A type leaves no call edge, yet a type-checking runner (ts-jest) fails on it."""
-    out: set[str] = set()
+    declared: dict[str, set[str]] = defaultdict(set)  # file -> its edited type names
     for nid in ids:
         node = index.store.node(nid) or {}
         path = str(node.get("path") or "").replace("\\", "/")
-        name = str(node.get("name") or "")
-        if node.get("kind") not in ("interface", "type") or not path.endswith((".ts", ".tsx")):
-            continue
-        named = re.compile(rf"\b{re.escape(name)}\b")
+        if node.get("kind") in ("interface", "type") and path.endswith((".ts", ".tsx")):
+            declared[path].add(str(node.get("name") or ""))
+    out: set[str] = set()
+    # One pass per declaring file and one word scan per importer: a regex per (type,
+    # importing symbol) took 19 minutes on a 900-symbol diff of zod.
+    for path, names in declared.items():
+        hit: dict[str, bool] = {}
         for sid in _importer_symbols(index, walk, {path}):
             spath = str((index.store.node(sid) or {}).get("path") or "")
-            if named.search(_source(root, spath) or ""):
+            if spath not in hit:
+                hit[spath] = _names_any(root, spath, names)
+            if hit[spath]:
                 out.add(sid)
     return out - ids
+
+
+def _names_any(root: Any, path: str, names: set[str]) -> bool:
+    r"""Whether `path` matches `\bname\b` for one of `names`."""
+    if not names.isdisjoint(_words(root, path)):
+        return True
+    src = _source(root, path) or ""
+    # `$ZodType` is not one word, so the word set cannot answer for it.
+    return any(
+        name in src and re.search(rf"\b{re.escape(name)}\b", src)
+        for name in names
+        if not re.fullmatch(r"\w+", name)
+    )
+
+
+@lru_cache(maxsize=4096)
+def _words(root: Any, path: str) -> frozenset[str]:
+    return frozenset(re.findall(r"\w+", _source(root, path) or ""))
 
 
 def _load_time_members(index: Any, near: set[str], root: Any) -> set[str]:
@@ -1512,10 +1541,6 @@ def _importer_symbols(
     A module-level name (a constant) is read without a call, so the code that
     imports it has no edge to the change: all of it is treated as affected.
     """
-    by_path: dict[str, list[str]] = defaultdict(list)
-    for n in index.nodes.values():
-        if n.get("type") == "symbol":
-            by_path[(n.get("path") or "").replace("\\", "/")].append(n["id"])
     seen, queue, out = set(paths), list(paths), set()
     while queue:
         for e in walk.reverse_edges.get(f"file:{queue.pop()}", []):
@@ -1525,7 +1550,7 @@ def _importer_symbols(
             if not src or src in seen or walk.is_test_path(src):
                 continue
             seen.add(src)
-            out.update(by_path.get(src, []))
+            out.update(walk.symbols_by_path.get(src, []))
             if through_reexports and src.rsplit("/", 1)[-1] in _REEXPORT_FILES:
                 queue.append(src)
     return out
@@ -1803,8 +1828,9 @@ def _class_attr_readers(index: Any, walk: _TestWalk, near: set[str]) -> set[str]
         for f in scope:
             for c in by_path.get(f, ()):
                 user = str(c.get("node_id") or "")
-                if user and user != nid and not user.startswith(nid + "."):
-                    if rx.search(_code_of(str(c.get("text") or ""))):
+                text = str(c.get("text") or "")
+                if user and name in text and user != nid and not user.startswith(nid + "."):
+                    if rx.search(_code_of(text)):
                         out.add(user)
     return out
 
@@ -1955,9 +1981,12 @@ def _value_users(index: Any, walk: _TestWalk, near: set[str], root: Any = None) 
             aliases = _import_aliases(root, f, name) if f != path else ()
             rxs = [rx] if rx else []
             rxs += [r for a in aliases if (r := _value_ref_re({**node, "name": a, "qualname": a}))]
+            names = (name, *aliases)  # every use regex holds one of these literally
             for c in by_path.get(f, ()):
                 user = c.get("node_id")
                 if not user or user == nid or (user in walk.visited and user[:5] != "file:"):
+                    continue
+                if not any(x in str(c.get("text") or "") for x in names):
                     continue
                 # Without the chunk's `# calls: src/core/Button.tsx::...` header lines.
                 text = _code_of(str(c.get("text") or ""))
@@ -1994,6 +2023,8 @@ def _value_users(index: Any, walk: _TestWalk, near: set[str], root: Any = None) 
             # Module code using it: a small file has no chunk for that, and a module-level
             # call (`FLAGS = load_flags()`) leaves no edge.
             code = _module_code(root, f)
+            if not any(x in code for x in names):
+                continue
             if f.endswith(".go"):  # `type Shape interface{ Area() float64 }` declares, never calls
                 code = re.sub(r"\binterface\s*\{[^{}]*\}", "interface{}", code)
             hits = (_value_line(r, code) for r in [*rxs, _call_re([name, *aliases])])
@@ -2264,6 +2295,72 @@ def _decorated(index: Any, root: Any, path: str, line: str) -> str | None:
 
 
 _RUST_TEST_HELPER_RE = re.compile(r"^(?P<tests>(?:.*/)?tests)/(?P<rest>\w+/(?:.*/)?\w+\.rs)$")
+
+
+_RUST_AUTOMOD_RE = re.compile(r"\bautomod::dir!\s*\(\s*\"([^\"]+)\"")
+_RUST_INCLUDE_RE = re.compile(r"(?:\binclude!\s*\(|#\[path\s*=)\s*\"([^\"]+\.rs)\"")
+
+
+def _rust_included_tests(index: Any, walk: _TestWalk, spans: Any, root: Any) -> list[str]:
+    """A changed `.rs` file under `tests/<dir>/` that cargo does not run itself: select the
+    targets that pull it in by macro (`automod::dir!`, `include!`, `#[path]`); with none,
+    and no `mod` naming it, say the selection is incomplete."""
+    deleted: set[str] = getattr(spans, "deleted", set())
+    changed = {
+        p: m
+        for p in (k.replace("\\", "/") for k in spans)
+        if p not in deleted and (m := _RUST_TEST_HELPER_RE.match(p)) and not _runner_collects(p)
+    }
+    if not changed:
+        return []
+    rs = {str(n.get("path") or "").replace("\\", "/") for n in index.nodes.values()}
+    rs = {p for p in rs if p.endswith(".rs")}
+    lost = []
+    for path, m in sorted(changed.items()):
+        tests = m["tests"]
+        targets = {
+            p
+            for p in rs
+            if p != path
+            and p.startswith(f"{tests}/")
+            and (p.rpartition("/")[0] == tests or _runner_collects(p))
+        }
+        included = {t for t in targets if _rust_includes(root, t, path, tests)}
+        walk.tests.update(included)
+        if not included and not _rust_declared(root, path, rs, targets):
+            lost.append(path)
+    if not lost:
+        return []
+    return [
+        f"{len(lost)} changed Rust file(s) under tests/ that no `mod` or include reaches "
+        f"({', '.join(lost[:5])}), so the test target that compiles them is unknown"
+    ]
+
+
+def _rust_includes(root: Any, target: str, path: str, tests: str) -> bool:
+    """Whether `target` compiles `path` in through a macro or `#[path]`."""
+    src = _source(root, target) or ""
+    crate = tests.removesuffix("tests")  # "" or "member/"
+    folder = path.rpartition("/")[0]
+    return any(
+        posixpath.normpath(crate + d) == folder for d in _RUST_AUTOMOD_RE.findall(src)
+    ) or any(
+        posixpath.normpath(posixpath.join(target.rpartition("/")[0], f)) == path
+        for f in _RUST_INCLUDE_RE.findall(src)
+    )
+
+
+def _rust_declared(root: Any, path: str, rs: set[str], targets: set[str]) -> bool:
+    """Whether a file that could own `path` as a module says `mod <name>;`."""
+    folder, _, base = path.rpartition("/")
+    name = base.removesuffix(".rs")
+    if name == "mod":
+        folder, _, name = folder.rpartition("/")
+    owners = {f"{folder}/mod.rs", f"{folder}/main.rs", f"{folder}.rs"} & rs
+    if folder.rpartition("/")[2] == "tests":
+        owners |= targets  # `mod common;` in any target
+    decl = re.compile(rf"(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+{re.escape(name)}\s*;")
+    return any(decl.search(_source(root, o) or "") for o in owners - {path})
 
 
 def _rust_mod_users(index: Any, walk: _TestWalk) -> set[str]:
@@ -2664,6 +2761,10 @@ class _TestWalk:
             if n.get("kind") == "method":
                 self.members[str(n["id"]).rpartition(".")[0]].append(str(n["id"]))
         self._texts: dict[str, str] | None = None
+        self.symbols_by_path: dict[str, list[str]] = defaultdict(list)
+        for n in index.nodes.values():
+            if n.get("type") == "symbol":
+                self.symbols_by_path[(n.get("path") or "").replace("\\", "/")].append(n["id"])
 
     def record_test_path(self, path: str) -> None:
         parent, _, base = path.rpartition("/")
@@ -2804,6 +2905,27 @@ class _TestWalk:
                 self.pruned_low_confidence += 1
                 return False
         return True
+
+    def _note_constructed(self, nid: str, frontier: list[str]) -> None:
+        """A reached `Foo.Foo` is run by whoever calls `Foo`: no call edge names it."""
+        name = same_name_constructor(self.index.store.node(nid) or {})
+        if not name:
+            return
+        owner = constructor_class(nid, self.index.store.node)
+        if owner:
+            owners = [owner]
+        else:  # C++ out-of-line `Foo::Foo()`: the class is declared in a header
+            owners = [
+                str(n["id"])
+                for n in self.index.nodes.values()
+                if n.get("lang") == "cpp"
+                and n.get("name") == name
+                and n.get("kind") in _CLASS_KINDS
+            ]
+        for cls in owners:
+            if cls not in self.expanded:
+                self.note(cls)
+                frontier.append(self.next_frontier.pop())
 
     def _uncalled_owner(self, nid: str) -> str | None:
         """What holds a reached function nothing calls by name. A method's class: a
@@ -2949,12 +3071,15 @@ class _TestWalk:
         the class's only users the graph names."""
         if (self.index.store.node(cls) or {}).get("kind") not in _CLASS_KINDS:
             return []
-        name = re.escape(cls.rpartition("::")[2].rpartition(".")[2])
+        ctor = cls.rpartition("::")[2].rpartition(".")[2]
+        name = re.escape(ctor)
         builds = re.compile(rf"\b(?:cls|Self|{name})[ \t]*[({{]")
         return [
             m
             for m in self.members.get(cls, ())
-            if builds.search(str((self.index.store.node(m) or {}).get("text") or self._text(m)))
+            # A Java or C++ constructor's own signature reads `Name(`: it is no factory.
+            if m.rpartition(".")[2].partition("@")[0] != ctor
+            and builds.search(str((self.index.store.node(m) or {}).get("text") or self._text(m)))
         ]
 
     def _text(self, nid: str) -> str:
@@ -3025,7 +3150,8 @@ class _TestWalk:
         while frontier and hop < max_hops:
             hop += 1
             self.next_frontier = []
-            for u in frontier:
+            for u in frontier:  # grows: a constructor's class is expanded in the same hop
+                self._note_constructed(u, frontier)
                 capped: list[Record] = []
                 if self.capped_by_name:
                     name = self._name(u)
@@ -3403,6 +3529,7 @@ def find_affected_tests(
     from .runner_config import config_reasons
 
     _source.cache_clear()  # the files may have changed since the last run
+    _words.cache_clear()
     _import_aliases.cache_clear()
     _alias_map.cache_clear()
     _imports_module.cache_clear()
@@ -3501,6 +3628,7 @@ def find_affected_tests(
     walk.tests.update(_doctest_modules(walk, spans))
     reasons_early += _framework_reasons(index, walk, spans, module_level, root)
     reasons_early += config_reasons(index, walk, spans, root)
+    reasons_early += _rust_included_tests(index, walk, spans, root)
 
     blast_radius = len(walk.visited)
     risk_score = round(min(1.0, len(walk.impacted) * 0.08 + blast_radius * 0.02), 2)

@@ -178,12 +178,30 @@ def constructor_class(node_id: str, node: Any) -> str | None:
     `node` looks a node up by id. Covers `__init__`-style names and Java/C# `Foo.Foo`.
     """
     cls, dot, name = node_id.rpartition(".")
+    name = name.partition("@")[0]  # an overload, `Foo.Foo@L10`
     if not dot or "::" not in cls:
         return None
     if name not in _CONSTRUCTORS and name != cls.rpartition("::")[2].rpartition(".")[2]:
         return None
     rec = node(cls) or {}
     return cls if rec.get("kind") in ("class", "struct", "object") else None
+
+
+def same_name_constructor(node: Any) -> str | None:
+    """The class name a Java, C# or C++ constructor (`Foo.Foo`) builds, else None.
+
+    No call edge targets one: `new Foo()` calls the class. C++ out-of-line `Foo::Foo()`
+    definitions are kind "function".
+    """
+    lang, name = node.get("lang"), str(node.get("name") or "")
+    kinds = ("method", "function") if lang == "cpp" else ("method",)
+    if (
+        lang in ("java", "csharp", "cpp")
+        and node.get("kind") in kinds
+        and str(node.get("qualname") or "").split(".")[-2:] == [name] * 2
+    ):
+        return name
+    return None
 
 
 def file_of(node_id: str) -> str | None:

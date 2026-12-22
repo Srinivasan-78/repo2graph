@@ -7,7 +7,12 @@ from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
 from .bindings import VALUE_KINDS
-from .edgemeta import METHOD_CALL_GRAPH, counts_as_call, is_test_path
+from .edgemeta import (
+    METHOD_CALL_GRAPH,
+    counts_as_call,
+    is_test_path,
+    same_name_constructor,
+)
 from .edgemeta import evidence as make_evidence
 from .parse import ParsedFile, symbol_key, symbol_parent_key
 
@@ -89,6 +94,18 @@ ENTRY_KINDS = ("function", "method")
 SCORED_ENTRYPOINTS = 200  # exact reach is a BFS each, so only rank the busiest
 
 
+def _built_constructors(g: Graph, called: set[str]) -> set[str]:
+    """Constructors of a called class: `new X()` is an edge to `X`, never to `X.X`."""
+    # shortcut: a C++ out-of-line `X::X` is matched to its header's class by name alone.
+    cpp = {g.nodes[c].get("name") for c in called if g.nodes.get(c, {}).get("lang") == "cpp"}
+    out = set()
+    for nid, n in g.nodes.items():
+        name = same_name_constructor(n)
+        if name and (nid.rpartition(".")[0] in called or (n.get("lang") == "cpp" and name in cpp)):
+            out.add(nid)
+    return out
+
+
 def mark_entrypoints(g: Graph) -> None:
     """Flag the call-graph roots: symbols nothing else in the repo calls.
 
@@ -116,6 +133,7 @@ def mark_entrypoints(g: Graph) -> None:
             if e["src"] != e["dst"] and counts_as_call(e):
                 called.add(e["dst"])
             out[e["src"]].append(e["dst"])
+    called |= _built_constructors(g, called)
     nested = {
         e["dst"]
         for e in g.edges
