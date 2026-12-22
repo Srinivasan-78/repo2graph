@@ -105,7 +105,7 @@ def _redact_served(text: str) -> str | None:
 TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]+")
 # IDENT_RE permits single-character identifiers (e.g. generic type params).
 IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_QUALIFIED_RE = re.compile(r"[A-Za-z_]\w*(?:(?:\.|::)[A-Za-z_]\w*)+")
+_QUALIFIED_RE = re.compile(r"(?<!\w)[A-Za-z_]\w*(?:(?:\.|::)[A-Za-z_]\w*)+")
 # An HTTP route named in a question ("GET /users/{uid}"), matched against the
 # `route:<METHOD> <path>` nodes `--framework-edges` writes (derived.py).
 _ROUTE_RE = re.compile(r"(?:\b([A-Za-z]+)\s+)?(/[^\s?#'\"`]*)")
