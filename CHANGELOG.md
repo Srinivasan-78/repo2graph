@@ -51,6 +51,7 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- `diff --base-commit --affected-tests` with an index older than the working tree sets `truncated` (reason: the index is older than the working tree), so the documented CI recipe runs the full suite instead of a selection that may miss tests. `resolution_kind` values are now documented in docs/architecture.md, and `static_type` counts as a scoped call.
 - A member call on a receiver declared or built with a type (`Helper _helper;`, `pet: Pet`, `const s = new ParseStatus()`) is no guess when that type holds the method.
 - Rust `io::Error::new()` after `use std::io` is std's, and `Config::default()` beside its own `struct Config` binds to that one, not a namesake elsewhere.
 - In JS and TS, `z.string()` on a receiver that names no home for it is a low-confidence guess at a neighbouring class's `string`, not a confident call, as in Java, Kotlin and C#.
@@ -64,7 +65,7 @@ makes keeping it current a release-blocking step rather than a good intention.
 - `diff --base-commit` warns when the index is older than the working tree: changed lines are matched to the index's symbols, so a stale one flags the wrong ones.
 - Java, Kotlin and C# `Type.method()` calls bind only that type's methods, never a same-named method of the calling class or directory (`Response.success()` no longer lands on the test's own `success()`); a type with no such method, or a library type like `Task`, is an external call.
 - A Java or Kotlin call of a name static-imported from a package outside the repository (`assertThat` from Truth) is an external call, not a repo method of the same name.
-- A Java, Kotlin or C# `x.m()` on a receiver that names no home for `m` now guesses at a same-directory method at low confidence, not 1.0.
+- A Java, Kotlin or C# `x.m()` on a receiver that names no home for `m` now guesses at a same-directory method of another class at low confidence, not 1.0. A same-class or same-file match is still taken at 1.0.
 - A class never gets an INHERITS edge to itself (`class HttpException extends retrofit2.HttpException`, `PredicateBuilder : PredicateBuilder<object>`).
 - A build no longer hangs for minutes on a minified JS file: every symbol on its one long line had that line as its body, and the secret scan reran on it per symbol.
 - `diff --base-commit` and `--pr-mode` no longer mark every symbol of a file modified when a function is added with blank lines around it: blank added lines are module-level lines of no symbol.

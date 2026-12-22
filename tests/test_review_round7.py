@@ -114,3 +114,40 @@ def test_rust_std_module_path_and_same_file_type(tmp_path):
     )
     out = {d for s, d in calls if s == "sym:lib.rs::f"}
     assert out == {"sym:lib.rs::Config.default"}
+
+
+def test_affected_tests_from_a_stale_index_is_marked_truncated(tmp_path, capsys):
+    import json
+    import subprocess
+
+    from repo2graph.cli import main
+
+    repo = tmp_path / "r"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "m.py").write_text("def f():\n    return 1\n")
+    (repo / "tests" / "test_m.py").write_text("from m import f\n\ndef test_f():\n    assert f()\n")
+    for cmd in (
+        ["init", "-q"],
+        ["add", "."],
+        ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"],
+    ):
+        subprocess.run(["git", *cmd], cwd=repo, check=True)
+    main(["build", str(repo), "-o", str(repo / ".r2g")])
+    (repo / "m.py").write_text("def f():\n    return 2\n\n\ndef g():\n    return 3\n")
+    capsys.readouterr()
+    main(
+        [
+            "diff",
+            "-r",
+            str(repo),
+            "-o",
+            str(repo / ".r2g"),
+            "--base-commit",
+            "HEAD",
+            "--affected-tests",
+            "--format",
+            "json",
+        ]
+    )
+    out = json.loads(capsys.readouterr().out)
+    assert out["truncated"] is True and "older than the working tree" in out["incomplete_reason"]

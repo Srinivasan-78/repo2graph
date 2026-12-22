@@ -151,7 +151,7 @@ repo2graph build /path/to/project -o .r2g --git-history 200
 | `--secret-keyword` | none | Custom substring keyword for secret file matching (repeatable). |
 | `--secret-dir` | none | Custom directory name for secret directory matching (repeatable). |
 | `--allow-symlink-out` | off | Allow `-o` to point through a symbolic link. Off by default to prevent accidental writes outside the repo tree. |
-| `--force` | off | Allow replacing an existing directory that was not created by repo2graph, or an index built from a different source tree. The directory is replaced whole: every file in it is deleted, not only repo2graph's. Without this flag, build refuses to write into any non-empty directory that does not contain a recognised index, and refuses `-o` pointing at another project's index (its recorded source root still exists and is not this one). |
+| `--force` | off | Allow replacing an existing directory that was not created by repo2graph, or an index built from a different source tree. The directory is replaced whole: every file in it is deleted, not only repo2graph's. Without this flag, build refuses to write into any non-empty directory that does not contain a recognised index, and refuses `-o` pointing at another project's index (its recorded source root still exists and is not this one). A `.git` directory, or anything inside one (a linked worktree's `.git/worktrees/<name>` too), is refused even with `--force`. |
 | `--lock-timeout` | `60` | Seconds to wait for the per-output-directory build lock before failing. Increase this when several CI jobs share the same network-mounted output path. A lock file that cannot be created at all fails immediately instead of waiting out the timeout — a read-only mount, a full disk or a missing parent directory does not clear by itself. The exception is Windows, where a permission error is also what a transient sharing violation raises while OneDrive, an antivirus scanner or the search indexer holds a new index's files open; there it keeps retrying for the full timeout and reports the permission error only once that is spent. |
 | `--debug` | off | Enable debug mode: re-raise unexpected internal errors instead of swallowing them (also controlled via `REPO2GRAPH_DEBUG=1`). |
 
@@ -785,6 +785,9 @@ speed-up, not a correctness boundary.
 Besides the hop limit, `truncated` is set (with a reason in `incomplete_reason`,
 reasons joined by `; `) when:
 
+- **The index is older than the working tree** (`--base-commit`): changed lines are matched to
+  the index's symbols, so an added function lies outside every one of them. A warning on stderr
+  names the refresh command; build the index on the code under test first.
 - **No diff source was given** — no `--base-commit` and no `FROM`/`TO` pair. An
   empty list then means "nothing was compared", not "no test is affected".
 - **A changed file is not indexed code** — a doc, data or config file (also one

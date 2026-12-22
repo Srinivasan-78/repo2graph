@@ -277,6 +277,15 @@ Every edge goes through `Graph.add_edge()`, which normalises three fields:
 - **`confidence`** — a float on `CALLS` edges (and `TESTS`, which inherits it), reflecting how
   much the resolution narrowed the candidate set. It deliberately does **not** encode "how likely is this call at runtime": a
   dynamically dispatched call that resolved to exactly one candidate scores high.
+- **`resolution_kind`** — on `CALLS` edges, which rule picked the target, tightest first:
+  `scip` (an exact SCIP occurrence), `self_recursive`, `same_class`, `base_class` (an inherited
+  method), `static_type` (the call names the type: `Response.success()`, `Walker::new()`),
+  `same_file`, `import_alias`, `imported_symbol`, `module_member` (`mod.f()` through an import),
+  `same_module` (same directory), `unique_global_name` (the only definition of the name in the
+  repo) and `ambiguous_global_name` (one of several). `CALLS_EXTERNAL` edges carry
+  `external_receiver` or `unresolved_external`. Name-only matches on a receiver that names no
+  home for the target (`x.get()`, `client.newBuilder()`) also carry `untyped_receiver: true` and
+  a confidence of 0.2 split across candidates.
 - **`evidence`** — the source line the reader is shown. Structural edges (`CONTAINS`) and
   historical ones (`CO_CHANGE`) legitimately carry `evidence: null`; never synthesise a line for a
   relation that has no syntactic site.
