@@ -480,7 +480,8 @@ DEFAULT_SKIP_DIRS = {
     "node_modules",
     "venv",
     ".venv",
-    "env",
+    # Not "env": axios keeps source in `lib/env/`. A virtualenv of any name is pruned
+    # by its `pyvenv.cfg` (discovery._walk_files), and its packages by "site-packages".
     "__pycache__",
     "dist",
     "build",

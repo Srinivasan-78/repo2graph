@@ -381,6 +381,16 @@ def test_go_import_links_every_file_of_the_package(tmp_path):
     assert not any(src.startswith("file:a/") and dst.startswith("file:a/") for src, dst in edges)
 
 
+def test_go_import_without_go_mod_stays_one_guessed_file(tmp_path):
+    """No go.mod: `"log"` (likely the stdlib) matched by name must not fan out over a `log/` dir."""
+    (tmp_path / "log").mkdir()
+    for n in ("f1", "f2", "f3"):
+        (tmp_path / "log" / f"{n}.go").write_text(f"package log\n\nfunc {n.upper()}() {{}}\n")
+    (tmp_path / "main.go").write_text('package main\n\nimport "log"\n\nfunc main() {}\n')
+    targets = [dst for src, dst in edges_of(build(tmp_path), "IMPORTS") if src == "file:main.go"]
+    assert len([t for t in targets if t.startswith("file:log/")]) <= 1, targets
+
+
 # ---------- graph ----------
 
 

@@ -409,12 +409,13 @@ def go_package_files(target: str, ctx: dict[str, Any]) -> list[str]:
     """The non-test .go files of the package an import path names (first N, sorted)."""
     module = ctx.get("go_module")
     if not module:
+        # Without go.mod the directory is a guess by last segment (`"log"` may be the
+        # stdlib): one file, as before, not a fan-out over a namesake directory.
         d = _go_dir_by_tail(ctx).get(target.split("/")[-1])
-    elif target != module and not target.startswith(module + "/"):
+        return [p for p in ctx["by_dir"].get(d, []) if p.endswith(".go")][:1] if d else []
+    if target != module and not target.startswith(module + "/"):
         return []  # outside the known module path: a third-party package
-    else:
-        d = target[len(module) :].strip("/")
-    files = ctx["by_dir"].get(d, []) if d is not None else []
+    files = ctx["by_dir"].get(target[len(module) :].strip("/"), [])
     return [p for p in files if p.endswith(".go") and not p.endswith("_test.go")][
         :GO_PACKAGE_MAX_FILES
     ]
