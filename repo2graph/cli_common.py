@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import math
 import sys
 from pathlib import Path
 from typing import Any
 
-from .events import encodable, write_safe
+from .events import encodable, shell_arg, write_safe
 
 # --- Defaults the command line states in `--help`, importable without what they configure.
 
@@ -311,9 +312,13 @@ def _emit(text: str) -> None:
     """
     stream = sys.stdout
     try:
-        print(encodable(text, stream))
-    except BrokenPipeError:
+        # flush here, so a closed pipe surfaces now and not at interpreter exit
+        print(encodable(text, stream), flush=True)
+    except OSError as exc:
         # `repo2graph rag ... | head` closing the pipe early is success, not an error.
+        # Windows reports that as EINVAL, not BrokenPipeError.
+        if not isinstance(exc, BrokenPipeError) and exc.errno not in (errno.EPIPE, errno.EINVAL):
+            raise
         try:
             stream.close()
         except OSError:
@@ -385,9 +390,11 @@ def _require_index(out: Path, name: str) -> Path:
         if partial:
             raise SystemExit(
                 f"index at {out} has no {name}: rebuild with "
-                f"`repo2graph build <repo> -o {out} --formats jsonl`"
+                f"`repo2graph build <repo> -o {shell_arg(out)} --formats jsonl`"
             )
-        raise SystemExit(f"no index at {out}: run `repo2graph build <repo> -o {out}` first")
+        raise SystemExit(
+            f"no index at {out}: run `repo2graph build <repo> -o {shell_arg(out)}` first"
+        )
     # dump_all writes manifest.json last; without it the build was interrupted.
     if name != "manifest.json" and not artifact_path(out, "manifest.json").exists():
         raise SystemExit(

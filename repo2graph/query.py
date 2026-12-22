@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from .edgemeta import is_test_path
 from .embed import CROSS_ENCODER_CANDIDATES, Reranker
 from .embed import rerank as _rerank
+from .events import shell_arg
 from .export import atomic_write
 from .export import path as artifact_path
 from .export import paths as artifact_paths
@@ -1091,7 +1092,7 @@ class Index:
             why = f" ({self.vectors_unavailable})" if self.vectors_unavailable else ""
             return False, (
                 f"no vectors in the index at {self.dir}{why}: "
-                f"run `repo2graph embed -o {self.dir}` first"
+                f"run `repo2graph embed -o {shell_arg(self.dir)}` first"
             )
         from .embed import dim_of, model_id_of
 
@@ -1101,7 +1102,7 @@ class Index:
             return False, (
                 f"embedding model mismatch: the index was built with "
                 f"{index_model!r} but the active embedder is {query_model!r}; "
-                f"re-run `repo2graph embed -o {self.dir} --model {index_model}` "
+                f"re-run `repo2graph embed -o {shell_arg(self.dir)} --model {index_model}` "
                 f"or query with --no-vectors"
             )
         index_dim = self.vector_meta.get("dim")

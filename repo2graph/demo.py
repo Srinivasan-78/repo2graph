@@ -23,6 +23,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .events import shell_arg
+
 # Each fixture module keeps a module-level constant or docstring: below
 # chunks.py's 40-character `file_residual` floor a file gets no chunk, and so
 # can be neither a seed nor a retrievable neighbour.
@@ -648,14 +650,14 @@ def run_demo(
             emit("")
             emit(f"  --- {n}/5  {q.demo}")
             emit(f"      ({q.shows})")
-            emit(f'      $ repo2graph rag "{q.demo}" -o {index_dir}')
+            emit(f'      $ repo2graph rag "{q.demo}" -o {shell_arg(index_dir)}')
             emit("")
             emit(_brief(pack) if brief else pack["markdown"])
             if q.callers_of:
                 callers = _callers(index_dir, q.callers_of)
                 report["questions"][-1]["callers"] = [c["src"] for c in callers]
                 emit("")
-                emit(f"      $ repo2graph explain node '{q.callers_of}' -o {index_dir}")
+                emit(f"      $ repo2graph explain node '{q.callers_of}' -o {shell_arg(index_dir)}")
                 emit(_format_callers(callers))
 
         emit("")
@@ -664,9 +666,9 @@ def run_demo(
         run = "uvx repo2graph" if "archive-v0" in Path(sys.prefix).parts else "repo2graph"
         if keep or not ephemeral:
             emit(f"Demo repo kept at {root}. Try it yourself:")
-            emit(f"  {run} rag 'what calls charge?' -o {index_dir}")
+            emit(f"  {run} rag 'what calls charge?' -o {shell_arg(index_dir)}")
             emit(
-                f"  {run} explain node 'sym:app/service.py::OrderService.place_order' -o {index_dir}"
+                f"  {run} explain node 'sym:app/service.py::OrderService.place_order' -o {shell_arg(index_dir)}"
             )
             emit(f"  open {index_dir / 'human' / 'graph.html'}")
         else:

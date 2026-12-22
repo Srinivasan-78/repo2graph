@@ -295,15 +295,19 @@ def format_explain_edge(data: dict[str, Any]) -> str:
 
     src_node = data.get("src_node")
     if src_node:
-        lines.append(
-            f"Source location:      {src_node.get('path', 'unknown')}:{src_node.get('start_line', '?')}-{src_node.get('end_line', '?')}"
-        )
+        lines.append(f"Source location:      {_location(src_node, 'unknown')}")
     dst_node = data.get("dst_node")
     if dst_node:
-        lines.append(
-            f"Destination location: {dst_node.get('path', 'unknown')}:{dst_node.get('start_line', '?')}-{dst_node.get('end_line', '?')}"
-        )
+        lines.append(f"Destination location: {_location(dst_node, 'unknown')}")
     return "\n".join(lines) + "\n"
+
+
+def _location(node: dict[str, Any], missing: str) -> str:
+    """`path:start-end`, or the path alone for a node with no lines (a file)."""
+    path = str(node.get("path", missing))
+    if node.get("start_line") is None:
+        return path
+    return f"{path}:{node['start_line']}-{node.get('end_line', '?')}"
 
 
 def format_explain_node(data: dict[str, Any]) -> str:
@@ -321,7 +325,7 @@ def format_explain_node(data: dict[str, Any]) -> str:
         f"  Name:       {n.get('name')}",
         f"  Qualname:   {n.get('qualname', n.get('name'))}",
         f"  Kind:       {n.get('kind', 'n/a')}",
-        f"  Location:   {n.get('path', 'n/a')}:{n.get('start_line', '?')}-{n.get('end_line', '?')}",
+        f"  Location:   {_location(n, 'n/a')}",
         f"  Language:   {n.get('lang', 'n/a')}",
     ]
     if n.get("signature"):

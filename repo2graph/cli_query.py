@@ -19,7 +19,7 @@ from .cli_common import (
     _with_repo_config,
 )
 from .embed import EMBED_BACKENDS
-from .events import diagnostic
+from .events import diagnostic, shell_arg
 from .export import make_path, register_written
 from .export import path as artifact_path
 from .export import rel as artifact_rel
@@ -47,7 +47,15 @@ def _open_index(out: Path, args: argparse.Namespace) -> Index:
     except StoreUnusable as exc:
         raise SystemExit(f"error: cannot use --store at {out}: {exc}") from None
     except (KeyError, ValueError, FileNotFoundError) as exc:
-        raise SystemExit(f"error: corrupt index at {out}: {exc}") from None
+        raise _corrupt_index(out, exc) from None
+
+
+def _corrupt_index(out: Path, exc: Exception) -> SystemExit:
+    """The one error for a damaged index: what broke, and the command that fixes it."""
+    return SystemExit(
+        f"error: corrupt index at {out}: {exc}\n"
+        f"       rebuild it with `repo2graph build <repo> -o {shell_arg(out)}`"
+    )
 
 
 def _retry_without_cache(
@@ -86,7 +94,7 @@ def _resolve_vectors(
     where = out if out is not None else getattr(args, "out", ".r2g")
     if idx.vectors is None:
         raise SystemExit(
-            f"no vectors in the index at {where}: run `repo2graph embed -o {where}` first"
+            f"no vectors in the index at {where}: run `repo2graph embed -o {shell_arg(where)}` first"
         )
     from .embed import make_embedder
 
@@ -255,7 +263,7 @@ def _reusable_index(repo: Path, out: Path, args: argparse.Namespace | None = Non
     # Built by hand, as `setup` treats it: only its owner knows the flags a rebuild must keep.
     diagnostic(
         f"warning: {out} is stale ({', '.join(fresh.reasons)}) and was built by hand, so it "
-        f"is used as it is; refresh it with `repo2graph build {repo} -o {out} --incremental` "
+        f"is used as it is; refresh it with `repo2graph build {shell_arg(repo)} -o {shell_arg(out)} --incremental` "
         "and your usual flags"
     )
     return True
@@ -294,7 +302,7 @@ def _warn_if_stale(out: Path) -> bool:
         diagnostic(
             f"warning: {out} is stale ({len(changed)} indexed file(s) changed, e.g. {changed[0]}): "
             "its line numbers may be off; "
-            f"refresh it with `repo2graph build {root} -o {out} --incremental` and your usual flags"
+            f"refresh it with `repo2graph build {shell_arg(root)} -o {shell_arg(out)} --incremental` and your usual flags"
         )
         return True
     return False
@@ -315,8 +323,8 @@ def _query_index_dir(target: str) -> Path:
     if isinstance(root, str) and Path(root).resolve() == tpath.resolve():
         return here
     raise SystemExit(
-        f"{target!r} holds no index: build it with `repo2graph build {target}`, "
-        f"or run `repo2graph rag {target} <question>`, which builds one"
+        f"{target!r} holds no index: build it with `repo2graph build {shell_arg(target)}`, "
+        f"or run `repo2graph rag {shell_arg(target)} <question>`, which builds one"
     )
 
 
@@ -696,7 +704,7 @@ def verify_rag(
         why = f" ({report['vectors_unavailable']})" if report["vectors_unavailable"] else ""
         return report, (
             f"no vectors in the index at {out}{why}: dense retrieval is not "
-            f"available. Run `repo2graph embed -o {out}` to build them."
+            f"available. Run `repo2graph embed -o {shell_arg(out)}` to build them."
         )
     meta = idx.vector_meta or {}
     report["model_id"] = meta.get("model_id")
@@ -730,7 +738,7 @@ def verify_rag(
         return report, (
             f"{missing} of {report['chunks']} chunks have no vector: a query "
             f"whose BM25 shortlist touches one of them falls back to lexical "
-            f"ranking. Re-run `repo2graph embed -o {out}`."
+            f"ranking. Re-run `repo2graph embed -o {shell_arg(out)}`."
         )
     return report, None
 
@@ -753,7 +761,7 @@ def cmd_verify_rag(args: argparse.Namespace) -> int | None:
     try:
         idx = Index(out)
     except (KeyError, ValueError, FileNotFoundError) as exc:
-        raise SystemExit(f"error: corrupt index at {out}: {exc}") from None
+        raise _corrupt_index(out, exc) from None
     # The embedding model under either spelling, never rag's LLM `--model`.
     model = getattr(args, "embed_model", None) or getattr(args, "model", None)
     report, error = verify_rag(idx, out, model, getattr(args, "embed_backend", None))
@@ -779,7 +787,7 @@ def cmd_map(args: argparse.Namespace) -> int | None:
     try:
         data = write_html(LoadedGraph(out), html, args.viz_nodes)
     except (KeyError, ValueError) as exc:
-        raise SystemExit(f"error: corrupt index at {out}: {exc}") from None
+        raise _corrupt_index(out, exc) from None
     register_written(out, [artifact_rel("graph.html")])
     _emit(
         json.dumps(
@@ -877,6 +885,14 @@ def _explain_index_dir(repo: Path, rel: str, out: str | None) -> dict[str, Any] 
     return None
 
 
+def _diff_error(exc: ValueError, *index_dirs: Path | None) -> SystemExit:
+    """`_corrupt_index` for the side whose file leads the message, else the error as it is."""
+    for index_dir in index_dirs:
+        if index_dir and str(exc).startswith(f"{index_dir}{os.sep}"):
+            return _corrupt_index(index_dir, exc)
+    return SystemExit(f"error: {exc}")
+
+
 def cmd_diff(args: argparse.Namespace) -> int | None:
     """What changed structurally between two index directories or PR blast radius."""
     base_commit = getattr(args, "base_commit", None)
@@ -929,7 +945,7 @@ def cmd_diff(args: argparse.Namespace) -> int | None:
                 ),
             )
         except ValueError as exc:
-            raise SystemExit(f"error: {exc}") from None
+            raise _diff_error(exc, index_dir, old_idx) from None
         if stale:  # a selection from an outdated index may miss tests: CI runs everything
             pr_result["truncated"] = True
             pr_result["incomplete_reason"] = "; ".join(
@@ -983,7 +999,7 @@ def cmd_diff(args: argparse.Namespace) -> int | None:
     try:
         delta = diff_indexes(old, new)
     except ValueError as exc:
-        raise SystemExit(f"error: {exc}") from None
+        raise _diff_error(exc, old, new) from None
     delta["confidence_changed_edges_count"] = len(delta["confidence_changed_edges"])
     if args.format == "json" and not args.include_confidence:
         delta["confidence_changed_edges"] = []
@@ -1165,7 +1181,7 @@ def cmd_explain(args: argparse.Namespace) -> int:
     try:
         return _explain(args, outdir)
     except (KeyError, ValueError, FileNotFoundError) as exc:
-        raise SystemExit(f"error: corrupt index at {outdir}: {exc}") from None
+        raise _corrupt_index(outdir, exc) from None
 
 
 def _explain(args: argparse.Namespace, outdir: Path) -> int:
