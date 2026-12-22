@@ -458,11 +458,81 @@ _ALL_PATTERN_NEEDLES = frozenset(n for needles in _PATTERN_NEEDLES.values() for 
 # for the secret-word rules, so only this exact JSON shape matches.
 DOCKER_AUTH_RE = re.compile(r"\"auth\"\s*:\s*\"(?P<value>[A-Za-z0-9+/]{12,1024}={0,2})\"")
 
+# A quoted `Cookie` key or header argument, `document.cookie =`, or curl's cookie flag,
+# followed by the cookie string. The bare `Cookie: a=b` header is `session_cookie` above.
+_COOKIE_STRING_RE = re.compile(
+    r"""(?i)(?:(?:["'](?:Set-)?Cookie["'][ \t]*\]?[ \t]*[,:=]|\bdocument\.cookie[ \t]*\+?=)[ \t]*"""
+    r"""[rbf]{0,2}(?=["'`])"""
+    r"""|(?:(?<![\w-])--cookie|\bcurl\b(?:[^\n]|\\\r?\n){0,200}?[ \t"']-b)"""
+    r"""(?:["'][ \t]*,[ \t]*|[ \t]*=[ \t]*|[ \t]*))"""
+    r"""(?:"(?P<dq>[^"\r\n]{1,4096})|'(?P<sq>[^'\r\n]{1,4096})|`(?P<bq>[^`\r\n]{1,4096})"""
+    r"""|(?P<bare>[^\s"'`]{1,4096}))"""
+)
+_COOKIE_PAIR_RE = re.compile(r"(?P<name>[\w.-]+)=(?P<value>[^\s;,]{6,})")
+_COOKIE_NAME_RE = re.compile(r"(?i)sess|sid|token|auth|jwt|secret|key")
+_COOKIE_PLACEHOLDER_RE = re.compile(r"(?i)[{$<%]|your|example|placeholder|change[-_]?me")
+
+# `IDENTIFIED [WITH plugin] BY|AS 'x'`, and `CREATE|ALTER USER|ROLE ... PASSWORD 'x'`.
+_SQL_PASSWORD_RE = re.compile(
+    r"""(?i)(?:\b(?P<id>IDENTIFIED)\s+(?:WITH\s+["'`]?\w+["'`]?\s+)?(?:BY|AS)\s+(?:PASSWORD\s+)?"""
+    r"""|\b(?:CREATE|ALTER)\s+(?:USER|ROLE|LOGIN)\b[^;]{0,300}?\bPASSWORD\s*=?\s*)"""
+    r"""(?P<q>["'])(?P<value>(?:(?!(?P=q))[^\n]){4,512})(?P=q)"""
+)
+
+
+def _cookie_and_sql_spans(text: str, folded: str) -> list[tuple[str, int, int]]:
+    out: list[tuple[str, int, int]] = []
+    for m in _COOKIE_STRING_RE.finditer(text) if "cookie" in folded or "curl" in folded else ():
+        group = m.lastgroup or "bare"
+        for pair in _COOKIE_PAIR_RE.finditer(m.group(group)):
+            value = pair.group("value")
+            if not _COOKIE_PLACEHOLDER_RE.match(value) and (
+                _COOKIE_NAME_RE.search(pair.group("name")) or _has_digit_and_letter(value)
+            ):  # to the end of the string: the pairs after it go too
+                out.append(("session_cookie", m.start(group) + pair.start("value"), m.end(group)))
+                break
+    if "identified" in folded or "password" in folded:
+        for m in _SQL_PASSWORD_RE.finditer(text):
+            value = m.group("value")
+            # Prose: "rows are identified by 'email'". SQL keywords there are upper case.
+            prose = m.group("id") not in (None, "IDENTIFIED") and _LOWER_IDENT_RE.fullmatch(value)
+            if not prose and not _JSON_PLACEHOLDER_RE.match(value):
+                out.append(("sql_password", *m.span("value")))
+    return out
+
+
 # In a Kubernetes `Secret` every `data:` value is a credential under an arbitrary
 # key name, so the manifest kind is the signal rather than the key.
-_K8S_SECRET_KIND_RE = re.compile(r"(?m)^kind:[ \t]*[\"']?Secret[\"']?[ \t]*$")
-_K8S_DATA_RE = re.compile(r"(?m)^(?P<indent>[ \t]*)(?:data|stringData):[ \t]*$")
+# YAML (also a `kind: List` item, or with a trailing comment) or JSON.
+_K8S_SECRET_KIND_RE = re.compile(
+    r"(?m)^[ \t]*(?:-[ \t]+)?kind:[ \t]*[\"']?Secret[\"']?[ \t]*(?:#[^\n]*)?\r?$"
+    r"|\"kind\"\s*:\s*\"Secret\""
+)
+_K8S_DATA_RE = re.compile(r"(?m)^(?P<indent>[ \t]*(?:-[ \t]+)?)(?:data|stringData):[ \t]*\r?$")
+#: `data: {k: v}` (YAML flow style) and a JSON manifest's `"data": {...}`.
+_K8S_FLOW_RE = re.compile(r"""\b(?:data|stringData)["']?[ \t]*:\s*(?=\{)""")
+_FLOW_TOKEN_RE = re.compile(r""""(?:\\.|[^"\\\n])*"|'[^'\n]*'|[{}\[\],:]|[^\s{}\[\],:"']+""")
 _K8S_KEY_RE = re.compile(r"[ \t]+[\"']?[-\w.]{1,253}[\"']?:")
+
+
+def _flow_value_spans(text: str, start: int) -> list[tuple[int, int]]:
+    """Every value (not key) of the `{...}` mapping opening at `start`, quotes kept."""
+    spans: list[tuple[int, int]] = []
+    depth, in_value = 0, False
+    for m in _FLOW_TOKEN_RE.finditer(text, start):
+        tok = m.group()
+        if tok in "{}[],":
+            depth += (tok in "{[") - (tok in "}]")
+            in_value = False
+            if depth <= 0:
+                break
+        elif tok == ":":
+            in_value = True
+        elif in_value:
+            quoted = tok[0] in "\"'"
+            if len(tok) > 2 * quoted:
+                spans.append((m.start() + quoted, m.end() - quoted))
+    return spans
 
 
 def _k8s_secret_spans(text: str) -> list[tuple[int, int]]:
@@ -474,6 +544,8 @@ def _k8s_secret_spans(text: str) -> list[tuple[int, int]]:
     if not _K8S_SECRET_KIND_RE.search(text):
         return []
     spans: list[tuple[int, int]] = []
+    for flow in _K8S_FLOW_RE.finditer(text):
+        spans.extend(_flow_value_spans(text, flow.end()))
     for block in _K8S_DATA_RE.finditer(text):
         indent = len(block.group("indent"))
         pos = block.end() + 1
@@ -2404,6 +2476,17 @@ def _cells(line: str, sep: str) -> list[tuple[int, int]]:
     return spans
 
 
+def _table_value_ok(key: str, value: str) -> bool:
+    # A token or key is long; a short one is a design token, a price, a label.
+    short = 6 if re.search(r"(?i)pass|psk", key) else 16
+    return (
+        len(value) >= short
+        and not re.search(r"\s", value)
+        and not set(value) <= set("-: ")
+        and _json_secret_value_ok(value)
+    )
+
+
 def _doc_secret_spans(text: str, windows: list[tuple[int, int, int]]) -> list[tuple[str, int, int]]:
     """Secrets in documents: a CSV/TSV/Markdown table column headed `password` or `api_key`
     (a password-manager export, a runbook table), and labelled values (`**Password:** X`)."""
@@ -2417,6 +2500,16 @@ def _doc_secret_spans(text: str, windows: list[tuple[int, int, int]]) -> list[tu
     for ln in lines:
         offsets.append(pos)
         pos += len(ln) + 1
+    for w_start, w_end, _ in windows:  # a key/value row: `| password | X |`
+        row = text[w_start:w_end]
+        if not row.lstrip().startswith("|") or len(cells := _cells(row.rstrip(), "|")) < 2:
+            continue
+        (a, b), (c, d) = cells[:2]
+        key = row[a:b]
+        value = row[c:d].strip().strip("\"'`")
+        if _TABLE_KEY_CELL_RE.fullmatch(key) and _table_value_ok(key, value):
+            vs = w_start + c + row[c:d].index(value)
+            out.append(("credential_column", vs, vs + len(value)))
     i = 0
     for w_start in (w[0] for w in windows):  # the lines `_KEYWORD_HINT_RE` matches in
         if (n := bisect_left(offsets, w_start)) < i:
@@ -2439,14 +2532,7 @@ def _doc_secret_spans(text: str, windows: list[tuple[int, int, int]]) -> list[tu
             for k in cols:
                 a, b = spans[k]
                 value = row[a:b].strip().strip("\"'`")
-                # A token or key is long; a short one is a design token, a price, a label.
-                short = 6 if re.search(r"(?i)pass|psk", head[slice(*cells[k])]) else 16
-                if (
-                    len(value) >= short
-                    and not re.search(r"\s", value)
-                    and not set(value) <= set("-: ")
-                    and _json_secret_value_ok(value)
-                ):
+                if _table_value_ok(head[slice(*cells[k])], value):
                     vs = a + row[a:b].index(value)
                     out.append(("credential_column", offsets[i] + vs, offsets[i] + vs + len(value)))
             i += 1
@@ -2575,6 +2661,7 @@ def scan_content_secrets(text: str, *, _unescaped: bool = False) -> list[tuple[s
     for m in DOCKER_AUTH_RE.finditer(text) if _may_match(DOCKER_AUTH_RE, folded) else ():
         findings.append(("docker_registry_auth", m.start("value"), m.end("value")))
     findings.extend(("k8s_secret_data", start, end) for start, end in _k8s_secret_spans(text))
+    findings.extend(_cookie_and_sql_spans(text, folded))
 
     for m in DB_URL_RE.finditer(text) if _may_match(DB_URL_RE, folded) else ():
         findings.append(("DATABASE_PASSWORD", m.start(2), m.end(2)))
