@@ -189,6 +189,12 @@ def cmd_build(args: argparse.Namespace) -> int:
     exclude_globs = _effective_exclude(args)
     outdir = _validated_outdir(args, repo_root=repo_path)
     first_build = _check_previous_index(args, repo_path, outdir)
+    if not first_build and "jsonl" not in formats and not getattr(args, "force", False):
+        raise SystemExit(
+            f"error: {outdir} holds an index and --formats has no jsonl: this build would "
+            "remove its nodes.jsonl and edges.jsonl, which query, rag and doctor need. "
+            "Add jsonl to --formats, or pass --force"
+        )
     config = _build_config(args, output_dir=str(outdir), scip_index=scip_index)
     # Before the build, so an edit made while it runs is a change the watch sees.
     baseline = (

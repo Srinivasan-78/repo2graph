@@ -104,10 +104,10 @@ def _walk_files(
 
 
 def _is_dir_link(path: str) -> bool:
-    """A Windows junction or directory symlink, which the Rust walker never enters.
+    """A Windows junction or directory symlink, which the walk never enters.
 
     os.walk(followlinks=False) skips symlinks but descends junctions, so a
-    junction loop never ends. Rust's `is_symlink` is the name-surrogate bit.
+    junction loop never ends. 0x20000000 is the name-surrogate bit.
     """
     if os.name != "nt":
         return False  # os.walk already stays out of symlinked directories
@@ -358,6 +358,11 @@ def _should_keep_candidate(
         if stats is not None:
             stats["skipped_dotfile"] += 1
         return False, False
+    # Before the secret test: that test counts files, and a file the include never selected is not one.
+    if include_globs and not matches_any(rp, include_globs):
+        return False, False
+    if exclude_globs and matches_any(rp, exclude_globs):
+        return False, False
     if not config.include_secrets:
         from .security import _is_secret_path
 
@@ -374,10 +379,6 @@ def _should_keep_candidate(
                 ):
                     secret_src = True
             return False, secret_src
-    if include_globs and not matches_any(rp, include_globs):
-        return False, False
-    if exclude_globs and matches_any(rp, exclude_globs):
-        return False, False
     return True, False
 
 

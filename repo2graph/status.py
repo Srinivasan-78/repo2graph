@@ -573,6 +573,13 @@ def index_status(out: Path | str, repo: Path | str | None = None) -> dict[str, A
         fresh = compute_freshness(repo_path, index_root, agent)
 
     skipped = {key: int(stats.get(key) or 0) for key, _label in _SKIP_LABELS if stats.get(key)}
+    from .integrity import verify_artifacts
+
+    try:
+        # Counts above come from stats.json, so a truncated artifact needs its own check.
+        intact = not verify_artifacts(index_root).errors
+    except (OSError, ValueError, RecursionError):
+        intact = False
     gaps = build_gaps(manifest, stats)
 
     return {
@@ -587,6 +594,7 @@ def index_status(out: Path | str, repo: Path | str | None = None) -> dict[str, A
             "size_human": human_bytes(size_bytes),
             "artifact_files": artifact_count,
             "has_vectors": bool(stats.get("has_vectors")),
+            "intact": intact,
             "incomplete": gaps["incomplete"],
             "limits_hit": gaps["limits_hit"],
         },
@@ -705,6 +713,7 @@ def format_status(report: dict[str, Any]) -> str:
     fresh = report["freshness"]
 
     mark = {"current": "[CURRENT]", "stale": "[STALE]", "unknown": "[UNKNOWN]"}[fresh["status"]]
+    mark = mark if idx.get("intact", True) else "[CORRUPT] run `repo2graph doctor`"
     if idx.get("incomplete"):
         mark += " [INCOMPLETE]"
     lines = [

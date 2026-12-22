@@ -124,6 +124,13 @@ def validate_outdir(
                 f"being indexed ({r_root}), which the build would delete."
             )
 
+    home = Path.home().resolve()
+    if home.is_relative_to(target) or (target / ".git").exists():
+        raise ValueError(
+            f"Refusing to use {target} as output directory: it is your home directory, a parent "
+            "of it, or a directory with a .git in it. Not even with --force."
+        )
+
     # Any git dir, not only this repo's: a worktree's gitdir lives in the main checkout's
     # `.git/worktrees/`. Not even with --force: there is no undo for this.
     if any(part.lower() == ".git" for part in target.parts):

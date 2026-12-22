@@ -1088,6 +1088,8 @@ def cmd_index_status(args: argparse.Namespace) -> int:
     else:
         _emit(format_status(report))
 
+    if not report["index"]["intact"]:
+        return 1
     # Only --check turns a stale index into a failure (a CI gate).
     if getattr(args, "check", False) and report["freshness"]["status"] != "current":
         return 1
