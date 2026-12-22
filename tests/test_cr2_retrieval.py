@@ -84,4 +84,4 @@ def test_rt5_piece_of_a_long_line_is_marked(tmp_path):
     assert pack["chunks"]
     assert "[fragment: part " in pack["markdown"]
     assert "cut inside a long line]" in pack["markdown"]
-    assert pack["truncated"] is True
+    assert pack["truncated"] is False  # the cite marks the fragment; a bigger budget would not help

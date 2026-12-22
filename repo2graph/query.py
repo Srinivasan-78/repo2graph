@@ -2467,7 +2467,7 @@ class Index:
             "chunks": chunks,
             "seeds": [c for c in chunks if c["why"] == "seed"],
             "neighbors": [c for c in chunks if c["why"] != "seed"],
-            "truncated": truncated or any(c.get("fragment") for c in chunks),
+            "truncated": truncated,  # a long-line fragment is marked in its cite; more budget would not help
             "budget_chars": budget_chars,
             "used_chars": len(markdown),
             "tokens_used": measure_tokens(markdown),
