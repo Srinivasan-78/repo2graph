@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Iterable
+from re import _parser as _sre_parse  # type: ignore[attr-defined]
 from typing import Any
 
 # File extensions that typically contain secrets/credentials.
@@ -224,6 +225,52 @@ PUTTY_KEY_RE = re.compile(r"PuTTY-User-Key-File-\d+:")
 # The header is diagnostic; `_ansible_vault_spans` extends it over the hex body.
 _ANSIBLE_VAULT_RE = re.compile(r"\$ANSIBLE_VAULT;1\.[12];AES256")
 _HEX_LINE_RE = re.compile(r"[ \t]*[0-9a-fA-F]{1,512}[ \t]*\r?")
+# A line of PEM body: base64, as long as a real key's (64 by convention). Its
+# last line can be short (a PGP `=AbCd` checksum too): only beside the END.
+_B64_LINE_RE = re.compile(r"[ \t]*[A-Za-z0-9+/]{16,512}={0,2}[ \t]*\r?")
+_B64_TAIL_RE = re.compile(r"[ \t]*=?[A-Za-z0-9+/]{1,512}={0,2}[ \t]*\r?")
+# Between a BEGIN and the body: `Proc-Type:`/`DEK-Info:`/`Version:`/`Comment:`
+# headers and the blank line after them.
+_PEM_PREAMBLE_RE = re.compile(r"[ \t]*(?:[A-Za-z][A-Za-z0-9-]{0,40}:[^\n]{0,512})?\r?")
+
+
+def _b64_run_after(text: str, pos: int) -> int:
+    """The end of the key body that starts on the line at `pos` (a line start).
+
+    Header lines and blanks before the body are crossed; the body ends at the
+    first line that is not base64 (a short final line included). Returns
+    `pos - 1` (the newline before it) when no body line follows.
+    """
+    end, body = pos - 1, False
+    while 0 < pos < len(text):
+        eol = text.find("\n", pos)
+        eol = len(text) if eol < 0 else eol
+        if _B64_LINE_RE.fullmatch(text, pos, eol) or (
+            body and _B64_TAIL_RE.fullmatch(text, pos, eol)
+        ):
+            end, body = eol, True
+        elif body or not _PEM_PREAMBLE_RE.fullmatch(text, pos, eol):
+            break
+        pos = eol + 1
+    return end
+
+
+def _b64_run_before(text: str, start: int, floor: int) -> int:
+    """`start` moved back over the base64 lines before its line, never below `floor`.
+
+    The line right above the END may be short (the body's last line).
+    """
+    bol = text.rfind("\n", floor, start) + 1 or floor
+    first = True
+    while bol > floor:
+        prev = max(text.rfind("\n", floor, bol - 1) + 1, floor)
+        line_re = _B64_TAIL_RE if first else _B64_LINE_RE
+        if not line_re.fullmatch(text, prev, bol - 1):
+            break
+        bol, first = prev, False
+    # No body above: keep the code before the marker on its own line.
+    return start if first else min(start, bol)
+
 
 # Types whose spans come from a dedicated pass; their entry below is still the
 # shape test `_classify_secret_shape` uses.
@@ -246,16 +293,34 @@ CONTENT_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("anthropic_key", re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}\b")),
     ("openai_key", re.compile(r"\bsk-[-A-Za-z0-9_]{20,}\b")),
     ("google_key", re.compile(r"\bAIza[-0-9A-Za-z_]{35}\b")),
+    ("notion_token", re.compile(r"\b(?:ntn_[A-Za-z0-9]{40,60}|secret_[A-Za-z0-9]{43})\b")),
     ("google_oauth_client_secret", re.compile(r"\bGOCSPX-[A-Za-z0-9_-]{20,}\b")),
     ("stripe_key", re.compile(r"\b(?:sk|rk)_live_[A-Za-z0-9]{20,}\b")),
     ("stripe_webhook_secret", re.compile(r"\bwhsec_[A-Za-z0-9]{20,}\b")),
     ("npm_token", re.compile(r"\bnpm_[A-Za-z0-9]{20,}\b")),
     ("pypi_token", re.compile(r"\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{20,}\b")),
     ("huggingface_token", re.compile(r"\bhf_[A-Za-z0-9]{20,}\b")),
+    (
+        "vendor_token",
+        re.compile(
+            r"\b(?:dckr_pat_[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9]{40,}|gl(?:sa|c)_[A-Za-z0-9_+/=-]{30,}"
+            r"|lin_api_[A-Za-z0-9]{32,}|sbp_[a-f0-9]{40}|PMAK-[a-f0-9]{24}-[a-f0-9]{34}"
+            r"|NRAK-[A-Z0-9]{27}|pul-[a-f0-9]{40}|dapi[a-f0-9]{32}|ATATT3[A-Za-z0-9_=-]{30,}"
+            r"|sq0(?:atp|csp)-[A-Za-z0-9_-]{22,}|EAAA[A-Za-z0-9_-]{60,}"
+            r"|xapp-\d-[A-Z0-9]+-\d+-[a-f0-9]{32,}|ya29\.[A-Za-z0-9_-]{20,}"
+            r"|(?:tvly|pplx|nvapi)-[A-Za-z0-9_-]{20,}|vercel_blob_rw_[A-Za-z0-9_]{20,}"
+            r"|sntrys_[A-Za-z0-9_=+/-]{20,}|ops_[A-Za-z0-9_-]{40,})"
+        ),
+    ),
     ("digitalocean_token", re.compile(r"\bdop_v1_[a-f0-9]{20,}\b")),
     ("shopify_token", re.compile(r"\bshp(?:at|ss)_[a-fA-F0-9]{20,}\b")),
     ("sendgrid_key", re.compile(r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b")),
-    ("telegram_bot_token", re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{35}\b")),
+    ("telegram_bot_token", re.compile(r"(?:\b|(?<=/bot))\d{8,10}:[A-Za-z0-9_-]{35}\b")),
+    # A user id (base64, `M`/`N`/`O`), a timestamp and an HMAC: `client.run("MTA4...")`.
+    (
+        "discord_bot_token",
+        re.compile(r"\b[MNO][A-Za-z\d_-]{23,27}\.[A-Za-z\d_-]{6}\.[A-Za-z\d_-]{27,38}\b"),
+    ),
     ("hashicorp_vault_token", re.compile(r"\bhv[sb]\.[A-Za-z0-9_-]{20,}\b")),
     ("ansible_vault_blob", _ANSIBLE_VAULT_RE),
     # An Azure Storage SAS query string (`sv=...&...&sig=...`) is a bearer credential.
@@ -299,7 +364,7 @@ CONTENT_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         # a query or fragment is not a password. A password may itself hold `?`
         # or `#` (`u:pa#ss@host`), so only that port shape is excluded.
         re.compile(
-            rf"\b[a-z][a-z0-9+.-]{{0,63}}://[^/\s:@?#]+:(?!\d+[?#])[^/\s@]+{_URL_USERINFO_TAIL}@"
+            rf"\b[a-z][a-z0-9+.-]{{0,63}}://[^/\s:@?#]*:(?!\d+[?#])(?!(?:\$?\{{[^{{}}/\s@]*\}}|\$[A-Z_][A-Z0-9_]*|%\([^()/\s@]*\)s|%s|<[^<>/\s@]*>|\#\{{[^{{}}/\s@]*\}}|%[A-Za-z_]\w*%)@)[^/\s@]+{_URL_USERINFO_TAIL}@"
         ),
     ),
 )
@@ -317,12 +382,36 @@ _PATTERN_NEEDLES: dict[str, tuple[str, ...]] = {
     "anthropic_key": ("sk-ant-",),
     "openai_key": ("sk-",),
     "google_key": ("AIza",),
+    "notion_token": ("ntn_", "secret_"),
     "google_oauth_client_secret": ("GOCSPX-",),
     "stripe_key": ("_live_",),
     "stripe_webhook_secret": ("whsec_",),
     "npm_token": ("npm_",),
     "pypi_token": ("pypi-AgEIcHlwaS5vcmc",),
     "huggingface_token": ("hf_",),
+    "vendor_token": (
+        "dckr_pat_",
+        "gsk_",
+        "glsa_",
+        "glc_",
+        "lin_api_",
+        "sbp_",
+        "PMAK-",
+        "NRAK-",
+        "pul-",
+        "dapi",
+        "ATATT3",
+        "sq0",
+        "EAAA",
+        "xapp-",
+        "ya29.",
+        "tvly-",
+        "pplx-",
+        "nvapi-",
+        "vercel_blob_rw_",
+        "sntrys_",
+        "ops_",
+    ),
     "digitalocean_token": ("dop_v1_",),
     "shopify_token": ("shpat_", "shpss_"),
     "sendgrid_key": ("SG.",),
@@ -394,41 +483,511 @@ def _ansible_vault_spans(text: str) -> list[tuple[int, int]]:
     return spans
 
 
+#: Key body beside a marker: a long base64 run, or a shorter quoted base64 fragment
+#: (`"MIIEvQIBADANBgkqhkiG9w0BAQEFAASC" +`, a 32-character line per literal).
+_PEM_BODY_RUN_RE = re.compile(r"[A-Za-z0-9+/]{40,}|[\"'`][A-Za-z0-9+/]{16,}={0,2}(?:\\[rn])*[\"'`]")
+
+
+def _quoted_alone(text: str, m: re.Match[str]) -> bool:
+    """A PEM marker that is a whole string literal (`s.startswith("-----BEGIN ... KEY-----")`):
+    a constant naming the format, with no key body to hide."""
+    before, after = text[m.start() - 1 : m.start()], text[m.end() : m.end() + 1]
+    if not (before and before in "\"'`" and after == before):
+        return False
+    # A body beside it is a key built from literals: `"-----BEGIN..." + "MIIE..."`, an array.
+    near = (
+        text[m.end() : m.end() + 300]
+        if "BEGIN" in m.group()
+        else text[max(0, m.start() - 300) : m.start()]
+    )
+    return _PEM_BODY_RUN_RE.search(near) is None
+
+
 def _pem_spans(text: str) -> list[tuple[int, int]]:
     """Span of every PEM private-key block, in one linear pass.
 
-    Each BEGIN takes the first END after it; an unterminated BEGIN yields just
-    its header. ENDs are consumed by a forward-only cursor, so this is O(n).
+    Each BEGIN takes the first END after it. A key cut by a chunk boundary
+    leaves halves: an unterminated BEGIN runs on over the key body after it,
+    and an END no BEGIN took runs back over the body before it. Each stretch of
+    text is scanned at most once (a cursor, and a floor for the backward runs),
+    so this is O(n).
     """
-    ends = [m.end() for m in PEM_END_RE.finditer(text)]
+    end_matches = [m for m in PEM_END_RE.finditer(text) if not _quoted_alone(text, m)]
+    ends = [m.end() for m in end_matches]
+    taken: set[int] = set()
     spans: list[tuple[int, int]] = []
     next_end = 0
     consumed_to = 0  # mirror finditer: never start a match inside an earlier one
+    run_from = -1  # the line after the last unterminated BEGIN's line; its run is known
+    run_end = 0
     for begin in PEM_BEGIN_RE.finditer(text):
-        if begin.start() < consumed_to:
+        if begin.start() < consumed_to or _quoted_alone(text, begin):
             continue
         while next_end < len(ends) and ends[next_end] <= begin.end():
             next_end += 1
         if next_end < len(ends):
             spans.append((begin.start(), ends[next_end]))
             consumed_to = ends[next_end]
+            taken.add(next_end)
             next_end += 1
-        else:
-            spans.append((begin.start(), begin.end()))
-            consumed_to = begin.end()
-    return spans
+            continue
+        # Another BEGIN on the same line shares that line's body run.
+        if begin.end() >= run_from:
+            nl = text.find("\n", begin.end())
+            run_from = len(text) if nl < 0 else nl + 1
+            run_end = _b64_run_after(text, run_from) if nl >= 0 else -1
+        consumed_to = max(begin.end(), run_end)
+        spans.append((begin.start(), consumed_to))
+    paired, j = list(spans), 0  # in order: one forward pointer keeps this linear
+    floor = 0
+    for i, m in enumerate(end_matches):
+        while j < len(paired) and paired[j][1] <= m.start():
+            floor = max(floor, paired[j][1])
+            j += 1
+        inside = j < len(paired) and paired[j][0] <= m.start()
+        if i not in taken and not inside:
+            spans.append((_b64_run_before(text, m.start(), floor), m.end()))
+        floor = max(floor, m.end())
+    return sorted(spans)
 
+
+# A literal token in an Authorization header (`"Bearer eyJ..."`, `Basic dXNlcjpw...`), in any
+# language: an interpolated `{token}` or `" + token` never matches the value class.
+# `Token` (Django REST framework, GitHub) only right after `Authorization`: alone it is a word.
+AUTH_HEADER_RE = re.compile(
+    r"(?i)(?:\b(?:bearer|basic)|authorization[\"']?[ \t]*[:,][ \t]*[\"'`]?token)"
+    r"[ \t]+(?P<value>[A-Za-z0-9._~+/-]{16,1024}=*)"
+)
+# A literal fallback for a secret-named environment variable:
+# `os.environ.get("SECRET_KEY", "django-insecure-...")`, `process.env.TOKEN || "..."`.
+ENV_DEFAULT_RE = re.compile(
+    # django-environ `env("X", default=...)`/`env.str(...)` and decouple `config(...)` too.
+    r"(?:environ\.get|environ\.setdefault|getenv|\benv(?:\.\w{1,12}|::var)?|\bconfig)"
+    r"\(\s*[\"'](?P<name>[\w.-]{1,80})[\"']\s*"
+    r"(?:,\s*(?:default\s*=\s*)?|\)\s*(?:or|\|\||\?\?)\s*"
+    # Rust `env::var("P").unwrap_or(String::from("X"))`
+    r"|\)\s*\.unwrap_or(?:_else)?\(\s*(?:\|_\|\s*)?(?:String::from\(\s*)?)(?P<vq>[\"'`])"
+    r"(?P<value>(?:(?!(?P=vq))[^\\\r\n]){6,512})(?P=vq)"
+    r"|process\.env\.(?P<name2>\w{1,80})\s*(?:\|\||\?\?)\s*(?P<vq2>[\"'`])"
+    r"(?P<value2>(?:(?!(?P=vq2))[^\\\r\n]){6,512})(?P=vq2)"
+)
+
+# `STRIPE_KEY = "SK0123..."`: a vendor-named constant key. Only a key-shaped value counts
+# (`_key_shaped`): `CACHE_KEY = "users:list:v2"` and `STORAGE_KEY = "app-settings-v2"` are names.
+VENDOR_KEY_RE = re.compile(
+    r"""(?<![\w.])[A-Z][A-Z0-9]{1,30}(?:_[A-Z0-9]+){0,3}_KEY[ \t]*[:=][ \t]*(?P<vq>["']?)"""
+    r"""(?P<value>[A-Za-z0-9+/=_.:-]{16,1024})(?P=vq)(?![\w.])"""
+)
+_KEY_SEPARATORS_RE = re.compile(r"[._:/+=-]")
+
+
+def _key_shaped(value: str) -> bool:
+    """One run of 16+ letters and digits holding both: random key material, not a word list."""
+    return any(
+        len(part) >= 16 and _has_digit_and_letter(part) for part in _KEY_SEPARATORS_RE.split(value)
+    )
+
+
+# An env entry split into a name and a value: k8s `- name: DB_PASSWORD` / `value: "..."`,
+# ECS `{"name": "DB_PASSWORD", "value": "..."}`.
+NAME_VALUE_RE = re.compile(
+    # Also Postman `{"key": "api_key", "value": "X"}`, CloudFormation `ParameterKey`/
+    # `ParameterValue`, SSM `"Name": "/prod/db/password"`, Terraform `key = "x"` / `value = "X"`.
+    r"""(?i)["']?(?:name|key|ParameterKey)["']?[ \t]*[:=][ \t]*["']?(?P<name>[\w./-]{1,120})["']?"""
+    r"""[ \t]*(?:,|\r?\n)\s*["']?(?:value|ParameterValue)["']?[ \t]*[:=][ \t]*"""
+    r"""(?P<vq>["']?)(?P<value>[^"'\s,}]{6,1024})(?P=vq)"""
+)
+#: Azure ARM parameters: `"adminPassword": {"value": "X"}`; `aws ssm put-parameter --name
+#: /prod/db/password --value X`.
+WRAPPED_VALUE_RE = re.compile(
+    r"""(?i)"(?P<name>[\w.-]{0,60}?(?:password|passwd|secret|token|api[-_]?key)[\w.-]{0,40})"\s*:\s*"""
+    r"""\{\s*"value"\s*:\s*"(?P<value>[^"\s]{6,1024})(?=")"""
+    r"""|--name[ \t=]+["']?(?P<name2>[\w./-]{0,120}?(?:password|passwd|secret|token|api[-_]?key)[\w.-]{0,40})"""
+    # The flags between, within one command: a bounded gap, not a loop over flags, which
+    # backtracked exponentially (CodeQL py/redos).
+    r"""["']?[^\n|;&]{0,300}?[ \t]--value[ \t=]+["']?(?P<value2>[^"'\s]{6,1024})"""
+)
+# Dockerfile `ENV DB_PASSWORD value` (the space form; `ENV X=...` is an assignment).
+DOCKER_ENV_RE = re.compile(
+    r"(?m)^[ \t]*(?:ENV|ARG)[ \t]+(?P<name>[A-Za-z_]\w{0,80})[ \t]+"
+    r"(?P<vq>[\"']?)(?P<value>[^\s\"']{6,1024})(?P=vq)[ \t]*$"
+)
+# A secret on a command line: `--password X`, `--api-key=X`, `mysql -pX`.
+_V = r"""(?P<vq>["']?)(?P<value>[^\s"'`|]{6,1024})(?P=vq)"""  # the credential, maybe quoted
+_FLAG_SEP = r"""(?:["'][ \t]*,[ \t]*|[ \t]*)"""  # after a flag: a space, or `", "` in an exec array
+#: A literal credential in a command, a config tag or a connection call. Each captures `value`.
+CLI_SECRET_RES = tuple(
+    re.compile(p)
+    for p in (
+        r"(?i)(?<![\w-])--[\w-]{0,40}?(?:password|passwd|token|secret|(?:api|secret|access|private)-?key)"
+        # Not BuildKit `--secret id=npmrc,src=~/.npmrc`: a reference, never the value.
+        r"(?:[ \t]*=[ \t]*|[ \t]+)(?![\"']?id=)" + _V,
+        r"\bmysql(?:dump|admin|sh)?\b[^\n]{0,200}?[ \t\"']-p(?P<pq>[\"']?)(?P<value>[^\s\"'`]{6,1024})",
+        # `curl -u user:pass`, `smbclient -U user%pass`: the password after the user name.
+        r"\b(?:curl|wget)\b[^\n]{0,200}?[ \t](?:-u|--user)[ \t]+[\"']?[^\s:\"']{1,80}:"
+        r"(?P<value>[^\s\"'@]{6,256})",
+        r"\bsmbclient\b[^\n]{0,200}?[ \t]-U[ \t]+[\"']?[^\s%\"']{1,80}%(?P<value>[^\s\"']{6,256})",
+        # `sshpass -p X`, `redis-cli -a X`, `docker login -u u -p X`, `az login ... -p X`.
+        r"\b(?:sshpass[^\n]{0,40}?[ \t\"']-p|redis-cli\b[^\n]{0,200}?[ \t\"'](?:-a|--pass)"
+        r"|\b(?:docker|podman|buildah|skopeo|oc|az|helm[ \t]+registry)[ \t]+login\b[^\n]{0,200}?"
+        r"[ \t\"']-p)" + _FLAG_SEP + _V,
+        # `sqlcmd -U sa -P X`, `bcp ... -P X`, `mosquitto_pub -P X`, `mongosh -p X`, `twine -p X`,
+        # also inside a compose healthcheck array: `"-P", "X"`.
+        r"\b(?:(?:sqlcmd|bcp|mosquitto_(?:pub|sub))\b[^\n]{0,300}?[ \t\"']-P"
+        r"|(?:mongosh|mongo|twine[ \t]+upload)\b[^\n]{0,300}?[ \t\"'](?:-p|--password))"
+        + _FLAG_SEP
+        + _V,
+        # `echo "X" | docker login --password-stdin`
+        r"""\becho[ \t]+["']?(?P<value>[^\s"'|$]{6,256})["']?[ \t]*\|[ \t]*"""
+        r"(?:docker|podman|helm[ \t]+registry|oras)[ \t]+login\b[^\n]*--password-stdin",
+        # `htpasswd -b file user X`, `openssl enc -k X`, `-pass pass:X`, `vault login s.X`.
+        r"\bhtpasswd[ \t]+-\w*b\w*(?:[ \t]+-\S+)*[ \t]+\S+[ \t]+\S+[ \t]+" + _V,
+        r"\bopenssl\b[^\n]{0,200}?[ \t](?:-k|-pass(?:in|out)?[ \t]+pass:)[ \t]*" + _V,
+        r"\bvault[ \t]+login\b[^\n]{0,100}?[ \t](?:token=)?(?P<value>(?:hv[sb]|[sb])\.[A-Za-z0-9_-]{16,256})",
+        # Maven `settings.xml` and friends: `<password>X</password>`; FileZilla
+        # `<Pass encoding="base64">X</Pass>`, WS-Security `<wsse:Password Type=...>`,
+        # Windows unattend `<AdministratorPassword><Value>X</Value>`, pretty-printed or CDATA.
+        r"(?i)<(?P<tag>[\w:.-]{0,40}(?:password|passphrase|passwd|(?<![a-z])pass|pwd|secret|token"
+        r"|api[-_]?key|(?:access|secret|private)[-_]?key|(?:store|key)[-_]?pass))(?:[ \t][^<>]{0,300})?>"
+        r"\s*(?:<value>\s*)?(?:<!\[CDATA\[)?(?P<value>[^<\s]{6,1024}?)(?:\]\]>)?\s*(?:</value>|</(?P=tag)>)",
+        # `persistence.xml`: `<property name="...password" value="X"/>` or `>X</property>`;
+        # .NET `<add key="DbPassword" value="X" />`, `<entry key="db.password">X</entry>`.
+        # Also phpunit `<env name=...>`, Tomcat `<Environment>`/`<Parameter>`, `<param>`, `<server>`.
+        r"""(?i)<(?:property|add|entry|item|env|environment|parameter|param|server)\b[^>]{0,200}?"""
+        r"""\b(?:name|key)=["'][\w.:-]{0,80}?(?:password|passwd|secret|token|api[-_. ]?key|(?:secret|encryption|signing|private|master|access)[-_. ]?key)["']"""
+        r"""(?:[^>]{0,200}?\bvalue=["'](?P<value>[^"'\n]{6,1024})["']|[ \t]*>(?P<body>[^<\s]{6,1024})<)""",
+        # `props.setProperty("password", "X")`, `props.put("password", "X")`, a header
+        # (`Headers.Add("X-Api-Key", "X")`), `SetEnvironmentVariable("DB_PASSWORD", "X")`.
+        # Any call taking a secret's name then its value: `os.Setenv("DB_PASSWORD", "X")`,
+        # `getEnv("JWT_SECRET", "X")`, `map.set("apiKey", "X")`.
+        r"""(?<=[\w.>])\([ \t]*["'][\w.:-]{0,60}?"""
+        r"""(?i:password|passwd|secret|token|api[-_. ]?key|subscription[-_]key|auth[-_]?key)["']"""
+        r"""[ \t]*,[ \t]*["'](?P<value>(?!\w+://)[^"'\n]{6,256})["']""",
+        # `process.env.DB_PASSWORD ??= "X"`, `ENV["API_TOKEN"] ||= "X"`.
+        r"""(?:process\.env|\bENV|os\.environ)(?:\.|\[["'])(?P<name>[\w.-]{0,60}?"""
+        r"""(?i:password|passwd|secret|token|api[-_. ]?key)[\w.-]{0,40})(?:["']\])?[ \t]*(?:\?\?|\|\|)=[ \t]*"""
+        r"""["'](?P<value>[^"'\s]{6,1024})["']""",
+        # Rust `let api_key = String::from("X")`, `password: SecretString::new("X".into())`.
+        r"""(?i)(?<![\w.])(?P<name>[\w.]{0,40}?(?:password|passwd|secret|token|api_?key)[\w]{0,40})[ \t]*[:=][ \t]*"""
+        r"""(?:String::from|[A-Z]\w{0,40}::new)\([ \t]*"(?P<value>[^"\s]{6,1024})\"""",
+        # Secret-setting CLIs: `pulumi config set --secret dbPassword X`,
+        # `dotnet user-secrets set "Stripe:SecretKey" "X"`, `vercel env add SECRET X`,
+        # `aws configure set aws_secret_access_key X`.
+        r"""\b(?:pulumi[ \t]+config[ \t]+set(?:[ \t]+--secret)?|dotnet[ \t]+user-secrets[ \t]+set"""
+        r"""|vercel[ \t]+env[ \t]+add|aws[ \t]+configure[ \t]+set)[ \t]+["']?(?P<name>[\w.:-]{0,60}?"""
+        r"""(?i:password|passwd|secret|token|key)[\w.:-]{0,40})["']?[ \t]+(?P<vq>["']?)"""
+        r"""(?P<value>[^\s"'`|]{6,1024})(?P=vq)""",
+        r"""\bgh[ \t]+secret[ \t]+set[ \t]+\S+[^\n]{0,80}?[ \t](?:--body|-b)(?:[ \t]+|=)"""
+        r"""(?P<vq>["']?)(?P<value>[^\s"'`|]{6,1024})(?P=vq)""",
+        # Redis `requirepass X` / `masterauth X` (redis.conf), `redis-server --requirepass X`.
+        r"""(?m)(?:^[ \t]*|[ \t]--)(?:requirepass|masterauth)[ \t]+(?P<vq>["']?)"""
+        r"""(?P<value>[^\s"'`|]{6,1024})(?P=vq)""",
+        # Vendor clients taking the token positionally: Twilio `Client("AC...", "X")` and
+        # `require('twilio')(sid, 'X')`, `SendGridAPIClient("X")`, `new Octokit({ auth: "X" })`.
+        r"""\bClient\([ \t]*["']AC[0-9a-fA-F]{32}["'][ \t]*,[ \t]*["'](?P<value>[^"'\s]{6,256})["']""",
+        r"""\brequire\([ \t]*["']twilio["'][ \t]*\)\([^,()\n]{1,80},[ \t]*["'](?P<value>[^"'\s]{6,256})["']""",
+        r"""\bSendGridAPIClient\([ \t]*(?:api_key[ \t]*=[ \t]*)?["'](?P<value>[^"'\s]{6,256})["']""",
+        r"""\bnew[ \t]+Octokit\([ \t]*\{[^}]{0,200}?\bauth[ \t]*:[ \t]*["'`](?P<value>[^"'`\s]{6,256})["'`]""",
+        # Basic auth built inline: `btoa("u:X")`, `Buffer.from("u:X")`, `b64encode(b"u:X")`,
+        # Java `encodeToString("u:X".getBytes())`, PHP `base64_encode("u:X")`.
+        # Through a wrapper too (`[]byte(`, `Encoding.ASCII.GetBytes(`, `bytes(`), with an
+        # f-string or template user. Not a URL, a `data:` string, a time, or a weak value.
+        r"""(?i:btoa|Buffer\.from|b64encode|encodebytes|encodeToString|base64_encode|encode64"""
+        r"""|ToBase64String|encodeBase64(?:String)?|base64::encode|base64Encode|printBase64Binary"""
+        r"""|(?:STANDARD|URL_SAFE)(?:_NO_PAD)?\.encode|(?i:base64)(?:\(\))?\.encode|codecs\.encode)"""
+        r"""\([^"'`\n]{0,60}?"""
+        r"""[bBfFrR$@]{0,2}["'`](?!(?i:https?|wss?|ftp|data|urn|mailto|file|s3|tel|sip):)(?!\d+:)"""
+        r"""(?![A-Z][A-Za-z]*:)"""  # a Relay id (`btoa("User:1A2b3C")`), not a user name
+        r"""[^"'`:\s]{1,80}:(?!//)(?!\$?\{[^{}]*\}["'`])(?=[^"'`\s]*\d)(?=[^"'`\s]*[A-Z!@#$%^&*+?])"""
+        r"""(?P<value>[^"'`\s]{6,256})["'`]""",
+        # Shell: `echo -n "deploy:X" | base64`, `printf 'admin:X' | base64`.
+        r"""\b(?:echo|printf)[ \t]+(?:-\w+[ \t]+)*(?:["']%s(?:\\n)?["'][ \t]+)?["']?[^"'\s:|$]{1,80}:"""
+        r"""(?P<value>[^"'\s|$]{6,256})["']?[ \t]*\|[ \t]*(?:openssl[ \t]+)?base64\b""",
+        r"""\bbase64[ \t]+(?:-\w+[ \t]+)*<<<[ \t]*["']?[^"'\s:$]{1,80}:(?P<value>[^"'\s$]{6,256})["']?""",
+        # A literal default in a URL's password place, whatever the variable is called:
+        # `postgres://app:${PGPW:-X}@db:5432/app`.
+        r"""://[^/\s:@]*:\$\{\w+:?-(?P<value>[^{}\s$/][^{}\s]{5,255})\}@""",
+        # Key bytes: Go `jwtKey = []byte("X")`, Node `secret = Buffer.from("X")`, .NET
+        # `key = Encoding.UTF8.GetBytes("X")`, and Python `SECRET_KEY = b"X"`.
+        r"""(?i)(?<![\w.])(?P<name>[\w.]{0,40}?(?:password|passwd|secret|token|key)[\w]{0,40})[ \t]*"""
+        r"""(?::=|=|:)[ \t]*(?:\[\]byte\(|Buffer\.from\(|Encoding\.\w+\.GetBytes\()[ \t]*"""
+        r"""["'`](?P<value>[^"'`\s]{6,1024})["'`]""",
+        r"""(?i)(?<![\w.])(?P<name>[\w.]{0,40}?(?:password|passwd|secret|token|api_?key)[\w]{0,40})[ \t]*"""
+        r"""=[ \t]*b(?P<vq>["'])(?!(?:\\(?:x[0-9a-fA-F]{2}|[0-7]{1,3}|.))+(?P=vq))(?P<value>(?:\\.|(?!(?P=vq))[^\s]){6,512})(?P=vq)""",
+        r"""\bSymmetricSecurityKey\([ \t]*Encoding\.\w+\.GetBytes\([ \t]*"(?P<value>[^"\s]{6,1024})\"""",
+        # ASP.NET `"Jwt": { "Key": "X" }` and `"JwtKey": "X"`.
+        r"""(?i)"jwt(?:[_-]?(?:key|secret)"|"[ \t]*:[ \t]*\{[^{}]{0,200}?"(?:key|secret)")[ \t]*:[ \t]*"""
+        r""""(?P<value>[^"\s]{6,1024})\"""",
+        # A default wrapped in a settings type: pydantic `api_key: SecretStr = SecretStr("X")`,
+        # `password: str = Field(default="X")`, dataclass `field(default="X")`, `attr.ib(...)`.
+        r"""(?i)(?<![\w.])(?P<name>[\w.]{0,40}?(?:password|passwd|secret|token|api_?key)[\w]{0,40})"""
+        r"""(?:[ \t]*:[ \t]*[\w.\[\], |]{1,60}?)?[ \t]*=[ \t]*(?:(?:SecretStr|SecretBytes|Field|field"""
+        r"""|attr\.ib|attrib|attr\.field)\([ \t]*(?:default[ \t]*=[ \t]*)?){1,2}"""
+        r"""["'](?P<value>[^"'\s]{6,1024})["']""",
+        # An env lookup's literal fallback: Kotlin `System.getenv("JWT_SECRET") ?: "X"`,
+        # PHP `getenv('API_KEY') ?: 'X'`, Swift `environment["API_KEY"] ?? "X"`.
+        r"""(?i)["'](?P<name>[\w.-]{0,60}?(?:password|passwd|secret|token|api[-_. ]?key)[\w.-]{0,40})["']"""
+        r"""[ \t]*[)\]][ \t]*(?:\?:|\?\?|\|\|)[ \t]*["'](?P<value>[^"'\s]{6,1024})["']""",
+        # Make `API_KEY := X`, `?=`, `::=`, `override TOKEN := X`.
+        r"""(?im)^[ \t]*(?:(?:override|export)[ \t]+)?(?P<name>[\w.-]{0,60}?"""
+        r"""(?:password|passwd|secret|token|api[-_]?key)[\w.-]{0,40})[ \t]*(?:::?=|\?=|\+=)[ \t]*"""
+        # Value alone on the line, no parens, has a digit: keeps Go `token := getToken(ctx)` out.
+        r"""(?P<vq>["']?)(?P<value>(?![A-Za-z_]\w*\.[A-Za-z_])(?=[^\s"'`$#()]*\d)[^\s"'`$#()]{6,1024})(?P=vq)(?=[ \t]*(?:\#.*)?$)""",
+        # Web-server headers and env: nginx `proxy_set_header X-Api-Key X;`, Apache
+        # `RequestHeader set X-API-Key "X"` and `SetEnv DB_PASSWORD X`, `fastcgi_param ...`.
+        r"""(?i)\b(?:proxy_set_header|add_header|more_set_headers|(?:Request)?Header[ \t]+(?:set|add|append)"""
+        r"""|SetEnv|fastcgi_param)[ \t]+["']?(?P<name>[\w-]{0,60}?(?:password|passwd|secret|token"""
+        r"""|api[-_]?key|apikey)[\w-]{0,40})["']?[ \t]+(?P<vq>["']?)(?P<value>[^\s"';]{6,1024})(?P=vq)""",
+        r"""(?i)\$http_\w{0,60}?(?:api_?key|token|secret)\w{0,40}[ \t]*!?=[ \t]*["'](?P<value>[^"'\s]{6,1024})["']""",
+        # Scala `"X-Api-Key" -> "X"`.
+        r"""(?i)["'](?P<name>[\w-]{0,60}?(?:password|passwd|secret|token|api[-_]?key)[\w-]{0,40})["']"""
+        r"""[ \t]*->[ \t]*["'](?P<value>[^"'\s]{6,1024})["']""",
+        # AWS CDK `SecretValue.unsafePlainText('X')`.
+        r"""\bSecretValue\.(?:unsafePlainText|plainText)\([ \t]*["'`](?P<value>[^"'`\s]{6,1024})["'`]""",
+        # Auth helpers: reqwest `.bearer_auth("X")`, `.basic_auth("u", Some("X"))`, Play
+        # `.withAuth("u", "X", ...)`, sbt `Credentials("realm", "host", "u", "X")`.
+        r"""\.bearer_auth\([ \t]*"(?P<value>[^"\s]{6,1024})\"""",
+        r"""\.basic_auth\([ \t]*"[^"\n]{0,120}"[ \t]*,[ \t]*Some\([ \t]*"(?P<value>[^"\s]{6,1024})\"""",
+        r"""\.withAuth\([ \t]*"[^"\n]{0,120}"[ \t]*,[ \t]*"(?P<value>[^"\s]{6,1024})\"""",
+        r"""\bCredentials\((?:[ \t]*"[^"\n]{0,120}"[ \t]*,){3}[ \t]*"(?P<value>[^"\s]{6,1024})\"""",
+        # Notebook clients: `wandb.login(key="X")`, `cohere.Client("X")`.
+        r"""\bwandb\.login\([^()\n]{0,120}?\bkey[ \t]*=[ \t]*["'](?P<value>[^"'\s]{6,1024})["']""",
+        r"""\bcohere\.Client(?:V2)?\([ \t]*["'](?P<value>[^"'\s]{6,1024})["']""",
+        # Supabase secret keys carry their own prefix.
+        r"""\b(?P<value>sb_secret_[A-Za-z0-9_-]{20,256})""",
+        # Vendor tokens told by their prefix alone: xAI, Replicate, Notion, Doppler, a Mapbox
+        # secret, Terraform Cloud.
+        r"""(?<![\w.-])(?P<value>xai-[A-Za-z0-9]{60,100}|r8_[A-Za-z0-9]{36,40}|(?:secret_|ntn_)[A-Za-z0-9]{40,50}"""
+        r"""|dp\.(?:st|sa|ct|pt|scim|audit)\.(?:[a-z0-9_-]{1,40}\.)?[A-Za-z0-9]{40,44}"""
+        r"""|sk\.eyJ[A-Za-z0-9_-]{20,1024}\.[A-Za-z0-9_-]{20,256}"""
+        r"""|[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9_=-]{60,100})(?![\w.-])""",
+        # A vendor key named for its service: tweepy `consumer_key`, Azure `subscription_key` and
+        # `Ocp-Apim-Subscription-Key`, OpenWeatherMap `appid`, `x-functions-key`, `weatherKey`.
+        r"""(?i)(?<![\w.$-])(?P<name>[\w$]{0,30}?(?:consumer|subscription|speech|translator|weather"""
+        r"""|maps?|app|license)[-_]?key|ocp-apim-subscription-key|x-functions-key|appid)["']?\]?"""
+        r"""[ \t]*(?::|=>?)[ \t]*(?P<vq>["']?)(?P<value>[A-Za-z0-9+/_.=-]{16,256})(?P=vq)(?=[\s"'&,;)}\]]|$)""",
+        # CloudFormation: a password parameter's `Default:` (`DBPassword:` / `  Default: X`).
+        r"""(?m)^(?P<ind>[ \t]*)[\w-]*(?i:password|passwd|secret|token|api_?key)[ \t]*:[ \t]*\r?\n"""
+        r"""(?:(?P=ind)[ \t]+[\w-]+[ \t]*:[^\n]*\r?\n){0,6}?(?P=ind)[ \t]+Default[ \t]*:[ \t]*"""
+        r"""(?P<vq>["']?)(?P<value>[^\s"']{6,1024})(?P=vq)[ \t]*\r?$""",
+        # .NET `.resx` / settings: `<data name="ApiKey" ...>` then `<value>X</value>`.
+        r"""(?i)<(?:data|setting)\b[^>]{0,200}?\bname=["'][\w.-]{0,80}?(?:password|secret|token"""
+        r"""|api[-_. ]?key)[\w.-]{0,40}["'][^>]{0,200}>\s*<value>(?P<value>[^<\s]{6,1024})</value>""",
+        # A token as a URL's whole userinfo: `https://<token>@github.com/org/repo.git`.
+        r"""\bhttps?://(?P<value>[A-Za-z0-9_-]{20,256})@[\w-]+(?:\.[\w-]+)+""",
+        # A Markdown table row: `| `DB_PASSWORD` | `X` |`.
+        r"""(?i)\|[ \t]*`?(?P<name>[\w.-]{0,60}?(?:password|passwd|secret|token|api[-_. ]?key)[\w.-]{0,40})`?"""
+        r"""[ \t]*\|[ \t]*`(?P<value>[^`\s|]{6,1024})`[ \t]*\|""",
+        # Setters and builders: `cfg.setPassword("X")`, `DataSourceBuilder...password("X")`.
+        r"""\.(?:set(?:Password|Passwd|Secret|ClientSecret|ApiKey|Token|AccessKey|SecretKey)"""
+        r"""|password|secret|apiKey|clientSecret)\([ \t]*"(?P<value>[^"\n]{6,256})"[ \t]*\)""",
+        # `new BasicAWSCredentials("AKIA...", "X")`, `Jwts.builder().signWith(HS256, "X")`.
+        r"""\bnew[ \t]+Basic(?:AWS|Session)Credentials\([ \t]*"[^"\n]*"[ \t]*,[ \t]*"(?P<value>[^"\n]{6,256})\"""",
+        r"""\bsignWith\([^,()\n]{1,80},[ \t]*"(?P<value>[^"\n]{6,256})"[ \t]*\)""",
+        # Any call given an access key id then its secret: `boto3.Session("AKIA...", "X")`.
+        r"""["'](?:AKIA|ASIA)[0-9A-Z]{16}["'][ \t]*,[ \t]*["'](?P<value>[A-Za-z0-9/+=]{40})["']""",
+        # The IAM console's `credentials.csv` (`AKIA...,<secret>`), `create-access-key
+        # --output text` (tab-separated, a date between), a Markdown table row.
+        r"""\b(?:AKIA|ASIA)[0-9A-Z]{16}\b(?:[^\n]|\n(?=[ \t]*["']?[A-Za-z0-9/+=]{40})){0,80}?(?<![A-Za-z0-9/+=])"""
+        r"""(?=[A-Za-z0-9/+=]{0,39}[a-z])(?=[A-Za-z0-9/+=]{0,39}[A-Z])"""
+        r"""(?P<value>[A-Za-z0-9/+=]{40})(?![A-Za-z0-9/+=])""",
+        # C# `new AuthenticationHeaderValue("Bearer", "X")`; java-jwt `Algorithm.HMAC256("X")`,
+        # `new SecretKeySpec("X".getBytes(), ...)`, jjwt `Keys.hmacShaKeyFor("X"...)`, Go
+        # `token.SignedString([]byte("X"))`.
+        r"""\bAuthenticationHeaderValue\([ \t]*"(?:Bearer|Basic|Token)"[ \t]*,[ \t]*"(?P<value>[^"\s]{6,4096})\"""",
+        r"""\b(?:Algorithm\.HMAC(?:256|384|512)|SecretKeySpec|hmacShaKeyFor|SignedString)\([ \t]*"""
+        r"""(?:\[\]byte\([ \t]*)?"(?P<value>[^"\s]{6,1024})\"""",
+        # PHP `curl_setopt($ch, CURLOPT_USERPWD, "user:X")`.
+        # keytool / jarsigner `-storepass X -keypass X`.
+        # PowerShell `-Password 'X'` too; not openssl `-password pass:$P` / `env:P` / `file:f`.
+        r"""(?<![\w-])-(?i:(?:src|dest)?(?:store|key)pass|password)[ \t]+(?!(?:env|file|fd):|pass:\$|stdin\b|\()(?P<vq>["']?)"""
+        r"""(?P<value>[^\s"'`|]{6,256})(?P=vq)""",
+        r"""\b(?:CURLOPT_|pycurl\.)USERPWD[ \t]*(?:,|=>)[ \t]*["'][^"':\n]{1,80}:(?P<value>[^"'\s]{6,256})["']""",
+        # requests/httpx: `auth=("user", "X")`, `s.auth = ("user", "X")`, `BasicAuth("user", "X")`.
+        r"""(?:\b(?:basic_|http_)?auth[ \t]*=[ \t]*(?:basic_auth)?\(|\b(?:HTTP)?(?:Basic|Digest|Proxy)Auth\()[ \t]*"""
+        r"""(?:["'][^"'\n]{0,80}["']|[\w.]{1,80}(?:\([^()\n]{0,80}\)|\[[^\[\]\n]{0,80}\])?)[ \t]*,"""
+        r"""[ \t]*["'](?P<value>[^"'\n]{6,256})["']""",
+        # PHP `define('DB_PASSWORD', 'X')`.
+        r"""(?i)\bdefine\([ \t]*["'][\w.]{0,60}?(?:password|passwd|pass|secret|token|key|salt)[\w.]{0,40}["']"""
+        r"""[ \t]*,[ \t]*["'](?P<value>[^"'\n]{6,256})["']""",
+        # strongSwan `ipsec.secrets`: `: PSK "X"`, `left right : PSK 'X'`.
+        r"""(?m)^[^\n#:]{0,200}:[ \t]*PSK[ \t]+(?P<vq>["'])(?P<value>[^"'\n]{6,256})(?P=vq)""",
+        # The password argument of a connect call: `new PDO(dsn, "root", "X")`,
+        # `pymysql.connect("host", "root", "X")`, `new Sequelize('db', 'root', 'X')`.
+        r"""\b(?:new[ \t]+(?:PDO|mysqli|Sequelize)|mysqli_connect|(?:pymysql|MySQLdb|mysql\.connector"""
+        r"""|psycopg2?|pg8000)\.connect)\([ \t]*(?:["'][^"'\n]*["']|\$?[\w.]{1,80})[ \t]*,[ \t]*(?:["'][^"'\n]*["']|\$?[\w.]{1,80})[ \t]*,"""
+        r"""[ \t]*["'](?P<value>[^"'\n]{6,256})["']""",
+        # `r.SetBasicAuth("u", "X")`, `new UsernamePasswordAuthenticationToken("u", "X")`.
+        r"""\b(?:[Ss]etBasicAuth|basicAuthentication|UsernamePasswordAuthenticationToken"""
+        r"""|UsernamePasswordCredentials|PasswordAuthentication|PlainCredentials"""
+        r"""|PlainTextAuthProvider|HttpBasicAuthenticator)\([ \t]*"""
+        r"""(?:["'][^"'\n]{0,80}["']|[\w.]{1,80}(?:\([^()\n]{0,80}\)|\[[^\[\]\n]{0,80}\])?)[ \t]*,[ \t]*["'](?P<value>[^"'\n]{6,256})["']""",
+        # Terraform `variable "db_password" { default = "X" }`, past nested `validation {}`
+        # blocks, and a heredoc default's first line.
+        r"""(?i)\bvariable[ \t]+"(?P<name>[\w-]{0,60}?(?:password|passwd|secret|token|api[-_]?key|private[-_]?key)"""
+        r"""[\w-]{0,40})"[ \t]*\{(?:[^{}]|\{[^{}]{0,500}\}){0,1000}?\bdefault[ \t]*=[ \t]*"""
+        r"""(?:"(?P<value>[^"\n]{6,1024})"|<<-?["']?\w+["']?[ \t]*\r?\n[ \t]*(?P<body>[^\s"']{6,1024}))""",
+        # HCL/shell heredoc assigned to a secret name: `db_password = <<-EOT` / `X`.
+        r"""(?im)^[ \t]*[\w.-]{0,40}?(?:password|passwd|secret|token|api[-_]?key)[\w.-]{0,40}[ \t]*=[ \t]*"""
+        r"""<<-?["']?\w+["']?[ \t]*\r?\n[ \t]*(?P<value>[^\s"']{6,1024})""",
+        # PHP arrays, Ruby hash rockets, Perl: `'password' => 'X'`, `:password => "X"`,
+        # Perl `(password => 'X')`. No space or `|` in the value: Laravel's
+        # `'password' => 'required|min:8'` and translation strings are not credentials.
+        r"""(?i)(?:(?P<kq>["'])|(?<![\w:]):|(?<=["']:)[ \t]+|(?<=[({,])[ \t]*|(?<=[({,])\s{1,40}|(?<![^\n])[ \t]*)(?P<name>[\w.-]{0,40}?"""
+        r"""(?:pass(?:word|wd|phrase)|pwd|(?:(?<![A-Za-z])pass|(?:smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)pass|(?-i:(?<=[a-z0-9])Pass))(?![A-Za-z])|secret|token|api[-_. ]?key"""
+        r"""|(?:private|access|secret|master|encryption|fernet)[-_]?key)"""
+        r"""[\w.-]{0,40}?)(?(kq)(?P=kq))\s{0,40}=>[ \t]*(?P<vq>["'])(?P<value>[^\s"'|\\(]{6,1024})(?P=vq)""",
+        # PowerShell `ConvertTo-SecureString [-AsPlainText -Force] [-String] "X"`, with
+        # backtick continuations.
+        r"""(?i)\bConvertTo-SecureString\b(?:[ \t]+-(?:AsPlainText|Force|String)\b|[ \t]*`\r?\n|[ \t]+){1,12}?"""
+        r"""(?P<vq>["'])(?P<value>[^"'\n]{6,1024})(?P=vq)""",
+        # Spring `${DB_PASSWORD:X}`, shell `${DB_PASS:-X}` / `${DB_PASSWORD-X}`: the fallback is a literal.
+        r"""(?i)\$\{(?P<name>[A-Za-z_][\w.-]{0,80}?(?:password|passwd|(?<![A-Za-z])pass(?![A-Za-z])"""
+        r"""|(?<![A-Za-z])pwd(?![A-Za-z])|secret|token|api[-_. ]?key)[\w.-]{0,40})"""
+        r"""(?::-?|-)(?P<value>[^}\s"'?+$/~.][^}\s"']{5,1023})\}""",
+        # SQL in a user or role statement: `CREATE ROLE r LOGIN PASSWORD 'X'`, `WITH PASSWORD = N'X'`,
+        # `IDENTIFIED [WITH plugin] BY "X"`, `SET PASSWORD FOR u = 'X'`, `OPTIONS (password 'X')`.
+        r"""(?im)(?:^|["'`(;])[ \t]*(?:(?:CREATE|ALTER)[ \t]+(?:USER|ROLE|LOGIN)\b|GRANT\b|CREATE[ \t]+USER[ \t]+MAPPING\b)"""
+        r"""[^;]{0,300}?(?:\bPASSWORD(?:[ \t]*=)?|\bIDENTIFIED[ \t]+(?:WITH[ \t]+\w+[ \t]+)?BY)[ \t]*N?"""
+        r"""(?P<vq>['"])(?P<value>[^'"\n]{6,1024})(?P=vq)""",
+        r"""(?im)(?:^|["'`(;])[ \t]*SET[ \t]+PASSWORD\b[^;\n]{0,200}?=[ \t]*N?(?P<vq>['"])(?P<value>[^'"\n]{6,1024})(?P=vq)""",
+        # Ruby/Rails: `ENV.fetch("DB_PASSWORD") { "X" }`, `ENV.fetch("X_TOKEN", "X")`,
+        # `ENV['DB_PASSWORD'] || 'X'`, `ENV["DB_PASSWORD"] ||= "X"`.
+        r"""\bENV(?:\.fetch\(|\[)[ \t]*["'][\w.-]{0,60}?(?i:password|passwd|pass|pwd|secret|token|key)[\w.-]{0,40}["']"""
+        r"""[ \t]*(?:\][ \t]*\|\|=?|\)[ \t]*\{|,)[ \t]*(?P<vq>["'])(?P<value>[^"'\n]{6,1024})(?P=vq)""",
+        # Laravel `'key' => 'base64:...'`, `APP_KEY=base64:...`.
+        r"""(?i)key["']?[ \t]*(?:=>|[:=])[ \t]*["']?base64:(?P<value>[A-Za-z0-9+/]{32,1024}={0,2})""",
+        # `.netrc`: `machine h login u password X [account a]`, `default ... password X`,
+        # or `password X` alone on its line.
+        r"""(?m)(?:\b(?:machine|default)\b[^\n]{0,200}?[ \t]password[ \t]+(?P<vq>["']?)"""
+        r"""(?P<value>[^\s"']{6,1024})(?P=vq)(?=[ \t]|$)|^[ \t]*password[ \t]+(?P<body>[^\s"']{6,1024})[ \t]*$)""",
+        # Gradle/Maven DSL `password "X"` on its own line; Jinja `{{ vault_pw | default('X') }}`.
+        r"""(?m)(?:^|[{;])[ \t]*(?:store|key)?(?i:password|passwd)[ \t]+(?P<vq>["'])(?P<value>[^"'\s]{6,1024})(?P=vq)"""
+        r"""[ \t]*(?=$|[;}])""",
+        r"""(?i)(?<![\w.])(?P<name>[\w.]{0,40}?(?:password|passwd|(?<![a-z])pass(?![a-z])|pwd|(?<![a-z])pw(?![a-z])|secret|token|api_?key)"""
+        r"""[\w.]{0,40})(?:["']\))?[ \t]*\|[ \t]*default\([ \t]*["'](?P<value>[^"'\s]{6,1024})["']""",
+        # Perl `DBI->connect($dsn, 'user', 'X')`.
+        r"""\bDBI->connect\([^,()\n]{1,200},[ \t]*["'][^"'\n]*["'][ \t]*,[ \t]*["'](?P<value>[^"'\n]{6,256})["']""",
+        # Positional key or password arguments: `jwt.encode(p, "X")`, `hmac.new(b"X", ...)`,
+        # `smtp.login("u", "X")`, `new NetworkCredential("u", "X")`, `.auth().basic("u", "X")`.
+        r"""\bjwt\.(?:encode|sign)\([^,()\n]{1,200},[ \t]*["'](?P<value>[^"'\s]{6,1024})["']""",
+        r"""\bcreateHmac\([ \t]*["'][^"'\n]{1,40}["'][ \t]*,[ \t]*["'](?P<value>[^"'\s]{6,1024})["']""",
+        r"""\b(?:hmac\.new|Fernet|AES\.new|DES3?\.new)\([ \t]*b?["'](?P<value>[^"'\s]{6,1024})["']""",
+        r"""(?:\.login|\bNetworkCredential|\.basic|\.preemptive\(\)\.basic)\([ \t]*"""
+        r"""(?:["'][^"'\n]{0,120}["']|[\w.]{1,80}(?:\[[^\]\n]{0,60}\])?)[ \t]*,"""
+        r"""[ \t]*["'](?P<value>[^"'\n]{6,256})["']""",
+        r"""\.(?:load|getKey)\([^()\n]{0,120}"(?P<value>[^"\s]{6,256})"\.toCharArray\(\)""",
+        # Devise `config.pepper = 'X'`.
+        r"""\.pepper[ \t]*=[ \t]*["'](?P<value>[^"'\s]{6,1024})["']""",
+        # Go MySQL DSN `user:X@tcp(host)/db` or `user:X@/db`, which has no `scheme://`.
+        r"""["'`][^"'`\s:/@]{1,80}:(?P<value>[^"'`\s@]{6,256})@(?:(?:tcp|unix|udp)\(|/)""",
+        # YAML block scalar holding one token: `password: |` then the value indented below.
+        r"""(?im)^(?P<ind>[ \t]*)(?P<name>[\w.-]{0,40}?(?:password|passwd|secret|token|api[-_. ]?key|tls\.key|private[-_. ]?key)"""
+        r"""[\w.-]{0,40}):[ \t]*[|>][-+]?[ \t]*\r?\n(?P=ind)[ \t]+(?P<value>\S{6,4096})[ \t]*\r?$""",
+        # .NET `<add value="X" key="ApiKey"/>` (value first), and `<setting name="ApiToken"><value>X</value>`.
+        r"""(?i)<(?:add|entry|item)\b[^>]{0,200}?\bvalue=["'](?P<value>[^"'\n]{6,1024})["'][^>]{0,200}?\bkey=["']"""
+        r"""[\w.:-]{0,80}?(?:password|passwd|secret|token|api[-_. ]?key|(?:secret|encryption|signing|private|master|access)[-_. ]?key)["']""",
+        r"""(?i)<setting\b[^>]{0,200}?\bname=["'][\w.:-]{0,80}?"""
+        r"""(?:password|passwd|secret|token|api[-_. ]?key|(?:secret|encryption|signing|private|master|access)[-_. ]?key)["']"""
+        r"""[^>]{0,200}>\s*<value>(?P<value>[^<\s]{6,1024})</value>""",
+        # A quoted key assigned a quoted value: PowerShell `@{ 'X-Api-Key' = 'X' }`, Lua `["token"] = "X"`.
+        r"""(?i)(?P<kq>["'])(?P<name>[\w.-]{0,40}?(?:password|passwd|secret|token|api[-_. ]?key|subscription[-_]key"""
+        r"""|auth[-_]?key))(?P=kq)\]?[ \t]*=[ \t]*(?P<vq>["'])(?P<value>[^"'\s]{6,1024})(?P=vq)""",
+        # Go `http.Header{"X-Api-Key": []string{"X"}}`.
+        r"""(?i)"[\w-]{0,40}?(?:api[-_]?key|token|secret|subscription-key)"[ \t]*:[ \t]*\[\]string\{[ \t]*"""
+        r""""(?P<value>[^"\s]{6,1024})\"""",
+        # Android `res/values/strings.xml`: `<string name="weather_api_key">X</string>`.
+        r"""(?i)<string\b[^>]{0,200}?\bname=["'](?P<name>[\w.-]{0,80}?(?:password|secret|token|api[-_. ]?key"""
+        r"""|client[-_]?key|maps?[-_]?key)[\w.-]{0,40})["'][^>]{0,100}>(?P<value>[^<\s]{6,1024})</string>""",
+        # AndroidManifest `<meta-data android:name="com.x.API_KEY" android:value="X"/>`.
+        r"""(?i)android:name=["'](?P<name>[\w.-]{0,120}?(?:password|secret|token|api[-_. ]?key)[\w.-]{0,40})["']"""
+        r"""[^>]{0,200}?android:value=["'](?P<value>[^"'\s]{6,1024})["']""",
+        # iOS `Info.plist`: `<key>WEATHER_API_KEY</key>` / `<string>X</string>`.
+        r"""(?i)<key>(?P<name>[\w.-]{0,80}?(?:password|secret|token|api[-_. ]?key)[\w.-]{0,40})</key>\s*"""
+        r"""<(?P<el>string|data)>\s*(?P<value>[^<\s]{6,1024})\s*</(?P=el)>""",
+        # Gradle `buildConfigField("String", "API_KEY", "\"X\"")`, call or command form.
+        r"""\bbuildConfigField[ \t]*\(?[ \t]*["']String["'][ \t]*,[ \t]*["'](?P<name>[\w.]{0,80}?"""
+        r"""(?i:key|secret|token|password)[\w.]{0,40})["'][ \t]*,[ \t]*["'](?:\\?["'])?(?P<value>[^"'\\\s]{6,1024})""",
+        # Java EE `web.xml`: `<param-name>db.password</param-name><param-value>X</param-value>`,
+        # `<env-entry-name>` / `<env-entry-value>`.
+        r"""(?i)<(?P<tag>[\w-]{0,30})-?name>[ \t]*(?P<name>[\w.:-]{0,80}?(?:password|passwd|secret|token|api[-_. ]?key|(?:secret|encryption|signing|private|master|access)[-_. ]?key)[\w.:-]{0,40})[ \t]*"""
+        r"""</(?P=tag)-?name>\s*<(?P=tag)-?value>[ \t]*(?P<value>[^<\s]{6,1024})[ \t]*<""",
+        # Any element: `<environmentVariable name="API_KEY" value="X"/>`, `<Setting Name=...
+        # Value=...>`, `<input name="api_key" type="hidden" value="X">`.
+        r"""(?i)<[\w:.-]{1,60}\b[^>]{0,200}?\bname=["'](?P<name>[\w.:-]{0,80}?(?:password|passwd|secret|token|api[-_. ]?key|(?:secret|encryption|signing|private|master|access)[-_. ]?key)[\w.:-]{0,40})["']"""
+        r"""[^>]{0,200}?\bvalue=["'](?P<value>[^"'\n]{6,1024})["']""",
+        r"""(?i)<input\b[^>]{0,200}?\btype=["']password["'][^>]{0,200}?\bvalue=["'](?P<value>[^"'\n]{6,1024})["']""",
+        # A Gmail app password, whose spaces the assignment rules stop at:
+        # `EMAIL_HOST_PASSWORD = 'xkqz plmw rtyb vncd'`.
+        r"""(?i:password|passwd|pass|pwd)\w{0,20}["']?[ \t]*[:=][ \t]*["'](?P<value>[a-z]{4}(?: [a-z]{4}){3})["']""",
+        # Go `smtp.PlainAuth("", user, "X", host)`, `gomail.NewDialer(host, 587, user, "X")`.
+        r"""\bPlainAuth\([ \t]*"[^"\n]*"[ \t]*,[ \t]*(?:"[^"\n]*"|[\w.]{1,80})[ \t]*,[ \t]*"(?P<value>[^"\n]{6,256})\"""",
+        r"""\bNewDialer\([^,\n]{1,120},[^,\n]{1,40},[^,\n]{1,120},[ \t]*"(?P<value>[^"\n]{6,256})\"""",
+        # JDBC `DriverManager.getConnection(url, "user", "X")`.
+        r"""\bgetConnection\([^,()\n]{1,300},[ \t]*"[^"\n]{0,80}",[ \t]*"(?P<value>[^"\n]{6,256})\"""",
+        # A literal fallback or branch: `api_key = args.api_key or "X"`, `opts.apiKey ?? "X"`,
+        # `isProd ? "X" : "dev"`, Rust `env::var("P").unwrap_or("X".to_string())`.
+        r"""(?i)(?<![\w.$])(?P<name>[\w.$]{0,40}?(?:password|passwd|(?<![a-z])pass(?![a-z])|pwd|secret|token|api_?key)\w{0,40})["'\]]?[ \t]*(?::=|=)(?!=)[ \t]*(?!["'`])"""
+        r"""(?:[^\n"'`;=]|"[^"\n]{0,60}"|'[^'\n]{0,60}'){0,120}?(?:[ \t]or|\|\||\?\?|\?:?|\blambda[^:\n]{0,40}:"""
+        r"""|\.unwrap_or(?:_else)?\((?:\|_\|)?)[ \t]*(?:String::from\([ \t]*)?"""
+        r"""(?P<vq>["'`])(?P<value>[^"'`\s]{6,256})(?P=vq)""",
+        # The value on the next line: `password = (\n    "X"\n)`, `password = \\\n    "X"`.
+        r"""(?im)(?<![\w.$])(?P<name>[\w.$]{0,40}?(?:password|passwd|(?<![a-z])pass(?![a-z])|pwd|secret|token|api_?key)\w{0,40})[ \t]*=[ \t]*(?:\(|\\)[ \t]*\r?\n[ \t]*"""
+        r"""[rRbBuU]?(?P<vq>["'])(?P<value>[^"'\s]{6,256})(?P=vq)[ \t]*\)?[ \t]*\r?$""",
+        # Rust wrappers: `password: Some("X".into())`, `Some(String::from("X"))`.
+        r"""(?i)(?<![\w.$])(?P<name>[\w.$]{0,40}?(?:password|passwd|(?<![a-z])pass(?![a-z])|pwd|secret|token|api_?key)\w{0,40})[ \t]*[:=][ \t]*Some\([ \t]*(?:String::from\([ \t]*)?"""
+        r""""(?P<value>[^"\s]{6,256})\"""",
+        # A secret-named field's default or initialiser: `password = models.CharField(
+        # default="X")`, C++ `std::string token{"X"};`.
+        r"""(?i)(?<![\w.$])(?P<name>[\w.$]{0,40}?(?:password|passwd|(?<![a-z])pass(?![a-z])|pwd|secret|token|api_?key)\w{0,40})[ \t]*=[ \t]*[\w.]{1,60}\([^()\n]{0,200}?\bdefault[ \t]*=[ \t]*"""
+        r"""["'](?P<value>[^"'\s]{6,256})["']""",
+        r"""(?i)(?<![\w.$])(?P<name>[\w.$]{0,40}?(?:password|passwd|(?<![a-z])pass(?![a-z])|pwd|secret|token|api_?key)\w{0,40})[ \t]*\{[ \t]*"(?P<value>[^"\s]{6,256})"[ \t]*\}""",
+        # Helm `{{ .Values.db.password | default "X" }}`.
+        r"""(?i)\.(?P<name>[\w.]{0,60}?(?:password|passwd|(?<![a-z])pass(?![a-z])|pwd|secret|token|api_?key)\w{0,40})[ \t]*\|[ \t]*default[ \t]+\\?["']"""
+        r"""(?P<value>[^"'\\\s]{6,256})\\?["']""",
+        # An Authorization header value with any scheme or none: `headers["Authorization"] =
+        # "Token X"`, `-H "Authorization: X"`, `{"Authorization": f"ApiKey X"}`.
+        r"""(?i)\bauthorization["'`]?\]?[ \t]*[:=][ \t]*[fFrR$@]?["'`]?(?:[A-Za-z][\w-]{1,20}[ \t]+)?"""
+        r"""(?P<value>[A-Za-z0-9._~+/=-]{16,1024})(?![\w{])""",
+        # A function or getter returning a literal: `def get_api_key():\n    return "X"`.
+        r"""(?i)\bdef[ \t]+(?P<name>\w{0,40}?(?:password|passwd|secret|token|api_?key)\w{0,20})[ \t]*"""
+        r"""\([^)\n]{0,80}\)[^:\n]{0,40}:[ \t]*\r?\n?[ \t]*return[ \t]+["'](?P<value>[^"'\s]{8,256})["']""",
+        r"""(?im)(?:\b(?:get|func|fun|var|val|let|const)[ \t]+|^[ \t]*)"""
+        r"""(?P<name>[\w$]{0,40}?(?:password|passwd|secret|token|api_?key)[\w$]{0,20})\b[^\n"'`;]{0,80}?"""
+        r"""(?:\{|=>)[ \t]*(?:return[ \t]+)?["'`](?P<value>[^"'`\s]{8,256})["'`][ \t]*;?[ \t]*\}?[ \t]*,?\r?$""",
+        # A typed declaration, its value maybe wrapped: Kotlin/Swift `var apiKey: String? = "X"`,
+        # Rust `let token: Option<String> = Some("X".into())`, `String::from("X")`.
+        r"""(?i)(?<![\w.$])(?P<name>[\w.$]{0,40}?(?:password|passwd|(?<![a-z])pass(?![a-z])|pwd|secret|token|api_?key)\w{0,40})[?!]?[ \t]*:[ \t]*[\w.<>&?!\[\], ]{1,60}?[ \t]*=[ \t]*"""
+        r"""(?:(?:Some|String::from|new[ \t]+String)\([ \t]*)*@?"(?P<value>[^"\s]{6,256})\"""",
+        # C# auto-property: `public string ApiKey { get; set; } = "X";`.
+        r"""(?i)(?<![\w.$])(?P<name>[\w.$]{0,40}?(?:password|passwd|(?<![a-z])pass(?![a-z])|pwd|secret|token|api_?key)\w{0,40})[ \t]*\{[ \t]*(?:(?:get|set|init)[ \t]*;[ \t]*)+\}[ \t]*=[ \t]*"""
+        r"""@?"(?P<value>[^"\s]{6,256})\"""",
+        # Go struct-tag defaults: `APIKey string `envconfig:"API_KEY" default:"X"``.
+        r"""(?i)\b(?P<name>[\w.$]{0,40}?(?:password|passwd|(?<![a-z])pass(?![a-z])|pwd|secret|token|api_?key)\w{0,40})[ \t]+[\w.*\[\]]+[ \t]+`[^`\n]{0,120}?\b(?:env)?default:"(?P<value>[^"\s]{6,256})\"""",
+        r"""(?i)`[^`\n]{0,80}?\benv(?:config)?:"(?P<name>[\w.-]{0,40}?(?:password|passwd|pass|pwd|secret|token|api_?key)[\w.-]{0,40})\""""
+        r"""[^`\n]{0,80}?\b(?:env)?default:"(?P<value>[^"\s]{6,256})\"""",
+        # A CLI flag's default: argparse/click `("--password", default="X")`.
+        r"""(?i)\b(?:add_argument|option)\([ \t]*["']-{1,2}(?P<name>[\w-]{0,40}?(?:password|passwd|secret|token|api-?key)[\w-]{0,40})["']"""
+        r"""[^)\n]{0,200}?\bdefault[ \t]*=[ \t]*["'](?P<value>[^"'\s]{6,256})["']""",
+        # clap `#[arg(long, default_value = "X")]` over `password: String`.
+        r"""(?i)\bdefault_value(?:_t)?[ \t]*=[ \t]*(?:String::from\([ \t]*)?"(?P<value>[^"\s]{6,256})"[^\n]{0,80}\)\][ \t]*\r?\n"""
+        r"""[ \t]*(?:pub[ \t]+)?(?P<name>\w{0,40}?(?:password|passwd|secret|token|api_?key)\w{0,40})[ \t]*:""",
+    )
+)
 
 DB_URL_RE = re.compile(
     r"\b((?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp|couchdb):\/\/[^\/\s:@]*:)"
     # The lookahead requires a host; the tail then moves past any `@` in the password.
-    rf"([^\/\s@]+(?=@[^\/\s]+\b){_URL_USERINFO_TAIL})(@)",
+    # A `{password}` / `${DB_PASSWORD}` template field is a placeholder, not a password.
+    rf"(?!(?:\$?\{{[^{{}}/\s@]*\}}|\$[A-Z_][A-Z0-9_]*|%\([^()/\s@]*\)s|%s|<[^<>/\s@]*>|\#\{{[^{{}}/\s@]*\}}|%[A-Za-z_]\w*%)@)([^\/\s@]+(?=@[^\/\s]+\b){_URL_USERINFO_TAIL})(@)",
     re.I,
 )
 
-# Credential assignments: api_key = "...", DB_PASSWORD = "hunter2..."
+# Credential assignments: api_key = "...", DB_PASSWORD = "hunter2...", and with a type
+# annotation or walrus between: `password: str = "..."`, `let password: &str = "..."`,
+# `password := "..."`, and Go's `var password string = "..."` and backquoted raw strings.
 ASSIGNMENT_RE = re.compile(
-    r"""(?i)(?:^|(?<=[^A-Za-z0-9_]))([A-Za-z0-9_.-]{0,40}?(?:pass(?:word|wd)|secret|token|api[-_]?key|auth[-_]?key|access[-_]?token)(?P<suffix>[A-Za-z0-9_.-]{0,40}?)\s*[:=]\s*(?P<vq>["']))(?P<value>[A-Za-z0-9_\-\.\+\/=]{6,}|(?:(?!(?P=vq))[^\\\s]|\\[^\r\n]){6,1024})(?P=vq)"""
+    r"""(?i)(?:^|(?<=[^A-Za-z0-9_]))([A-Za-z0-9_.-]{0,40}?(?:pass(?:word|wd|phrase)|(?:(?<![A-Za-z])pass|(?:smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)pass|(?-i:(?<=[a-z0-9])Pass))(?![A-Za-z])|pwd|(?<![A-Za-z])pw(?![A-Za-z0-9_])|secret|token|api[-_. ]?key|auth[-_]?key|(?<![A-Za-z])(?:salt|pepper|psk)(?![a-z])|access[-_]?token|(?:private|signing|encryption|master|client|fernet|secret)[-_ ]?key|access[-_. ]?key)(?P<suffix>[A-Za-z0-9_.-]{0,40}?)(?:["'`]\])?(?:\s*:[ \t]*&?(?:'[A-Za-z_]+[ \t]+)?[A-Za-z_][\w.\[\]<>| \t,]{0,40}?|[ \t]+\*?[A-Za-z_][\w.\[\]]{0,40}?)?\s*:?[:=]\s*(?:[rRuUfFbB@$]{1,2}(?=["']))?(?P<vq>["'`]))(?P<value>[A-Za-z0-9_\-\.\+\/=]{6,}|(?:(?!(?P=vq))[^\\\s]|\\[^\r\n]){6,1024})(?P=vq)"""
 )
 _PLAIN_VALUE_RE = re.compile(r"[A-Za-z0-9_\-.+/=]+")
 
@@ -440,9 +999,10 @@ _PLAIN_VALUE_RE = re.compile(r"[A-Za-z0-9_\-.+/=]+")
 JSON_SECRET_RE = re.compile(
     r"(?im)(?:(?P<kq>[\"'])|^[ \t]*(?:-[ \t]+)?)"
     r"[A-Za-z0-9_.-]{0,40}?"
-    r"(?:pass(?:word|wd)|secret|token|api[-_]?key|access[-_]?key|private[-_]?key"
-    r"|dockerconfigjson)"
-    r"(?P<suffix>[A-Za-z0-9_.-]{0,40})(?(kq)(?P=kq))\s*:\s*(?P<vq>[\"'])"
+    r"(?:pass(?:word|wd|phrase)|(?:(?<![A-Za-z])pass|(?:smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)pass|(?-i:(?<=[a-z0-9])Pass))(?![A-Za-z])|pwd|(?<![A-Za-z])pw(?![A-Za-z0-9_])|secret"
+    r"|token|api[-_. ]?key|(?:private|signing|encryption|master|client|fernet|secret)[-_ ]?key|access[-_. ]?key"
+    r"|dockerconfigjson|(?<![A-Za-z])(?:salt|pepper|psk)(?![a-z]))"
+    r"(?P<suffix>[A-Za-z0-9_.-]{0,40})(?(kq)(?P=kq))\s*:\s*(?:(?(kq)[rRuUfF]{1,2}|(?!))(?=[\"']))?(?P<vq>[\"'])"
     r"(?P<value>(?:(?!(?P=vq))[^\\\s]|\\[^\r\n]){8,1024})(?P=vq)"
 )
 
@@ -455,24 +1015,97 @@ JSON_SECRET_RE = re.compile(
 _UNQUOTED_VALUE_CHAR = r"[^\s\"';&()]"
 UNQUOTED_SECRET_RE = re.compile(
     r"(?im)(?:^|[^A-Za-z0-9_])"
-    r"(?P<key>[A-Za-z0-9_.\- ]{0,40}?"
-    r"(?:pass(?:word|wd)?|pwd|secret|token|api[-_]?key|auth[-_]?key|access[-_]?token"
+    # The key starts at a non-space: from inside a run of spaces no attempt is made.
+    r"(?P<key>(?:[A-Za-z0-9_.\-][A-Za-z0-9_.\- ]{0,39}?)?"
+    r"(?:pass(?:word|wd|phrase)|pass|pwd|(?<![A-Za-z])pw(?![A-Za-z0-9_])|secret|token"
+    r"|api[-_. ]?key|auth[-_]?key|(?<![A-Za-z])(?:salt|pepper|psk)(?![a-z])"
+    r"|access[-_]?token|(?:private|signing|encryption|master|client|fernet|secret)[-_ ]?key|access[-_. ]?key"
     r"|accountkey|client[-_]key[-_]data|\.?dockerconfigjson)"
     r"(?P<suffix>[A-Za-z0-9_.-]{0,40}?))"
     r"[ \t]*[:=][ \t]*"
     rf"(?P<value>{_UNQUOTED_VALUE_CHAR}{{6,1024}})"
 )
 
+#: `$GITHUB_TOKEN`, `${DB_PASSWORD}` (a reference) or `0x00000020` (a flag constant).
+#: A variable read, not a literal: PHP `$config['password']`, Perl `$ENV{X}`, `$cfg->{token}`,
+#: and a Python `lambda:`.
+_VAR_READ_RE = re.compile(r"\$[A-Za-z_]\w*(?:\[|\{|->)|lambda\b")
+_REFERENCE_OR_HEX_RE = re.compile(r"^(?:\$\{?[A-Za-z_]\w*\}?|0[xX][0-9a-fA-F]{1,16})[,;)}\]]*$")
+
+#: A literal default inside a shell/compose reference: `${DB_PASSWORD:-X}`. Not another
+#: reference or a path (`:-${GH_TOKEN}`, `:-/run/secrets/x`).
+_SHELL_DEFAULT_RE = re.compile(r"\$\{(?:[A-Za-z_]\w*|\d+):?-(?P<v>[^}\s$/~.][^}\s]{5,})\}")
+#: A shell variable in a URL's password place: `$GITHUB_TOKEN@github.com/org/repo.git`.
+_VAR_AT_HOST_RE = re.compile(r"\$\{?[A-Z_][A-Z0-9_]*\}?@")
+#: A bytes value made of escapes only (`b"\\x00\\x01\\x02"`): protocol bytes, not a credential.
+_ESCAPES_ONLY_RE = re.compile(r"(?:\\(?:x[0-9a-fA-F]{2}|[0-7]{1,3}|.))+")
+
+#: An env var that names a secret's header, file or kind rather than holding it.
+_NAMES_NOT_A_SECRET_RE = re.compile(r"(?i)[_.-](?:url|uri|endpoint|name|header|type|id|file|path)$")
+
 #: A secret word followed by one of these names a property of the credential
 #: (`tokenUrl`, `secretName`, `token_type`, `password_policy`), not the credential.
 _NON_SECRET_SUFFIX_RE = re.compile(
-    r"(?i)^[_.-]?(?:url|uri|endpoint|name|field|header|izer|type|id|length|policy)"
+    r"(?i)^[_.-]?(?:url|uri|endpoint|name|field|header|izer|type|id|length|policy|issuer|ttl|encoder|arn"
+    r"|param|cookie[_.-]?name|ref(?![a-z]))"
 )
+
+#: Suffixes that make the key a pointer to a secret, whatever the value looks like.
+_POINTER_SUFFIX_RE = re.compile(
+    r"(?i)^(?:[_.-]?secret)?[_.-]?(?:name|file|path|dir|arn|address|contract|mint|header|param"
+    r"|cookie[_.-]?name|ref|type|policy)(?![a-z])"
+)
+#: A public on-chain address: `USDC_TOKEN_ADDRESS = "0xA0b8..."`, Solidity `token = 0x...`.
+_EVM_ADDRESS_RE = re.compile(r"0x[0-9a-fA-F]{40}")
+_FSTRING_FIELD_RE = re.compile(r"\{[^{}\s]{1,80}\}")
+_FSTRING_OPEN_RE = re.compile(r"""(?<![\w])(?:[fF][rR]?|[rR][fF]|\$@?|@\$)["']""")
+_SLICE_RE = re.compile(r"[A-Za-z_][\w.]*\[[^\]\n]*:[^\]\n]*\][\w.()]*")
+#: A list of credentials under a plural secret name: `API_KEYS = ["X", "Y"]`,
+#: `"apiKeys": ["X"]`, `{"api_key": ["X"]}`.
+_SECRET_LIST_RE = re.compile(
+    r"""(?i)(?<![\w])[\w.-]{0,40}?(?:api[-_]?keys?|secrets|passwords|access[-_]?keys"""
+    r"""|(?:secret|signing|encryption|fernet)[-_]?keys|secret[-_]?key[-_]?fallbacks"""
+    r"""|(?:api|access|auth|bearer|valid|allowed)[-_]?tokens)["']?[ \t]*[:=][ \t]*(?:\r?\n[ \t]*)?"""
+    r"""[\[{(](?P<body>[^\[\](){}]{0,4000})[\]})]"""
+)
+#: The YAML form: `api_keys:` then `- X` items.
+_SECRET_YAML_LIST_RE = re.compile(
+    r"""(?im)^[ \t]*[\w.-]{0,40}?(?:api[-_]?keys|secrets|passwords|access[-_]?keys"""
+    r"""|(?:secret|signing|encryption|fernet)[-_]?keys|secret[-_]?key[-_]?fallbacks"""
+    r"""|(?:api|access|auth|bearer|valid|allowed)[-_]?tokens)[ \t]*:[ \t]*\r?\n"""
+    r"""(?P<body>(?:[ \t]*-[ \t]+[^\n]*\n?){1,200})"""
+)
+#: A secret's name, not its value: `DB_PASSWORD_2`, `prod/db_password_v2`,
+#: `id=npmrc,src=.npmrc`. One letter case, separated words, none of them long.
+_NAME_ITEM_RE = re.compile(r"(?=.*[_./=-])(?!.*[A-Za-z0-9]{21})(?:[A-Z0-9_./=,-]+|[a-z0-9_./=,-]+)")
+_LIST_HINT_RE = re.compile(r"(?i)keys|secrets|passwords|tokens|fallbacks")
+#: Where a list rule can start: a plural name, then `=`/`:` and the list's opener.
+_LIST_GATE_RE = re.compile(
+    r"""(?i)(?:keys?|secrets|passwords|tokens|fallbacks)["']?[ \t]*[:=][ \t]*(?:\r?\n[ \t]*)?[\[{(-]"""
+    r"""|(?:keys|secrets|passwords|tokens|fallbacks)[ \t]*:[ \t]*\r?\n"""
+)
+_LIST_ITEM_RE = re.compile(
+    r"""(["'])(?P<q>[^"'\s]{8,1024})\1|^[ \t]*-[ \t]+(?P<y>[^"'\s#]{8,1024})[ \t]*$""", re.M
+)
+#: A letters-only credential: a Gmail app password (`xkqz plmw rtyb vncd`), or 12+ letters
+#: with a run of five consonants no word has (`xkqzplmwrtyb`), unlike a label (`Passwort`).
+_LETTERS_SECRET_RE = re.compile(
+    r"[a-z]{4}(?: [a-z]{4}){3}|(?=[A-Za-z]{12,}$)[A-Za-z]*?(?i:[bcdfghjklmnpqrstvwxz]{5})[A-Za-z]*"
+)
+#: A key naming what kind of secret, not holding one: `token_encoding`, `PASSWORD_HASHER`.
+_LABEL_SUFFIX_RE = re.compile(
+    r"(?i)[_.-](?:alg|algorithm|scheme|encoding|hasher|store|confirm|confirmation|prompt)$"
+)
+#: A version tag: `v0.24.0`, `1.4.2-alpine`.
+_VERSION_RE = re.compile(r"v?\d+(?:\.\d+){1,3}(?:[-+][\w.]+)?")
+#: A label that spells its own secret word as one part: `"myapp.auth.token.v1"`,
+#: `"refresh_token_2fa"`, `"emails/password_reset_v2.html"`.
+_SELF_NAMED_VALUE_RE = re.compile(r"[a-z0-9]+(?:[._/-][a-z0-9]+)+")
 
 #: More of the same, for the wide quoted rule: what the key names (`tokenColor`,
 #: `PASSWORD_REGEX`), or a value that is a URL, a colour or a shell/Ruby reference.
 _NON_SECRET_QUOTED_RE = re.compile(
-    r"""(?i:(?:regexp?|pattern|colou?r|bg|background|selector|file|path)\s*[:=]\s*["'])"""
+    r"""(?i:(?:regexp?|pattern|_re|validator|colou?r|bg|background|selector|file|path)\s*[:=]\s*[rRbBuU@$]{0,2}["'])"""
     r"""|["'](?:\#[0-9a-fA-F]{3,8}|\$[A-Z_][A-Z0-9_]*|\$\(.*\)|\$env:\w+|%\w+%|\#\{.*\})["']$"""
     r"""|://"""
 )
@@ -481,10 +1114,134 @@ _NON_SECRET_QUOTED_RE = re.compile(
 #: `{{ secret }}`, `<your-token>`, `%(pw)s`, `********`, `xxxxxxxx`.
 _JSON_PLACEHOLDER_RE = re.compile(r"^(?:\$\{.*|\{\{.*|<.*>|%\(.*|(.)\1*)$")
 
+#: A whole `<...>` placeholder, spaces allowed, on one line.
+_ANGLE_PLACEHOLDER_RE = re.compile(r"<[^<>\n]{1,80}>")
+
 #: A value that is only code: an identifier, a dotted path, or `os.environ[`.
 #: Digits are deliberately absent: every generated credential carries one, so
 #: `hunter2xyz` stays redacted while `process.env.API_KEY` does not.
-_CODE_SHAPED_VALUE_RE = re.compile(r"[A-Za-z_][A-Za-z_.\[\]]*")
+#: An integer subscript (`self.keys[-1]`, `auth_info[2]`) is code too: digits
+#: count only as a whole bracketed index, never inside a name.
+_CODE_SHAPED_VALUE_RE = re.compile(r"[A-Za-z_](?:[A-Za-z_.\[\]]|\[-?\d+\])*[?!]?")
+#: The same up to a comma or `|`: a keyword argument (`budget_tokens=budget,`) or
+#: a type (`Callable[[str],`, `str|None`). Only for those, never `password: Abc,`.
+_CODE_ARG_VALUE_RE = re.compile(r"[A-Za-z_][A-Za-z_.\[\],|]*[?!]?,?")
+_SNAKE_IDENT_RE = re.compile(r"[a-z_][a-z0-9_.]*|[A-Z][A-Z_]*")
+_SUBSCRIPT_TYPE_RE = re.compile(r"[A-Za-z_][\w.]*\[")
+_DOTTED_PATH_RE = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+")
+#: `password_validators = [MinimumLengthValidator, ...]`: a list of names.
+#: Keys a secret word sits inside without naming a credential.
+_NEVER_SECRET_KEY_RE = re.compile(r"(?i)tokeni[sz]er|logging_token")
+_FILE_KEY_RE = re.compile(r"(?i)[_.-](?:file|path|dir)$")
+_INTEGER_RE = re.compile(r"\d[\d_]*")
+#: A secret word's key that names a limit, count or duration, not the credential.
+_NUMERIC_SETTING_RE = re.compile(
+    r"(?i)tokens|max|min|limit|count|num|size|len|timeout|ttl|expir|age|seconds|minutes|hours"
+    r"|days|ms\b|validity|lifetime|per[_-]|window|interval|retries"
+)
+_NAME_LIST_HEAD_RE = re.compile(r"\[[A-Za-z_][A-Za-z_.]*,")
+#: Helm/k8s keys naming a Secret object or a key inside one, and that name's shape.
+_SECRET_REF_KEY_RE = re.compile(r"(?:Secret|SecretRef|SecretName|PasswordKey|TokenKey|KeyRef)$")
+_K8S_NAME_RE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)+")
+_CMDLET_RE = re.compile(
+    r"(?:Add|Get|Read|New|Set|Import|ConvertTo|ConvertFrom|Invoke)-[A-Z][A-Za-z]+"
+)
+_UNION_TYPES = frozenset(
+    {"None", "str", "int", "float", "bytes", "bool", "list", "dict", "tuple", "set", "Any"}
+)
+
+
+#: Type names a secret-named field or parameter is commonly declared as.
+_SECRET_TYPE_NAMES = frozenset(
+    {
+        "String",
+        "Str",
+        "Buffer",
+        "Bytes",
+        "SecretStr",
+        "SecretString",
+        "SecretBytes",
+        "Secret",
+        "Uint8Array",
+        "ArrayBuffer",
+        "Any",
+        "Object",
+        "Optional",
+        "Token",
+        "Password",
+        "Credentials",
+    }
+)
+_LOWER_IDENT_NO_DIGIT_RE = re.compile(r"[a-z_][A-Za-z_]*")
+_GENERIC_TYPE_RE = re.compile(r"[A-Za-z_][\w.:]*<[\w<>, .:]*>?\??")
+
+
+def _typed_or_named(ident: str) -> bool:
+    """After `key:`, a type or a variable (`token: String,`, `secret: sessionSecret,`,
+    `password: Option<String>,`), not a credential.
+
+    shortcut: an all-lowercase passphrase with no digit (`password: correcthorse,`) reads as
+    a variable too; real generated secrets carry a digit or mixed case.
+    """
+    return bool(
+        _LOWER_IDENT_NO_DIGIT_RE.fullmatch(ident)
+        or ident in _SECRET_TYPE_NAMES
+        or _GENERIC_TYPE_RE.fullmatch(ident)
+    )
+
+
+def _is_code_argument(text: str, m: re.Match[str], value: str) -> bool:
+    """`f(budget_tokens=budget,` or `secret: Callable[[str], bool]`, not a credential.
+
+    The context must say so, not punctuation in the value: `PASSWORD=Horse,` and
+    `password: Correct|Horse` stay secrets.
+    """
+    sep = text[max(0, m.start("value") - 64) : m.start("value")].rstrip(" \t")[-1:]
+    if sep == ":" and _typed_or_named(value.rstrip(",)").rstrip("?!")):
+        return True
+    if not _CODE_ARG_VALUE_RE.fullmatch(value):
+        return False
+    if _DOTTED_PATH_RE.fullmatch(value.rstrip(",)")):  # `password: process.env.DB_PASSWORD,`
+        return True
+    ident = value.rstrip(",)")
+    if sep == "=":
+        # A keyword argument: `(` or `,` before the key and an identifier value,
+        # or a CONSTANT_NAME on a continuation line (`    max_tokens=MAX_TOKENS,`).
+        before = text[max(0, m.start("key") - 64) : m.start("key")].rstrip(" \t")[-1:]
+        if not _SNAKE_IDENT_RE.fullmatch(ident):
+            return False
+        # A black-formatted call puts `password=password,` on its own line; a
+        # digit-free identifier there is a variable (`hunter2,` stays a secret).
+        wrapped = before == "\n" and value.endswith(",") and not any(c.isdigit() for c in ident)
+        return before in ("(", ",") or wrapped or (ident.isupper() and value.endswith(","))
+    if sep == ":":
+        if _SUBSCRIPT_TYPE_RE.match(value):  # `Callable[...]`, `Dict[str,int]`
+            return True
+        parts = ident.split("|")
+        return len(parts) > 1 and all(p in _UNION_TYPES for p in parts)
+    return False
+
+
+def _names_something_else(m: re.Match[str], value: str) -> bool:
+    """A list of class names, or a Helm key naming a Secret object (`existingSecret: db-creds`)."""
+    if _FILE_KEY_RE.search(m.group("key").strip()):
+        return True  # `POSTGRES_PASSWORD_FILE: /run/secrets/x`, `bearer_token_file: /var/...`
+    if value.startswith("op://"):
+        return True  # a 1Password reference, `DB_PASSWORD: op://vault/item/password`
+    if _NAME_LIST_HEAD_RE.fullmatch(value):
+        return True
+    if _INTEGER_RE.fullmatch(value.rstrip(",;")) and _NUMERIC_SETTING_RE.search(m.group("key")):
+        return True  # `MAX_TOKENS = 128000`, `PASSWORD_RESET_TIMEOUT = 259200`
+    return bool(_SECRET_REF_KEY_RE.search(m.group("key").strip()) and _K8S_NAME_RE.fullmatch(value))
+
+
+#: Where a secret lives, not the secret (`op://vault/item`, a Secrets Manager or SSM ARN,
+#: CloudFormation `{{resolve:...}}`), or an HTTP header's name (`X-Amz-Security-Token`).
+_SECRET_REF_OR_HEADER_RE = re.compile(
+    r"op://|arn:aws[\w-]*:(?:secretsmanager|ssm|kms):|\{\{resolve:"
+    # A header name (`X-Auth-Token`, `X-API-Key`, `X-Hub-Signature-256`), not its value.
+    r"|(?:[A-Za-z]+-){1,4}(?:[A-Za-z]+|\d{1,3})$"
+)
 
 
 def _json_secret_value_ok(value: str) -> bool:
@@ -493,7 +1250,9 @@ def _json_secret_value_ok(value: str) -> bool:
     A letter and a digit, or three of lower/upper/digit/symbol: keeps i18n labels
     such as `"Passwort"` indexable while every generated key is caught.
     """
-    if _JSON_PLACEHOLDER_RE.match(value):
+    if _EVM_ADDRESS_RE.fullmatch(value):
+        return False
+    if _JSON_PLACEHOLDER_RE.match(value) or _SECRET_REF_OR_HEADER_RE.match(value):
         return False
     lower = any(c.islower() for c in value)
     upper = any(c.isupper() for c in value)
@@ -501,17 +1260,22 @@ def _json_secret_value_ok(value: str) -> bool:
     symbol = any(not c.isalnum() for c in value)
     if digit and (lower or upper):
         return True
+    if _LETTERS_SECRET_RE.fullmatch(value):
+        return True
     return lower + upper + digit + symbol >= 3
 
 
 # Every keyword alternative of ASSIGNMENT_RE, JSON_SECRET_RE and
 # UNQUOTED_SECRET_RE contains one of these on its match's first line, so those
 # rules run only from such lines and still find the same matches (#456).
-_KEYWORD_HINT_RE = re.compile(r"(?i)pass|pwd|secret|token|key|dockerconfigjson")
+_KEYWORD_HINT_RE = re.compile(r"(?i)pass|pw|secret|token|key|dockerconfigjson|salt|pepper|psk")
 _NONBLANK_LINE_RE = re.compile(r"\s*\S[^\n]*")
+_PEM_ARMOR_LINE_RE = re.compile(r"[ \t]*-----(?:BEGIN|END) [A-Z0-9 ]{1,60}-----[ \t\r]*")
 
 
-def _keyword_windows(text: str) -> list[tuple[int, int, int]]:
+def _keyword_windows(
+    text: str, hint: re.Pattern[str] = _KEYWORD_HINT_RE
+) -> list[tuple[int, int, int]]:
     """(line start, line end, scan end) for each line holding a keyword hint.
 
     The scan end reaches two non-blank lines further: between a key and its
@@ -520,10 +1284,13 @@ def _keyword_windows(text: str) -> list[tuple[int, int, int]]:
     """
     windows: list[tuple[int, int, int]] = []
     pos = 0
-    while (m := _KEYWORD_HINT_RE.search(text, pos)) is not None:
+    while (m := hint.search(text, pos)) is not None:
         start = text.rfind("\n", 0, m.start()) + 1
         end = text.find("\n", m.end())
         end = len(text) if end < 0 else end
+        if _PEM_ARMOR_LINE_RE.fullmatch(text, start, end):
+            pos = end + 1  # `-----BEGIN PRIVATE KEY-----` alone assigns nothing
+            continue
         scan_end = end
         for _ in range(2):
             nxt = _NONBLANK_LINE_RE.match(text, scan_end)
@@ -541,7 +1308,14 @@ def _keyword_matches(
     """`pattern`'s matches that start on a keyword line, in text order."""
     out: list[re.Match[str]] = []
     seen: set[tuple[int, int]] = set()
-    for start, end, scan_end in windows:
+    # A run of keyword lines (a .env, a PuTTY key) is one scan, not one per line.
+    runs: list[tuple[int, int, int]] = []
+    for w in windows:
+        if runs and w[0] == runs[-1][1] + 1:
+            runs[-1] = (runs[-1][0], w[1], w[2])
+        else:
+            runs.append(w)
+    for start, end, scan_end in runs:
         for m in pattern.finditer(text, start, scan_end):
             if m.start() >= end:
                 break
@@ -565,7 +1339,9 @@ def _json_secret_spans(
             JSON_SECRET_RE, text, _keyword_windows(text) if windows is None else windows
         )
         if not _NON_SECRET_SUFFIX_RE.match(m.group("suffix"))
+        and not _LABEL_SUFFIX_RE.search(m.group("suffix"))
         and _json_secret_value_ok(m.group("value"))
+        and not _fstring_of_fields(text, m.start("value"), m.group("value"))
     ]
 
 
@@ -611,11 +1387,6 @@ def clean_identifier(name: str, cap: int = MAX_SYMBOL_NAME_CHARS) -> str:
 
 
 def count_hidden_unicode(text: str) -> int:
-    from ._native import get_rust_core
-
-    rust = get_rust_core()
-    if rust is not None:
-        return rust.count_hidden_unicode(text)
     return len(HIDDEN_UNICODE_RE.findall(text))
 
 
@@ -743,7 +1514,574 @@ def _is_secret_path(
     return _keyword_is_secret(name, extra_keywords)
 
 
-def scan_content_secrets(text: str) -> list[tuple[str, int, int]]:
+#: A secret-named key, then on the same line any common separator, then a value: covers the
+#: syntaxes the per-format rules keep missing (`#define`, R `<-`, ObjC `@"..."`, VB `As String =`,
+#: Clojure/EDN, Erlang tuples, `bindpw`, `setx`, YAML tags and anchors,
+#: decode wrappers). The value test in `_loose_value_ok` carries the precision.
+_LOOSE_SECRET_RE = re.compile(
+    r"""(?i)(?<![\w$])[:'"]?(?P<name>[\w.-]{0,40}?(?:password|passwd|passphrase|secret|token"""
+    r"""|api[-_. ]?key|apikey|authtok|bindpw|rootpw|storepass|keypass|private[-_]?key"""
+    r"""|access[-_]?key|(?:encryption|signing|master|hmac|aes|preshared)[-_]?key|credentials?|_pat(?![a-z])"""
+    r"""|_auth(?![a-z])|sessionid|(?<![A-Za-z])(?:salt|pepper|psk)(?![a-z]))[\w.-]{0,30}?)['"]?[\])]?(?:\[\d*\])?"""
+    r"""(?:[ \t]*(?P<sep><-|:=|\|\|=|\?\?=|[!=]==?|=>|->|[:=,>(]|\.to(?:Be|Equal)\("""
+    r"""|\bAs[ \t]+\w+[ \t]*=|\bto\b))?[ \t]*"""
+    r"""(?:(?:!!\w+|&\w+)[ \t]+)?(?:[\w.]{1,40}\([ \t]*)?(?:@|<<|<!\[CDATA\[)?(?:[rRuUfFbB]{1,2}(?=["']))?"""
+    r"""(?P<vq>"{3}|'{3}|["']?)(?P<value>[A-Za-z0-9+/_.~=-]{16,1024}+)(?P=vq)(?=[\s;,)}\]>:]|$)"""
+)
+#: A word every `_LOOSE_SECRET_RE` name holds.
+_LOOSE_HINT_RE = re.compile(
+    r"(?i)pass|pw|secret|token|key|authtok|cred|_pat|_auth|sessionid|salt|pepper|psk"
+)
+_WS_SEPARATED_KEY_RE = re.compile(r"(?i)(?:storepass|keypass)$")
+_LOOSE_REVERSE_RE = re.compile(
+    r"""(?i)["'](?P<value>[A-Za-z0-9+/_.~=-]{16,1024})["'][ \t]*->[ \t]*[\w.]{0,40}?"""
+    r"""(?:password|passwd|secret|token|api[-_. ]?key)"""
+)
+_LOOSE_TRANSITION_RE = re.compile(r"(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])")
+
+
+def _loose_value_ok(value: str) -> bool:
+    """Shaped like a generated key: mixed case and digits switching often (`Xq7vR2pLm9...`,
+    hex/base64), not an identifier (`someVariableName2`, `sha256Hash`) or a dotted path."""
+    if re.search(r"[A-Za-z_]\w*\.[A-Za-z_]", value) or _JSON_PLACEHOLDER_RE.match(value):
+        return False
+    if len(_LOOSE_TRANSITION_RE.findall(value)) < 4:
+        return False
+    if _EVM_ADDRESS_RE.fullmatch(value):
+        return False
+    hexy = re.fullmatch(r"(?:0x)?[0-9a-fA-F]{32,}", value) is not None
+    return hexy or (
+        re.search(r"[a-z]", value) is not None and re.search(r"[A-Z]", value) is not None
+    )
+
+
+#: JWK private and symmetric members (`"k"`, `"d"`, `"p"`...) in a text that holds `"kty"`.
+_JWK_SECRET_RE = re.compile(
+    r'"(?:k|d|p|q|dp|dq|qi)"[ \t]*:[ \t]*"(?P<value>[A-Za-z0-9_-]{16,4096})"'
+)
+#: A raw Ethereum key handed to a wallet constructor, and age's fixed-prefix secret key.
+_WALLET_KEY_RE = re.compile(
+    r"""(?:Wallet|from_key|fromPrivateKey|privateKeyToAccount|signTransaction)\([ \t]*["']"""
+    r"""(?P<value>(?:0x)?[0-9a-fA-F]{64})["']"""
+    r"""|\b(?P<age>AGE-SECRET-KEY-1[0-9A-Z]{40,100})\b"""
+    # Oracle's documented `CREATE USER u IDENTIFIED BY pw` takes the password unquoted.
+    r"""|(?i:\b(?:USER|ROLE|TO)[ \t]+[\w"$#]+[ \t]+IDENTIFIED[ \t]+BY[ \t]+)(?!(?i:VALUES|EXTERNALLY|GLOBALLY)\b)"""
+    r"""(?P<ora>[^\s;"'$:]{8,128})"""
+    # HAProxy `stats auth admin:X`, PowerShell `Set-Variable -Name ApiKey -Value "X"`.
+    r"""|\bstats[ \t]+auth[ \t]+[^:\s]+:(?P<hap>[^\s#]{8,256})"""
+    r"""|(?i:\bSet-Variable[ \t]+-Name[ \t]+\w*(?:key|secret|token|password)\w*[ \t]+-Value[ \t]+)"""
+    r"""["']?(?P<psv>[^"'\s]{8,1024})"""
+)
+
+
+def _loose_spans(text: str, windows: list[tuple[int, int, int]]) -> list[tuple[str, int, int]]:
+    """`windows`: the `_LOOSE_HINT_RE` keyword lines of `text`."""
+    out: list[tuple[str, int, int]] = []
+    # Only from lines naming a secret: its lazy name prefix is slow over a run of `-----`.
+    for m in _keyword_matches(_LOOSE_SECRET_RE, text, windows):
+        if _CLI_NAME_NOT_SECRET_RE.search(m.group("name")) or _NEVER_SECRET_KEY_RE.search(
+            m.group("name")
+        ):
+            continue
+        if not (m.group("sep") or text[m.end("name") : m.start("value")].strip("'\"")):
+            continue  # `TOKEN_ADDRESS=`: no separator at all is one word, not a key and value
+        if not (m.group("sep") or m.group("vq") or _WS_SEPARATED_KEY_RE.search(m.group("name"))):
+            # Whitespace alone needs a quoted value ("the token 9944b0... in prose"), a flag
+            # (`--passphrase X`), a `setx`, or a key or value that starts or ends its line
+            # (`bindpw X`, `db.password X`, HAProxy `user admin insecure-password X`).
+            head = text[_line_start(text, m.start()) : m.start()].strip()
+            nl = text.find("\n", m.end())
+            tail = text[m.end() : nl if nl >= 0 else len(text)].strip()
+            # `--passphrase X`: the key is a flag
+            flag = (
+                m.group("name").startswith("-")
+                or text[m.start("name") - 1 : m.start("name")] == "-"
+            )
+            if not (flag or head.lower().startswith("setx") or not head or not tail):
+                continue
+        if _loose_value_ok(m.group("value")):
+            out.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
+    for m in _LOOSE_REVERSE_RE.finditer(text):  # R `"X" -> api_token`
+        if _loose_value_ok(m.group("value")):
+            out.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
+    if '"kty"' in text:
+        out += [("private_key", *m.span("value")) for m in _JWK_SECRET_RE.finditer(text)]
+    for m in _WALLET_KEY_RE.finditer(text):
+        group = next(g for g in ("value", "age", "ora", "hap", "psv") if m.group(g) is not None)
+        kind = {"value": "private_key", "age": "private_key", "ora": "DATABASE_PASSWORD"}
+        out.append((kind.get(group, "CREDENTIAL_ASSIGNMENT"), *m.span(group)))
+    return out
+
+
+#: The non-ASCII letters `(?i)` matches as ASCII ones: U+0130/U+0131 as `i`, U+017F as `s`.
+_FOLD_TABLE = str.maketrans({"\u0130": "i", "\u0131": "i", "\u017f": "s"})
+
+
+def _fold(text: str) -> str:
+    """`text` lowered so a rule's literal, lowered alike, is in it whenever the rule matches."""
+    return text.lower() if text.isascii() else text.translate(_FOLD_TABLE).lower()
+
+
+def _seq_literals(items: Any) -> set[str] | None:
+    """Strings one of which every match of the parsed sequence `items` contains."""
+    best: set[str] | None = None
+    run: list[str] = []
+    for op, av in items:
+        if op is _sre_parse.LITERAL:
+            run.append(_fold(chr(av)))
+            continue
+        if op in (_sre_parse.AT, _sre_parse.ASSERT, _sre_parse.ASSERT_NOT):
+            continue  # zero-width: the literals either side stay adjacent
+        if run:
+            best = _better_literals(best, {"".join(run)})
+            run = []
+        if op is _sre_parse.SUBPATTERN:
+            best = _better_literals(best, _seq_literals(av[-1]))
+        elif op is _sre_parse.ATOMIC_GROUP:
+            best = _better_literals(best, _seq_literals(av))
+        elif op is _sre_parse.BRANCH:
+            arms = [_seq_literals(b) for b in av[1]]
+            if all(arms):
+                best = _better_literals(best, set().union(*arms))  # type: ignore[arg-type]
+        elif op in _REPEATS and av[0] >= 1:
+            best = _better_literals(best, _seq_literals(av[2]))
+        elif op is _sre_parse.IN and av and all(o is _sre_parse.LITERAL for o, _ in av):
+            best = _better_literals(best, {_fold(chr(c)) for _, c in av})
+    if run:
+        best = _better_literals(best, {"".join(run)})
+    return best
+
+
+_REPEATS = (_sre_parse.MAX_REPEAT, _sre_parse.MIN_REPEAT, _sre_parse.POSSESSIVE_REPEAT)
+
+
+def _better_literals(a: set[str] | None, b: set[str] | None) -> set[str] | None:
+    """The set with the longer shortest string: the rarer one in ordinary text."""
+    if not a or not b:
+        return a or b
+    return b if (min(map(len, b)), -len(b)) > (min(map(len, a)), -len(a)) else a
+
+
+def _required_literals(rx: re.Pattern[str]) -> tuple[str, ...] | None:
+    """Lowered literals, one of which every match of `rx` holds; None when none is useful."""
+    found = _seq_literals(_sre_parse.parse(rx.pattern, rx.flags))
+    return tuple(sorted(found)) if found and min(map(len, found)) >= 3 else None
+
+
+def _may_match(rx: re.Pattern[str], folded: str) -> bool:
+    """False when `rx` cannot match the text `folded` came from: it lacks every needle."""
+    needles = _NEEDLES.get(rx)
+    return needles is None or any(n in folded for n in needles)
+
+
+def _header_and_env_spans(
+    text: str, windows: list[tuple[int, int, int]]
+) -> list[tuple[str, int, int]]:
+    """Literal Authorization header tokens, and literal values of secret-named env vars.
+    `windows`: the `_LOOSE_HINT_RE` keyword lines of `text`."""
+    out: list[tuple[str, int, int]] = []
+    folded = _fold(text)
+    for m in AUTH_HEADER_RE.finditer(text) if _may_match(AUTH_HEADER_RE, folded) else ():
+        if _has_digit_and_letter(m.group("value")):  # "Bearer authentication" is prose
+            out.append(("AUTHORIZATION_HEADER", *m.span("value")))
+    for m in ENV_DEFAULT_RE.finditer(text) if _may_match(ENV_DEFAULT_RE, folded) else ():
+        group = "value" if m.group("value") is not None else "value2"
+        name = m.group("name") or m.group("name2") or ""
+        if _KEYWORD_HINT_RE.search(name) and _json_secret_value_ok(m.group(group)):
+            out.append(("CREDENTIAL_ASSIGNMENT", *m.span(group)))
+    for m in NAME_VALUE_RE.finditer(text) if _may_match(NAME_VALUE_RE, folded) else ():
+        name = m.group("name").rpartition("/")[2]  # SSM `/prod/db/password`: the last segment
+        if _KEYWORD_HINT_RE.search(name) and _json_secret_value_ok(m.group("value")):
+            out.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
+    for m in WRAPPED_VALUE_RE.finditer(text) if _may_match(WRAPPED_VALUE_RE, folded) else ():
+        group = "value" if m.group("value") is not None else "value2"
+        if _json_secret_value_ok(m.group(group)):
+            out.append(("CREDENTIAL_ASSIGNMENT", *m.span(group)))
+    for m in DOCKER_ENV_RE.finditer(text) if _may_match(DOCKER_ENV_RE, folded) else ():
+        name = m.group("name")
+        if _NAMES_NOT_A_SECRET_RE.search(name):
+            continue
+        if _KEYWORD_HINT_RE.search(name) and _cli_value_ok(m.group("value")):
+            out.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
+    for m in VENDOR_KEY_RE.finditer(text) if _may_match(VENDOR_KEY_RE, folded) else ():
+        if _key_shaped(m.group("value")) and not _CAMEL_LABEL_RE.fullmatch(m.group("value")):
+            out.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
+    for rx in CLI_SECRET_RES:
+        if not _may_match(rx, folded):
+            continue
+        if rx in _CLI_KEYWORD_RULES:  # from keyword lines only, as the assignment rules run
+            matches: Iterable[re.Match[str]] = _keyword_matches(rx, text, windows)
+        else:
+            matches = rx.finditer(text)
+        for m in matches:
+            name = m.groupdict().get("name")
+            if name and _CLI_NAME_NOT_SECRET_RE.search(name):
+                continue  # `variable "secret_name"`, `${OAUTH_TOKEN_URI:...}`, `'password_reset' =>`
+            group = "value" if m.group("value") is not None else "body"
+            if _cli_value_ok(m.group(group)):
+                out.append(("CREDENTIAL_ASSIGNMENT", *m.span(group)))
+    return out
+
+
+def _line_local(pattern: str) -> bool:
+    """True when no match of `pattern` can hold a line break, so a keyword-line scan sees
+    all of it: `variable "db_password" { ... default = "X" }` spans the lines between."""
+    rest = re.sub(r"\[\^(?:\\.|[^\]\\])*\\[ns](?:\\.|[^\]\\])*\]", "", pattern)  # `[^"\n]`
+    return re.search(r"\[\^|\\[snrWD]|\(\?[a-z]*s", rest) is None
+
+
+#: The rules whose match starts at a credential-named key behind a lazy prefix
+#: (`[\w.]{0,40}?(?:password|...`): a full scan pays that prefix at every word character.
+#: Their keyword is on the match's first line, so a keyword-line scan finds the same matches.
+_CLI_KEYWORD_RULES = frozenset(
+    rx
+    for rx in CLI_SECRET_RES
+    if re.search(r"\]\{0,\d+\}\?\(\?(?:i)?:\(?(?:\?:)?(?:pass|key|secret|token)", rx.pattern)
+    and _line_local(rx.pattern)
+)
+
+#: A literal every match of the rule holds, so a text without it skips the scan.
+#: The keys are markers that pick each rule out of CLI_SECRET_RES by its pattern.
+_CLI_NEEDLES = {
+    rx: (needle,) if isinstance(needle, str) else needle
+    for rx in CLI_SECRET_RES
+    for marker, needle in (
+        (r"\|[ \t]*default\(", "default("),
+        (r"\s{0,40}=>", "=>"),
+        (r"(?i:btoa|Buffer", ("btoa", "buffer.from", "base64", "encode")),
+        (r"\bbase64[ \t]+(?:-", ("<<<",)),
+        (r"\b(?:echo|printf)", ("base64",)),
+        (r"://[^/\s:@]*:\$\{", ("${",)),
+        (r"(?<![\w-])--", "--"),
+        (r"=[ \t]*<<-?", "<<"),
+        (r"ConvertTo-SecureString", "securestring"),
+        (r"\$\{(?P<name>", "${"),
+        (r"(?:String::from|", "::"),
+        (r"(?:\[\]byte\(|Buffer", ("[]byte(", "buffer.from(", "getbytes(")),
+        (r"=[ \t]*b(?P<vq>", ('b"', "b'")),
+        (r"(?:(?:SecretStr|", ("secretstr(", "secretbytes(", "field(", "attr.ib(", "attrib(")),
+        (r"(?:::?=|\?=|\+=)", (":=", "?=", "+=")),
+        (r"\b(?:proxy_set_header|", ("_header", "header ", "setenv", "fastcgi_param")),
+        (r"[ \t]*->[ \t]*", ("->",)),
+        (r"\$http_", ("$http_",)),
+        (r"(?:[ \t]or|\|\|", (" or", "\tor", "||", "?", "unwrap_or", "lambda")),
+        (r"(?:\(|\\)[ \t]*\r?\n", ("(\n", "(\r\n", "\\\n", "\\\r\n", "( ", "\\ ")),
+        (r"\b(?:add_argument|option)\(", ("add_argument(", "option(")),
+        (r"\bdefault_value(?:_t)?", ("default_value",)),
+        (r"Some\([ \t]*(?:String", ("some(",)),
+        (r"(?:(?:Some|String::from|new[ \t]+String)", ("=",)),
+        (r"(?:(?:get|set|init)[ \t]*;", ("get;", "set;", "init;", "get ;", "set ;")),
+        (r"[ \t]+`[^`\n]{0,120}?", ('default:"',)),
+        (r"\benv(?:config)?:", ('default:"',)),
+        (r"\([^()\n]{0,200}?\bdefault", ("default",)),
+        (r'\{[ \t]*"(?P<value>', ("{",)),
+        (r"\|[ \t]*default[ \t]+", ("default",)),
+        (r"\]?[ \t]*[:=][ \t]*[fFrR$@]?", ("authorization",)),
+        (r"\bdef[ \t]+(?P<name>", ("return",)),
+        (r"(?:\{|=>)[ \t]*(?:return", ("{", "=>")),
+    )
+    if marker in rx.pattern
+}
+
+#: Per rule, the literals one of which every match holds (None: no such literal).
+_NEEDLES: dict[re.Pattern[str], tuple[str, ...] | None] = {
+    rx: _CLI_NEEDLES.get(rx) or _required_literals(rx)
+    for rx in (
+        *CLI_SECRET_RES,
+        AUTH_HEADER_RE,
+        ENV_DEFAULT_RE,
+        NAME_VALUE_RE,
+        WRAPPED_VALUE_RE,
+        DOCKER_ENV_RE,
+        VENDOR_KEY_RE,
+    )
+}
+
+
+#: A secret word's name ending in one of these names a property of the credential.
+_CLI_NAME_NOT_SECRET_RE = re.compile(
+    r"(?i)[_.-](?:url|uri|endpoint|name|header|type|id|file|path|arn|issuer|ttl|encoder|length"
+    r"|policy|reset|hint|label|expiry|expires|lifetime|prefix|field|placeholder"
+    r"|address|contract|mint|prompt)$"
+)
+
+
+_CAMEL_LABEL_RE = re.compile(r"[a-z]{2,}(?:[A-Z][a-z]+)+V?\d{1,2}")
+
+
+def _self_named(key: str, value: str) -> bool:
+    """A lowercase label made of parts, one of them the key's own secret word; or camelCase
+    words with a version (`ACCESS_TOKEN_KEY = "accessTokenV2"`): a storage or cookie name."""
+    if _CAMEL_LABEL_RE.fullmatch(value):
+        words = {w.lower() for w in re.findall(r"[A-Z]?[a-z]+", value)}
+        return any(w.lower() in words for w in re.findall(r"(?i)token|password|secret", key))
+    if not _SELF_NAMED_VALUE_RE.fullmatch(value):
+        return False
+    parts = set(re.split(r"[._/-]", value))
+    return any(w.lower() in parts for w in re.findall(r"(?i)token|password|passwd|secret", key))
+
+
+def _fstring_of_fields(text: str, start: int, value: str) -> bool:
+    """An f-string made of code fields: `f"{user.id}:{secrets.token_hex(16)}"`."""
+    template = text[start - 1 : start] == "`" and "${" in value  # JS `tok_${id}`
+    if "{" not in value or not (
+        template or _FSTRING_OPEN_RE.search(text, max(0, start - 3), start)
+    ):
+        return False
+    return re.search(r"[A-Za-z0-9]{8}", re.sub(r"\{[^{}]*\}", "", value)) is None
+
+
+def _list_matches(text: str, line: int, gate_end: int) -> list[re.Match[str]]:
+    """The list-rule matches starting on the line at `line`."""
+    line_end = text.find("\n", line)
+    line_end = len(text) if line_end < 0 else line_end
+    return [
+        m
+        for rx in (_SECRET_LIST_RE, _SECRET_YAML_LIST_RE)
+        for m in rx.finditer(text, line, min(len(text), max(gate_end, line_end) + 16000))
+        if m.start() <= line_end
+    ]
+
+
+def _secret_list_spans(text: str) -> list[tuple[str, int, int]]:
+    """Each credential in a list under a plural secret name (`ALLOWED_API_KEYS = [...]`)."""
+    out: list[tuple[str, int, int]] = []
+    seen: set[int] = set()
+    for hit in _LIST_GATE_RE.finditer(text):
+        # Both rules start on the gate's line; their bodies stay within 16000 characters.
+        line = text.rfind("\n", 0, hit.start()) + 1
+        if line in seen:
+            continue
+        seen.add(line)
+        for m in _list_matches(text, line, hit.end()):
+            base = m.start("body")
+            for item in _LIST_ITEM_RE.finditer(m.group("body")):
+                g = "q" if item.group("q") is not None else "y"
+                if _cli_value_ok(item.group(g)) and not _NAME_ITEM_RE.fullmatch(item.group(g)):
+                    out.append(("CREDENTIAL_ASSIGNMENT", base + item.start(g), base + item.end(g)))
+    return out
+
+
+def _cli_value_ok(value: str) -> bool:
+    """A literal credential, not `$DB_PASS`, `%TOKEN%` or `${{ secrets.X }}`."""
+    return value[0] not in "$%" and _json_secret_value_ok(value)
+
+
+_DICT_KEY_HEAD_RE = re.compile(r"\{[A-Za-z_]\w*:")
+
+
+def _points_elsewhere(text: str, m: re.Match[str], value: str) -> bool:
+    """An ARN or `{{resolve:...}}` around the key, a heredoc start, or a YAML tag (`!GetAtt X`)."""
+    before = text[max(0, m.start("key") - 40) : m.start("key")]
+    # `arn:aws:secretsmanager:...`, CloudFormation `{{resolve:secretsmanager:N:SecretString:password}}`
+    if "arn:" in before or "{{resolve:" in before:
+        return True
+    # `db_password = <<-EOT`: the heredoc rule takes the body
+    if value.startswith(("<<", "!")):  # `!GetAtt X`: a YAML tag
+        return True
+    # `f"invalid token: {token}"`, `= {token: f(token) for ...}`; ODBC `PWD={X};` stays a secret.
+    sep = text[max(0, m.start("value") - 8) : m.start("value")].rstrip(" \t")[-1:]
+    return value.startswith("{") and (sep == ":" or _DICT_KEY_HEAD_RE.match(value) is not None)
+
+
+def _line_start(text: str, pos: int, cap: int = 4096) -> int:
+    """Where `pos`'s line starts, looking back at most `cap` characters: called per match,
+    an unbounded walk back is quadratic on a one-line file (`token: ` repeated)."""
+    floor = max(0, pos - cap)
+    return max(text.rfind("\n", floor, pos) + 1, floor)
+
+
+def _fstring_field_or_slice(text: str, m: re.Match[str], value: str) -> bool:
+    """An f-string field (`?access_token={access_token}`) or a slice (`token = token[1:]`)."""
+    if _SLICE_RE.fullmatch(value.rstrip(",;)")):
+        return True
+    # ODBC `PWD={X};` is not an f-string: the field skip needs the `f"` opener.
+    line_start = _line_start(text, m.start())
+    return bool(_FSTRING_FIELD_RE.match(value)) and (
+        _FSTRING_OPEN_RE.search(text, line_start, m.start("value")) is not None
+    )
+
+
+def _shell_default_span(start: int, value: str) -> list[tuple[str, int, int]]:
+    """The literal default of a placeholder value: `PASSWORD: ${PASSWORD:-X}` holds `X`."""
+    d = _SHELL_DEFAULT_RE.match(value)
+    if d is None or not _mixed_classes(d["v"]):
+        return []  # `MAX_TOKENS: ${MAX_TOKENS:-409600}`, `:-enabled`, `:-pkcs8-pem`
+    return [("CREDENTIAL_UNQUOTED", start + d.start("v"), start + d.end("v"))]
+
+
+def _mixed_classes(value: str) -> bool:
+    """Three of lower, upper, digit and symbol: a chosen or generated password, not a
+    setting (`86400s`, `localStorage`, `api.example.com`)."""
+    kinds = (r"[a-z]", r"[A-Z]", r"\d", r"[^\w.:/-]")
+    return sum(re.search(k, value) is not None for k in kinds) >= 3
+
+
+def _unquoted_spans(text: str, windows: list[tuple[int, int, int]]) -> list[tuple[str, int, int]]:
+    """Unquoted `key=value` credentials (`UNQUOTED_SECRET_RE`), code and markup left out."""
+    out: list[tuple[str, int, int]] = []
+    for m in _keyword_matches(UNQUOTED_SECRET_RE, text, windows):
+        if _NON_SECRET_SUFFIX_RE.match(m.group("suffix") or "") or _LABEL_SUFFIX_RE.search(
+            m.group("suffix") or ""
+        ):
+            continue
+        value = m.group("value")
+        if (
+            value.startswith("=")
+            or _VAR_READ_RE.match(value)
+            or _EVM_ADDRESS_RE.fullmatch(value)
+            or _VERSION_RE.fullmatch(value)
+        ):
+            continue  # a pin (`secretstorage==3.3.3`, `sealed-secrets:v0.24.0`) or an on-chain address
+        # `<token with read access>`: the value class stops at the first space,
+        # so look for the whole placeholder in the text; `<x9secret` stays a secret.
+        if _JSON_PLACEHOLDER_RE.match(value) or _ANGLE_PLACEHOLDER_RE.match(text, m.start("value")):
+            out.extend(_shell_default_span(m.start("value"), value))
+            continue
+        if value.endswith("`") and value.count("`") == 1:
+            value = value[:-1]  # Markdown inline code: `export API_TOKEN=...` ends at the tick
+        if "`" in value:  # reST/Sphinx markup (`pass :data:\`app\``), not a credential
+            continue
+        if "${" in text[max(0, m.start("key") - 2) : m.start("value")]:
+            if value[:1] in "?+":  # shell `${TOKEN:?message}`, `${TOKEN:+alt}`
+                continue
+            if value.lstrip("-=")[:1] in "$/~.":  # `${TOKEN:-${GH_TOKEN}}`, `:-/run/secrets/x`
+                continue
+            value = value.split("}", 1)[0]  # `${PASSWORD:-X}@db:5432` keeps its brace and host
+        # Code, not a credential (`token = self._refresh_token`). This test must
+        # stand alone: and-ed with `_json_secret_value_ok` it never fired for a
+        # mixed-case dotted path, whose dots count as a symbol class.
+        # `TokenKind::Whitespace`, `PasswordController::class`, an f-string field, a slice
+        if value.startswith(":") or _fstring_field_or_slice(text, m, value):
+            continue
+        if _points_elsewhere(text, m, value):
+            continue
+        # `--token=$GITHUB_TOKEN`, `= 0x00000020`, `x-access-token:$GITHUB_TOKEN@github.com`
+        if _REFERENCE_OR_HEX_RE.match(value) or _VAR_AT_HOST_RE.match(value):
+            continue
+        # TS `process.env.X!,` is code; `CorrectHorseBatteryStaple,` keeps its comma.
+        bare = value[:-1] if value.endswith("!,") else value
+        if _CODE_SHAPED_VALUE_RE.fullmatch(
+            bare.rstrip(")}];!")
+        ) and not _LETTERS_SECRET_RE.fullmatch(bare):
+            continue
+        if _CMDLET_RE.fullmatch(value):  # PowerShell `$password = Read-Host -AsSecureString`
+            continue
+        # `password=auth[2], b=1`: a subscript is code, whatever follows its comma.
+        head = value.split(",", 1)[0].rstrip(")")
+        if "[" in head and _CODE_SHAPED_VALUE_RE.fullmatch(head):
+            continue
+        if _is_code_argument(text, m, value):
+            continue
+        if _names_something_else(m, value):
+            continue
+        # A value right before `(` is a callee name (`hashlib.sha256(raw)`).
+        # Checked here rather than by widening the value class, which would also
+        # admit a dotted high-entropy value such as a bare JWT.
+        if text[m.end("value") : m.end("value") + 1] == "(":
+            continue
+        # The skips above see the separator (`password: CorrectHorse,` is not code);
+        # only the redacted span leaves it out.
+        end = m.start("value") + len(value.rstrip(","))
+        if end > m.start("value"):
+            out.append(("CREDENTIAL_UNQUOTED", m.start("value"), end))
+    return out
+
+
+def _putty_end(text: str, header: re.Match[str]) -> int:
+    """A PuTTY key pasted into another file runs from its header to its `Private-MAC` line."""
+    stop = text.find("PuTTY-User-Key-File-", header.end(), header.end() + 8192)
+    mac = text.find("Private-MAC:", header.end(), stop if stop >= 0 else header.end() + 8192)
+    if mac < 0:
+        return header.end()
+    nl = text.find("\n", mac)
+    return len(text) if nl < 0 else nl
+
+
+_DOC_KEY_ALT = (
+    r"(?:pass(?:word|wd|phrase)|secret|token|api[-_. ]?key"
+    r"|(?:private|access|secret|signing|encryption)[-_. ]?key|psk)"
+)
+#: A table header cell naming a secret column: `password`, `"api_key"`, `| DB Password |`.
+_TABLE_KEY_CELL_RE = re.compile(
+    rf"(?i)[\"'`* ]*(?:[A-Za-z0-9]{{1,30}}[-_ ])?{_DOC_KEY_ALT}[\"'`* ]*"
+)
+#: A labelled value in prose or Markdown/HTML: `**Password:** X`, `<b>Token:</b> X`,
+#: `Password - X` alone on its line, ``the password is `X` ``.
+_DOC_LABEL_RE = re.compile(
+    rf"(?i)(?:\*\*|__|<(?:b|strong)>)[ \t]*(?:[A-Za-z0-9]{{1,30}}[ \t])?{_DOC_KEY_ALT}[ \t]*:?[ \t]*"
+    r"(?:\*\*|__|</(?:b|strong)>)[ \t]*:?[ \t]*`?(?P<value>[^\s`<*]{6,256})"
+    rf"|(?m:^)[ \t>*-]*(?:[A-Za-z0-9]{{1,30}}[ \t])?{_DOC_KEY_ALT}[ \t]+-[ \t]+`?(?P<v2>[^\s`]{{6,256}})`?[ \t]*\r?(?m:$)"
+    rf"|\b{_DOC_KEY_ALT}[ \t]+is[ \t]+`(?P<v3>[^`\s]{{6,256}})`"
+)
+
+
+def _cells(line: str, sep: str) -> list[tuple[int, int]]:
+    """(start, end) of each cell of a CSV/TSV row or Markdown table row, in `line`.
+
+    shortcut: no quoted-comma handling in CSV; a header with one shifts the columns, fine
+    for credential exports, upgrade if a real export splits that way."""
+    spans, start = [], 0
+    for i, c in enumerate(line):
+        if c == sep:
+            spans.append((start, i))
+            start = i + 1
+    spans.append((start, len(line)))
+    if sep == "|":  # `| a | b |`: the cells between the outer pipes
+        spans = spans[1:-1] if line.strip().startswith("|") else spans
+    return spans
+
+
+def _doc_secret_spans(text: str, windows: list[tuple[int, int, int]]) -> list[tuple[str, int, int]]:
+    """Secrets in documents: a CSV/TSV/Markdown table column headed `password` or `api_key`
+    (a password-manager export, a runbook table), and labelled values (`**Password:** X`)."""
+    out: list[tuple[str, int, int]] = []
+    for m in _keyword_matches(_DOC_LABEL_RE, text, windows):  # the label's line names it
+        g = next(g for g in ("value", "v2", "v3") if m.group(g) is not None)
+        if _json_secret_value_ok(m.group(g).strip("`")):
+            out.append(("credential_label", m.start(g), m.end(g)))
+    lines = text.split("\n")
+    pos, offsets = 0, []
+    for ln in lines:
+        offsets.append(pos)
+        pos += len(ln) + 1
+    i = 0
+    while i < len(lines):
+        head = lines[i].rstrip("\r")
+        i += 1
+        if not _KEYWORD_HINT_RE.search(head):
+            continue
+        sep = next((c for c in ("|", "\t", ",") if head.count(c) >= (2 if c == "|" else 1)), "")
+        cells = _cells(head, sep) if sep else []
+        if sep in ",\t" and not all(
+            (cell := head[a:b].strip()) and not set(cell) & set("=(){};") for a, b in cells
+        ):
+            cells = []  # code (`password,` on its own line, `f(token=t,`), not a header row
+        cols = [k for k, (a, b) in enumerate(cells) if _TABLE_KEY_CELL_RE.fullmatch(head[a:b])]
+        if not cols:
+            continue
+        while i < len(lines) and (row := lines[i].rstrip("\r")).strip():
+            spans = _cells(row, sep)
+            if len(spans) != len(cells):
+                break
+            for k in cols:
+                a, b = spans[k]
+                value = row[a:b].strip().strip("\"'`")
+                # A token or key is long; a short one is a design token, a price, a label.
+                short = 6 if re.search(r"(?i)pass|psk", head[slice(*cells[k])]) else 16
+                if (
+                    len(value) >= short
+                    and not re.search(r"\s", value)
+                    and not set(value) <= set("-: ")
+                    and _json_secret_value_ok(value)
+                ):
+                    vs = a + row[a:b].index(value)
+                    out.append(("credential_column", offsets[i] + vs, offsets[i] + vs + len(value)))
+            i += 1
+    return out
+
+
+def scan_content_secrets(text: str, *, _unescaped: bool = False) -> list[tuple[str, int, int]]:
     """Scan string for known credential patterns.
 
     The matched text is deliberately not returned, so a findings list can never
@@ -764,7 +2102,9 @@ def scan_content_secrets(text: str) -> list[tuple[str, int, int]]:
         if needles and not any(n in text for n in needles):
             continue
         for m in pattern.finditer(text):
-            findings.append((stype, m.start(), m.end()))
+            findings.append(
+                (stype, m.start(), _putty_end(text, m) if stype == "putty_private_key" else m.end())
+            )
 
     findings.extend(("private_key", start, end) for start, end in _pem_spans(text))
     findings.extend(("ansible_vault_blob", start, end) for start, end in _ansible_vault_spans(text))
@@ -775,11 +2115,27 @@ def scan_content_secrets(text: str) -> list[tuple[str, int, int]]:
 
     for m in DB_URL_RE.finditer(text):
         findings.append(("DATABASE_PASSWORD", m.start(2), m.end(2)))
-
+    loose_windows = _keyword_windows(text, _LOOSE_HINT_RE)
+    findings.extend(_header_and_env_spans(text, loose_windows))
+    if _LIST_HINT_RE.search(text):
+        findings.extend(_secret_list_spans(text))
     windows = _keyword_windows(text)
+    findings.extend(_doc_secret_spans(text, windows))
     for m in _keyword_matches(ASSIGNMENT_RE, text, windows):
         secret = m.group("value")
         plain = _PLAIN_VALUE_RE.fullmatch(secret) is not None
+        if _NEVER_SECRET_KEY_RE.search(m.group()[: m.start("value") - m.start()]):
+            continue  # `tokenizer = "cl100k_base"`, SQLAlchemy `logging_token="track1"`
+        if _POINTER_SUFFIX_RE.match(m.group("suffix")) or _LABEL_SUFFIX_RE.search(
+            m.group("suffix")
+        ):
+            continue  # `secret_name = "prod/db/x2"`, `private_key_path = "/etc/ssl/k2.key"`
+        if (
+            _self_named(m.group()[: m.start("value") - m.start()], secret)
+            or _fstring_of_fields(text, m.start("value"), secret)
+            or _ESCAPES_ONLY_RE.fullmatch(secret)
+        ):
+            continue  # `TOKEN_KEY = "myapp.auth.token.v1"`: a storage key, not the token
         if not plain and (
             _NON_SECRET_SUFFIX_RE.match(m.group("suffix"))
             or _NON_SECRET_QUOTED_RE.search(m.group())
@@ -787,33 +2143,130 @@ def scan_content_secrets(text: str) -> list[tuple[str, int, int]]:
             continue  # `token_url = "https://..."`
         if _json_secret_value_ok(secret):
             findings.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
-        elif plain and not _LOWER_IDENT_RE.fullmatch(secret) and _has_digit_and_letter(secret):
+        elif (
+            plain
+            and not _LOWER_IDENT_RE.fullmatch(secret)
+            and _has_digit_and_letter(secret)
+            and not _EVM_ADDRESS_RE.fullmatch(secret)
+        ):
             findings.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
+        else:  # `PASS="${2:-X}"`: the literal default of a quoted placeholder
+            findings.extend(_shell_default_span(m.start("value"), secret))
 
     findings.extend(
         ("CREDENTIAL_JSON", start, end) for start, end in _json_secret_spans(text, windows)
     )
 
-    for m in _keyword_matches(UNQUOTED_SECRET_RE, text, windows):
-        if _NON_SECRET_SUFFIX_RE.match(m.group("suffix") or ""):
-            continue
-        value = m.group("value")
-        if _JSON_PLACEHOLDER_RE.match(value):
-            continue
-        # Code, not a credential (`token = self._refresh_token`). This test must
-        # stand alone: and-ed with `_json_secret_value_ok` it never fired for a
-        # mixed-case dotted path, whose dots count as a symbol class.
-        if _CODE_SHAPED_VALUE_RE.fullmatch(value):
-            continue
-        # A value right before `(` is a callee name (`hashlib.sha256(raw)`).
-        # Checked here rather than by widening the value class, which would also
-        # admit a dotted high-entropy value such as a bare JWT.
-        if text[m.end("value") : m.end("value") + 1] == "(":
-            continue
-        findings.append(("CREDENTIAL_UNQUOTED", m.start("value"), m.end("value")))
+    findings.extend(_unquoted_spans(text, windows))
+    if '\\"' in text and not _unescaped:  # one level: a backslash run must not recurse
+        findings.extend(_escaped_quote_spans(text, findings))
 
+    findings = _drop_weak_pass_names(text, findings)
+    findings.extend(
+        _loose_spans(text, loose_windows)
+    )  # after the rest: the stable sort keeps their names first
     findings.sort(key=lambda x: x[1])
     return findings
+
+
+#: A name holding a stronger secret word than a glued `pass`: no value test needed.
+_STRONG_SECRET_NAME_RE = re.compile(r"(?i)pass(?:word|wd|phrase)|pwd|secret|token|key|cred|auth")
+#: A service or account before a glued `pass`: `smtpPass`, `dbpass`, `ldapBindPass`.
+_PASS_SERVICE_RE = re.compile(
+    r"(?i)(?:smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind"
+    r"|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key"
+    r"|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)$"
+)
+#: The key a finding's value is assigned to, read back from the value's start.
+_KEY_BEFORE_VALUE_RE = re.compile(
+    r"""([A-Za-z_$][\w.$-]*)["'`\]]*[ \t]*(?:=>|:=|[:=])[ \t]*(?:[rRuUfFbB@$]{0,2}["'`])?$"""
+)
+#: Words, short numbers and `x`: a label (`GaussianBlur5x5`, `ShadowMap2`), not a password.
+_WORDS_VALUE_RE = re.compile(r"(?:[A-Z]?[a-z]{3,}|[A-Z]{2,}|\d{1,4}|x)+")
+
+
+def _weak_pass_name(key: str) -> bool:
+    """A name whose only secret word is `pass` glued to another word, no service before it:
+    `renderPass`, `boardingPass`, `testPass`, `bypass`. Its value must look like a password."""
+    if _STRONG_SECRET_NAME_RE.search(key):
+        return False
+    for seg in re.split(r"[_.\-$]+", key):
+        m = re.fullmatch(r"([A-Za-z0-9]*?)(?:pass|Pass|PASS)", seg)
+        if m and (not m[1] or _PASS_SERVICE_RE.search(m[1])):
+            return False  # `DB_PASS`, `smtpPass`, `dbpass`
+    return True
+
+
+def _password_shaped(value: str) -> bool:
+    """A symbol (`Winter42!qz`), or lower, upper and digits run together (`Kx9mQ2vLpz`),
+    not a label (`ShadowMap_01`, `HP_200Hz`, `BP-2024-0815`, `GaussianBlur5x5`)."""
+    if re.search(r"[^\w.:/\- ]", value):
+        return True
+    kinds = sum(re.search(k, value) is not None for k in (r"[a-z]", r"[A-Z]", r"\d"))
+    return kinds == 3 and not re.search(r"[-_.]", value) and not _WORDS_VALUE_RE.fullmatch(value)
+
+
+def _drop_weak_pass_names(
+    text: str, findings: list[tuple[str, int, int]]
+) -> list[tuple[str, int, int]]:
+    """Findings under a weak `*pass` name whose value is a label, not a password."""
+    out = []
+    for kind, start, end in findings:
+        if not kind.isupper():  # `github_token`, `private_key`: one whatever its name
+            out.append((kind, start, end))
+            continue
+        # A bounded look back: a long one-line JSON file holds thousands of findings.
+        line = max(text.rfind("\n", max(0, start - 200), start) + 1, start - 200)
+        window = text[line:start]
+        m = _KEY_BEFORE_VALUE_RE.search(window) if "pass" in window.lower() else None
+        if m and "pass" in m[1].lower() and _weak_pass_name(m[1]):
+            if not _password_shaped(text[start:end]):
+                continue
+        out.append((kind, start, end))
+    return out
+
+
+def _escaped_quote_spans(
+    text: str, found: list[tuple[str, int, int]]
+) -> list[tuple[str, int, int]]:
+    """Findings that only show once `\\"` reads as `"`: a notebook's JSON-encoded source.
+
+    Spans map back to `text`; those overlapping a finding already made are dropped.
+    """
+    # Only the lines holding an escape: a notebook keeps each source line on one JSON line.
+    base: list[int] = []  # where each character of `sub` sits in `text`
+    parts: list[str] = []
+    pos = 0
+    while (hit := text.find('\\"', pos)) >= 0:
+        start = text.rfind("\n", 0, hit) + 1
+        end = text.find("\n", hit)
+        end = len(text) if end < 0 else end
+        if parts:
+            base.append(-1)  # the joining newline
+        parts.append(text[start:end])
+        base.extend(range(start, end))
+        pos = end + 1
+    sub = "\n".join(parts)
+    pieces = sub.split('\\"')
+    plain = '"'.join(pieces)
+    # where each character of `plain` sits in `text`: every escape removed shifts by one
+    offsets: list[int] = []
+    shift = 0
+    for i, piece in enumerate(pieces):
+        offsets.extend(range(len(offsets) + shift, len(offsets) + shift + len(piece)))
+        if i < len(pieces) - 1:
+            shift += 1
+            offsets.append(len(offsets) + shift)
+    out: list[tuple[str, int, int]] = []
+    for kind, start, end in scan_content_secrets(plain, _unescaped=True):
+        if end <= start:
+            continue
+        a, b = base[offsets[start]], base[offsets[end - 1]] + 1
+        if a < 0 or b <= 0:
+            continue
+        if not any(s < b and a < e for _, s, e in found):
+            out.append((kind, a, b))
+    return out
 
 
 def redact_content(text: str, policy: str = "redact-match") -> tuple[str, int]:
@@ -889,7 +2342,7 @@ def _classify_secret_shape(value: str) -> str | None:
 # stopping at the first left the rest of a password like `p@ss` in clear. Later
 # `@`-segments exclude `?`/`#`, so an `@` in the query is not taken for one.
 _URL_PASSWORD_RE = re.compile(
-    r"\b([a-z][a-z0-9+.-]*://[^/\s:@]+:)([^/\s@]+(?:@[^/\s@?#]*)*)(@[^/\s]+)"
+    r"\b([a-z][a-z0-9+.-]*://[^/\s:@]*:)([^/\s@]+(?:@[^/\s@?#]*)*)(@[^/\s]+)"
 )
 # Colon-less userinfo is itself a credential (`https://ghp_...@github.com`, as CI
 # writes remotes into `remote.origin.url`); `git@`/`oauth2@` are plain user names.

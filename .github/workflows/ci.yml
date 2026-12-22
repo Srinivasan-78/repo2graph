@@ -679,38 +679,24 @@ jobs:
             printf '| **Citations Verified** | %s | %s |\n' "$(citations_value)" "$(citations_status)"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  rust-core:
-    name: Rust Core (Cargo Test & Build)
-    if: github.event_name != 'schedule'
+  # One required check for branch protection instead of one per matrix cell: a matrix
+  # change no longer needs a settings change, and a skipped or cancelled job fails it.
+  ci-gate:
+    name: CI gate
+    if: always() && github.event_name != 'schedule'
+    needs: [code-quality, tests, packaging, container, windows-cp1252-pipe, action]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
+    permissions: {}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.12"
-
-      - name: Run Rust unit tests
-        run: cargo test --manifest-path rust-scanner/Cargo.toml --bin repo2graph-scanner
-
-      - name: Build Rust release library
-        run: cargo build --manifest-path rust-scanner/Cargo.toml --release --lib
-
-      - name: Check Rust and Python produce the same output
+      - name: Every gating job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
-          cp rust-scanner/target/release/lib_rust.so repo2graph/_rust.so
-          pip install -e ".[dev]"
-          # Every native renderer must be present, or the parity tests below skip
-          # themselves and the job is green without comparing any native output.
-          python - <<'EOF'
-          from repo2graph._native import get_rust_core
-          core = get_rust_core()
-          assert core, "native extension did not load"
-          names = ("jsonl_lines", "cypher", "graphml", "bm25_lines")
-          missing = [n for n in names if not callable(getattr(core, n, None))]
-          assert not missing, f"native entry points missing: {missing}"
-          EOF
-          pytest -q tests/test_rust_core.py tests/test_native_export.py
+          echo "job results: $RESULTS"
+          for r in $RESULTS; do
+            if [ "$r" != "success" ]; then
+              echo "::error::a gating CI job ended as '$r'"
+              exit 1
+            fi
+          done

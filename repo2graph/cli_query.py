@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from .cli_common import (
+    DefaultIndex,
     _effective_exclude,
     _emit,
     _require_graph_index,
@@ -91,7 +92,9 @@ def _resolve_vectors(
 
     try:
         embedder = make_embedder(
-            getattr(args, "embed_model", None), getattr(args, "embed_backend", None)
+            getattr(args, "embed_model", None),
+            getattr(args, "embed_backend", None),
+            (idx.vector_meta or {}).get("model_id"),
         )
     except (RuntimeError, ValueError) as exc:
         raise SystemExit(str(exc)) from None
@@ -188,10 +191,11 @@ def cmd_query(args: argparse.Namespace) -> int:
             rerank=_resolve_reranker(args),
         )
     else:
-        out = Path(args.out)
+        out = _query_index_dir(args.target) if getattr(args, "target", None) else Path(args.out)
         _require_graph_index(out)
+        _warn_if_stale(out)
         idx = _open_index(out, args)
-        vectors, embedder = _resolve_vectors(idx, args)
+        vectors, embedder = _resolve_vectors(idx, args, out)
         _warn_exclude_secrets_deprecated(args)
         res = idx.retrieve(
             args.query,
@@ -206,6 +210,11 @@ def cmd_query(args: argparse.Namespace) -> int:
             exclude_secrets=not getattr(args, "include_secrets", False),
             rerank=_resolve_reranker(args),
         )
+    if any(r.get("over_budget") for r in res):
+        diagnostic(
+            f"note: the top match alone is larger than --budget {args.budget}; "
+            "it is returned whole (marked over_budget in --format json)"
+        )
     _emit(json.dumps(res, indent=2) if as_json else format_pack(res))
     return 0
 
@@ -217,11 +226,105 @@ RAG_TARGET_HELP = (
 )
 
 
+def _reusable_index(repo: Path, out: Path, args: argparse.Namespace | None = None) -> bool:
+    """True when `out` already indexes `repo` and is not stale; exits rather than
+    replace an index of some other repository."""
+    from .export import AGENT_DIR, LOCAL_FILE
+    from .status import _read_json, compute_freshness
+
+    if not artifact_path(out, "manifest.json").is_file():
+        return False
+    root = _read_json(out / LOCAL_FILE).get("source_root")
+    if not isinstance(root, str) or Path(root).resolve() != repo.resolve():
+        raise SystemExit(
+            f"error: {out} holds the index of {root or 'another repository'}, not {repo}; "
+            f"pass -o to choose where {repo}'s index goes"
+        )
+    from .tasks import _is_auto_built
+
+    if args is not None and _is_auto_built(out):
+        # As auto_build applies them: the flags given, then the repo's config file.
+        if not _same_secret_filters(out, _with_repo_config(args, repo)[0]):
+            return False  # `--include-secrets` asked of an index built without it: rebuild
+    fresh = compute_freshness(repo, out, out / AGENT_DIR)
+    if fresh.status != "stale":
+        return True
+
+    if _is_auto_built(out):
+        return False
+    # Built by hand, as `setup` treats it: only its owner knows the flags a rebuild must keep.
+    diagnostic(
+        f"warning: {out} is stale ({', '.join(fresh.reasons)}) and was built by hand, so it "
+        f"is used as it is; refresh it with `repo2graph build {repo} -o {out} --incremental` "
+        "and your usual flags"
+    )
+    return True
+
+
+def _same_secret_filters(out: Path, args: argparse.Namespace) -> bool:
+    """Whether `out` was built with the secret filters `args` asks for."""
+    from .export import AGENT_DIR
+    from .status import _read_json
+
+    built = _read_json(out / AGENT_DIR / "index.state.json").get("filters")
+    if not isinstance(built, dict):
+        return False
+    want = {
+        "include_secrets": bool(getattr(args, "include_secrets", False)),
+        "extra_secret_keywords": sorted(getattr(args, "extra_secret_keywords", None) or []),
+        "extra_secret_dirs": sorted(getattr(args, "extra_secret_dirs", None) or []),
+    }
+    have = {
+        "include_secrets": bool(built.get("include_secrets")),
+        "extra_secret_keywords": sorted(built.get("extra_secret_keywords") or []),
+        "extra_secret_dirs": sorted(built.get("extra_secret_dirs") or []),
+    }
+    return want == have
+
+
+def _warn_if_stale(out: Path) -> None:
+    """Warn when the source `out` was built from has changed: its cites may point at moved lines."""
+    from .export import AGENT_DIR, LOCAL_FILE
+    from .status import _read_json, indexed_files_changed
+
+    root = _read_json(out / LOCAL_FILE).get("source_root")
+    if not isinstance(root, str) or not Path(root).is_dir():
+        return  # an index without its source here (CI artifact, another machine)
+    if changed := indexed_files_changed(Path(root), out / AGENT_DIR):
+        diagnostic(
+            f"warning: {out} is stale ({len(changed)} indexed file(s) changed, e.g. {changed[0]}): "
+            "its line numbers may be off; "
+            f"refresh it with `repo2graph build {root} -o {out} --incremental` and your usual flags"
+        )
+
+
+def _query_index_dir(target: str) -> Path:
+    """`query`'s target: an index, or a repo holding its own `.r2g`. Never builds."""
+    from .export import LOCAL_FILE
+    from .status import _read_json
+
+    tpath = Path(target)
+    for cand in (tpath, tpath / ".r2g"):
+        if artifact_path(cand, "manifest.json").is_file():
+            return cand
+    # `repo2graph build proj` with no -o writes `./.r2g`, recording `proj` as its source.
+    here = Path(".r2g")
+    root = _read_json(here / LOCAL_FILE).get("source_root")
+    if isinstance(root, str) and Path(root).resolve() == tpath.resolve():
+        return here
+    raise SystemExit(
+        f"{target!r} holds no index: build it with `repo2graph build {target}`, "
+        f"or run `repo2graph rag {target} <question>`, which builds one"
+    )
+
+
 def _rag_index_dir(args: argparse.Namespace) -> Path:
     """Resolve the `rag` target to an index directory, building it if needed."""
     out = Path(args.out)
     target = args.target
     if not target:
+        if artifact_path(out, "manifest.json").is_file():
+            _warn_if_stale(out)
         return out
     tpath = Path(target)
     if artifact_path(tpath, "manifest.json").exists():
@@ -229,6 +332,11 @@ def _rag_index_dir(args: argparse.Namespace) -> Path:
     if tpath.is_dir():
         from .cli_build import auto_build
 
+        if isinstance(args.out, DefaultIndex):
+            # The target's own `.r2g`, never the one in the cwd: that belongs to another repo.
+            out = tpath / ".r2g"
+        if _reusable_index(tpath, out, args):
+            return out
         auto_build(args, tpath, out)
         return out
     from .fetch import index_github, parse_spec
@@ -356,6 +464,25 @@ def cmd_rag(args: argparse.Namespace) -> int:
 
 
 def _rag_output(args: argparse.Namespace, pack: dict[str, Any]) -> int:
+    if not pack.get("chunks") and pack.get("omitted_chunk_count"):
+        diagnostic(
+            f"note: {pack['omitted_chunk_count']} matching block(s) did not fit the budget, so the "
+            "pack holds none; raise --budget or --budget-tokens"
+        )
+    elif pack.get("omitted_chunk_count"):
+        diagnostic(
+            f"note: {pack['omitted_chunk_count']} more matching block(s) did not fit the "
+            "budget; raise --budget or --budget-tokens to see them"
+        )
+    elif not pack.get("chunks"):
+        diagnostic(
+            "note: no indexed code matched this question; the pack holds only the repo map "
+            "(rephrase with names from the code, or check `repo2graph stats` for an empty index)"
+        )
+    if args.answer and not pack.get("chunks"):
+        # Nothing to ground an answer in: sending the map alone costs a call for a guess.
+        diagnostic("note: --answer not sent: the pack holds no code to ground an answer in")
+        return 1
     if args.answer:
         from .answer import stream_answer, verify_grounding
 
@@ -567,6 +694,9 @@ def verify_rag(
     meta = idx.vector_meta or {}
     report["model_id"] = meta.get("model_id")
     report["dim"] = meta.get("dim")
+    from .embed import backend_for
+
+    report["embed_backend"] = backend_for(embed_backend, meta.get("model_id"))
 
     # fuse_ok cannot see missing chunk vectors, which silently disable fusion.
     missing = cast(int, report["unvectorised_chunks"])
@@ -574,7 +704,7 @@ def verify_rag(
     from .embed import make_embedder
 
     try:
-        embedder = make_embedder(embed_model, embed_backend)
+        embedder = make_embedder(embed_model, embed_backend, meta.get("model_id"))
         report["backend_available"] = True
     except (RuntimeError, ValueError) as exc:
         report["backend_available"] = False
@@ -682,7 +812,9 @@ def format_stats_summary(data: dict[str, Any]) -> str:
         "Exclusions:",
         f"  Dotfiles/Dirs:         {data.get('skipped_dotfile', 0)}",
         f"  Vendor Dirs:           {data.get('skipped_vendor', 0)}",
-        f"  Secrets:               {data.get('skipped_secret', 0)}",
+        f"  Secret Files:          {data.get('skipped_secret', 0)}",
+        f"  Secret Chunks:         {data.get('redacted_secret_chunks', 0)} redacted, "
+        f"{data.get('skipped_secret_chunks', 0)} dropped",
         f"  Binary Files:          {data.get('skipped_binary', 0)}",
         f"  Too Large:             {data.get('skipped_too_large', 0)}",
         f"  Gitignored:            {data.get('skipped_gitignore', 0)}",
@@ -743,6 +875,7 @@ def cmd_diff(args: argparse.Namespace) -> int | None:
 
     if base_commit or pr_mode or affected_tests:
         from .graphdiff import (
+            _reason_text,
             find_affected_tests,
             render_pr_summary_markdown,
             render_pr_summary_text,
@@ -791,6 +924,9 @@ def cmd_diff(args: argparse.Namespace) -> int | None:
             if step_summary_file:
                 with open(step_summary_file, "a", encoding="utf-8") as f:
                     f.write(summary_md + "\n")
+            elif affected_tests or args.format == "json":
+                # stdout is the file list or JSON a CI step parses: keep the card off it.
+                diagnostic(summary_md + "\n")
             else:
                 _emit(summary_md)
 
@@ -800,7 +936,7 @@ def cmd_diff(args: argparse.Namespace) -> int | None:
             if pr_result.get("truncated"):
                 diagnostic(
                     "warning: this affected-test selection is incomplete "
-                    f"({pr_result.get('incomplete_reason', '')}); run the full suite "
+                    f"({_reason_text(pr_result.get('incomplete_reason', ''))}); run the full suite "
                     "rather than only these files"
                 )
             _emit(" ".join(pr_result["affected_tests"]))
@@ -872,6 +1008,12 @@ def cmd_explain_path(args: argparse.Namespace) -> int | None:
         _emit(json.dumps(res, indent=2))
     else:
         status_str = "INCLUDED" if res["included"] else "EXCLUDED"
+        if res.get("would_include"):
+            status_str = "NOT ON DISK (would be INCLUDED)"
+        elif res.get("directory"):
+            status_str = "DIRECTORY (not excluded; its files are judged one by one)"
+        elif res.get("exists") is False:
+            status_str = "NOT ON DISK (would be EXCLUDED)"
         lines = [
             f"Path:            {res['path']}",
             f"Relative Path:   {res['relative_path']}",
@@ -969,15 +1111,23 @@ _COMPLETION_SETUP = {
     "bash": 'eval "$(register-python-argcomplete repo2graph)"\n',
     "zsh": 'autoload -U bashcompinit && bashcompinit\neval "$(register-python-argcomplete repo2graph)"\n',
     "fish": "register-python-argcomplete --shell fish repo2graph | source\n",
+    # argcomplete 3.3+ writes PowerShell; add the line to $PROFILE to keep it.
+    "powershell": "register-python-argcomplete --shell powershell repo2graph | Out-String | Invoke-Expression\n",
 }
 
 
 def cmd_completion(args: argparse.Namespace) -> int:
     """Print shell completion script or setup instructions."""
+    import importlib.util
+
     shell = getattr(args, "shell", "bash")
+    if importlib.util.find_spec("argcomplete") is None:
+        diagnostic(
+            'warning: argcomplete is not installed, so this script will not work yet; run: pip install "repo2graph[completion]"'
+        )
     if shell in _COMPLETION_SETUP:
         _emit(
-            f"# {shell.capitalize()} completion for repo2graph\n"
+            f"# {'PowerShell' if shell == 'powershell' else shell.capitalize()} completion for repo2graph\n"
             '# Prerequisite: pip install "repo2graph[completion]"\n' + _COMPLETION_SETUP[shell]
         )
     return 0

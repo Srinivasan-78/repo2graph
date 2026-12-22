@@ -18,7 +18,7 @@ from .. import __version__
 from ..audit import timer as audit_timer
 from ..cache import DEFAULT_MAX_SIZE, DEFAULT_TTL, ResultCache
 from ..events import diagnostic
-from .common import INDEX_DIRNAME, PagedText
+from .common import INDEX_DIRNAME, _has_index, prepend_note
 from .tools import (
     SERVER_INSTRUCTIONS,
     TOOL_DESCRIPTIONS,
@@ -219,7 +219,10 @@ def run_tool(
         except Exception as exc:
             _audit(audit, name, args, elapsed, error=exc)  # the record survives a failing tool
             raise
-    _audit(audit, name, args, elapsed, text=text)
+    # A refused call (bad path, unknown node) is an error to the audit log too.
+    _audit(
+        audit, name, args, elapsed, text=text, error=text if isinstance(text, ToolError) else None
+    )
     return text
 
 
@@ -233,24 +236,45 @@ def _dispatch_tool(
     *,
     allow_foreign_index: bool = False,
 ) -> str:
-    if name == "repo_build_status" or name not in TOOL_DESCRIPTIONS:
+    if name in _INDEX_FREE_TOOLS or name not in TOOL_DESCRIPTIONS:
         return dispatch(None, name, args, cache=cache, tasks=tasks)
     index, pending = open_index_or_task(
         index_dir, repo, cache, tasks, allow_foreign_index=allow_foreign_index
     )
     if pending is not None:
         return pending
-    text = dispatch(index, name, args, cache=cache, tasks=tasks)
+    reserve = stale = 0
+    stale_note: str | None = None  # checked once: it re-scans the working tree
+    if index is not None and name in _TOKEN_BUDGETED_TOOLS:
+        # The notes added below come out of the tool's own budget: hold back
+        # what is known to be coming, the incomplete note and a stale note (or
+        # the refreshing note that replaces it, whichever is longer).
+        # MOVED_NOTE (a refresh racing this call) is not reserved: that rare
+        # reply is re-run below with room for it, so common replies lose nothing.
+        # Freshness is a snapshot either way: checked here, before the tool runs,
+        # an edit made during the call is caught by the next call, as an edit made
+        # after the old post-call check was. Checking twice would double a scan of
+        # the working tree on every search.
+        stale_note = _staleness_note(index)
+        stale = max(_ceil_tokens(stale_note), _ceil_tokens(REFRESHING_NOTE)) if stale_note else 0
+        reserve = _ceil_tokens(_incomplete_note(index)) + stale
+    text = dispatch(index, name, args, cache=cache, tasks=tasks, reserve_tokens=reserve)
     # repo_map already leads with this note; every tool citing lines or edges
-    # is as wrong on a stale index, so it carries the same warning. A failure
-    # gets no note but still schedules the refresh: a symbol the old index
-    # cannot find may be one the working tree just gained.
+    # is as wrong on a stale index, so it carries the same warning, a failure
+    # included: a symbol the old index cannot find may be one the tree just gained.
     if index is None or name not in _STALENESS_NOTED_TOOLS or not isinstance(text, str):
         return text
-    if _generation_moved(index, index_dir):
+    if not _has_index(Path(index_dir)):
+        note = GONE_NOTE  # answered from memory; a stale-check against nothing says nothing
+    elif _generation_moved(index, index_dir):
         note = MOVED_NOTE  # the answer came from an index a refresh has since replaced
+        moved_room = _ceil_tokens(MOVED_NOTE) - stale
+        if name in _TOKEN_BUDGETED_TOOLS and moved_room > 0 and not isinstance(text, ToolError):
+            text = dispatch(
+                index, name, args, cache=cache, tasks=tasks, reserve_tokens=reserve + moved_room
+            )
     else:
-        note = _staleness_note(index)
+        note = _staleness_note(index) if stale_note is None else stale_note
         if note and repo is not None:
             from ..tasks import refresh_in_background
 
@@ -260,18 +284,49 @@ def _dispatch_tool(
                 refreshing = False
             if refreshing:
                 note = REFRESHING_NOTE
-    if not note or isinstance(text, ToolError):
-        return text
-    if name == "repo_map":  # already leads with the stale note; swap it, never stack
+    if isinstance(text, ToolError):
+        # A symbol a stale or replaced index cannot find may be one the tree just gained.
+        return ToolError(note + text) if note else text
+    if name == "repo_map":
+        # It leads with the stale note it was built with, possibly from the cache:
+        # swap in the current one (or none), never stack them.
         head, sep, rest = text.partition("._\n\n")
-        return note + (rest if sep and head.startswith("_note: index may be stale") else text)
-    # `note + text` is a plain str; keep a page's cursor for _meta.nextCursor.
-    cursor = getattr(text, "next_cursor", None)
-    text = note + text
-    if cursor:
-        text = PagedText(text)
-        text.next_cursor = cursor
-    return text
+        text = note + (rest if sep and head.startswith("_note: index may be stale") else text)
+        note = ""
+    note = _incomplete_note(index) + note
+    return prepend_note(note, text) if note else text
+
+
+def _ceil_tokens(note: str) -> int:
+    """A note's token cost, rounded up: a prefix rounded down can push the sum over budget."""
+    return (len(note) + 3) // 4
+
+
+def _incomplete_note(index: Any) -> str:
+    """The warning for an index whose build left part of the repo out, or ""."""
+    from ..status import build_gaps
+
+    try:
+        manifest = index.manifest
+    except (OSError, ValueError, AttributeError):
+        return ""
+    if not isinstance(manifest, dict):
+        return ""
+    counts = manifest.get("counts")
+    gaps = build_gaps(manifest, counts if isinstance(counts, dict) else {})
+    bits = []
+    if gaps["incomplete"]:
+        limits = ", ".join(sorted(gaps["limits_hit"])) or "unrecorded"
+        bits.append(f"the build hit a limit ({limits}), so files, nodes or edges are missing")
+    bare = gaps["files_parse_timeout"] + gaps["files_parse_crash"]
+    if bare:
+        bits.append(f"{bare} file(s) have no symbols because their parse timed out or crashed")
+    if not bits:
+        return ""
+    return (
+        f"_note: this index is incomplete: {'; '.join(bits)}. An empty or short answer may "
+        "be a gap, not absence; see `repo2graph index-status`._\n\n"
+    )
 
 
 def _generation_moved(index: Any, index_dir: str | Path) -> bool:
@@ -280,12 +335,20 @@ def _generation_moved(index: Any, index_dir: str | Path) -> bool:
     from ..status import _read_json
 
     on_disk = _read_json(artifact_path(Path(index_dir), "manifest.json")).get("build_id")
-    try:
-        held = index.manifest
-    except (OSError, ValueError, AttributeError):
-        return False
-    return bool(on_disk) and isinstance(held, dict) and on_disk != held.get("build_id")
+    # What it was opened on, not `index.manifest`: an instance opened while the
+    # manifest was mid-publish reads it lazily, i.e. the new generation's, and
+    # then a reply from the old data looked current.
+    held = getattr(index, "opened_build_id", None)
+    return bool(on_disk) and on_disk != held
 
+
+# Need no index: answering them must not start a build.
+_INDEX_FREE_TOOLS = frozenset({"repo_build_status", "repo_cache_stats"})
+
+GONE_NOTE = (
+    "_note: the index directory is gone from disk; this answer comes from the copy "
+    "this server loaded earlier. Rebuild with `repo2graph build` and restart the server._\n\n"
+)
 
 MOVED_NOTE = (
     "_note: the index was refreshed while this call ran, so these line numbers come from "
@@ -297,6 +360,9 @@ REFRESHING_NOTE = (
     "_note: files changed since this index was built; it is being refreshed now, so line "
     "numbers here may be a little off._\n\n"
 )
+
+#: Tools that fit their reply to a token budget, and so must pay for its notes.
+_TOKEN_BUDGETED_TOOLS = frozenset({"repo_search", "repo_neighbours"})
 
 _STALENESS_NOTED_TOOLS = frozenset(
     {
@@ -397,7 +463,12 @@ def build_mcp_server(
     one_call = anyio.CapacityLimiter(1)
 
     async def _list_tools_2x(ctx: Any, params: Any) -> Any:
-        return mcp.types.ListToolsResult(tools=get_tools(mcp.types, auto_build=repo is not None))
+        # A call writes when there is no index yet, or when the index is one this
+        # server may refresh in the background (it built it); a user's index never.
+        from ..tasks import _is_auto_built
+
+        building = repo is not None and (not _has_index(index_dir) or _is_auto_built(index_dir))
+        return mcp.types.ListToolsResult(tools=get_tools(mcp.types, auto_build=building))
 
     async def _call_tool_2x(ctx: Any, params: Any) -> Any:
         # Off the event loop, so a long build does not stall health probes; one at a time.
@@ -438,17 +509,20 @@ def build_mcp_server(
 
     async def _read_resource(ctx: Any, params: Any) -> Any:
         uri = str(params.uri)
-        text, mime = await anyio.to_thread.run_sync(
-            partial(
-                run_resource_read,
-                index_dir,
-                uri,
-                audit=audit,
-                cache=cache,
-                allow_foreign_index=allow_foreign_index,
-            ),
-            limiter=one_call,
-        )
+        try:
+            text, mime = await anyio.to_thread.run_sync(
+                partial(
+                    run_resource_read,
+                    index_dir,
+                    uri,
+                    audit=audit,
+                    cache=cache,
+                    allow_foreign_index=allow_foreign_index,
+                ),
+                limiter=one_call,
+            )
+        except ValueError as exc:
+            raise _invalid_params(mcp, exc) from None
         return mcp.types.ReadResourceResult(
             contents=[mcp.types.TextResourceContents(uri=uri, mime_type=mime, text=text)]
         )
@@ -466,7 +540,10 @@ def build_mcp_server(
         )
 
     async def _get_prompt(ctx: Any, params: Any) -> Any:
-        description, message = get_prompt(params.name, params.arguments)
+        try:
+            description, message = get_prompt(params.name, params.arguments)
+        except ValueError as exc:
+            raise _invalid_params(mcp, exc) from None
         return mcp.types.GetPromptResult(
             description=description,
             messages=[
@@ -497,6 +574,17 @@ def build_mcp_server(
     else:
         mcp_server = server_cls(server.name, version=server.version)
     return mcp_server
+
+
+def _invalid_params(mcp: Any, exc: Exception) -> Exception:
+    """A caller's bad URI or prompt as JSON-RPC -32602 with its message, not a bare -32603."""
+    error_cls = getattr(mcp, "MCPError", None) or getattr(mcp, "McpError", None)
+    if error_cls is None:  # pragma: no cover - every supported SDK has one
+        return exc
+    try:
+        return cast(Exception, error_cls(code=-32602, message=str(exc)))
+    except TypeError:  # pragma: no cover - an SDK taking ErrorData instead
+        return exc
 
 
 def _binds_beyond_loopback(host: str) -> bool:
@@ -806,10 +894,27 @@ def _staleness_ttl(text: str) -> float:
     return value
 
 
+def _bounded(kind: Any, low: float, high: float | None = None) -> Any:
+    """argparse type: a `kind` number in [low, high]."""
+
+    def parse(text: str) -> Any:
+        try:
+            value = kind(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
+        if not (low <= value <= (high if high is not None else value)):
+            limit = f"between {low:g} and {high:g}" if high is not None else f"at least {low:g}"
+            raise argparse.ArgumentTypeError(f"must be {limit}, got {text!r}")
+        return value
+
+    return parse
+
+
 def main(argv: list[str] | None = None) -> int:
     """Main CLI entrypoint for repo2graph-mcp."""
     p = argparse.ArgumentParser(
-        prog="repo2graph-mcp", description="Serve a repo2graph index over MCP on stdio"
+        prog="repo2graph-mcp",
+        description="Serve a repo2graph index over MCP (stdio by default; --transport sse)",
     )
     p.add_argument(
         "repo",
@@ -819,6 +924,7 @@ def main(argv: list[str] | None = None) -> int:
         "tool call if one does not exist yet "
         "(default: the directory holding --out)",
     )
+    p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     p.add_argument("-o", "--out", default=None, help="index directory (default: <repo>/.r2g)")
     p.add_argument(
         "--no-auto-build",
@@ -840,7 +946,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument(
         "--cache-size",
-        type=int,
+        type=_bounded(int, 0),
         default=DEFAULT_MAX_SIZE,
         metavar="N",
         help=f"cached tool results before the least recently used "
@@ -849,7 +955,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument(
         "--cache-ttl",
-        type=float,
+        type=_bounded(float, 0),
         default=DEFAULT_TTL,
         metavar="SECONDS",
         help=f"seconds a cached result is served before it is "
@@ -913,7 +1019,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     net.add_argument(
         "--port",
-        type=int,
+        type=_bounded(int, 1, 65535),
         default=8080,
         help="port to bind the SSE HTTP server to (default: 8080)",
     )

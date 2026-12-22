@@ -142,7 +142,9 @@ index 333..444 100644
 +    assert True
 """
     spans = parse_git_diff_ranges(diff_text)
-    assert spans["pkg/auth.py"] == [(10, 14), (27, 27)]
+    # A pure deletion (`+27,0`) marks the lines either side of the gap: git's 27
+    # is the line before it, and the line after (a decorated def) changed too.
+    assert spans["pkg/auth.py"] == [(10, 14), (27, 28)]
     assert spans["tests/test_auth.py"] == [(5, 6)]
 
 
@@ -250,7 +252,7 @@ def test_cli_diff_base_commit_affected_tests_golden(tmp_path, capsys):
 
     # Modify verify_token in auth/jwt.py
     jwt_file.write_text(
-        "def verify_token(t):\n    # modified logic\n    return check_token(t)\n\n"
+        "def verify_token(t):\n    t = t.strip()  # modified logic\n    return check_token(t)\n\n"
         "def check_token(t):\n    return bool(t)\n",
         encoding="utf-8",
     )

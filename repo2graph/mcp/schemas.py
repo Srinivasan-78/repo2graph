@@ -21,6 +21,7 @@ from .common import (
     MCP_MAX_PATH_HOPS,
     MCP_MAX_PATHS,
     MCP_MAX_READ_CONTEXT,
+    MCP_MIN_BUDGET_TOKENS,
     MCP_NEIGHBOUR_LIMIT,
     MCP_PATH_HOPS,
     MCP_PATH_PATHS,
@@ -121,7 +122,8 @@ TOOL_DESCRIPTIONS = {
     ),
 }
 
-BUILD_CAPABLE_TOOLS = frozenset(TOOL_DESCRIPTIONS) - {"repo_build_status"}
+# The two that never open an index (server._INDEX_FREE_TOOLS), so never build one.
+BUILD_CAPABLE_TOOLS = frozenset(TOOL_DESCRIPTIONS) - {"repo_build_status", "repo_cache_stats"}
 
 # Paging is opt-in (#389): omitting `cursor` returns exactly the unpaged answer.
 _CURSOR_DESCRIPTION = (
@@ -148,7 +150,7 @@ TOOL_SCHEMAS = {
             },
             "budget_tokens": {
                 "type": "integer",
-                "description": f"Size of the answer (default {MCP_BUDGET_TOKENS}, max {MCP_MAX_BUDGET_TOKENS}).",
+                "description": f"Size of the answer (default {MCP_BUDGET_TOKENS}, min {MCP_MIN_BUDGET_TOKENS}, max {MCP_MAX_BUDGET_TOKENS}).",
             },
             "cursor": {
                 "type": "string",

@@ -245,7 +245,7 @@ def test_manifest_is_identical_apart_from_the_two_provenance_fields(sample_repo,
 
 
 def test_max_files_truncation_is_deterministic(sample_repo, tmp_path, monkeypatch):
-    """`--max-files N` takes the first N in discovery order.
+    """`--max-files N` takes the first N source files in discovery order.
 
     Unsorted discovery made this actively dangerous rather than merely
     untidy: which files landed in a truncated index depended on the
@@ -275,7 +275,8 @@ def test_max_files_truncation_is_deterministic(sample_repo, tmp_path, monkeypatc
     )
     # Hand-derived from the fixture: sorted discovery order puts README.md
     # first, then app/alpha.py, then app/beta.py.
-    assert forward == ["README.md", "app/alpha.py", "app/beta.py"], forward
+    # Source files first, then path order: README.md is not code.
+    assert forward == ["app/alpha.py", "app/beta.py", "app/sub/zeta.py"], forward
 
 
 # --------------------------------------------------------------------------

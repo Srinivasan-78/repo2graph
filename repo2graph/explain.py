@@ -21,13 +21,39 @@ from .query import (
     Record,
     _cite_block,
     count_tokens,
+    strip_question_frame,
     tokenize,
 )
+
+
+def _resolve(idx: Index, given: str) -> str | None:
+    """The node id `given` names (an id, `path::qualname`, a name or a path), as the
+    MCP tools resolve it; None when it names nothing or several things."""
+    from .mcp.retrieval import resolve_node
+    from .mcp.schemas import ToolError
+
+    found = resolve_node(idx, given)
+    return None if isinstance(found, ToolError) else found
+
+
+def _unresolved(idx: Index, given: str) -> str:
+    from .mcp.retrieval import resolve_node
+
+    msg = str(resolve_node(idx, given)).replace(
+        "Try repo_search.", "Try `repo2graph query <words>`."
+    )
+    if msg.startswith("ambiguous node: "):
+        return msg
+    # "node not found: '<given>'. Ids look like ..." -- keep the hint after the name.
+    hint = msg.removeprefix("node not found: ").removeprefix(f"{given!r}.")
+    return f"node '{given}' does not exist in graph.{hint}"
 
 
 def explain_edge(outdir: Path, src: str, dst: str) -> dict[str, Any]:
     """Explain edges between two nodes in the code graph."""
     idx = Index(outdir)
+    src = _resolve(idx, src) or src
+    dst = _resolve(idx, dst) or dst
     src_node = idx.store.node(src)
     dst_node = idx.store.node(dst)
 
@@ -53,9 +79,9 @@ def explain_edge(outdir: Path, src: str, dst: str) -> dict[str, Any]:
         if src_node is None and dst_node is None:
             res["reason"] = f"neither node '{src}' nor '{dst}' exists in graph"
         elif src_node is None:
-            res["reason"] = f"source node '{src}' does not exist in graph"
+            res["reason"] = f"source: {_unresolved(idx, src)}"
         elif dst_node is None:
-            res["reason"] = f"destination node '{dst}' does not exist in graph"
+            res["reason"] = f"destination: {_unresolved(idx, dst)}"
         else:
             res["reason"] = f"both nodes exist, but no direct edge connects '{src}' and '{dst}'"
     return res
@@ -64,13 +90,11 @@ def explain_edge(outdir: Path, src: str, dst: str) -> dict[str, Any]:
 def explain_node(outdir: Path, node_id: str) -> dict[str, Any]:
     """Explain a node, its metadata, incoming/outgoing edges, and chunks."""
     idx = Index(outdir)
-    node = idx.store.node(node_id)
-    if node is None:
-        return {
-            "found": False,
-            "node_id": node_id,
-            "reason": f"node '{node_id}' does not exist in graph",
-        }
+    resolved = _resolve(idx, node_id)
+    node = idx.store.node(resolved) if resolved else None
+    if resolved is None or node is None:
+        return {"found": False, "node_id": node_id, "reason": _unresolved(idx, node_id)}
+    node_id = resolved
 
     in_edges = []
     out_edges = []
@@ -126,7 +150,8 @@ def explain_retrieval(
     names a secret-looking path the answer would not show.
     """
     idx = Index(outdir)
-    query_terms = tokenize(query)
+    # The terms score() ranks by: the question's frame ("where is") is not one.
+    query_terms = tokenize(strip_question_frame(query))
 
     def _secret_path(path: str) -> bool:
         return exclude_secrets and idx._is_secret_path(
@@ -284,7 +309,10 @@ def format_explain_edge(data: dict[str, Any]) -> str:
 def format_explain_node(data: dict[str, Any]) -> str:
     """Format node explanation as human-readable text."""
     if not data.get("found"):
-        return f"Node not found: {data.get('reason', 'unknown')}\n"
+        reason = str(data.get("reason") or "unknown")
+        if reason.startswith("ambiguous node: "):
+            return f"Ambiguous node: {reason.removeprefix('ambiguous node: ')}\n"
+        return f"Node not found: {reason}\n"
 
     n = data["node"]
     lines = [
@@ -386,6 +414,9 @@ def open_indexes(dirs: list[str | Path]) -> list[tuple[str, Index]]:
     return opened
 
 
+_STANDS_FOR = "\x00stands_for"  # internal to the merge; never in a returned chunk
+
+
 def merge_by_rank(per_index: list[tuple[str, list[Record]]]) -> list[Record]:
     """Interleave each index's ranked list by reciprocal rank, tagging the repo."""
     scored = []
@@ -419,7 +450,22 @@ def retrieve(
     """`Index.retrieve` on each index, merged, under one character budget."""
     per = [(repo, idx.retrieve(query, budget_chars=budget_chars, **kw)) for repo, idx in indexes]
     room = None if budget_chars <= 0 else budget_chars
-    return _fit(merge_by_rank(per), lambda r: len(r.get("text") or ""), room)
+    merged = merge_by_rank(per)
+    kept = _fit(merged, lambda r: len(r.get("text") or ""), room)
+    # The merged set holds the budget strictly, unlike one index alone, which
+    # returns its top match whole: say when a repository's best match is left out.
+    tops: dict[str, Record] = {}
+    for r in merged:  # rank order, so each repository's first record is its best
+        tops.setdefault(str(r.get("repo") or "?"), r)
+    left_out = [repo for repo, r in tops.items() if not any(k is r for k in kept)]
+    if left_out:
+        what = "the best match" if len(left_out) == 1 else "the best matches"
+        diagnostic(
+            f"note: {what} from {', '.join(left_out)} did not fit --budget "
+            f"{budget_chars} and {'was' if len(left_out) == 1 else 'were'} left out; "
+            "raise --budget to see them"
+        )
+    return kept
 
 
 def _head(names: list[str], measure: Callable[[str], int], budget: int | None) -> str:
@@ -455,7 +501,9 @@ def pack_context(
     as `Index.pack_context` does, with the same `ContextPack` keys (#482).
     """
     per = []
+    member_cut, member_omitted = False, 0
     for repo, idx in indexes:
+        credit: list[int] = []
         pack = idx.pack_context(
             query,
             budget_chars=budget_chars,
@@ -465,8 +513,15 @@ def pack_context(
             # Merged by rank below: filler from one index must not outrank
             # another's seeds.
             **{"fill": False, **kw},
+            credit=credit,
         )
-        per.append((repo, pack["chunks"]))
+        # Each chunk carries what it shows besides itself, for the merge to count if it drops it.
+        per.append(
+            (repo, [{**c, _STANDS_FOR: n} for c, n in zip(pack["chunks"], credit, strict=True)])
+        )
+        # What a repository cut on its own never reaches `merged`: count it here.
+        member_cut = member_cut or pack["truncated"]
+        member_omitted += pack["omitted_chunk_count"]
     merged = merge_by_rank(per)
 
     def block(r: Record) -> str:
@@ -492,8 +547,11 @@ def pack_context(
         # The header is paid for out of the budget; what is left may be 0.
         room = max(0, budget - len(head))
         picked = _fit(merged, lambda r: len(block(r)), room)
+    kept = {id(r) for r in picked}
+    omitted = member_omitted + sum(1 + r[_STANDS_FOR] for r in merged if id(r) not in kept)
+    truncated = member_cut or len(picked) < len(merged)
+    picked = [{k: v for k, v in r.items() if k != _STANDS_FOR} for r in picked]
     markdown = head + "".join(block(r) for r in picked)
-    truncated = len(picked) < len(merged)
     return {
         "markdown": markdown,
         "chunks": picked,
@@ -506,10 +564,11 @@ def pack_context(
         "tokens_used": count_tokens(markdown),
         "budget_chars": budget_chars,
         "tokens_budget": budget_tokens or 0,
+        "budget_unit": "tokens" if use_tokens else "characters",
         "source_text_chars": sum(len(c.get("text") or "") for c in picked),
         "rendered_context_chars": len(markdown),
-        "budget_exhausted": truncated,
-        "omitted_chunk_count": len(merged) - len(picked),
+        "budget_exhausted": truncated or omitted > 0,
+        "omitted_chunk_count": omitted,
         "token_count_method": getattr(count_tokens, "token_count_method", "caller-supplied"),
         "token_safety_margin": token_margin if use_tokens else 0.0,
     }

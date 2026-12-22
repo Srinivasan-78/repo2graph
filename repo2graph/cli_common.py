@@ -84,8 +84,10 @@ def _nonneg_float(value: str) -> float:
 
 def _max_file_mb(value: str) -> float:
     f = _float(value)
-    if f < 0.1:
-        raise argparse.ArgumentTypeError("--max-file-mb must be at least 0.1")
+    if not math.isfinite(f) or f < 0.1:  # nan passes `< 0.1`, then breaks int()
+        raise argparse.ArgumentTypeError(
+            f"--max-file-mb must be a finite number >= 0.1, got {value!r}"
+        )
     return f
 
 
@@ -104,7 +106,9 @@ def _add_store_flag(parser: argparse.ArgumentParser) -> None:
 _EMBED_BACKEND_HELP = "which embedder to use: sentence-transformers (default, needs the `rag` extra and torch) or static, a model2vec table with no transformer forward pass and no torch (needs the `rag-static` extra, ~91 MB all in). The two write different vectors under different recorded model ids, so an index embedded with one is refused by the other rather than silently fused"
 
 
-_RETIRED_HELP = "retired no-op: measured worse than the default in every configuration (see docs/cli.md); kept so existing commands still parse"
+#: Retired no-ops, deprecated flags and spelling aliases: still parsed so old command
+#: lines run, kept out of --help so it lists what a new user should type (docs/cli.md has them).
+_HIDDEN = argparse.SUPPRESS
 
 
 def _add_embed_backend_flag(parser: argparse.ArgumentParser) -> None:
@@ -166,8 +170,22 @@ def _add_rerank_flags(parser: argparse.ArgumentParser) -> None:
     )
 
 
+class DefaultIndex(str):
+    """The `-o` default, told apart from a typed `-o .r2g` in any spelling."""
+
+    __slots__ = ()
+
+
+DEFAULT_INDEX = DefaultIndex(".r2g")
+
+
 def _add_out_flag(parser: argparse.ArgumentParser, **kw: Any) -> None:
-    parser.add_argument("-o", "--out", default=".r2g", **kw)
+    parser.add_argument("-o", "--out", default=DEFAULT_INDEX, **kw)
+
+
+def _add_index_positional(parser: argparse.ArgumentParser) -> None:
+    """`INDEX`, the same as -o: `index-status .r2g` is what people type (`doctor PATH` takes one)."""
+    parser.add_argument("out_pos", nargs="?", metavar="INDEX", help="same as -o")
 
 
 def _add_index_flag(parser: argparse.ArgumentParser) -> None:
@@ -195,7 +213,7 @@ def _add_min_conf_flags(parser: argparse.ArgumentParser, default: float | None) 
         dest="min_conf",
         type=_unit_float,
         default=argparse.SUPPRESS,
-        help="alias of --min-conf",
+        help=_HIDDEN,
     )
 
 
@@ -204,7 +222,7 @@ def _add_exclude_secrets_flag(parser: argparse.ArgumentParser) -> None:
         "--exclude-secrets",
         action="store_true",
         default=False,
-        help="deprecated no-op: secret-looking files are excluded by default",
+        help=_HIDDEN,
     )
 
 
@@ -248,15 +266,11 @@ def _add_retired_flags(parser: argparse.ArgumentParser, *, precision_first: bool
         dest="neighbours",
         choices=("full", "cite"),
         default="full",
-        help=_RETIRED_HELP,
+        help=_HIDDEN,
     )
-    parser.add_argument(
-        "--conditional-expansion", action="store_true", default=False, help=_RETIRED_HELP
-    )
+    parser.add_argument("--conditional-expansion", action="store_true", default=False, help=_HIDDEN)
     if precision_first:
-        parser.add_argument(
-            "--precision-first", action="store_true", default=False, help=_RETIRED_HELP
-        )
+        parser.add_argument("--precision-first", action="store_true", default=False, help=_HIDDEN)
 
 
 def _add_no_chunks_and_candidates_flags(parser: argparse.ArgumentParser) -> None:

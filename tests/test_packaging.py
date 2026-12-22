@@ -75,3 +75,18 @@ def test_requires_python_matches_the_declared_classifiers():
     # Contiguous: a gap means a version was dropped from one surface only.
     for earlier, later in itertools.pairwise(declared):
         assert later[1] == earlier[1] + 1, f"gap in Python classifiers: {earlier} -> {later}"
+
+
+def test_the_pre_commit_ruff_is_the_locked_ruff():
+    """An older hook ruff flagged code CI's ruff passes, blocking contributors' commits."""
+    import re
+
+    root = REPO_ROOT
+    hook = re.search(
+        r"ruff-pre-commit\s+rev:\s*v([\d.]+)",
+        (root / ".pre-commit-config.yaml").read_text(encoding="utf-8"),
+    )
+    locked = re.search(
+        r'\nname = "ruff"\nversion = "([\d.]+)"', (root / "uv.lock").read_text(encoding="utf-8")
+    )
+    assert hook and locked and hook.group(1) == locked.group(1)

@@ -6,17 +6,21 @@ import importlib
 import os
 import sys
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from types import ModuleType
 from typing import Any, TypeAlias
 
 from . import __version__
 from .cli_common import (
+    DEFAULT_INDEX,
     EMBED_DEFAULT_MODEL,
     MAX_NODES,
     PARSE_TIMEOUT_S,
+    DefaultIndex,
     _add_embed_backend_flag,
     _add_exclude_secrets_flag,
     _add_index_flag,
+    _add_index_positional,
     _add_min_conf_flags,
     _add_no_chunks_and_candidates_flags,
     _add_out_flag,
@@ -196,6 +200,19 @@ def _explicit_dests(
     return set(vars(ns))
 
 
+# Commands that only read an index: run from a subdirectory, they find the
+# repo's `.r2g` the way git finds `.git`. `build` still writes where it is told.
+_READS_INDEX = frozenset({"query", "rag", "embed", "map", "stats", "index-status", "explain"})
+
+
+def _nearest_index(start: Path) -> str | None:
+    """The closest `.r2g` holding an index, from `start` up; None when none does."""
+    for d in (start, *start.parents):
+        if (d / ".r2g" / "agent" / "manifest.json").is_file():
+            return str(d / ".r2g")
+    return None
+
+
 def _utf8_stdio() -> None:
     """Make a redirected or piped stdout/stderr UTF-8.
 
@@ -225,8 +242,9 @@ def _common_flags() -> argparse.ArgumentParser:
     common.add_argument("-o", "--out", default=".r2g")
     common.add_argument(
         "--formats",
-        default="jsonl,graphml,cypher,overview,html",
-        help="comma list: jsonl,graphml,cypher,overview,html",
+        default="jsonl,overview,html",
+        help="comma list of jsonl,graphml,cypher,overview,html (default: jsonl,overview,html; "
+        "graphml and cypher are exports for Gephi/yEd and Neo4j, and the largest files)",
     )
     common.add_argument(
         "--viz-nodes",
@@ -270,8 +288,8 @@ def _common_flags() -> argparse.ArgumentParser:
         "--framework-edges",
         action="store_true",
         help="also record ROUTES_TO from decorator-declared HTTP routes to their handlers, "
-        "INJECTS for FastAPI Depends/Security, and MODELS between ORM models "
-        "(Python, JS/TS; default: off)",
+        "INJECTS for FastAPI Depends/Security, MODELS between ORM models, and the tests "
+        "that take a pytest fixture (Python, JS/TS; default: off)",
     )
     common.add_argument(
         "--cochange-min",
@@ -303,7 +321,8 @@ def _common_flags() -> argparse.ArgumentParser:
         "--max-nodes",
         type=_nonneg,
         default=0,
-        help="keep at most N graph nodes (0 = no limit)",
+        help="cap the graph at N nodes; with no --limit-policy the build fails past it "
+        "(0 = no limit)",
     )
     common.add_argument(
         "--max-chunks",
@@ -519,6 +538,9 @@ def _add_build_commands(
 
 def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
     q = sub.add_parser("query", help="graph-aware retrieval over a built index")
+    q.add_argument(
+        "target", nargs="?", default=None, help="index dir or indexed repo dir; omit to use -o"
+    )
     q.add_argument("query")
     _add_out_flag(q)
     _add_index_flag(q)
@@ -536,7 +558,7 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
         dest="budget",
         type=_nonneg,
         default=argparse.SUPPRESS,
-        help="alias of --budget that names its stage and unit",
+        help=argparse.SUPPRESS,
     )
     _add_min_conf_flags(q, None)
     q.add_argument("--format", choices=("text", "json"), default="text")
@@ -577,7 +599,7 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
         dest="budget",
         type=_nonneg,
         default=argparse.SUPPRESS,
-        help="alias of --budget that names its stage and unit",
+        help=argparse.SUPPRESS,
     )
     r.add_argument(
         "--budget-tokens",
@@ -605,7 +627,7 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
         dest="budget_tokens",
         type=_nonneg,
         default=argparse.SUPPRESS,
-        help="alias of --budget-tokens that names its stage and unit",
+        help=argparse.SUPPRESS,
     )
     _add_min_conf_flags(r, 1.0)
     _add_index_flag(r)
@@ -622,8 +644,8 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
         default=[],
         dest="edge_types",
         metavar="TYPE",
-        help="follow only this edge type (CALLS, IMPORTS, INHERITS, DEFINES, CO_CHANGE, TESTS); "
-        "repeatable, overrides the preset's types",
+        help="follow only this edge type (CALLS, IMPORTS, INHERITS, DEFINES, CO_CHANGE, TESTS; "
+        "with framework edges built: ROUTES_TO, INJECTS, MODELS); repeatable, overrides the preset's types",
     )
     r.add_argument("--format", choices=("markdown", "json"), default="markdown")
     r.add_argument(
@@ -672,6 +694,7 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
 def _add_index_commands(sub: _Subparsers) -> None:
     e = sub.add_parser("embed", help="embed an index's chunks for dense retrieval")
     _add_out_flag(e)
+    _add_index_positional(e)
     # action.yml spells it --embed-model: there `--model` would read as rag's LLM.
     e.add_argument(
         "--model",
@@ -719,6 +742,7 @@ def _add_index_commands(sub: _Subparsers) -> None:
 
     m = sub.add_parser("map", help="redraw the HTML graph map from a built index")
     _add_out_flag(m)
+    _add_index_positional(m)
     m.add_argument(
         "--viz-nodes",
         type=_viz_nodes,
@@ -731,8 +755,9 @@ def _add_index_commands(sub: _Subparsers) -> None:
     m.set_defaults(func=_command("cmd_map"))
 
     s = sub.add_parser("stats", help="print index stats and quality summary")
-    s.add_argument("-o", "--out", default=".r2g")
-    s.add_argument("--json", action="store_true", help="output stats as JSON")
+    s.add_argument("-o", "--out", default=DEFAULT_INDEX)
+    _add_index_positional(s)
+    s.add_argument("--json", action="store_true", help="same as --format json, the default")
     s.add_argument(
         "--format",
         choices=("text", "json"),
@@ -885,6 +910,7 @@ def _add_diagnostic_commands(sub: _Subparsers) -> None:
         help="report index provenance, contents, exclusions and freshness",
     )
     _add_out_flag(ist, help="index directory (default: .r2g)")
+    _add_index_positional(ist)
     ist.add_argument(
         "-r",
         "--repo",
@@ -951,13 +977,13 @@ def _add_diagnostic_commands(sub: _Subparsers) -> None:
 
     comp = sub.add_parser(
         "completion",
-        help="print shell completion setup script (bash, zsh, fish)",
+        help="print shell completion setup script (bash, zsh, fish, powershell)",
     )
     comp.add_argument(
         "shell",
         nargs="?",
         default="bash",
-        choices=["bash", "zsh", "fish"],
+        choices=["bash", "zsh", "fish", "powershell"],
         help="target shell (default: bash)",
     )
     comp.set_defaults(func=_command("cmd_completion"))
@@ -985,7 +1011,9 @@ def _add_explain_commands(sub: _Subparsers) -> None:
     exp_node.set_defaults(func=_command("cmd_explain"))
 
     exp_ret = explain_sp.add_parser(
-        "retrieval", help="explain retrieval ranking and graph expansion"
+        "retrieval",
+        help="explain `query`'s seed ranking and graph expansion "
+        "(rag re-ranks further: see `rag --format json` seeds)",
     )
     exp_ret.add_argument("query", help="query to trace")
     _add_out_flag(exp_ret, help=explain_out_help)
@@ -1006,7 +1034,7 @@ def _add_explain_commands(sub: _Subparsers) -> None:
         dest="min_confidence",
         type=_unit_float,
         default=argparse.SUPPRESS,
-        help="alias of --min-confidence",
+        help=argparse.SUPPRESS,
     )
     exp_ret.add_argument(
         "--include-secrets",
@@ -1069,6 +1097,20 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         args = p.parse_args(argv)
+        out_pos = getattr(args, "out_pos", None)
+        out_typed = not isinstance(getattr(args, "out", None), DefaultIndex)
+        if out_pos is not None:
+            if out_typed and args.out != out_pos:
+                p.error(f"the index is given twice: {out_pos} and -o {args.out}")
+            args.out = out_pos
+        elif (
+            getattr(args, "cmd", None) in _READS_INDEX
+            and not out_typed
+            # `rag <target>` builds into -o: it must never pick an ancestor's index.
+            and not getattr(args, "target", None)
+            and not Path(".r2g").exists()
+        ):
+            args.out = _nearest_index(Path.cwd().parent) or args.out
         # Commands that read the repo's config file need to know which flags
         # were typed, so a file value never overrides one (#391).
         if getattr(args, "cmd", None) in config_aware:

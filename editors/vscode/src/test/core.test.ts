@@ -115,6 +115,40 @@ test("a navigator surfaces an isError reply as an error, not as data", async () 
   await assert.rejects(nav.neighbours("x"), /node not found/);
 });
 
+test("a later page's notes and the co-change cut reach the neighbourhood", async () => {
+  const node = { node_id: "sym:a.py::f", path: "a.py", start_line: 3 };
+  const page = (cursor: string) => ({
+    node,
+    neighbours: [row({ node_id: `sym:${cursor || "first"}` })],
+    cochange: [{ node_id: "file:b.py", path: "b.py", count: 2 }],
+    truncated: true,
+    cochange_truncated: true,
+    next_cursor: cursor ? null : "c1",
+  });
+  const nav = new SymbolNavigator({
+    callTool: async (name, args) => {
+      if (name === "repo_find_symbol") {
+        return { text: JSON.stringify([node]), isError: false };
+      }
+      const cursor = String(args.cursor);
+      const note = cursor ? "_note: page two says this._\n\n" : "";
+      return { text: note + JSON.stringify(page(cursor)), isError: false };
+    },
+  });
+  const first = await nav.at("a.py", 3);
+  assert.ok(first);
+  assert.equal(first.cochangeTruncated, true);
+  assert.deepEqual(first.notes, []);
+  const next = await nav.more(first);
+  assert.deepEqual(next.notes, ["page two says this."]);
+  assert.equal(next.nextCursor, null);
+  const { html } = renderBody({ kind: "neighbourhood", model: next });
+  assert.match(html, /Co-changed files \(1\+\)/);
+  assert.match(html, /More co-changed files exist/);
+  assert.match(html, /page two says this/);
+  assert.match(html, /Listing stops at the server/);
+});
+
 // -------------------------------------------------------------------- status
 
 test("ages match the CLI's buckets", () => {
@@ -221,6 +255,7 @@ test("graph-derived text is escaped wherever it is rendered", () => {
       sections: groupSections([evil]),
       cochange: [{ node_id: `file:${HOSTILE}`, path: HOSTILE, count: 3 }],
       truncated: false,
+      cochangeTruncated: false,
       nextCursor: null,
       notes: [HOSTILE],
       stale: true,

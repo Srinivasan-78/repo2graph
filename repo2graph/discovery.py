@@ -5,17 +5,15 @@ from __future__ import annotations
 import os
 import re
 import stat as statmod
-import subprocess
 import sys
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from ._native import get_rust_core
 from .events import diagnostic
-from .integrity import GIT_HARDENING_ARGS, _clean_git_env
+from .integrity import run_git
 from .parse import (
     _SWAP_DIR_RE,
     DEFAULT_SKIP_DIRS,
@@ -60,50 +58,62 @@ def _output_rel_prefix(root: Path, config: BuildConfig) -> tuple[str, ...] | Non
 
 
 def _git_files(root: Path) -> list[Path] | None:
-    try:
-        # stdin=DEVNULL: otherwise git inherits our stdin, which under the MCP
-        # server is the client's JSON-RPC pipe.
-        out = subprocess.run(
-            [
-                "git",
-                *GIT_HARDENING_ARGS,
-                "-C",
-                str(root),
-                "ls-files",
-                "-z",
-                "-co",
-                "--exclude-standard",
-            ],
-            capture_output=True,
-            stdin=subprocess.DEVNULL,
-            timeout=60,
-            env=_clean_git_env(),
-        )
-        if out.returncode != 0:
-            return None
-        names = out.stdout.decode("utf8", "surrogateescape").split("\0")
-        return [root / p for p in names if p]
-    except (OSError, subprocess.SubprocessError):
-        return None
+    out = run_git(
+        root,
+        ["ls-files", "-z", "-co", "--exclude-standard"],
+        timeout=60,
+        allow_empty=True,
+        strip=False,
+    )
+    return None if out is None else [root / p for p in out.split("\0") if p]
 
 
-def _walk_files(root: Path, skip_dirs: Iterable[str] | None = None) -> list[Path]:
+def _walk_files(
+    root: Path, skip_dirs: Iterable[str] | None = None, stats: dict[str, Any] | None = None
+) -> list[Path]:
+    """Files under `root`. Each directory that could not be listed, so whose
+    files are missing here, is counted in `stats["skipped_unreadable_dir"]`."""
     if skip_dirs is None:
         skip_dirs = DEFAULT_SKIP_DIRS
     skip_set = set(skip_dirs)
-    rust = get_rust_core()
-    if rust is not None:
-        return [Path(p) for p in rust.walk_files(str(root), list(skip_set))]
+    unlisted: list[OSError] = []
     files = []
-    for dirpath, dirnames, filenames in os.walk(root):
+    pruned = 0
+    for dirpath, dirnames, filenames in os.walk(root, onerror=unlisted.append):
         dirpath_p = Path(dirpath)
+        pruned += sum(1 for d in dirnames if d in skip_set and not d.startswith("."))
         # Exclude skip_dirs and submodules (.git inside subdirectories) so walk matches git discovery (W14).
+        # os.path.exists, not Path.exists: before 3.14 the latter raises on a directory
+        # that cannot be searched, where the walk should count it via `onerror` instead.
         dirnames[:] = [
-            d for d in dirnames if d not in skip_set and not (dirpath_p / d / ".git").exists()
+            d
+            for d in dirnames
+            if d not in skip_set
+            and not _is_dir_link(os.path.join(dirpath, d))
+            and not os.path.exists(os.path.join(dirpath, d, ".git"))
         ]
         for fn in filenames:
             files.append(dirpath_p / fn)
+    errors = len(unlisted)
+    if pruned and stats is not None:
+        stats["skipped_vendor_dir"] = stats.get("skipped_vendor_dir", 0) + pruned
+    if errors and stats is not None:
+        stats["skipped_unreadable_dir"] = stats.get("skipped_unreadable_dir", 0) + errors
     return files
+
+
+def _is_dir_link(path: str) -> bool:
+    """A Windows junction or directory symlink, which the Rust walker never enters.
+
+    os.walk(followlinks=False) skips symlinks but descends junctions, so a
+    junction loop never ends. Rust's `is_symlink` is the name-surrogate bit.
+    """
+    if os.name != "nt":
+        return False  # os.walk already stays out of symlinked directories
+    try:
+        return bool(getattr(os.lstat(path), "st_reparse_tag", 0) & 0x20000000)
+    except OSError:
+        return False
 
 
 _WILD = ("(?:[^/]+/)*", ".*", "[^/]*")
@@ -213,6 +223,11 @@ def _read_header(path: Path) -> bytes:
         return fh.read(4096)
 
 
+# Binary formats whose first 4 KiB can hold no NUL (an Illustrator file opens as
+# PostScript text): the NUL sniff passed them and their bytes were served as code.
+BINARY_DOC_EXTS = (".pdf", ".ai", ".eps", ".psd", ".xcf")
+
+
 def _header_is_binary(header: bytes) -> bool:
     if not header:
         return False
@@ -237,7 +252,6 @@ def is_binary(path: Path) -> bool:
 
 
 _ORIG_IS_BINARY = is_binary
-_ORIG_PATH_LSTAT = Path.lstat
 
 
 def _count_gitignored(root: Path) -> int:
@@ -245,32 +259,15 @@ def _count_gitignored(root: Path) -> int:
 
     A count for the overview only; it never changes what `discover()` yields.
     """
-    try:
-        out = subprocess.run(
-            [
-                "git",
-                *GIT_HARDENING_ARGS,
-                "-C",
-                str(root),
-                "ls-files",
-                "-z",
-                "--others",
-                "--ignored",
-                "--exclude-standard",
-                # One entry per ignored directory, not per file in it.
-                "--directory",
-            ],
-            capture_output=True,
-            stdin=subprocess.DEVNULL,
-            timeout=60,
-            env=_clean_git_env(),
-        )
-        if out.returncode != 0:
-            return 0
-        names = out.stdout.decode("utf8", "surrogateescape").split("\0")
-        return sum(1 for n in names if n)
-    except (OSError, subprocess.SubprocessError):
-        return 0
+    out = run_git(
+        root,
+        # `--directory`: one entry per ignored directory, not per file in it.
+        ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"],
+        timeout=60,
+        allow_empty=True,
+        strip=False,
+    )
+    return 0 if out is None else sum(1 for n in out.split("\0") if n)
 
 
 def candidate_files(root: Path, skip_dirs: Iterable[str]) -> list[Path]:
@@ -436,10 +433,13 @@ def _inspect_candidates_python(
             for rp, abspath in candidates[start : start + _SNIFF_BATCH]:
                 try:
                     st = abspath.lstat()
+                except FileNotFoundError:
+                    continue  # tracked but deleted from the tree: not a file to index
                 except OSError:
                     count("skipped_unreadable")
                     continue
-                if not statmod.S_ISREG(st.st_mode):
+                if not statmod.S_ISREG(st.st_mode):  # a symlink, or a submodule's gitlink
+                    count("skipped_not_regular")
                     continue
                 if st.st_size > config.max_file_bytes and not config.chunk_large_files:
                     count("skipped_too_large")
@@ -466,33 +466,6 @@ def _inspect_candidates_python(
                     count("skipped_binary")
                 else:
                     yield rp, abspath
-
-
-def _inspect_candidates_rust(
-    rust: Any,
-    candidates: list[tuple[str, Path]],
-    config: BuildConfig,
-    stats: dict[str, Any] | None,
-) -> Iterator[tuple[str, Path]]:
-    inspected = rust.inspect_files(
-        [str(p) for _, p in candidates],
-        config.max_file_bytes,
-        config.chunk_large_files,
-        0,
-    )
-    for (rp, abspath), (status, _size, _lines, _sha, _raw) in zip(
-        candidates, inspected, strict=True
-    ):
-        if status == 0:
-            yield rp, abspath
-        elif status == 1 and stats is not None:
-            stats["skipped_unreadable"] = stats.get("skipped_unreadable", 0) + 1
-        elif status == 3 and stats is not None:
-            stats["skipped_too_large"] += 1
-        elif status == 4 and stats is not None:
-            stats["skipped_lfs"] = stats.get("skipped_lfs", 0) + 1
-        elif status == 5 and stats is not None:
-            stats["skipped_binary"] += 1
 
 
 def _say_nothing(message: str) -> None:
@@ -537,12 +510,15 @@ def discover(
     root = root.resolve()
     secret_dir_source = 0
     files = _git_files(root)
+    listed_by_git = files is not None
+    # Real source sometimes lives in `build/`; git listing it means nobody ignored it (#40).
+    git_build_skipped = 0
     if files is not None:
         if stats is not None:
             stats["discovery"] = "git"
             stats["skipped_gitignore"] = _count_gitignored(root)
     else:
-        files = _walk_files(root, skip_dirs=walk_skip_dirs)
+        files = _walk_files(root, skip_dirs=walk_skip_dirs, stats=stats)
         if stats is not None:
             stats["discovery"] = "walk"
         if (root / ".git").exists():
@@ -587,25 +563,38 @@ def discover(
             secret_dir_source += 1
         if keep:
             candidates.append((rp, abspath))
+        elif listed_by_git and "build" in rel.parts[:-1] and "build" in skip_dirs:
+            git_build_skipped += 1
     candidates = _drop_linked_out(candidates, root, stats)
+    kept = [c for c in candidates if not c[0].lower().endswith(BINARY_DOC_EXTS)]
+    if stats is not None and len(kept) < len(candidates):
+        stats["skipped_binary"] = stats.get("skipped_binary", 0) + len(candidates) - len(kept)
+    candidates = kept
 
-    rust = get_rust_core()
-    if (
-        rust is not None
-        and candidates
-        and Path.lstat is _ORIG_PATH_LSTAT
-        and is_binary is _ORIG_IS_BINARY
-    ):
-        yield from _inspect_candidates_rust(rust, candidates, config, stats)
-    else:
-        yield from _inspect_candidates_python(candidates, config, stats)
+    yield from _inspect_candidates_python(candidates, config, stats)
 
+    _tell_skipped_source(tell, stats, secret_dir_source, git_build_skipped)
+
+
+def _tell_skipped_source(
+    tell: Callable[[str], None],
+    stats: dict[str, Any] | None,
+    secret_dir_source: int,
+    git_build_skipped: int,
+) -> None:
+    """The notes for source files discovery dropped by directory name."""
+    if git_build_skipped:
+        tell(
+            f"note: skipped {git_build_skipped} file(s) git lists under a build/ directory "
+            "(skipped by default as build output); if they are source, add 'build/**' to "
+            "--include, together with globs for the rest of the tree"
+        )
     if secret_dir_source:
         if stats is not None:
             stats["skipped_secret_dir_source"] = secret_dir_source
         tell(
             f"note: {secret_dir_source} source file(s) under secret-named directories "
-            "were not indexed; pass --include-secrets to index them"
+            "were not indexed; rebuild with `repo2graph build --include-secrets` to index them"
         )
 
 
@@ -646,25 +635,10 @@ def _explain_path_text(rel_str: str) -> tuple[str, str] | None:
 def _git_ignores(root_path: Path, target_path: Path) -> bool:
     if not (root_path / ".git").exists():
         return False
-    try:
-        p = subprocess.run(
-            [
-                "git",
-                *GIT_HARDENING_ARGS,
-                "-C",
-                str(root_path),
-                "check-ignore",
-                "-q",
-                str(target_path),
-            ],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=5,
-            env=_clean_git_env(),
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return p.returncode == 0
+    return (
+        run_git(root_path, ["check-ignore", "-q", str(target_path)], timeout=5, allow_empty=True)
+        is not None
+    )
 
 
 def _explain_not_first(
@@ -728,6 +702,25 @@ def _explain_skip_dir(
     return _verdict(target_path, rel_str, "skip_dir", reason, 2)
 
 
+def _explain_stat(target_path: Path, rel_str: str) -> os.stat_result | dict[str, Any]:
+    """The file's lstat, or the step-5 verdict for anything but a regular file."""
+    try:
+        st = target_path.lstat()
+    except OSError as exc:
+        return _verdict(target_path, rel_str, "stat_error", f"Cannot stat file: {exc}", 5)
+    if statmod.S_ISDIR(st.st_mode):
+        reason = (
+            "Path is a directory, and builds index files: no skip-directory or "
+            ".gitignore rule excludes it, so its files are judged one by one "
+            "(ask about a file inside it)"
+        )
+        return _verdict(target_path, rel_str, "non_regular_file", reason, 5, directory=True)
+    if not statmod.S_ISREG(st.st_mode):
+        reason = "Path is a special file (symlink/device/fifo), not a regular file"
+        return _verdict(target_path, rel_str, "non_regular_file", reason, 5)
+    return st
+
+
 def explain_path(
     root: Path | str,
     target: Path | str,
@@ -749,16 +742,44 @@ def explain_path(
         rule: string identifier of the determining rule
         reason: human-readable explanation
         precedence_step: step number (1-10) where the decision was reached
+        exists / would_include: present only for a path not on disk yet; the
+            name-based rules still decide what a file there would get
     """
+    res = _judge_path(root, target, config, include_globs, exclude_globs, repo_config)
+    if res["rule"] not in ("not_found", "outside_root") and not Path(res["path"]).exists():
+        res["exists"] = False
+        res["reason"] = f"Path does not exist yet, but would be excluded: {res['reason']}"
+    return res
+
+
+def _leaf_unresolved(path: Path) -> Path:
+    """`path` with its parent resolved and its leaf left as typed.
+
+    `discover()` lstats the leaf unresolved, so a symlink must stay a symlink.
+    A trailing `..` names a different leaf: it is collapsed first, the way the
+    OS will when it stats (Win32 lexically, POSIX physically), or `F/x/..`
+    would be judged by its literal spelling and not as `F`.
+    """
+    if path.name == "..":
+        path = Path(os.path.normpath(path)) if os.name == "nt" else path.resolve()
+    return path.parent.resolve() / path.name
+
+
+def _judge_path(
+    root: Path | str,
+    target: Path | str,
+    config: BuildConfig | None = None,
+    include_globs: Iterable[str] | None = None,
+    exclude_globs: Iterable[str] | None = None,
+    repo_config: RepoConfig | None = None,
+) -> dict[str, Any]:
     config = config or BuildConfig()
     file_values = repo_config.values if repo_config is not None else {}
     root_path = Path(root).resolve()
     target_path = Path(target)
     if not target_path.is_absolute():
         target_path = root_path / target_path
-    # Resolve the parent only: `discover()` lstats the leaf unresolved, so a
-    # symlink must stay a symlink here too.
-    target_path = target_path.parent.resolve() / target_path.name
+    target_path = _leaf_unresolved(target_path)
 
     try:
         rel = target_path.relative_to(root_path)
@@ -767,10 +788,9 @@ def explain_path(
         reason = f"Path '{target_path}' is outside repository root '{root_path}'"
         return _verdict(target_path, str(target_path), "outside_root", reason, 0)
 
-    # Step 1: the path exists, and is one `discover()` can carry at all.
-    if not target_path.exists():
-        reason = f"Path '{target_path}' does not exist on disk"
-        return _verdict(target_path, rel_str, "not_found", reason, 1)
+    # Step 1: the path is one `discover()` can carry at all. A path that does not
+    # exist yet still meets every rule that reads only its name (#39).
+    missing = not target_path.exists()
     if (bad := _explain_path_text(rel_str)) is not None:
         return _verdict(target_path, rel_str, bad[0], bad[1], 1)
 
@@ -791,17 +811,15 @@ def explain_path(
         return _verdict(target_path, rel_str, unlisted[0], unlisted[1], 4)
 
     # Step 5: Regular file check (stat.S_ISREG)
-    try:
-        st = target_path.lstat()
-    except OSError as exc:
-        return _verdict(target_path, rel_str, "stat_error", f"Cannot stat file: {exc}", 5)
-    if not statmod.S_ISREG(st.st_mode):
-        ftype = "directory" if statmod.S_ISDIR(st.st_mode) else "special file (symlink/device/fifo)"
-        reason = f"Path is a {ftype}, not a regular file"
-        return _verdict(target_path, rel_str, "non_regular_file", reason, 5)
+    st = None
+    if not missing:
+        judged = _explain_stat(target_path, rel_str)
+        if isinstance(judged, dict):
+            return judged
+        st = judged
 
     # Step 6: File size check
-    if st.st_size > config.max_file_bytes and not config.chunk_large_files:
+    if st is not None and st.st_size > config.max_file_bytes and not config.chunk_large_files:
         reason = (
             f"File size ({st.st_size} bytes) exceeds limit ({config.max_file_bytes} bytes); "
             "--chunk-large-files is disabled"
@@ -817,9 +835,7 @@ def explain_path(
             extra_keywords=config.extra_secret_keywords,
             extra_dirs=config.extra_secret_dirs,
         ):
-            reason = (
-                "Path matches secret credential file pattern (use --include-secrets to override)"
-            )
+            reason = "Path matches secret credential file pattern (rebuild with `repo2graph build --include-secrets` to override)"
             return _verdict(target_path, rel_str, "secret_file", reason, 7)
 
     # Step 8: Include globs
@@ -844,9 +860,21 @@ def explain_path(
             res["source"] = source
         return res
 
-    # Step 10: Binary check
-    if is_binary(target_path):
-        reason = "File content detected as binary (contains null bytes in header)"
+    if missing:
+        reason = (
+            f"Path '{target_path}' does not exist yet; no name-based rule excludes it, so "
+            "a regular text file there within the size limit would be indexed"
+        )
+        return _verdict(target_path, rel_str, "not_found", reason, 1, would_include=True)
+
+    # Step 10: Binary check, by extension as discovery skips them (`logo.ai`), then content
+    by_ext = rel_str.lower().endswith(BINARY_DOC_EXTS)
+    if by_ext or is_binary(target_path):
+        reason = (
+            "File extension marks a binary document format; it is never indexed"
+            if by_ext
+            else "File content detected as binary (contains null bytes in header)"
+        )
         return _verdict(target_path, rel_str, "binary", reason, 10)
 
     reason = "Path passed all exclusion checks and is eligible for indexing"

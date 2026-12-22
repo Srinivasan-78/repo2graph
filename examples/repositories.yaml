@@ -448,6 +448,28 @@ repositories:
       - "How is an annotated configuration class turned into bean definitions?"
       - "What resolves the arguments of a handler method?"
 
+
+  - id: terraform-aws-vpc
+    name: Terraform AWS VPC
+    url: https://github.com/terraform-aws-modules/terraform-aws-vpc
+    ref: master
+    clone_depth: 1
+    git_history: 0
+    scope: full
+    sparse_paths: null
+    include: null
+    exclude: []
+    max_files: 0
+    language_focus: [hcl]
+    category: [infrastructure-as-code, terraform, single-language]
+    why: >
+     The gallery's first Terraform (HCL) entry, and the first infrastructure-as-code repository — HCL blocks are named by their Terraform address, and local `module` sources become import edges, so the graph shows how a VPC, its subnets, NAT gateways, route tables and VPC endpoints are wired together from declarations rather than calls.
+    queries:
+      - "How is the VPC CIDR block defined and used?"
+      - "How do NAT gateways connect private subnets to the internet?"
+      - "How are route tables associated with subnets?"
+      - "How are VPC endpoints wired into the VPC?"
+
   - id: nvm
     name: nvm
     url: https://github.com/nvm-sh/nvm

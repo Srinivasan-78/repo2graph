@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import difflib
-import json
 import re
 import weakref
 from collections import defaultdict
@@ -11,7 +10,7 @@ from collections.abc import Container, Iterable
 from typing import Any
 
 from ..edgemeta import cite as edge_cite
-from ..edgemeta import is_test_path
+from ..edgemeta import constructor_class, is_test_path
 from ..query import (
     ALL_EDGE_DIRS,
     CONFIDENCE_GATED_EDGE_TYPES,
@@ -24,10 +23,10 @@ from ..query import (
 )
 from .common import (
     BUDGET_DEFAULTED,
+    BUDGET_RAISED,
     CURSOR_RESERVE_TOKENS,
     DEFAULT_PATH_EDGE_TYPES,
     EMPTY_RESULT,
-    JSON_COMPACT,
     MCP_BUDGET_TOKENS,
     MCP_FIND_LIMIT,
     MCP_IMPACT_HOPS,
@@ -48,10 +47,12 @@ from .common import (
     MCP_MAX_READ_CHARS,
     MCP_MAX_READ_CONTEXT,
     MCP_MAX_SEARCH_NEIGHBOURS,
+    MCP_MIN_BUDGET_TOKENS,
     MCP_NEIGHBOUR_LIMIT,
     MCP_PATH_HOPS,
     MCP_PATH_PATHS,
     MCP_READ_CONTEXT,
+    MCP_TOKEN_MARGIN,
     PATH_EDGE_TYPES,
     SECRET_RULES,
     CursorError,
@@ -70,16 +71,95 @@ from .common import (
     _str,
     args_digest,
     decode_cursor,
+    dumps,
     encode_cursor,
     index_identity,
+    rel_path,
+    secret_path,
     with_next_cursor,
 )
 from .schemas import ToolError
 
+#: Leads an unpaged repo_search reply whose results were cut to fit the budget.
+SEARCH_SEED_SKIPPED = (
+    "_note: a result larger than this page's budget was skipped; "
+    "raise budget_tokens to see it._\n\n"
+)
+
+
+def _tokens_up(text: str) -> int:
+    return (len(text) + 3) // 4
+
+
+def _worst_tail_tokens() -> int:
+    """What a reply can add after its budget is set: the longest of each later note,
+    the "no content fit" message and a page's cursor line."""
+    big = {"budget": MCP_MAX_BUDGET_TOKENS, "ceiling": MCP_MAX_BUDGET_TOKENS}
+    cut = max(_tokens_up(SEARCH_CUT.format(**big)), _tokens_up(SEARCH_CUT_AT_CEILING.format(**big)))
+    page = _tokens_up(SEARCH_PAGE_CUT.format(**big)) + _tokens_up(SEARCH_SEED_SKIPPED)
+    raised = _tokens_up(
+        BUDGET_RAISED.format(given=-(10**9), floor=big["budget"], ceiling=big["budget"])
+    )
+    return _tokens_up(EMPTY_RESULT.format(**big)) + max(cut, page + CURSOR_RESERVE_TOKENS) + raised
+
+
+def _search_budget(budget_tokens: Any, note: str, reserve_tokens: int) -> tuple[int, str]:
+    """(budget, note) for repo_search: the default for a non-budget, and never below
+    what this reply's own notes and the "no content fit" message need."""
+    budget = MCP_BUDGET_TOKENS if budget_tokens is None else _int(budget_tokens, MCP_BUDGET_TOKENS)
+    if budget <= 0:
+        defaulted = BUDGET_DEFAULTED.format(
+            given=budget, default=MCP_BUDGET_TOKENS, ceiling=MCP_MAX_BUDGET_TOKENS
+        )
+        return MCP_BUDGET_TOKENS, defaulted
+    floor = max(MCP_MIN_BUDGET_TOKENS, _tokens_up(note) + reserve_tokens + _worst_tail_tokens())
+    if budget < floor:
+        raised = BUDGET_RAISED.format(given=budget, floor=floor, ceiling=MCP_MAX_BUDGET_TOKENS)
+        return floor, raised
+    return min(budget, MCP_MAX_BUDGET_TOKENS), ""
+
+
+SEARCH_CUT = (
+    "_note: results were cut to fit budget_tokens={budget} (max {ceiling}); raise it "
+    'or page with cursor="" to see the rest._\n\n'
+)
+#: The same cut at the ceiling, where raising the budget is no longer an option.
+SEARCH_CUT_AT_CEILING = (
+    '_note: results were cut to fit budget_tokens={budget}, the maximum; page with cursor="" '
+    "to see the rest._\n\n"
+)
+#: A page whose rendered text was trimmed to fit: paging does not bring that part back.
+SEARCH_PAGE_CUT = (
+    "_note: this page was cut to fit budget_tokens={budget}; raise it (max {ceiling}) "
+    "to see the whole page._\n\n"
+)
+
 
 def tool_repo_map(index: Index) -> str:
     """The repo map, plus a staleness note when the working tree has moved."""
-    return _staleness_note(index) + index.map_prepend()
+    return _staleness_note(index) + index.map_prepend(secret_path)
+
+
+def _say_when_empty(text: str, pack: dict[str, Any], paged: bool, budget: int) -> str:
+    """`text`, saying why when it holds no code: no match, a page whose seed was
+    too large, or a budget too small for one line."""
+    no_match = "No matches. Try other words, or a symbol name."
+    if not text.strip() and paged and pack.get("skipped_seeds"):
+        # SEARCH_SEED_SKIPPED already says why this page is empty.
+        if pack.get("next_seed_offset") is not None:
+            return "Nothing else fit on this page; continue with next_cursor."
+        # The last seed was the one too large: no later page holds it.
+        return EMPTY_RESULT.format(budget=budget, ceiling=MCP_MAX_BUDGET_TOKENS)
+    if not text.strip():
+        return (
+            EMPTY_RESULT.format(budget=budget, ceiling=MCP_MAX_BUDGET_TOKENS)
+            if pack.get("chunks") or pack.get("truncated")
+            else no_match
+        )
+    if not pack.get("chunks") and not pack.get("truncated"):
+        # The repo map alone: say so, or an agent reads the map as the answer.
+        return text.rstrip().removesuffix("---").rstrip() + "\n\n" + no_match
+    return text
 
 
 def tool_repo_search(
@@ -95,14 +175,19 @@ def tool_repo_search(
     detail: Any = None,
     path_prefix: Any = None,
     lang: Any = None,
+    reserve_tokens: int = 0,
 ) -> str:
     """Cited markdown for `query`, bounded by budget_tokens.
+
+    `reserve_tokens` is held back for notes the server prepends afterwards, so
+    the whole reply still fits `budget_tokens`.
 
     `repo_map` true opens with the repository overview, false never does, and
     by default it is added out of budget the code did not need.
     A `cursor` (even "") opts into paging: each page holds the next `k` seeds
     and, while more remain, ends with a `next_cursor:` line. None is unpaged.
     """
+    long_query = len(_str(query, MCP_MAX_QUERY_CHARS + 1)) > MCP_MAX_QUERY_CHARS
     query = _str(query, MCP_MAX_QUERY_CHARS)
     if not query.strip():
         return ToolError(
@@ -110,12 +195,19 @@ def tool_repo_search(
             "symbol name (e.g. 'pack_context' or 'how does export work')."
         )
     scope: dict[str, Any] = {}
+    lead = (
+        f"_note: query is longer than {MCP_MAX_QUERY_CHARS} characters; searched the "
+        f"first {MCP_MAX_QUERY_CHARS}._\n\n"
+        if long_query
+        else ""
+    )
     if isinstance(path_prefix, str) and path_prefix.strip():
         if len(path_prefix) > 1024:  # cutting it would widen the search
             return ToolError("`path_prefix` is longer than 1024 characters.")
-        scope["path_prefix"] = path_prefix.strip()
+        scope["path_prefix"] = rel_path(path_prefix)
     if isinstance(lang, str) and lang.strip():
-        scope["lang"] = _str(lang, 32).strip()
+        scope["lang"], lang_note = _resolve_lang(index, _str(lang, 32))
+        lead += lang_note
     if detail == "outline":
         if cursor is not None or budget_tokens is not None:
             return ToolError(
@@ -128,7 +220,7 @@ def tool_repo_search(
             extra_secret_dirs=SECRET_RULES["dirs"] or None,
             **scope,
         )
-        return "\n".join(lines) or "No matches. Try other words."
+        return lead + ("\n".join(lines) or "No matches. Try other words.")
     paged = cursor is not None
     offset = 0
     digest = identity = ""
@@ -141,20 +233,16 @@ def tool_repo_search(
             offset = decode_cursor(cursor, "repo_search", digest, identity)
         except CursorError as exc:
             return ToolError(str(exc))
-    note = _defaulted_notes(
+    note = lead + _defaulted_notes(
         k=(k, 8), hops=(hops, 1), budget_tokens=(budget_tokens, MCP_BUDGET_TOKENS)
     )
-    budget = MCP_BUDGET_TOKENS if budget_tokens is None else _int(budget_tokens, MCP_BUDGET_TOKENS)
-    if budget <= 0:
-        note += BUDGET_DEFAULTED.format(
-            given=budget, default=MCP_BUDGET_TOKENS, ceiling=MCP_MAX_BUDGET_TOKENS
-        )
-        budget = MCP_BUDGET_TOKENS
-    budget = max(1, min(budget, MCP_MAX_BUDGET_TOKENS))
-    room = max(1, budget - (len(note) + 3) // 4)
+    budget, budget_note = _search_budget(budget_tokens, note, reserve_tokens)
+    note += budget_note
+    room = max(1, budget - (len(note) + 3) // 4 - reserve_tokens)
     if paged:
         # The continuation line is paid for out of the page's own budget.
         room = max(1, room - CURSOR_RESERVE_TOKENS)
+    room = max(1, int(room / (1 + MCP_TOKEN_MARGIN)))
     nbr_mode = _str(neighbours, 10).lower()
     if nbr_mode not in ("full", "cite"):
         nbr_mode = "full"
@@ -180,17 +268,26 @@ def tool_repo_search(
         **asked,
     )
     text: str = str(pack.get("markdown") or "")
+    cut = bool(pack.get("truncated"))
+    lines_cut = False
     if count_tokens(text) > room:
         text = _fit_lines(text, room, count_tokens)
-    if not text.strip():
-        text = EMPTY_RESULT.format(budget=budget, ceiling=MCP_MAX_BUDGET_TOKENS)
+        cut = lines_cut = True
+    if cut and not paged:
+        template = SEARCH_CUT if budget < MCP_MAX_BUDGET_TOKENS else SEARCH_CUT_AT_CEILING
+        cut_note = template.format(budget=budget, ceiling=MCP_MAX_BUDGET_TOKENS)
+        note += cut_note
+        # The note is paid for out of the same budget as the text it warns about.
+        fit = max(1, room - (len(cut_note) + 3) // 4)
+        if count_tokens(text) > fit:
+            text = _fit_lines(text, fit, count_tokens)
+    text = _say_when_empty(text, pack, paged, budget)
     if not paged:
         return note + text
+    if lines_cut:
+        note += SEARCH_PAGE_CUT.format(budget=budget, ceiling=MCP_MAX_BUDGET_TOKENS)
     if pack.get("skipped_seeds"):
-        note += (
-            "_note: a result larger than this page's budget was skipped; "
-            "raise budget_tokens to see it._\n\n"
-        )
+        note += SEARCH_SEED_SKIPPED
     next_offset = pack.get("next_seed_offset")
     next_cursor = (
         encode_cursor("repo_search", digest, next_offset, identity)
@@ -198,6 +295,30 @@ def tool_repo_search(
         else None
     )
     return with_next_cursor(note + text, next_cursor)
+
+
+#: Language names besides an extension (`py`, `ts`) that mean an indexed one.
+_LANG_ALIASES = {"golang": "go", "c#": "csharp", "c++": "cpp", "js": "javascript"}
+
+
+def _resolve_lang(index: Index, lang: str) -> tuple[str, str]:
+    """(language to filter by, note) for a client's `lang`: `py` means python.
+
+    The note names the indexed languages when `lang` matches none of them.
+    """
+    want = lang.strip().lower()
+    known = _aux(index)["langs"]
+    if want in known or not known:
+        return want, ""
+    from ..parse import EXT_LANG
+
+    alias = _LANG_ALIASES.get(want) or EXT_LANG.get("." + want.lstrip("."), "")
+    if alias in known:
+        return alias, ""
+    return want, (
+        f"_note: nothing in this index is in lang={lang.strip()!r}; it holds "
+        f"{', '.join(sorted(known))}._\n\n"
+    )
 
 
 def _min_confidence(value: Any) -> float:
@@ -231,13 +352,13 @@ def _neighbour_format(value: Any) -> tuple[bool, str]:
 
 def _neighbour_line(index: Index, row: tuple[str, str, str, str]) -> str:
     dst, etype, direction, src = row
-    return f"- {etype} {direction}: {_label(index, dst)}{_edge_note(index, src, dst, etype)}"
+    return f"- {etype} {direction}: {_label(index, dst)}{_edge_note(index, src, dst, etype, direction)}"
 
 
 def _neighbour_record(index: Index, row: tuple[str, str, str, str]) -> dict[str, Any]:
     """One `repo_neighbours` row as JSON: the edge, then the node it reaches."""
     dst, etype, direction, src = row
-    edge = _edge_record(index, src, dst, etype) or {}
+    edge = _edge_record(index, src, dst, etype, direction) or {}
     conf = edge.get("confidence")
     candidates = edge.get("candidate_count")
     count = edge.get("count")
@@ -255,19 +376,21 @@ def _neighbour_record(index: Index, row: tuple[str, str, str, str]) -> dict[str,
     }
 
 
-def _cochange_records(index: Index, node_id: str, limit: int) -> list[dict[str, Any]]:
-    """Files co-edited with `node_id`'s file (history is recorded per file)."""
+def _cochange_records(index: Index, node_id: str, limit: int) -> tuple[list[dict[str, Any]], bool]:
+    """Files co-edited with `node_id`'s file (history is recorded per file), and
+    whether more than `limit` of them exist."""
     file_id = _containing_file(index, node_id)
     if file_id is None:
-        return []
+        return [], False
+    pairs = _cochange_pairs(index, file_id)
     return [
         {
             "node_id": dst,
             "path": (index.store.node(dst) or {}).get("path") or dst,
             "count": edge.get("count") or 0,
         }
-        for dst, edge in _cochange_pairs(index, file_id)[:limit]
-    ]
+        for dst, edge in pairs[:limit]
+    ], len(pairs) > limit
 
 
 def _neighbours_json(
@@ -276,17 +399,20 @@ def _neighbours_json(
     rows: list[tuple[str, str, str, str]],
     limit: int,
     truncated: bool,
+    hops: int,
     **extra: Any,
 ) -> str:
-    return json.dumps(
+    cochange, cochange_truncated = _cochange_records(index, node_id, limit)
+    return dumps(
         {
             "node": _node_fields(index, node_id),
+            "hops": hops,
             "neighbours": [_neighbour_record(index, row) for row in rows],
-            "cochange": _cochange_records(index, node_id, limit),
+            "cochange": cochange,
             "truncated": truncated,
+            "cochange_truncated": cochange_truncated,
             **extra,
         },
-        separators=JSON_COMPACT,
     )
 
 
@@ -298,6 +424,7 @@ def tool_repo_neighbours(
     min_confidence: Any = 0.0,
     cursor: Any = None,
     format: Any = None,
+    reserve_tokens: int = 0,
 ) -> str:
     """Graph traversal from `node_id`, then the TESTS edges on `node_id` itself.
 
@@ -308,8 +435,8 @@ def tool_repo_neighbours(
     node_id = _str(node_id, MCP_MAX_NODE_ID_CHARS)
     if not node_id.strip():
         return ToolError(
-            "repo_neighbours needs a `node_id`. Ids look like file:<path>, "
-            "sym:<path>::<qualname> or dir:<path>; repo_search results cite them."
+            "repo_neighbours needs a `node_id`: a symbol name, a file path, or an id "
+            "(file:<path>, sym:<path>::<qualname>, dir:<path>) from repo_find_symbol."
         )
     node_id = resolve_node(index, node_id)
     if isinstance(node_id, ToolError):
@@ -323,7 +450,15 @@ def tool_repo_neighbours(
     floor = _min_confidence(min_confidence)
     if cursor is not None:
         return _paged_neighbours(
-            index, node_id, _clamp(hops, 1, 0, MCP_MAX_HOPS), limit, floor, cursor, note, as_json
+            index,
+            node_id,
+            _clamp(hops, 1, 0, MCP_MAX_HOPS),
+            limit,
+            floor,
+            cursor,
+            note,
+            as_json,
+            reserve_tokens,
         )
     depth = _clamp(hops, 1, 0, MCP_MAX_HOPS)
     # `hops=0` expands no edge, and the node's own TESTS links are not a hop.
@@ -358,7 +493,7 @@ def tool_repo_neighbours(
         rows += further[: max(0, limit - len(rows))]
     if as_json:
         return note + _neighbours_json(
-            index, node_id, rows, limit, len(rows) < total, counts=totals
+            index, node_id, rows, limit, len(rows) < total, depth, counts=totals
         )
     lines = [f"neighbours of {_label(index, node_id)}:"]
     lines += [_neighbour_line(index, row) for row in rows]
@@ -397,15 +532,20 @@ def _first_hop(
     # helper that is also called is a callee.
     rank = {name: i for i, name in enumerate(_NEIGHBOUR_ORDER)}
     best: dict[str, tuple[str, str]] = {}
+    # The surest link wins, the reading order only between equals: a 0.2 guess that
+    # `_auth` calls `send` must not hide that `send` surely calls `_auth`.
+    held_key: dict[str, tuple[float, int]] = {}
     # The edge records already read, so ranking below never re-reads the adjacency.
-    direct: dict[tuple[str, str], dict[str, Any]] = {}
+    direct: dict[tuple[str, str, str], dict[str, Any]] = {}
     for dst, etype, way, edge in index.store.neighbours(node_id):
-        direct.setdefault((dst, etype), edge)
-        sure = _min_confidence(edge.get("confidence", 1.0)) >= floor
-        if etype in _NEIGHBOUR_EDGES and (sure or etype not in CONFIDENCE_GATED_EDGE_TYPES):
-            held = " ".join(best.get(dst, ()))
-            if rank.get(f"{etype} {way}", 99) < rank.get(held, 100):
-                best[dst] = (etype, way)
+        direct.setdefault((dst, etype, way), edge)
+        conf = _min_confidence(edge.get("confidence", 1.0))
+        if etype in _NEIGHBOUR_EDGES and (
+            conf >= floor or etype not in CONFIDENCE_GATED_EDGE_TYPES
+        ):
+            score = (-conf, rank.get(f"{etype} {way}", 99))
+            if score < held_key.get(dst, (1.0, 100)):
+                best[dst], held_key[dst] = (etype, way), score
     totals: dict[str, int] = {}
     counted: set[str] = set()
     expanded_dsts: set[str] = set()
@@ -437,7 +577,7 @@ def _first_hop(
             counted.add(dst)
 
     def unsure(row: tuple[str, str, str, str]) -> tuple[float, bool]:
-        edge = direct.get((row[0], row[1])) or {}
+        edge = direct.get((row[0], row[1], row[2])) or {}
         path = (index.store.node(row[0]) or {}).get("path") or ""
         confidence = edge.get("confidence", 1.0)
         sure = confidence if isinstance(confidence, (int, float)) else 0.0
@@ -496,6 +636,7 @@ def _paged_neighbours(
     cursor: Any,
     note: str,
     as_json: bool = False,
+    reserve_tokens: int = 0,
 ) -> str:
     """One page of `repo_neighbours`: rows [offset, offset + limit) of the full walk.
 
@@ -527,27 +668,24 @@ def _paged_neighbours(
     rows = [
         row
         for row in walk[:MCP_MAX_PAGED_NEIGHBOURS]
-        if not index._is_secret_path((index.store.node(row[0]) or {}).get("path") or "")
+        if not secret_path((index.store.node(row[0]) or {}).get("path") or "")
     ]
     # Rows stop at `limit` or the token ceiling; the header, cap note and cursor
     # line are paid for up front.
     label = _label(index, node_id)
-    room = MCP_MAX_BUDGET_TOKENS - CURSOR_RESERVE_TOKENS - count_tokens(note) - 2
+    room = int(MCP_MAX_BUDGET_TOKENS / (1 + MCP_TOKEN_MARGIN))
+    room -= CURSOR_RESERVE_TOKENS + count_tokens(note) + 2 + reserve_tokens
     room -= count_tokens(f"neighbours of {label} (rows {offset + 1}-{offset + limit}):")
     room -= count_tokens(f"... (paging stops at {MCP_MAX_PAGED_NEIGHBOURS} neighbours)")
     if as_json:
         # The object's own envelope (node, cochange) is paid for up front too.
-        room -= count_tokens(_neighbours_json(index, node_id, [], limit, False))
+        room -= count_tokens(_neighbours_json(index, node_id, [], limit, False, hops))
     body: list[str] = []
     end = offset
     for row in rows[offset:]:
         if len(body) >= limit:
             break
-        line = (
-            json.dumps(_neighbour_record(index, row), separators=JSON_COMPACT)
-            if as_json
-            else _neighbour_line(index, row)
-        )
+        line = dumps(_neighbour_record(index, row)) if as_json else _neighbour_line(index, row)
         if body and count_tokens("\n".join([*body, line])) > room:
             break
         body.append(line)
@@ -563,7 +701,8 @@ def _paged_neighbours(
                 node_id,
                 rows[offset:end],
                 limit,
-                capped and end >= len(rows),
+                capped,  # every page, so a client can stop paging before the ceiling
+                hops,
                 next_cursor=next_cursor,
             )
         )
@@ -614,6 +753,7 @@ def _aux(index: Index) -> dict[str, Any]:
     last_seg: dict[str, list[str]] = defaultdict(list)
     # Symbol and file nodes by their file, for `repo_find_symbol(path, line)`.
     in_file: dict[str, list[str]] = defaultdict(list)
+    langs: set[str] = set()
     for node in index.store.iter_nodes():
         node_id = node["id"]
         name = node.get("name") or ""
@@ -627,11 +767,14 @@ def _aux(index: Index) -> dict[str, Any]:
                 last_seg[seg].append(node_id)
         if node.get("type") in ("symbol", "file") and node.get("path"):
             in_file[node["path"]].append(node_id)
+            if node.get("lang"):
+                langs.add(str(node["lang"]).lower())
     built = {
         "exact": dict(exact),
         "ci": dict(ci),
         "last_seg": dict(last_seg),
         "in_file": dict(in_file),
+        "langs": langs,
     }
     _AUX_CACHE[index] = built
     return built
@@ -643,9 +786,13 @@ def _chunks_by_path(index: Index) -> dict[str, list[dict[str, Any]]]:
     if cached is not None:
         return cached
     by_path: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    residuals: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for c in index.chunks:
         p = c.get("path")
         if not p:
+            continue
+        if c.get("type") == "file_residual":
+            residuals[p].append(c)
             continue
         body_lines = _chunk_body_lines(c)
         if body_lines is None:
@@ -653,11 +800,81 @@ def _chunks_by_path(index: Index) -> dict[str, list[dict[str, Any]]]:
         by_path[p].append(
             {"start_line": c["start_line"], "end_line": c["end_line"], "lines": body_lines}
         )
+    for p, parts in residuals.items():
+        runs = [r for c in parts for r in _residual_runs(index, c, whole=len(parts) == 1)]
+        # One over-long line is split across chunks under the same number: each
+        # piece is a fragment, not the line, so that line is not served at all.
+        # Parts also overlap by a few lines; those agree and are served.
+        texts: dict[int, set[str]] = defaultdict(set)
+        for r in runs:
+            for n, line in enumerate(r["lines"], r["start_line"]):
+                texts[n].add(line)
+        # Identical pieces (a run of `#`) agree too: a line as long as a split piece
+        # may itself be a piece, so it is not served as the whole line.
+        from ..chunks import MAX_CHARS
+
+        by_path[p].extend(
+            r
+            for r in runs
+            if all(
+                len(texts[n]) == 1 and len(next(iter(texts[n]))) < MAX_CHARS - 1
+                for n in range(r["start_line"], r["end_line"] + 1)
+            )
+        )
     for entries in by_path.values():
         entries.sort(key=lambda e: (e["start_line"], e["end_line"]))
     built = dict(by_path)
     _BY_PATH_CACHE[index] = built
     return built
+
+
+def _residual_runs(index: Index, c: dict[str, Any], whole: bool) -> list[dict[str, Any]]:
+    """A file-residual chunk as contiguous runs of source lines.
+
+    The residual is the file with every symbol's span cut out (chunks.py), so
+    its k-th body line is the k-th line of [start, end] no symbol covers. If
+    the counts disagree the lines cannot be placed, and none are served. A
+    residual `whole` (one chunk, not split) was only stripped of blank lines at
+    its ends, so the file's other uncovered lines are served blank.
+    """
+    start, end = c.get("start_line"), c.get("end_line")
+    if not isinstance(start, int) or not isinstance(end, int) or end < start:
+        return []
+    path = c.get("path") or ""
+    from ..security import redact_content
+
+    # Before slicing: a line range could cut a PEM body from the markers that
+    # identify it, and the index may have been built with redaction off.
+    text = redact_content(c.get("text") or "")[0]
+    # A part before the last keeps its final newline: not one more line.
+    lines = text.removesuffix("\n").split("\n")
+    from ..chunks import CUT_MARKER_RE
+
+    # The markers stand for symbol lines, which `covered` below leaves out.
+    body = [ln for ln in lines[_header_len(lines) :] if not CUT_MARKER_RE.fullmatch(ln)]
+    total = (index.store.node(f"file:{path}") or {}).get("lines")
+    last = total if whole and isinstance(total, int) and total >= end else end
+    first = 1 if whole else start
+    covered: set[int] = set()
+    for node_id in _aux(index)["in_file"].get(path, ()):
+        node = index.store.node(node_id) or {}
+        s_start, s_end = node.get("start_line"), node.get("end_line")
+        if node.get("type") == "symbol" and isinstance(s_start, int) and isinstance(s_end, int):
+            covered.update(range(s_start, s_end + 1))
+    free = [n for n in range(first, last + 1) if n not in covered]
+    inside = [n for n in free if start <= n <= end]
+    if len(inside) != len(body):
+        return []
+    placed = dict(zip(inside, body, strict=True))
+    runs: list[dict[str, Any]] = []
+    for n in free:
+        text = placed.get(n, "")
+        if runs and runs[-1]["end_line"] == n - 1:
+            runs[-1]["end_line"] = n
+            runs[-1]["lines"].append(text)
+        else:
+            runs.append({"start_line": n, "end_line": n, "lines": [text]})
+    return runs
 
 
 def _encloses(node: dict[str, Any], line: int) -> bool:
@@ -682,7 +899,7 @@ def _visible(index: Index, ids: Iterable[str]) -> list[str]:
     return [
         i
         for i, n in nodes
-        if n.get("type") in ("symbol", "file") and not index._is_secret_path(n.get("path") or "")
+        if n.get("type") in ("symbol", "file") and not secret_path(n.get("path") or "")
     ]
 
 
@@ -754,13 +971,49 @@ def resolve_node(index: Index, given: str) -> str:
     if found:
         shown = ", ".join(found[:MAX_CANDIDATES])
         more = f" and {len(found) - MAX_CANDIDATES} more" if len(found) > MAX_CANDIDATES else ""
-        return ToolError(f"node not found: {given!r} is several things; pass one of {shown}{more}.")
+        return ToolError(f"ambiguous node: {given!r} is several things; pass one of {shown}{more}.")
     close = named[:MAX_CANDIDATES] or _similar(index, name)
     hint = f" Did you mean {', '.join(close)}?" if close else " Try repo_search."
     return ToolError(
         f"node not found: {given!r}. Ids look like file:<path>, "
         f"sym:<path>::<qualname> or dir:<path>.{hint}"
     )
+
+
+def _qualified(index: Index, given: str) -> list[str]:
+    """Nodes a qualified name (`Class.method`), node id or file path names, as
+    repo_neighbours resolves them; [] for anything else."""
+    if not any(sep in given for sep in "./:\\"):
+        return []
+    lookup = _aux(index)
+    for node_id in (given, f"file:{rel_path(given)}"):
+        if index.store.has(node_id):
+            return [node_id]
+    path, qual = _split_name(given, lookup["in_file"])
+    name = qual.rpartition(".")[2]
+    for tier in (lookup["exact"], lookup["ci"], lookup["last_seg"]):
+        ids = tier.get(name.lower() if tier is lookup["ci"] else name, ())
+        found = [i for i in ids if _fits(index.store.node(i) or {}, i, path, qual)]
+        if found:
+            return found
+    return []
+
+
+def _kind_fits(node: dict[str, Any], kind: str) -> bool:
+    """Whether `node` is of `kind`, case-insensitively.
+
+    Parsers differ on methods: some say `method`, some `function` for a def in
+    a class. So `function` admits methods, and `method` admits a function whose
+    qualname has a class in front of it.
+    """
+    have = (node.get("kind") or "").lower()
+    if have == kind:
+        return True
+    if kind == "function":
+        return have == "method"
+    if kind == "method":
+        return have == "function" and "." in (node.get("qualname") or "")
+    return False
 
 
 def tool_repo_find_symbol(
@@ -780,9 +1033,7 @@ def tool_repo_find_symbol(
     is the symbol under the cursor" (#400).
     """
     name = _str(name, MCP_MAX_QUERY_CHARS)
-    exact_path = _str(path, MCP_MAX_NODE_ID_CHARS).strip().replace("\\", "/")
-    while exact_path.startswith("./"):
-        exact_path = exact_path[2:]
+    exact_path = rel_path(path, MCP_MAX_NODE_ID_CHARS)
     at_line: int | None = None
     if line is not None:
         at_line = _int(line, 0) if not isinstance(line, bool) else 0
@@ -801,8 +1052,8 @@ def tool_repo_find_symbol(
             "method name to look up (e.g. 'validate_token') -- or a `path` and "
             "`line` to find the symbols enclosing that position."
         )
-    kind_filter = _str(kind, 100).strip()
-    prefix_filter = _str(path_prefix, MCP_MAX_NODE_ID_CHARS).strip().replace("\\", "/")
+    kind_filter = _str(kind, 100).strip().lower()
+    prefix_filter = rel_path(path_prefix, MCP_MAX_NODE_ID_CHARS)
     note = _defaulted_notes(limit=(limit, MCP_FIND_LIMIT))
     lim = _clamp(limit, MCP_FIND_LIMIT, 1, MCP_MAX_FIND_LIMIT)
 
@@ -812,7 +1063,7 @@ def tool_repo_find_symbol(
             lookup["exact"].get(name)
             or lookup["ci"].get(name.lower())
             or lookup["last_seg"].get(name)
-            or []
+            or _qualified(index, name.strip())
         )
     else:
         candidates = lookup["in_file"].get(exact_path) or []
@@ -821,9 +1072,9 @@ def tool_repo_find_symbol(
     for node_id in candidates:
         node = index.store.node(node_id) or {}
         node_path = node.get("path") or ""
-        if index._is_secret_path(node_path):
+        if secret_path(node_path):
             continue
-        if kind_filter and (node.get("kind") or "") != kind_filter:
+        if kind_filter and not _kind_fits(node, kind_filter):
             continue
         if prefix_filter and not node_path.replace("\\", "/").startswith(prefix_filter):
             continue
@@ -833,7 +1084,8 @@ def tool_repo_find_symbol(
             continue
         matched.append((node_id, node))
         # A position lookup is sorted before it is cut, so it cannot stop early.
-        if at_line is None and len(matched) >= lim:
+        # One past `lim` is enough to say that more exist.
+        if at_line is None and len(matched) > lim:
             break
     if at_line is not None:
         matched.sort(key=lambda m: _innermost_first(m[1]))
@@ -851,11 +1103,21 @@ def tool_repo_find_symbol(
         }
         for node_id, node in matched[:lim]
     ]
+    if len(matched) > lim:
+        # Offer only what can still help: no "raise" at the ceiling, no filter already set.
+        ways = [f"raise limit (max {MCP_MAX_FIND_LIMIT})"] if lim < MCP_MAX_FIND_LIMIT else []
+        unset = [
+            f for f, v in (("kind", kind), ("path_prefix", path_prefix), ("path", path)) if not v
+        ]
+        if unset:
+            ways.append(f"narrow with {', '.join(unset)}")
+        advice = f" {' or '.join(ways).capitalize()}." if ways else ""
+        note += f"_note: more matches exist than the {lim} shown.{advice}_\n\n"
     if not candidates and name.strip() and (close := _similar(index, name.strip())):
         note += (
             f"_note: nothing is called {name.strip()[:80]!r}; close names: {', '.join(close)}._\n\n"
         )
-    return note + json.dumps(results, separators=JSON_COMPACT)
+    return note + dumps(results)
 
 
 def tool_repo_read(
@@ -864,12 +1126,16 @@ def tool_repo_read(
     start_line: Any = 1,
     end_line: Any = None,
     context: Any = 0,
+    reserve_chars: int = 0,
 ) -> str:
-    """Read indexed source window around a citation from chunks."""
+    """Read indexed source window around a citation from chunks.
+
+    `reserve_chars` is room kept for notes the caller prepends, inside the ceiling.
+    """
     raw_path = _str(path, MCP_MAX_NODE_ID_CHARS)
     if not raw_path.strip():
         return ToolError("repo_read needs a non-empty `path`.")
-    norm = raw_path.replace("\\", "/").strip()
+    norm = rel_path(raw_path, MCP_MAX_NODE_ID_CHARS)
     if norm.startswith("/") or re.match(r"^[A-Za-z]:", norm) or norm.startswith("//"):
         return ToolError(
             f"repo_read refuses an absolute path: {raw_path!r}. Use a path "
@@ -878,7 +1144,7 @@ def tool_repo_read(
         )
     if ".." in norm.split("/"):
         return ToolError(f"repo_read refuses a path with a '..' segment: {raw_path!r}.")
-    if index._is_secret_path(norm):
+    if secret_path(norm):
         return ToolError(f"not indexed: {raw_path!r} is excluded (secret-looking path).")
 
     note = _defaulted_notes(start_line=(start_line, 1), context=(context, MCP_READ_CONTEXT))
@@ -913,16 +1179,24 @@ def tool_repo_read(
     parts = [(lo, hi, "\n".join(held)) for lo, hi, held in stretches]
 
     if not parts:
+        if not chunks:
+            return ToolError(
+                f"not indexed: {norm!r} is not a file in this index. Pass the path exactly "
+                f"as a [cite: path:start-end] header gives it; repo_find_symbol finds a file."
+            )
         return ToolError(
-            f"not indexed: {norm}:{want_start}-{want_end} is not fully covered by any "
-            f"chunk (the file may not be indexed, the path may be excluded, or the "
-            f"span may fall in an under-40-character residual that emits no chunk)."
+            f"lines {want_start}-{want_end} of {norm} hold no indexed source (past its end, blank, or "
+            f"too short to index). It has lines {_spans_text(chunks)}."
         )
     if sum(hi - lo + 1 for lo, hi, _ in parts) < want_end - want_start + 1:
         note += (
             "_note: the index holds only the lines shown; read the file itself for the rest._\n\n"
         )
-    text = "\n\n".join(f"### [cite: {norm}:{lo}-{hi}]\n\n{body}" for lo, hi, body in parts)
+    # A body line posing as a cite header is disarmed as `query._cite_block` does,
+    # so neither a client nor `_shrink_last_cite` takes it for a real header.
+    text = "\n\n".join(
+        f"### [cite: {norm}:{lo}-{hi}]\n\n{_disarm_cites(body)}" for lo, hi, body in parts
+    )
 
     # Serve-time redaction, as `Index._served` does for search, and always: the
     # manifest's policy may describe another generation than the chunks read
@@ -932,14 +1206,51 @@ def tool_repo_read(
 
     text, _ = redact_content(text)
 
-    if len(text) > MCP_MAX_READ_CHARS:
-        text = _fit_lines(text, MCP_MAX_READ_CHARS, len)
+    ceiling = MCP_MAX_READ_CHARS - max(0, reserve_chars)
+    if len(note) + len(text) > ceiling:
         note += (
             f"_note: result exceeded the {MCP_MAX_READ_CHARS}-character tool "
             f"ceiling; truncated at a line boundary. Narrow the range._\n\n"
         )
+        # The notes count against the ceiling too.
+        text = _shrink_last_cite(_fit_lines(text, ceiling - len(note), len))
 
     return note + text
+
+
+def _disarm_cites(body: str) -> str:
+    """Prefix a backslash to body lines that start like a cite header (same rule as the ask path)."""
+    return "\n".join(
+        "\\" + ln if ln.lstrip().startswith("### [cite:") else ln for ln in body.split("\n")
+    )
+
+
+_READ_CITE_RE = re.compile(r"^### \[cite: (?P<path>.+):(?P<lo>\d+)-(?P<hi>\d+)\]\n\n", re.M)
+
+
+def _shrink_last_cite(text: str) -> str:
+    """Make the last citation of a cut `repo_read` reply claim only the lines it still shows."""
+    found = list(_READ_CITE_RE.finditer(text))
+    if not found:
+        return text
+    last = found[-1]
+    shown = text[last.end() :].rstrip("\n").count("\n") + 1
+    lo, hi = int(last["lo"]), int(last["hi"])
+    end = min(hi, lo + shown - 1)
+    head = f"### [cite: {last['path']}:{lo}-{end}]\n\n"
+    return text[: last.start()] + head + text[last.end() :]
+
+
+def _spans_text(chunks: list[dict[str, Any]], most: int = 20) -> str:
+    """The line ranges `chunks` cover, merged: `1-4, 5-6, 13-19`."""
+    spans: list[list[int]] = []
+    for c in chunks:
+        if spans and c["start_line"] <= spans[-1][1] + 1:
+            spans[-1][1] = max(spans[-1][1], c["end_line"])
+        else:
+            spans.append([c["start_line"], c["end_line"]])
+    shown = ", ".join(f"{lo}-{hi}" for lo, hi in spans[:most])
+    return shown + (f" and {len(spans) - most} more ranges" if len(spans) > most else "")
 
 
 # --- MCP graph-traversal tools: paths between symbols and reverse closures.
@@ -948,13 +1259,24 @@ def tool_repo_read(
 def _clean_edge_types(
     value: Any, default: Iterable[str] = DEFAULT_PATH_EDGE_TYPES
 ) -> tuple[frozenset[str], str]:
-    if not isinstance(value, (list, tuple, set)):
+    if isinstance(value, str):
+        value = [value]  # one type sent bare, as clients often do, still narrows the walk
+    if value is None:
         return frozenset(default), ""
+    if not isinstance(value, (list, tuple, set)):
+        return frozenset(default), (
+            f"_note: edge_types is not a list; used the default {list(default)}._\n\n"
+        )
     cleaned = {str(v) for v in value if isinstance(v, str) and v in PATH_EDGE_TYPES}
     if not cleaned:
         return frozenset(default), (
             f"_note: edge_types matched none of {sorted(PATH_EDGE_TYPES)}; "
             f"used the default {list(default)}._\n\n"
+        )
+    dropped = sorted({str(v) for v in value} - cleaned)
+    if dropped:
+        return frozenset(cleaned), (
+            f"_note: edge_types {dropped} are not edge types; used {sorted(cleaned)}._\n\n"
         )
     return frozenset(cleaned), ""
 
@@ -1072,7 +1394,7 @@ def tool_repo_path_between(
     )
 
     if not meets:
-        return note + json.dumps(
+        return note + dumps(
             {
                 "from": from_id,
                 "to": to_id,
@@ -1083,7 +1405,6 @@ def tool_repo_path_between(
                 "message": f"no path found within {hops} hops"
                 + (" (search truncated before exhausting the graph)" if truncated else ""),
             },
-            separators=JSON_COMPACT,
         )
 
     def _min_conf(edges: list[Any]) -> float:
@@ -1095,6 +1416,7 @@ def tool_repo_path_between(
         return min(vals) if vals else 1.0
 
     combined: list[tuple[list[str], list[Any]]] = []
+    dropped = False  # more paths met than `max_paths` keeps
     seen_seqs: set[tuple[str, ...]] = set()
     # Every node of the meeting layer: `A -> B -> D` and `A -> C -> D` are two
     # shortest paths, and `max_paths` picks among all of them, not the last met.
@@ -1116,6 +1438,7 @@ def tool_repo_path_between(
         # Keep only the best so far: with many meeting nodes the candidates
         # would otherwise multiply, and `max_paths` is the bound a caller asked for.
         combined.sort(key=lambda pe: (len(pe[0]), -_min_conf(pe[1])))
+        dropped = dropped or len(combined) > paths_limit
         del combined[paths_limit:]
         seen_seqs = {tuple(nodes) for nodes, _ in combined}
 
@@ -1143,17 +1466,16 @@ def tool_repo_path_between(
             steps.append(step)
         rendered_paths.append(steps)
 
-    return note + json.dumps(
+    return note + dumps(
         {
             "from": from_id,
             "to": to_id,
             "max_hops": hops,
             "edge_types": sorted(wanted),
             "paths": rendered_paths,
-            "truncated": truncated,
+            "truncated": truncated or dropped,
             "min_confidence": [round(_min_conf(e), 3) for _n, e in combined],
         },
-        separators=JSON_COMPACT,
     )
 
 
@@ -1169,7 +1491,10 @@ def _reverse_closure(
         hop += 1
         nxt: list[str] = []
         for nid in frontier:
-            for dst, et, direction, _edge in index.store.neighbours(nid):
+            cls = constructor_class(nid, index.store.node) if etype == "CALLS" else None
+            # `Client()` is a call edge to `Client`: its callers are the constructor's callers.
+            edges = [e for s in ([nid, cls] if cls else [nid]) for e in index.store.neighbours(s)]
+            for dst, et, direction, _edge in edges:
                 if et != etype or direction != "in" or dst in seen:
                     continue
                 if _path_secret(index, dst):
@@ -1187,6 +1512,15 @@ def _reverse_closure(
     return dist, truncated
 
 
+def _bool_arg(value: Any) -> bool | None:
+    """A real boolean, or "true"/"false" in any case; None for anything else."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().lower() in ("true", "false"):
+        return value.strip().lower() == "true"
+    return None
+
+
 def tool_repo_blast_radius(
     index: Index,
     node_id: str,
@@ -1202,14 +1536,18 @@ def tool_repo_blast_radius(
     if isinstance(node_id, ToolError):
         return node_id
     if _path_secret(index, node_id):
-        return ToolError("repo_neighbours refuses a secret-excluded node id.")
-    if _path_secret(index, node_id):
         return ToolError("repo_blast_radius refuses a secret-excluded node id.")
 
     note = _defaulted_notes(max_hops=(max_hops, MCP_IMPACT_HOPS), limit=(limit, MCP_IMPACT_LIMIT))
     hops = _clamp(max_hops, MCP_IMPACT_HOPS, 1, MCP_MAX_IMPACT_HOPS)
     lim = _clamp(limit, MCP_IMPACT_LIMIT, 1, MCP_MAX_NEIGHBOURS)
-    want_cochange = include_cochange if isinstance(include_cochange, bool) else True
+    want_cochange = True if include_cochange is None else _bool_arg(include_cochange)
+    if want_cochange is None:
+        note += (
+            f"_note: include_cochange={repr(include_cochange)[:40]} is not a boolean; "
+            f"used the default true._\n\n"
+        )
+        want_cochange = True
 
     def _rows(dist: dict[str, int]) -> list[dict[str, Any]]:
         rows = []
@@ -1278,7 +1616,7 @@ def tool_repo_blast_radius(
         [0, *callers_dist.values(), *subclasses_dist.values(), *importers_dist.values()]
     )
 
-    return note + json.dumps(
+    return note + dumps(
         {
             "node_id": node_id,
             "callers": callers_rows,
@@ -1292,5 +1630,4 @@ def tool_repo_blast_radius(
                 "truncated": truncated,
             },
         },
-        separators=JSON_COMPACT,
     )

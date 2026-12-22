@@ -8,6 +8,7 @@ Covers:
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1591,3 +1592,1853 @@ def test_repo_read_redacts_when_manifest_policy_does_not_match_chunks(tmp_path):
     assert "[REDACTED:" in read
     pack = idx.pack_context("load settings OPENAI_API_KEY", repo_map=False, exclude_secrets=True)
     assert LIVE_KEY not in pack["markdown"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'export const dbPassword: string = "hunter2xyz";',
+        'password: str = "hunter2xyz"',
+        'let password: &str = "hunter2xyz";',
+        'let password: &\'static str = "hunter2xyz";',
+        'password := "hunter2xyz"',
+        'api_token: Optional[str] = "zz9Xq8w7e6r5"',
+        'var password string = "hunter2xyz"',
+        "apiKey := `zz9Xq8w7e6r5`",
+    ],
+)
+def test_a_typed_or_walrus_credential_assignment_is_redacted(line):
+    from repo2graph.security import redact_content
+
+    out = redact_content(line)
+    out = out[0] if isinstance(out, tuple) else out
+    assert "hunter2xyz" not in out and "zz9Xq8w7e6r5" not in out, out
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'token_type: str = "bearer"',
+        'password_label: str = "Enter password"',
+        "token := getToken(ctx)",
+        'password reset = "Click here"',
+        "secret_key = self.secret_keys[-1]",
+        "connect(password=auth_info[2])",
+        "connect(user=auth[0], password=auth[2], token=self.token)",
+        "f(password=auth[2],b=1)",
+        'compass = "n0rth12x"',
+        'bypass = "abc123def"',
+    ],
+)
+def test_a_typed_non_credential_is_left_alone(line):
+    from repo2graph.security import redact_content
+
+    out = redact_content(line)
+    assert (out[0] if isinstance(out, tuple) else out) == line
+
+
+def test_a_bare_pass_key_is_a_password():
+    from repo2graph.security import redact_content
+
+    assert "s3cr3tP@ss" not in redact_content('db_pass = "s3cr3tP@ss"')[0]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'pwd = "Sup3rS3cretPassw0rd!x"',
+        # No other keyword in the value: only a hint for `pw` itself lets the rule run.
+        'pw = "Sup3rS3cretW0rd!x"',
+        'db_pw := "Sup3rS3cretW0rd!x"',
+        '{"pw": "Sup3rS3cretW0rd!x"}',
+        '{"db_pass": "Sup3rS3cretW0rd!x"}',
+        'const userPwd = "Sup3rS3cret9";',
+    ],
+)
+def test_a_quoted_pwd_or_pw_is_a_password(line):
+    from repo2graph.security import redact_content
+
+    assert "Sup3rS3cret" not in redact_content(line)[0], line
+
+
+@pytest.mark.parametrize("line", ['power = "abc123def"', "pwd = os.getcwd()", 'npw = "abc123def"'])
+def test_a_pw_look_alike_is_left_alone(line):
+    from repo2graph.security import redact_content
+
+    assert redact_content(line)[0] == line
+
+
+@pytest.mark.parametrize("line", ["f(\n    password=password,\n)", "f(\n    token=self.token,\n)"])
+def test_a_wrapped_keyword_argument_is_code(line):
+    """requests `adapters.py:288`: black puts each argument on its own line."""
+    from repo2graph.security import redact_content
+
+    assert redact_content(line)[0] == line
+    assert "hunter2" not in redact_content("f(\n    password=hunter2,\n)")[0]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "      - DB_PW=Xq7mZ2vLr9Tb",
+        "    pw: Xq7mZ2vLr9Tb",
+        "ENV DB_PW=Xq7mZ2vLr9Tb",
+        'settings["password"] = "Xq7mZ2vLr9Tb"',
+        'os.environ["DB_PASSWORD"] = "Xq7mZ2vLr9Tb"',
+        "config['api_key'] = 'Xq7mZ2vLr9Tb'",
+    ],
+)
+def test_an_unquoted_pw_or_a_subscript_key_is_a_credential(line):
+    from repo2graph.security import redact_content
+
+    assert "Xq7mZ2vLr9Tb" not in redact_content(line)[0], line
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "pwm=abc123def",
+        "npw=abc123def",
+        'x["password"] = get()',
+        "pw=self.pw",
+        # pexpect: `pw` inside a longer name is not a password.
+        "expecter.spawn.async_pw_transport = pattern_waiter, transport",
+    ],
+)
+def test_an_unquoted_pw_look_alike_or_code_is_left_alone(line):
+    from repo2graph.security import redact_content
+
+    assert redact_content(line)[0] == line
+
+
+_T = "Zx8qP2mN7vR4tY6wK1jH3gF5dS9aL0cB"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f'headers = {{"Authorization": "Bearer {_T}"}}',
+        f'req.Header.Set("Authorization", "Bearer {_T}")',
+        f'SECRET_KEY = os.environ.get("SECRET_KEY", "django-insecure-{_T}")',
+        f'tok = os.getenv("TOKEN") or "{_T}"',
+        f'const token = process.env.TOKEN ?? "{_T}"',
+        f'private_key = "{_T}"',
+        f'signing_key = "{_T}"',
+        f'        - name: DB_PASSWORD\n          value: "{_T}"',
+        f'{{"name": "DB_PASSWORD", "value": "{_T}"}}',
+        f"ENCRYPTION_KEY={_T}",
+        f"private_key: {_T}",
+        f'SECRET_KEY = env("SECRET_KEY", default="django-insecure-{_T}")',
+        f'config("SECRET_KEY", default="{_T}")',
+        f'env.str("SECRET_KEY", "{_T}")',
+        f'{{"Authorization": "Token {_T}"}}',
+        f"curl -H 'Authorization: token {_T}'",
+        # Spring Boot property names.
+        f"stripe.api.key={_T}",
+        f"aws.access.key = {_T}",
+        f'{{"stripe.api.key": "{_T}"}}',
+    ],
+)
+def test_header_tokens_env_fallbacks_and_key_names_are_redacted(line):
+    from repo2graph.security import redact_content
+
+    assert _T not in redact_content(line)[0], line
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'f"Bearer {token}"',
+        '"Bearer " + token',
+        "Use Bearer authentication for requests",
+        'home = os.environ.get("HOME", "/root/x1")',
+        'timeout = os.environ.get("TOKEN_TIMEOUT", "30")',
+        "private_key = load_key(path)",
+        "  - name: LOG_LEVEL\n    value: debug123",
+        "  - name: DB_PASSWORD\n    valueFrom:\n      secretKeyRef: x",
+        'DEBUG = env("DEBUG", default="false")',
+        'name = config("APP_NAME", default="my-app-12")',
+        "the token 9944b09199c62bcf9418ad846dd0e4bbdfc6ee4b in prose",
+        "client_key = self.client_key",
+        "server.ssl.key-store=classpath:keystore.p12",
+        "k = self.api.key",
+    ],
+)
+def test_header_and_env_look_alikes_are_left_alone(line):
+    from repo2graph.security import redact_content
+
+    assert redact_content(line)[0] == line
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "relationship(\n    Child,\n    passive_deletes=False,\n)",
+        "    passive=PassiveFlag.PASSIVE_NO_INITIALIZE,",
+        "app.run(passthrough_errors=True)",
+        "   Never pass :data:`~flask.current_app` as sender",
+    ],
+)
+def test_words_starting_with_pass_are_not_passwords(line):
+    """sqlalchemy lost 60 `passive=` arguments, flask its `passthrough_errors`."""
+    from repo2graph.security import redact_content
+
+    assert redact_content(line)[0] == line
+
+
+@pytest.mark.parametrize(
+    "line", ["DB_PASS=Xq7mZ2vLr9Tb", "passphrase: Xq7mZ2vLr9Tb", "smtp_pass: Xq7mZ2vLr9Tb"]
+)
+def test_unquoted_pass_keys_are_still_passwords(line):
+    from repo2graph.security import redact_content
+
+    assert "Xq7mZ2vLr9Tb" not in redact_content(line)[0]
+
+
+@pytest.mark.parametrize(
+    ("line", "secret"),
+    [
+        ("ENV DB_PASSWORD Dk3rPw9Zq2Lm7Xv4", "Dk3rPw9Zq2Lm7Xv4"),
+        ("  - run: deploy --password Gw9aPq2Lm7Zx4Kv3", "Gw9aPq2Lm7Zx4Kv3"),
+        ("aws configure --secret-key Ab3dEf9hIjKl", "Ab3dEf9hIjKl"),
+        ("mysql -u root -pMy7sQl2Lm9Zx4Kv6 db", "My7sQl2Lm9Zx4Kv6"),
+    ],
+)
+def test_dockerfile_env_and_command_line_secrets_are_redacted(line, secret):
+    from repo2graph.security import redact_content
+
+    assert secret not in redact_content(line)[0]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "ENV NODE_ENV production",
+        "ARG API_TOKEN $TOKEN",
+        "deploy --token ${{ secrets.TOKEN }}",
+        "--api-key YOUR_API_KEY",
+        'parser.add_argument("--password", help="x")',
+        "--token-file path/to/f1",
+    ],
+)
+def test_command_line_placeholders_are_not_secrets(line):
+    from repo2graph.security import redact_content
+
+    assert redact_content(line)[0] == line
+
+
+@pytest.mark.parametrize(
+    ("line", "secret"),
+    [
+        ("curl -u deploy:9fK2mQx7LpWz https://x", "9fK2mQx7LpWz"),
+        ('curl --user "ci-bot:Zq8vN3rT6yHb" https://x', "Zq8vN3rT6yHb"),
+        ("sshpass -p 'Mz4kW8nQ2xLp' ssh host", "Mz4kW8nQ2xLp"),
+        ("redis-cli -a Rq7tY3uP9wEx ping", "Rq7tY3uP9wEx"),
+        ("smbclient //h/s -U admin%Lp3kX9mN2qWz", "Lp3kX9mN2qWz"),
+        ("PRIVATE_KEY=0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a", "4c0883a6"),
+    ],
+)
+def test_tool_credentials_on_a_command_line_are_redacted(line, secret):
+    from repo2graph.security import redact_content
+
+    assert secret not in redact_content(line)[0]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "curl -u $USER:$TOKEN https://x",
+        "POLICY_CREATE_SECRET = 0x00000020",
+        'cparams["attrs_before"] = {SQL_COPT_SS_ACCESS_TOKEN: token_struct}',
+        "ENV API_KEY_HEADER X-Api-Key",
+        "--api-key=$API_KEY",
+        "--password=${DB_PASSWORD}",
+    ],
+)
+def test_references_constants_and_header_names_are_not_secrets(line):
+    """paramiko `_winapi.py` and sqlalchemy `mssql/pyodbc.py` lost real code to these."""
+    from repo2graph.security import redact_content
+
+    assert redact_content(line)[0] == line
+
+
+@pytest.mark.parametrize(
+    ("line", "secret"),
+    [
+        ("<password>MvnServerPw34</password>", "MvnServerPw34"),
+        ("  <passphrase>GpgPassPhr45</passphrase>", "GpgPassPhr45"),
+        ("docker login -u deployer -p Hu7Ksd91LmQz3VbX registry.x", "Hu7Ksd91LmQz3VbX"),
+        ('echo "Pw9xLm2Qz7" | docker login -u u --password-stdin r', "Pw9xLm2Qz7"),
+        ("az login --service-principal -u app -p AzSpPw88xyz --tenant t", "AzSpPw88xyz"),
+        ('c = DriverManager.getConnection(url, "app", "JavaConnPw11");', "JavaConnPw11"),
+        ("vault login s.Abc123Def456Ghi789Jkl0", "Abc123Def456Ghi789Jkl0"),
+        ("htpasswd -b -c .htpasswd admin HtPassPw22", "HtPassPw22"),
+        ("openssl enc -aes256 -k OpenSslPw33x -in f", "OpenSslPw33x"),
+    ],
+)
+def test_devops_config_and_login_credentials_are_redacted(line, secret):
+    from repo2graph.security import redact_content
+
+    assert secret not in redact_content(line)[0]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "<password>${env.MVN_PW}</password>",
+        "<passwordPolicy>strict</passwordPolicy>",
+        'echo "$PW" | docker login --password-stdin',
+        "docker login -p $TOKEN",
+        "vault login -method=github",
+    ],
+)
+def test_devops_references_are_left_alone(line):
+    from repo2graph.security import redact_content
+
+    assert redact_content(line)[0] == line
+
+
+@pytest.mark.parametrize(
+    ("line", "secret"),
+    [
+        (
+            '<property name="javax.persistence.jdbc.password" value="PersistPw_4412"/>',
+            "PersistPw_4412",
+        ),
+        (
+            '<property name="jakarta.persistence.jdbc.password">PersistBodyPw_3390</property>',
+            "PersistBodyPw_3390",
+        ),
+        ('props.setProperty("password", "SetPropPw_2210");', "SetPropPw_2210"),
+        ('cfg.setPassword("HikariSetterPw_9001");', "HikariSetterPw_9001"),
+        ('DataSourceBuilder.create().password("BuilderPw_7342").build();', "BuilderPw_7342"),
+        (
+            'new BasicAWSCredentials("AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG")',
+            "wJalrXUtnFEMI",
+        ),
+        ('Jwts.builder().signWith(HS256, "JwtSignInlinePw_4471")', "JwtSignInlinePw_4471"),
+        ('requests.get(url, auth=("svc-billing", "Pr0d-B1ll1ng-2024!x"))', "Pr0d-B1ll1ng"),
+        ('httpx.BasicAuth("svc", "HttpxBasicPw-99x!")', "HttpxBasicPw"),
+        ('s.auth = ("svc", "SessionAuthPw-77q!")', "SessionAuthPw"),
+    ],
+)
+def test_java_config_and_positional_http_auth_are_redacted(line, secret):
+    from repo2graph.security import redact_content
+
+    assert secret not in redact_content(line)[0]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'cfg.setPassword(System.getenv("DB_PW"));',
+        "auth=(user, password)",
+        'props.put("password.policy", "strict")',
+        '<property name="password" value="${db.password}"/>',
+    ],
+)
+def test_java_and_auth_references_are_left_alone(line):
+    from repo2graph.security import redact_content
+
+    assert redact_content(line)[0] == line
+
+
+def test_a_chained_calls_receiver_is_redacted_in_the_parse_cache(tmp_path):
+    """`boto3.client(..., aws_secret_access_key="...").list_buckets()`: the receiver text
+    went raw into `parse.cache.json`, which the Action uploads with the index."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "s3.py").write_text(
+        "import boto3\n\n\ndef run():\n"
+        '    return boto3.client("s3", aws_secret_access_key="AwsChainSecret_77812345").list()\n',
+        encoding="utf-8",
+    )
+    out = tmp_path / "idx"
+    main(["build", str(repo), "-o", str(out)])
+    leaked = [p.name for p in out.rglob("*") if p.is_file() and b"AwsChainSecret" in p.read_bytes()]
+    assert leaked == []
+
+
+@pytest.mark.parametrize(
+    ("line", "secret"),
+    [
+        ("define('DB_PASSWORD', 'PhpA_NoSpace1r1r');", "PhpA_NoSpace1r1r"),
+        ('define( "API_KEY", "PhpC_Dq3r3r3r" );', "PhpC_Dq3r3r3r"),
+        ('new PDO("mysql:host=x", "root", "PhpD_Pdo4r4r")', "PhpD_Pdo4r4r"),
+        ('new mysqli("localhost", "root", "PhpE_Mysqli5r5r", "db")', "PhpE_Mysqli5r5r"),
+        ('pymysql.connect("x", "root", "PyMyD_4q4q4q4q", "db")', "PyMyD_4q4q4q4q"),
+        ("new Sequelize('db', 'root', 'JsSequelizePw_x4y5z6', {})", "JsSequelizePw_x4y5z6"),
+        ('r.SetBasicAuth("admin", "GoBasicAuthPw_u1v2w3")', "GoBasicAuthPw_u1v2w3"),
+        ('new UsernamePasswordAuthenticationToken("u", "JavaUpatPw_g4h5i6")', "JavaUpatPw_g4h5i6"),
+        ("Set `export API_TOKEN=ReadmeA_8u8u8u8u8u` before running.", "ReadmeA_8u8u8u8u8u"),
+    ],
+)
+def test_php_defines_connect_arguments_and_inline_code_are_redacted(line, secret):
+    from repo2graph.security import redact_content
+
+    assert secret not in redact_content(line)[0]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "define('WP_DEBUG', true);",
+        "define('PLUGIN_VERSION', '1.2.3');",
+        "define('DB_PASSWORD', getenv('DB_PW'));",
+        "   Never pass :data:`~flask.current_app` as sender",
+    ],
+)
+def test_php_constants_and_sphinx_roles_are_left_alone(line):
+    from repo2graph.security import redact_content
+
+    assert redact_content(line)[0] == line
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        (
+            'variable "db_password" {\n  sensitive = true\n  default = "TfVarPw44190"\n}\n',
+            "TfVarPw44190",
+        ),
+        ("$config = array('password' => 'PhpArrPw5521');", "PhpArrPw5521"),
+        ('DB = { :password => "RbRocketPw4412" }', "RbRocketPw4412"),
+        (
+            '$password = ConvertTo-SecureString "PsPlainPw771zz" -AsPlainText -Force',
+            "PsPlainPw771zz",
+        ),
+        ('<add key="DbPassword" value="CsAppSettPw88" />', "CsAppSettPw88"),
+        ('<add key="ClearTextPassword" value="NuGetPw9921" />', "NuGetPw9921"),
+        ('<entry key="db.password">EntryPw4471</entry>', "EntryPw4471"),
+        ("  password: ${DB_PASSWORD:SpringDefPw881}", "SpringDefPw881"),
+        ("CREATE USER app WITH PASSWORD 'SqlCreateUserPw44';", "SqlCreateUserPw44"),
+        ("GRANT ALL ON db.* TO 'a'@'%' IDENTIFIED BY 'GrantPw8812';", "GrantPw8812"),
+        ('TWILIO_KEY = "SK' + '0123456789abcdef0123456789abcdef"', "SK0123456789abcdef"),
+        ("machine api.example.com login me password NetrcPw11902", "NetrcPw11902"),
+    ],
+)
+def test_terraform_hash_rocket_powershell_xml_spring_sql_and_netrc_secrets_are_redacted(
+    text, secret
+):
+    from repo2graph.security import redact_content
+
+    assert secret not in redact_content(text)[0]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "$password = Read-Host -AsSecureString",
+        'const f = (token) => "abc12345678";',
+        'CACHE_KEY = "users:list:v2"',
+        'x="${API_TOKEN:?API_TOKEN must be set}"',
+        "'password' => $request->input('password'),",
+    ],
+)
+def test_cmdlets_arrows_cache_keys_and_shell_guards_are_left_alone(line):
+    from repo2graph.security import redact_content
+
+    assert redact_content(line)[0] == line
+
+
+def test_a_shell_default_keeps_its_closing_brace():
+    from repo2graph.security import redact_content
+
+    out = redact_content('PW="${DB_PASSWORD:-BashDefPw551}"')[0]
+    assert "BashDefPw551" not in out and out.endswith('}"')
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        (
+            'variable "admin_password" {\n  validation {\n    condition = true\n  }\n'
+            '  default = "TfDef1Pw9921x"\n}\n',
+            "TfDef1Pw9921x",
+        ),
+        ('variable "github_token" {\n  default = <<EOT\nTfDef6Pw9921x\nEOT\n}\n', "TfDef6Pw9921x"),
+        ("db_password = <<-EOT\n  TfDef7Pw9921x\nEOT\n", "TfDef7Pw9921x"),
+        ('"password"\n    => "PhpArr5Pw77x",', "PhpArr5Pw77x"),
+        ("my %c = (password => 'Perl1Pw55x');", "Perl1Pw55x"),
+        ("my $dbh = DBI->connect($dsn, 'root', 'Perl2Pw55x');", "Perl2Pw55x"),
+        ('  password: <%= ENV.fetch("DB_PASSWORD") { "RbErb1Pw55x" } %>', "RbErb1Pw55x"),
+        ("  password: <%= ENV['DB_PASSWORD'] || 'RbErb2Pw55x' %>", "RbErb2Pw55x"),
+        ('config.password = ENV.fetch("SMTP_PASSWORD", "RbRock1Pw55x")', "RbRock1Pw55x"),
+        ("$pw = ConvertTo-SecureString -AsPlainText -Force -String 'PsSec2Pw88x'", "PsSec2Pw88x"),
+        ('$p = ConvertTo-SecureString `\n    "PsSec6Pw88x" -AsPlainText -Force', "PsSec6Pw88x"),
+        ('<add key="SmtpPassword"\n     value="NetAdd1Pw44x" />', "NetAdd1Pw44x"),
+        ('<add value="NetAdd2Pw44x" key="ApiKey" />', "NetAdd2Pw44x"),
+        (
+            '<setting name="ApiToken" serializeAs="String"><value>NetAdd4Pw44x</value></setting>',
+            "NetAdd4Pw44x",
+        ),
+        ("  password: ${DB_PASS:Spring2Pw33x}", "Spring2Pw33x"),
+        ("CREATE ROLE app LOGIN PASSWORD 'Sql3Pw22x';", "Sql3Pw22x"),
+        ("CREATE LOGIN app WITH PASSWORD = N'Sql4Pw22x';", "Sql4Pw22x"),
+        ("ALTER USER 'app'@'%' IDENTIFIED BY \"Sql5Pw22x\";", "Sql5Pw22x"),
+        ("SET PASSWORD FOR 'app'@'localhost' = 'Sql6Pw22x';", "Sql6Pw22x"),
+        (
+            "CREATE USER MAPPING FOR app SERVER s OPTIONS (user 'x', password 'Sql11Pw22x');",
+            "Sql11Pw22x",
+        ),
+        ('GOOGLE_MAPS_KEY = "VendKey6.abcdef0123456789"', "abcdef0123456789"),
+        ("'key' => 'base64:PhpArr4Pw77xQwertyAsdfZxcv1234567890abcd=',", "PhpArr4Pw77xQwerty"),
+        ('machine a.com login bob password "Netrc4Pw11x"', "Netrc4Pw11x"),
+        ("default login bob password Netrc5Pw11x account x", "Netrc5Pw11x"),
+        (
+            'client.DefaultRequestHeaders.Add("X-Api-Key", "CsHdr0Abcdef1234567890");',
+            "CsHdr0Abcdef",
+        ),
+        ('Environment.SetEnvironmentVariable("API_TOKEN", "Cs0Pw11xxx");', "Cs0Pw11xxx"),
+        ('credentials {\n    password "Gradle0Pw11"\n}', "Gradle0Pw11"),
+        ("ansible_password: \"{{ vault_pw | default('Ans1Pw11xx') }}\"", "Ans1Pw11xx"),
+    ],
+)
+def test_nested_multiline_and_reordered_credential_forms_are_redacted(text, secret):
+    from repo2graph.security import redact_content
+
+    assert secret not in redact_content(text)[0]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "    'password' => 'required|string|min:8|confirmed',",
+        "'api_key' => 'nullable|string|max:255',",
+        "'password' => 'The provided password is incorrect.',",
+        'STORAGE_KEY = "app-settings-persisted-v2"',
+        'REDIS_KEY = "session:user:abcdefgh12345"',
+        'PARTITION_KEY = "TenantId/RegionCode/Year"',
+        'SETTINGS_KEY = "com.example.app.settings.v1"',
+        'TOKEN="${GITHUB_TOKEN:-${GH_TOKEN}}"',
+        'SECRET_FILE="${SECRET_FILE:-/run/secrets/db_password}"',
+        "CREATE USER app WITH PASSWORD :'app_password';",
+        "SELECT * FROM t WHERE password_hash IS NULL;",
+        '<add key="PasswordMinLength" value="12345678" />',
+        "$pw = ConvertTo-SecureString $env:ADMIN_PASSWORD -AsPlainText -Force",
+        "machine learning password recovery flow",
+    ],
+)
+def test_validation_rules_storage_keys_and_shell_paths_are_left_alone(line):
+    from repo2graph.security import redact_content
+
+    assert redact_content(line)[0] == line
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ('<string name="weather_api_key">MobStrKey81xQz</string>', "MobStrKey81xQz"),
+        (
+            '<meta-data android:name="com.example.API_KEY"\n    android:value="MobManKey82xQz"/>',
+            "MobManKey82xQz",
+        ),
+        ("<key>WEATHER_API_KEY</key>\n<string>MobPlistKey83xQz</string>", "MobPlistKey83xQz"),
+        (
+            'buildConfigField("String", "WEATHER_API_KEY", "\\"MobGradKey84xQz\\"")',
+            "MobGradKey84xQz",
+        ),
+        ('signingConfigs {\n  release {\n    storePassword "GrStPw71xQz"\n  }\n}', "GrStPw71xQz"),
+        ('signingConfigs { release { keyPassword "GrKyPw72xQz" } }', "GrKyPw72xQz"),
+        ('req.Header.Set("X-Api-Key", "GoHdrKey73xQz")', "GoHdrKey73xQz"),
+        ("$headers = @{ 'X-Api-Key' = 'PsHdrKey74xQz' }", "PsHdrKey74xQz"),
+        ('.header("X-Api-Key", "OkHdrKey75xQz")', "OkHdrKey75xQz"),
+        ('http.Header{"X-Api-Key": []string{"GoMapKey76xQz"}}', "GoMapKey76xQz"),
+        ('h.Headers.Add("Ocp-Apim-Subscription-Key", "ApimKey77xQz")', "ApimKey77xQz"),
+        ("{{ lookup('env','DB_PASSWORD') | default('AnsLk78xQz', true) }}", "AnsLk78xQz"),
+        ("my %c = (\npassword => 'PerlLn79xQz',\n);", "PerlLn79xQz"),
+        ('<item key="ApiKey" value="ItemKey80xQz"/>', "ItemKey80xQz"),
+    ],
+)
+def test_mobile_config_signing_configs_and_header_apis_are_redacted(text, secret):
+    from repo2graph.security import redact_content
+
+    assert secret not in redact_content(text)[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "users = session.query(User).options(joinedload(User.orders))\n"
+        'if u.name == "Order 1 shipped":\n    pass\n',
+        'r = client.options(server.url)\nassert response.text == "Hello, world!"\n',
+        "ALTER ROLE app SET search_path = 'app1,public';",
+        "let kind = TokenKind::Whitespace;",
+        "Route::post('/reset', [NewPasswordController::class, 'store']);",
+        'variable "secret_name" {\n  default = "app-db-credentials-v2"\n}\n',
+        'variable "kms_secret_arn" {\n  default = "arn:aws:secretsmanager:us-east-1:123456789012:secret:x"\n}\n',
+        "token-uri: ${OAUTH_TOKEN_URI:http://localhost:8080/oauth/token}",
+        "issuer: ${JWT_SECRET_ISSUER:auth-server-2}",
+        "expiry: ${TOKEN_TTL:86400s}",
+        "{{ vault_token_url | default('http://127.0.0.1:8200') }}",
+        "'password_reset' => 'auth.password_reset_v2',",
+        "    'password' => 'Hash::make(...)',",
+    ],
+)
+def test_orm_options_scope_paths_and_secret_property_names_are_left_alone(text):
+    from repo2graph.security import redact_content
+
+    assert redact_content(text)[0] == text
+
+
+_R26 = "Fk99vLm2pRz9tKw4nBy6cHf3"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '    "openai.api_key = \\"%s\\"\\n",'.replace("%s", _R26),
+        '    "c = Client(token=\\"%s\\")\\n",'.replace("%s", _R26),
+        "password: |\n  %s\n".replace("%s", _R26),
+        "tls.key: |-\n  %s\n".replace("%s", _R26),
+        'dsn := "app:%s@tcp(db:3306)/app"'.replace("%s", _R26),
+        'return jwt.encode(payload, "%s", algorithm="HS256")'.replace("%s", _R26),
+        "crypto.createHmac('sha256', '%s')".replace("%s", _R26),
+        'h = hmac.new(b"%s", msg, hashlib.sha256)'.replace("%s", _R26),
+        'f = Fernet(b"%s")'.replace("%s", _R26),
+        'server.login("bot@example.com", "%s")'.replace("%s", _R26),
+        'var c = new NetworkCredential("bot@example.com", "%s");'.replace("%s", _R26),
+        'given().auth().basic("admin", "%s")'.replace("%s", _R26),
+        'ks.load(in, "%s".toCharArray());'.replace("%s", _R26),
+        "config.pepper = '%s'".replace("%s", _R26),
+    ],
+)
+def test_notebook_escapes_block_scalars_dsns_and_positional_keys_are_redacted(text):
+    from repo2graph.security import redact_content
+
+    assert _R26 not in redact_content(text)[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "  password: process.env.DB_PASSWORD,",
+        "  apiKey: config.apiKeyForService,",
+        "existingSecret: app-db-credentials",
+        "adminPasswordKey: postgres-password",
+        "tokenSecretName: app-token",
+        "password_validators = [MinimumLengthValidator, CommonPasswordValidator]",
+    ],
+)
+def test_member_paths_secret_object_names_and_name_lists_are_left_alone(text):
+    from repo2graph.security import redact_content
+
+    assert redact_content(text)[0] == text
+
+
+def test_escaped_quote_spans_map_back_to_the_original_text():
+    from repo2graph.security import scan_content_secrets
+
+    text = 'x = \\"a\\" ; "password = \\"%s\\"\\n"'.replace("%s", _R26)
+    assert [text[a:b] for _, a, b in scan_content_secrets(text)] == [_R26]
+
+
+_R27 = "Qm7vR2xKp9LwT4zN8bYc"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'os.Setenv("DB_PASSWORD", "%s")',
+        'secret := getEnv("JWT_SECRET", "%s")',
+        'map.set("apiKey", "%s");',
+        'let api_key = String::from("%s");',
+        'let password = SecretString::new("%s".into());',
+        "pulumi config set --secret dbPassword %s",
+        'dotnet user-secrets set "Stripe:SecretKey" "%s"',
+        'gh secret set API_TOKEN --body "%s"',
+        "vercel env add SECRET %s",
+        "aws configure set aws_secret_access_key %s",
+        "redis-server --requirepass %s",
+        "masterauth %s",
+        'client = Client("AC' + '0123456789abcdef0123456789abcdef", "%s")',
+        "const client = require('twilio')(accountSid, '%s');",
+        'sg = SendGridAPIClient("%s")',
+        'new Octokit({ auth: "%s" })',
+        'process.env["DB_PASSWORD"] ??= "%s";',
+        "mysql::server { 'db': password => '%s' }",
+        "| `DB_PASSWORD` | `%s` |",
+    ],
+)
+def test_env_setters_rust_wrappers_secret_clis_and_vendor_clients_are_redacted(text):
+    from repo2graph.security import redact_content
+
+    assert _R27 not in redact_content(text.replace("%s", _R27))[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "  MasterUserPassword: '{{resolve:secretsmanager:Db:SecretString:password}}'",
+        "  MasterUserPassword: !GetAtt DbSecretResource.SecretString",
+        'password = "arn:aws:secretsmanager:us-east-1:123456789012:secret:prod/db-AbCdEf"',
+        'password: "op://Production/Database/password"',
+        'SECURITY_TOKEN_HEADER = "X-Amz-Security-Token"',
+        'API_KEY_HEADER = "X-Goog-Api-Key"',
+        't.Setenv("API_TOKEN_URL", "https://auth.example.com/token")',
+    ],
+)
+def test_secret_references_yaml_tags_and_header_names_are_left_alone(text):
+    from repo2graph.security import redact_content
+
+    assert redact_content(text)[0] == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "    pub token: String,",
+        "    pub password: Option<String>,",
+        "function makeCreds(username: string, token: string, secret: Buffer) {",
+        "def connect(host: str, secret: bytes, password: SecretStr, port: int = 5432):",
+        "\t\tAPIKey:   apiKey,",
+        "app.use(session({ secret: sessionSecret, resave: false }));",
+        "res.json({ token: accessToken, user: req.user.id });",
+        "PathToken._intern = {token: PathToken(token) for token in _PATH_TOKENS}",
+        'raise exc.ArgumentError(f"invalid token: {token}")',
+    ],
+)
+def test_typed_fields_passed_variables_and_interpolations_are_left_alone(text):
+    from repo2graph.security import redact_content
+
+    assert redact_content(text)[0] == text
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        (
+            "git clone https://3f9a2b7c1d4e5f60718293a4b5c6d7e8f9012345@github.com/o/r.git",
+            "3f9a2b7c",
+        ),
+        (
+            "pip install --extra-index-url https://Zq8vLm3TxR7wKp2NbY4cQ9@pypi.fury.io/a/ x",
+            "Zq8vLm3T",
+        ),
+        ("PWD={MyS3cretPw};", "MyS3cretPw"),
+        ("password: CorrectHorseBatteryStaple,", "CorrectHorse"),
+    ],
+)
+def test_url_userinfo_tokens_odbc_braces_and_pascal_passwords_stay_redacted(text, secret):
+    from repo2graph.security import redact_content
+
+    assert secret not in redact_content(text)[0]
+
+
+_R29 = "Tz4Wq9Lm2Xk7Vp3Rb8Nc5Hj1"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'SECRET_KEY = b"%s"',
+        'var jwtKey = []byte("%s")',
+        'const secret = Buffer.from("%s");',
+        'var key = Encoding.UTF8.GetBytes("%s");',
+        'IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes("%s"))',
+        '"Jwt": { "Key": "%s", "Issuer": "shop" },',
+        '"JwtKey": "%s",',
+    ],
+)
+def test_key_bytes_and_aspnet_jwt_keys_are_redacted(text):
+    from repo2graph.security import redact_content
+
+    assert _R29 not in redact_content(text.replace("%s", _R29))[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'if pem.startswith("-----BEGIN PRIVATE KEY-----"):\n    return True',
+        'HEADER = "-----BEGIN RSA PRIVATE KEY-----"\nFOOTER = "-----END RSA PRIVATE KEY-----"',
+        "PASSWORD_RESET_TIMEOUT = 259200",
+        "MAX_TOKENS = 128000",
+        "maxTokens: 200000,",
+        "jwt.token-validity-in-seconds: 2592000",
+        'tokenizer_name = "meta-llama/Llama-2-7b-hf"',
+        'TOKENIZER = "cl100k_base"',
+        'e1 = e.execution_options(logging_token="track1")',
+    ],
+)
+def test_pem_marker_constants_numeric_limits_and_tokenizers_are_left_alone(text):
+    from repo2graph.security import redact_content
+
+    assert redact_content(text)[0] == text
+
+
+_R30 = "Py8Wq3Lz9Nx2Rk5Tm7VpDz"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '    stripe_api_key: SecretStr = SecretStr("%s")',
+        '    database_password: str = Field(default="%s", alias="DB_PASSWORD")',
+        '    db_password: SecretStr = Field(default=SecretStr("%s"))',
+        '    password: str = field(default="%s")',
+        "        secret: configService.get<string>('JWT_SECRET', '%s'),",
+        '    val jwtSecret = System.getenv("JWT_SECRET") ?: "%s"',
+        "$apiKey = getenv('API_KEY') ?: '%s';",
+        'let k = ProcessInfo.processInfo.environment["API_KEY"] ?? "%s"',
+    ],
+)
+def test_settings_wrappers_generic_getters_and_env_fallbacks_are_redacted(text):
+    from repo2graph.security import redact_content
+
+    assert _R30 not in redact_content(text.replace("%s", _R30))[0]
+
+
+_R31 = "Mk7Wq2Lz9Nx4Rk5Tm8VpDz"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "API_KEY := %s",
+        "SECRET_KEY ::= %s",
+        "override API_TOKEN := %s",
+        "API_KEY ?= %s",
+        '        proxy_set_header X-Api-Key "%s";',
+        "        add_header X-Auth-Token %s;",
+        '  RequestHeader set X-API-Key "%s"',
+        "  SetEnv DB_PASSWORD %s",
+        '  fastcgi_param DB_PASSWORD "%s";',
+        "password: SecretValue.unsafePlainText('%s'),",
+        '        .bearer_auth("%s")',
+        '        .basic_auth("admin", Some("%s"))',
+        'ws.url(url).withAuth("admin", "%s", WSAuthScheme.BASIC)',
+        'credentials += Credentials("Nexus", "nexus.corp.com", "deploy", "%s")',
+        'ws.url(url).addHttpHeaders("X-Api-Key" -> "%s")',
+        'wandb.login(key="%s")',
+        'co = cohere.Client("%s")',
+        "const supabase = createClient(url, 'sb_secret_%s')",
+    ],
+)
+def test_make_web_server_cdk_and_client_auth_secrets_are_redacted(text):
+    from repo2graph.security import redact_content
+
+    assert _R31 not in redact_content(text.replace("%s", _R31))[0]
+
+
+_R32 = "Xq7vR2pLm9KtW4zN8bYc3Hf"
+_R32_HEX = "8f3a2b1c9d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6071829304a5b6c7d8"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '#define WIFI_PASSWORD "%s"',
+        'api_token <- "%s"',
+        'GITHUB_PAT <- "%s"',
+        '"%s" -> api_token',
+        'static NSString * const kStripeSecretKey = @"%s";',
+        'Dim password As String = "%s"',
+        '(def api-token "%s")',
+        '{:user "app" :password "%s"}',
+        '{db_password, "%s"}',
+        '{api_key, <<"%s">>}',
+        "CREATE USER app IDENTIFIED BY %s;",
+        "CREATE DATABASE LINK l CONNECT TO u IDENTIFIED BY %s USING 'x';",
+        "bindpw %s",
+        "rootpw %s",
+        "ldap_default_authtok = %s",
+        "bind_credentials: %s",
+        '"password": %s',
+        "api_token: !!str %s",
+        "password: &db_pw %s",
+        'setx OPENAI_API_KEY "%s"',
+        "setx DB_PASSWORD %s /M",
+        'const char password[] = "%s";',
+        'password = """%s"""',
+        "<password><![CDATA[%s]]></password>",
+        'API_KEY = base64.b64decode("%s")',
+        '{"kty":"oct","k":"%s"}',
+    ],
+)
+def test_secrets_behind_any_separator_are_redacted(text):
+    from repo2graph.security import redact_content
+
+    assert _R32 not in redact_content(text.replace("%s", _R32))[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'ENCRYPTION_KEY = bytes.fromhex("%s")',
+        'const wallet = new ethers.Wallet("0x%s");',
+        'acct = Account.from_key("0x%s")',
+    ],
+)
+def test_hex_keys_in_decoders_and_wallets_are_redacted(text):
+    from repo2graph.security import redact_content
+
+    assert _R32_HEX not in redact_content(text.replace("%s", _R32_HEX))[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'secret_name = "prod/db/credentials2024"',
+        'client_secret_file = "client_secret_123.json"',
+        'private_key_path = "/etc/ssl/private/server2.key"',
+        "token := getToken(ctx)",
+        "the table identified by ``table_name``.",
+        'tx = "0x%s"' % ("ab" * 32),
+    ],
+)
+def test_pointers_identifiers_and_prose_near_secret_words_are_kept(text):
+    from repo2graph.security import redact_content
+
+    assert redact_content(text)[0] == text
+
+
+_R33 = "Kq7vR2pLm9Xz4Wb8Tn3Y"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "PresharedKey = %sAbCd0=",
+        "gpg --batch --yes --passphrase %s --decrypt secrets.tar.gpg",
+        "    user admin insecure-password %s",
+        "    stats auth admin:%s",
+        "@api_key ||= '%s'",
+        'c.SetToken("%s")',
+        'conf.set_password("%s")',
+        'Client::new().with_api_key("%s")',
+        'Set-Variable -Name ApiKey -Value "%s"',
+    ],
+)
+def test_wireguard_gpg_haproxy_setters_and_memoised_keys_are_redacted(text):
+    from repo2graph.security import redact_content
+
+    assert _R33 not in redact_content(text.replace("%s", _R33))[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "secretstorage==3.3.3",
+        "django-rest-passwordreset==1.4.1",
+        "token-bucket==0.3.0",
+        'get_token("user_access")',
+    ],
+)
+def test_version_pins_of_secret_named_packages_are_kept(text):
+    from repo2graph.security import redact_content
+
+    assert redact_content(text)[0] == text
+
+
+_R34 = "Xk9mQ2vL7pR4wZtBq3NdaB1c"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '<add key="AWSSecretKey" value="%s" />',
+        '<add key="EncryptionKey" value="%s" />',
+        '<env name="STRIPE_SECRET" value="%s"/>',
+        '<Environment name="DB_PASSWORD" value="%s" />',
+        '<param name="apiKey" value="%s"/>',
+        'client.run("MTA4NzY1NDMyMTA5ODc2NTQzMg.GhIjKl.%s0123456789ab")',
+    ],
+)
+def test_appsettings_key_names_xml_env_and_discord_tokens_are_redacted(text):
+    from repo2graph.security import redact_content
+
+    assert _R34 not in redact_content(text.replace("%s", _R34))[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'const USDC_TOKEN_ADDRESS = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"',
+        "TOKEN_ADDRESS=0x6B175474E89094C44Da98b954EedeAC495271d0F",
+        '  token: "0x6B175474E89094C44Da98b954EedeAC495271d0F",',
+        "address token = 0x6B175474E89094C44Da98b954EedeAC495271d0F;",
+        'TOKEN_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"',
+    ],
+)
+def test_public_token_contract_addresses_are_kept(text):
+    from repo2graph.security import redact_content
+
+    assert redact_content(text)[0] == text
+
+
+_R35 = "Ab3dE6gH9jK2mN5pQ8sT1vW4"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{ "key": "api_key", "value": "%s", "type": "secret", "enabled": true },',
+        '{"key":"x-api-key","value":"%s"}',
+        '"adminPassword": {"value": "%s"}',
+        '{"ParameterKey": "DBPassword", "ParameterValue": "%s"}',
+        "- key: STRIPE_SECRET\n  value: %s",
+        '{"Name": "/prod/db/password", "Value": "%s", "Type": "SecureString"}',
+        "aws ssm put-parameter --name /prod/db/password --value %s",
+        '  key = "api_token"\n  value = "%s"',
+    ],
+)
+def test_key_value_pairs_postman_arm_cloudformation_and_ssm_are_redacted(text):
+    from repo2graph.security import redact_content
+
+    assert _R35 not in redact_content(text.replace("%s", _R35))[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "clientSecret: process.env.GITHUB_CLIENT_SECRET!,",
+        "  secret: process.env.AUTH_SECRET!",
+        'API_KEY_HEADER = "X-API-Key"',
+        'apiKeyHeader: "X-API-Key"',
+        'CSRF_TOKEN_HEADER = "X-CSRF-Token"',
+        'secret_header = "X-Hub-Signature-256"',
+        '{"key": "username", "value": "admin"}',
+    ],
+)
+def test_ts_non_null_env_reads_and_header_name_constants_are_kept(text):
+    from repo2graph.security import redact_content
+
+    assert redact_content(text)[0] == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password",
+        "    bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token",
+        "SECRET_KEY_FILE=/run/secrets/django_secret_key",
+        "password_file: ./secrets/db_password.txt",
+    ],
+)
+def test_secret_file_paths_are_left_alone(text):
+    from repo2graph.security import redact_content
+
+    assert redact_content(text)[0] == text
+
+
+_R36 = "Q7vK2mX9pL4wR8tN3zB6"
+_R36_AWS = "wJ7vK2mX9pL4wR8tN3zB6yC1dE5fG0hJkLmN/pQr"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'test: ["CMD", "mysqladmin", "ping", "-u", "root", "-p%s"]',
+        'test: ["CMD", "redis-cli", "-a", "%s", "ping"]',
+        'test: ["CMD", "/opt/mssql-tools18/bin/sqlcmd", "-S", "localhost", "-U", "sa", "-P", "%s"]',
+        'sqlcmd -S localhost -U sa -P %s -C -Q "SELECT 1"',
+        "bcp dbo.T out t.dat -S db -U sa -P %s -c",
+        'mongosh "mongodb://db:27017" -u admin -p %s',
+        "twine upload -u __token__ -p %s dist/*",
+        "mosquitto_pub -h h -u dev -P %s -t x",
+        'var c = new AmazonS3Client("AKIAZ3XQ7VK2MX9PL4WR", "%A", RegionEndpoint.USEast1);',
+        'boto3.Session("AKIAZ3XQ7VK2MX9PL4WR", "%A")',
+        'requests.post("https://api.telegram.org/bot6123456789:AAHz7vK2mX9pL4w%s/send")',
+        'es = Elasticsearch("https://es:9200", basic_auth=("elastic", "%s"))',
+        'es = OpenSearch(hosts, http_auth=("admin", "%s"))',
+        "c = pika.PlainCredentials('app', '%s')",
+        'd = GraphDatabase.driver(uri, auth=basic_auth("neo4j", "%s"))',
+        'a = PlainTextAuthProvider("cassandra", "%s")',
+        'o.Authenticator = new HttpBasicAuthenticator("svc", "%s");',
+        'curl_setopt($ch, CURLOPT_USERPWD, "svc:%s");',
+        'c.Authorization = new AuthenticationHeaderValue("Bearer", "%s");',
+        'Algorithm a = Algorithm.HMAC256("%s");',
+        'Key k = new SecretKeySpec("%s".getBytes(UTF_8), "HmacSHA256");',
+        'Key k = Keys.hmacShaKeyFor("%s".getBytes());',
+        's, err := token.SignedString([]byte("%s"))',
+        """buildConfigField "String", "API_KEY", '"%s"'""",
+    ],
+)
+def test_healthcheck_arrays_db_clis_positional_keys_and_auth_helpers_are_redacted(text):
+    from repo2graph.security import redact_content
+
+    out = redact_content(text.replace("%s", _R36).replace("%A", _R36_AWS))[0]
+    assert _R36 not in out and _R36_AWS not in out, out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "image: bitnami/sealed-secrets-controller:v0.24.0",
+        "    image: ghcr.io/org/token-service:v1.2.3",
+        'const TOKEN_KEY = "myapp.auth.token.v1";',
+        'export const ACCESS_TOKEN_KEY = "myapp-access-token-v1";',
+        'REFRESH_TOKEN_COOKIE = "refresh_token_2fa"',
+        'PASSWORD_RESET_TEMPLATE = "emails/password_reset_v2.html"',
+    ],
+)
+def test_image_tags_and_storage_key_labels_are_kept(text):
+    from repo2graph.security import redact_content
+
+    assert redact_content(text)[0] == text
+
+
+_R37 = "Q7vK2mX9pL4wR8tN3zB6"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "EMAIL_HOST_PASSWORD = 'xkqz plmw rtyb vncd'",
+        "EMAIL_HOST_PASSWORD = 'xkqzplmwrtybvncd'",
+        "SMTP_PASSWORD=xkqzplmwrtybvncd",
+        'server.login("me@gmail.com", "xkqz plmw rtyb vncd")',
+        "DB_PASSWORD=XkqzPlmwRtybVncdQwer",
+        'password: "XkqzPlmwRtybVncd"',
+        'server.login(SENDER, "%s")',
+        "mail.login(EMAIL, '%s')",
+        'server.login(os.environ["USER"], "%s")',
+        "<param-name>db.password</param-name><param-value>%s</param-value>",
+        "<init-param>\n  <param-name>db.password</param-name>\n  <param-value>%s</param-value>",
+        "<env-entry-name>apiKey</env-entry-name><env-entry-value>%s</env-entry-value>",
+        '<variable name="DB_PASSWORD" value="%s"/>',
+        '<environmentVariable name="API_KEY" value="%s" />',
+        '<Setting Name="Password" Value="%s" />',
+        '<input name="api_key" type="hidden" value="%s">',
+        '<input type="password" name="pwd" value="%s">',
+    ],
+)
+def test_letter_passwords_login_variables_and_xml_name_value_pairs_are_redacted(text):
+    from repo2graph.security import redact_content
+
+    text = text.replace("%s", _R37)
+    out = redact_content(text)[0]
+    for secret in (_R37, "xkqz plmw rtyb vncd", "xkqzplmwrtybvncd", "XkqzPlmwRtybVncd"):
+        assert not (secret in text and secret in out), out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'token_encoding = "cl100k_base"',
+        'password_scheme = "pbkdf2_sha256"',
+        'password_storage_scheme = "SSHA512"',
+        'password_hash_algorithm: "bcrypt2b"',
+        'signing_key_algorithm = "ed25519"',
+        'PASSWORD_HASHER = "argon2id"',
+        "secret_store: vault01",
+        'password: "Passwort"',
+    ],
+)
+def test_algorithm_scheme_and_store_names_under_secret_keys_are_kept(text):
+    from repo2graph.security import redact_content
+
+    assert redact_content(text)[0] == text
+
+
+_R38 = "xR7mQ2vK9pL4wN8tZ3bF6hJ1sD5gC0yE"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'API_KEY = f"%s"',
+        'SECRET_KEY = r"%s"',
+        'API_KEY = u"%s"',
+        "password = R'%s'",
+        'if x_api_key != "%s":',
+        'if token != "%s" {',
+        'if (req.headers["x-api-key"] !== "%s") {',
+        'if request.headers.get("X-API-Key") != "%s":',
+        'assert token == "%s"',
+        'expect(token).toBe("%s");',
+        'ALLOWED_API_KEYS = [\n    "%s",\n]',
+        'VALID_API_KEYS = {"%s"}',
+        'api_keys = ["%s"]',
+        'secrets:\n  - "%s"',
+        "api_keys:\n  - %s",
+        '{"apiKeys": ["%s"]}',
+        'keys = {"api_key": ["%s"]}',
+        'auth := smtp.PlainAuth("", "alerts@acme.io", "%s", "smtp.gmail.com")',
+        'd := gomail.NewDialer("smtp.gmail.com", 587, "me@gmail.com", "%s")',
+        'd := gomail.NewDialer("smtp.gmail.com", 587, "me@gmail.com", "xkqz plmw rtyb vncd")',
+    ],
+)
+def test_string_prefixes_comparisons_key_lists_and_go_mail_helpers_are_redacted(text):
+    from repo2graph.security import redact_content
+
+    text = text.replace("%s", _R38)
+    out = redact_content(text)[0]
+    for secret in (_R38, "xkqz plmw rtyb vncd"):
+        assert not (secret in text and secret in out), out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "token = token[1:]",
+        "password_bytes = password[:72]",
+        "token = data[offset:offset+16]",
+        'url = f"{base}/cb?access_token={access_token}"',
+        'redirect(f"/reset?token={reset_token}")',
+        'logger.debug(f"token={token!r}")',
+        'TOKENS = ["IDENT", "NUMBER_2"]',
+        'if token != "EOF":',
+    ],
+)
+def test_slices_fstring_fields_and_token_kind_lists_are_kept(text):
+    from repo2graph.security import redact_content
+
+    assert redact_content(text)[0] == text
+
+
+_R39 = "Qz7vR2kP9mX4nT8w"
+_R39_AWS = "wJalrXUtnFEMI/K7NqVwYS81VP7Hb1DX8pPd5khx"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Access key ID,Secret access key\nAKIA2E0A8F3B244C9986,%a\n",
+        "User name,Password,Access key ID,Secret access key\nbob,,AKIA2E0A8F3B244C9986,%a\n",
+        'requests.get(u, auth=(username, "%s"))',
+        'HTTPBasicAuth(username, "%s")',
+        'req.SetBasicAuth(os.Getenv("USER"), "%s")',
+        'h.setBasicAuth("admin", "%s");',
+        'restTemplateBuilder.basicAuthentication("admin", "%s")',
+        'new UsernamePasswordCredentials("admin", "%s")',
+        'CURLOPT_USERPWD => "admin:%s",',
+        'curl.setopt(pycurl.USERPWD, "admin:%s")',
+        'const notion = new Client({ auth: "ntn_%s%s%s" });',
+    ],
+)
+def test_aws_csv_variable_user_basic_auth_and_notion_tokens_are_redacted(text):
+    from repo2graph.security import redact_content
+
+    text = text.replace("%a", _R39_AWS).replace("%s", _R39)
+    out = redact_content(text)[0]
+    assert _R39_AWS not in out and _R39 not in out, out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "services:\n  web:\n    secrets:\n      - db_password_v2\n      - stripe_key_2024\n",
+        'REQUIRED_SECRETS = ["STRIPE_KEY_V2", "DB_PASSWORD_2", "OPENAI_API_KEY"]',
+        '"secrets": ["prod/db_password_v2", "prod/api"]',
+        "    build:\n      secrets:\n        - id=npmrc2,src=.npmrc\n",
+        "docker build --secret id=npmrc,src=$HOME/.npmrc .",
+        'TOKEN_PATTERN = r"ghp_[A-Za-z0-9]{36}"',
+        'PASSWORD_RE = r"^(?=.*\\d)(?=.*[A-Z]).{12,}$"',
+        'token = f"{user.id}:{secrets.token_hex(16)}"',
+        'password = f"{user}_{date:%Y%m%d}"',
+        'tokenCookieName: "next_auth_v2"',
+        'api_key_secret_name = "openai_api_key_v2"',
+        'token_type = "refresh_v2"',
+        "secretRef: jwt_signing_key_v2",
+    ],
+)
+def test_secret_names_buildkit_secrets_patterns_and_code_fstrings_are_kept(text):
+    from repo2graph.security import redact_content
+
+    assert redact_content(text)[0] == text
+
+
+_R40 = "Hq7vR2mXk9LpT4wZ8nBc3YdF6sJe1Ua5"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'SECRET_KEY_FALLBACKS = [\n    "%s",\n]',
+        'FERNET_KEYS = ["%s"]',
+        'JWT_SECRET_KEYS = ["%s"]',
+        "signing_keys:\n  - %s\n",
+        "keytool -genkey -keystore release.jks -storepass %w -keypass %w",
+        "jarsigner -keystore release.jks -storepass %w app.apk app",
+        'requests.get(url, auth=(os.environ["JIRA_USER"], "%s"))',
+        'HTTPBasicAuth(os.environ["U"], "%s")',
+        'password = f"%w"',
+        '"password": f"%w"',
+        "ACCESSKEY\tAKIA2E0A8F3B244C9986\t2024-01-02T03:04:05+00:00\twJalr%s/Ka\tActive",
+        "| AKIA2E0A8F3B244C9986 | wJalr%s/Ka |",
+    ],
+)
+def test_key_lists_keytool_subscript_users_plain_fstrings_and_aws_rows_are_redacted(text):
+    from repo2graph.security import redact_content
+
+    text = text.replace("%s", _R40).replace("%w", "Kx9#mQ2vL!pz")
+    out = redact_content(text)[0]
+    assert _R40 not in out and "Kx9#mQ2vL!pz" not in out, out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'd = {"token": f"{prefix}_{uuid4().hex}"}',
+        '"api_key": f"{settings.API_KEY}",',
+        "cmd -keypass-file f.txt",
+    ],
+)
+def test_fstring_fields_in_dicts_and_pass_file_flags_are_kept(text):
+    from repo2graph.security import redact_content
+
+    assert redact_content(text)[0] == text
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ("AIRFLOW__CORE__FERNET_KEY: 'mtuBWmJrw1vzifjfJkgng1Um_i061zueOGItnxoKpqA='", "mtuBWmJrw1"),
+        ("fernet_key = mtuBWmJrw1vzifjfJkgng1Um_i061zueOGItnxoKpqA=", "mtuBWmJrw1"),
+        ("mysqldump -u root -p'Harbor#2291' --all-databases", "Harbor#2291"),
+        (
+            "Invoke-Sqlcmd -ServerInstance db01 -Username sa -Password 'Quartz5%reef'",
+            "Quartz5%reef",
+        ),
+        ("const smtpPass = 'Mango77$tide';", "Mango77$tide"),
+        ('adminPass := "Mango77$tide"', "Mango77$tide"),
+        ('passphrase = "Lantern9!oak"', "Lantern9!oak"),
+        ('"passphrase": "Lantern9!oak"', "Lantern9!oak"),
+        ("$pdo = new PDO($dsn, 'shop', 'Kestrel42!vb');", "Kestrel42!vb"),
+        ('new mysqli($servername, $username, "Kestrel42!vb", $dbname)', "Kestrel42!vb"),
+        ('string password = @"Winter61!Xy";', "Winter61!Xy"),
+        ('db, err := sql.Open("mysql", "root:Falcon58%Xy@/app")', "Falcon58%Xy"),
+    ],
+)
+def test_fernet_quoted_mysql_p_powershell_camel_pass_passphrase_pdo_and_dsn(text, secret):
+    from repo2graph.security import redact_content
+
+    assert secret not in redact_content(text)[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "openssl pkcs12 -export -in c.pem -out c.p12 -password pass:$P12_PASS",
+        "openssl pkcs12 -in c.p12 -password env:P12_PASS",
+        'var msg = $"Hello {user.Name}";',
+        "Invoke-Sqlcmd -Password $SecurePw",
+        "bypass = 'Mango77tide'",
+    ],
+)
+def test_openssl_password_references_and_csharp_interpolation_are_kept(text):
+    from repo2graph.security import redact_content
+
+    assert redact_content(text)[0] == text
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ("FERNET_KEY = b'IKUeT83Iq97H0DnDV_BolMIoMbb1z46-L2_609IAeis='", "IKUeT83Iq97H0DnDV"),
+        ("ENCRYPTION_KEY = b'Kx9#mQ2vL!pz'", "Kx9#mQ2vL!pz"),
+        ("AES_KEY = rb'aB3dE5gH7jK9mN1pQ3sT5vX7'", "aB3dE5gH7jK9mN1pQ3sT5vX7"),
+        ("$c = ['pass' => 'Rocket42!qz'];", "Rocket42!qz"),
+        ("opts = { :passphrase => 'Summer24$k9' }", "Summer24$k9"),
+        ("$c = ['DB_PASS' => 'Rocket42!qz'];", "Rocket42!qz"),
+        ("$c = ['pwd' => 'Rocket42!qz'];", "Rocket42!qz"),
+        ("$c = ['smtpPass' => 'Rocket42!qz'];", "Rocket42!qz"),
+        ("my %c = (db_pass => 'Rocket42!qz');", "Rocket42!qz"),
+    ],
+)
+def test_bytes_literal_keys_and_hash_rocket_pass_names_are_redacted(text, secret):
+    from repo2graph.security import redact_content
+
+    assert secret not in redact_content(text)[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'const renderPass = "ShadowMap_01";',
+        "let lightingPass = 'deferred_v2';",
+        'var compilerPass = "inline-2";',
+        'string tokenPattern = @"[A-Za-z0-9_-]{20,}";',
+        'private const string PasswordRegex = @"^(?=.*[A-Z])(?=.*\\d).{8,}$";',
+        'New-LocalUser -Name svc -Password (Read-Host -AsSecureString "Enter password")',
+        "Set-X -Password (ConvertTo-SecureString $pw -AsPlainText -Force)",
+        "validToken = `fresh-token-${refreshCount}`",
+        "let token = `tok_${crypto.randomUUID()}`",
+        'url = f"postgresql://{user}:{password}@{host}/db"',
+        "DATABASE_URL=postgres://app:${DB_PASSWORD}@db/app",
+        "const u = `mongodb://${user}:${pass}@${host}`",
+    ],
+)
+def test_render_passes_csharp_patterns_ps_expressions_and_url_placeholders_are_kept(text):
+    from repo2graph.security import redact_content
+
+    assert redact_content(text)[0] == text
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ('const vpnPass = "Tunn3l$ecure";', "Tunn3l$ecure"),
+        ('servicePass = "Tunn3l$ecure"', "Tunn3l$ecure"),
+        (
+            '<Connector port="8443" keystoreFile="c.jks" keystorePass="Tomc@t2024!" />',
+            "Tomc@t2024!",
+        ),
+        ('<Connector truststorePass="Tomc@t2024!" />', "Tomc@t2024!"),
+        ('headers: { Authorization: "Basic " + btoa("erpsvc:Orders#2024") }', "Orders#2024"),
+        ('const a = Buffer.from("admin:Summer57!k9").toString("base64")', "Summer57!k9"),
+        ('tok = base64.b64encode(b"admin:Summer57!k9")', "Summer57!k9"),
+        (
+            'String a = Base64.getEncoder().encodeToString("admin:Summer57!k9".getBytes());',
+            "Summer57!k9",
+        ),
+        ("PASSWORD: ${PASSWORD:-Rocket42!qz}", "Rocket42!qz"),
+    ],
+)
+def test_store_and_vpn_pass_names_inline_basic_auth_and_compose_defaults_are_redacted(text, secret):
+    from repo2graph.security import redact_content
+
+    assert secret not in redact_content(text)[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'PASSWORD_PROMPT = b"Password: "',
+        "PASSWORD_PROMPT = b'Password:'",
+        'SYNC_TOKEN = b"\\x00\\x01\\x02\\x03"',
+        "git clone https://x-access-token:$GITHUB_TOKEN@github.com/org/repo.git",
+        'url = "postgres://user:$DB_PASSWORD@db/app"',
+        'u = "mysql://root:%(password)s@db/app"',
+        'u = "postgres://user:%s@db/app" % pw',
+        'u = "postgres://user:<password>@db/app"',
+        "TOKEN=${TOKEN:-${GH_TOKEN}}",
+        'x = btoa(user + ":" + pass)',
+    ],
+)
+def test_byte_prompts_escape_bytes_and_url_variable_placeholders_are_kept(text):
+    from repo2graph.security import redact_content
+
+    assert redact_content(text)[0] == text
+
+
+def test_a_compose_default_in_a_url_is_redacted_without_the_host():
+    from repo2graph.security import redact_content
+
+    text = "DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:-Rocket42qz}@db:5432/app"
+    out = redact_content(text)[0]
+    assert "Rocket42qz" not in out
+    assert out.endswith("}@db:5432/app")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '$auth = base64_encode("svc_report:%P");',
+        "const a = btoa(`${user}:%P`)",
+        'tok = b64encode(f"{user}:%P".encode())',
+        'tok = base64.urlsafe_b64encode(b"admin:%P")',
+        'a := base64.StdEncoding.EncodeToString([]byte("admin:%P"))',
+        'var a = Convert.ToBase64String(Encoding.ASCII.GetBytes("admin:%P"));',
+        'String a = Base64.encodeBase64String("admin:%P".getBytes());',
+        'AUTH=$(echo -n "deploy:%P" | base64)',
+        "DBPASS=%P",
+        "dbpass: %P",
+        "$dbpass = '%P';",
+        'smtppass = "%P"',
+        'const certPass = "%P";',
+        'jenkinsPass = "%P"',
+        'ADMIN_PASSWORD="${1:-%P}"',
+        "DATABASE_URL: postgres://app:${PGPW:-%P}@db:5432/app",
+        "BROKER_URL: amqp://guest:${RABBIT:-%P}@rabbit:5672//",
+    ],
+)
+def test_base64_helpers_glued_pass_names_and_positional_or_url_defaults_are_redacted(text):
+    from repo2graph.security import redact_content
+
+    secret = "Qu1et#River9"
+    assert secret not in redact_content(text.replace("%P", secret))[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "MAX_TOKENS: ${MAX_TOKENS:-409600}",
+        "JWT_TOKEN_LIFETIME: ${JWT_TOKEN_LIFETIME:-86400s}",
+        "PASSWORD_AUTH: ${PASSWORD_AUTH:-enabled}",
+        "TOKEN_STORAGE: ${TOKEN_STORAGE:-localStorage}",
+        "PRIVATE_KEY_FORMAT: ${PRIVATE_KEY_FORMAT:-pkcs8-pem}",
+        "const b = Buffer.from('http://localhost:3000/callback')",
+        'const b = Buffer.from("data:image/png;base64,iVBORw0KGgoAAAANSUhEUg")',
+        'Buffer.from("12:34:56:78:9a:bc")',
+        'expect(btoa("hello:world123")).toBe("x")',
+        "const u = btoa(`${user}:${password}`)",
+        'const renderPass = "ShadowMap_01";',
+        'var compilerPass = "inline-2";',
+        'clientPassThrough = "enabled-01"',
+    ],
+)
+def test_setting_defaults_non_auth_base64_strings_and_render_passes_are_kept(text):
+    from repo2graph.security import redact_content
+
+    assert redact_content(text)[0] == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "domainPass: %P",
+        "  developerPass: %P",
+        "spring.mail.domainPass=%P",
+        'mainPass = "%P"',
+        'certPass = "%P"',
+        'let creds = STANDARD.encode("svc_api:%P");',
+        'BASE64_STANDARD.encode(b"admin:%P")',
+        """AUTH=$(printf '%s' "admin:%P" | base64)""",
+        'echo -n "admin:%P" | openssl base64',
+        'base64 <<< "admin:%P"',
+        "Base64.encode('admin:%P')",
+        'DatatypeConverter.printBase64Binary("admin:%P".getBytes())',
+    ],
+)
+def test_glued_pass_names_with_password_values_and_more_base64_helpers_are_redacted(text):
+    from repo2graph.security import redact_content
+
+    secret = "Winter42!qz"
+    assert secret not in redact_content(text.replace("%P", secret))[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'gbufferPass = "gbuffer_pass_01"',
+        'highPass = "HP_200Hz"',
+        'testPass = "test-01"',
+        'expectedPass = "Expected-01"',
+        'boardingPass = "BP-2024-0815"',
+        'const char* blurPass = "GaussianBlur5x5";',
+        "renderPass: ShadowMap_01",
+        'btoa("Node:User123!")',
+        'Buffer.from("Product:SKU-9X2!")',
+    ],
+)
+def test_pass_named_labels_and_relay_ids_are_kept(text):
+    from repo2graph.security import redact_content
+
+    assert redact_content(text)[0] == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'api_key = args.api_key or "%P"',
+        'password = settings.get("password") or "%P"',
+        'const apiKey = opts.apiKey ?? "%P";',
+        'let password = env::var("DB_PASSWORD").unwrap_or("%P".to_string());',
+        'let password = std::env::var("P").unwrap_or_else(|_| "%P".into());',
+        'parser.add_argument("--password", default="%P")',
+        '@click.option("--token", default="%P")',
+        '#[arg(long, default_value = "%P")]\n    password: String,',
+        'const password = isProd ? "%P" : "dev";',
+        'password = (\n    "%P"\n)',
+        'password = \\\n    "%P"',
+        "ppk: |\n  PuTTY-User-Key-File-3: ssh-rsa\n  Private-Lines: 1\n  %P\n  Private-MAC: 3f9a1b\n",
+        'String key = "-----BEGIN PRIVATE KEY-----\\n"\n    + "MIIEow%P0123456789abcdefABCDEF\\n"\n'
+        '    + "-----END PRIVATE KEY-----";',
+        "const key = [\n  '-----BEGIN PRIVATE KEY-----',\n  'MIIEow%P0123456789abcdefABCDEF',\n"
+        "  '-----END PRIVATE KEY-----',\n].join('\\n');",
+    ],
+)
+def test_fallbacks_flag_defaults_split_values_and_built_keys_are_redacted(text):
+    from repo2graph.security import redact_content
+
+    secret = "Hq7vR2mXp9Lw4Kz8"
+    assert secret not in redact_content(text.replace("%P", secret))[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'token = request.headers.get("Authorization") or ""',
+        'api_key = args.api_key or os.environ.get("API_KEY")',
+        "const token = isAuth ? getToken() : null;",
+        'parser.add_argument("--token-file", default="token.txt")',
+        'const tokenType = data.token_type ?? "Bearer";',
+        'if s.startswith("-----BEGIN RSA PRIVATE KEY-----"):\n    pass',
+        'export const TOKEN_STORAGE_KEY = "myAppAuthTokenV2";',
+        'const ACCESS_TOKEN_KEY = "accessTokenV2";',
+        'REFRESH_TOKEN_COOKIE = "refreshToken2"',
+    ],
+)
+def test_code_fallbacks_format_checks_and_storage_key_names_are_kept(text):
+    from repo2graph.security import redact_content
+
+    assert redact_content(text)[0] == text
+
+
+def test_many_findings_on_one_long_line_stay_linear():
+    import time
+
+    from repo2graph.security import redact_content
+
+    line = "{" + ",".join(f'"password{i}": "Kx9mQ2vLpz{i:04d}"' for i in range(3000)) + "}"
+    t = time.perf_counter()
+    redact_content(line)
+    assert time.perf_counter() - t < 3  # was ~13 s at this size: a look back to the line start
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'headers["Authorization"] = "Token %P"',
+        'headers = {"Authorization": f"ApiKey %P"}',
+        'curl -H "Authorization: %PCd34" https://x',
+        'def get_api_key():\n    return "%P"',
+        '  get apiKey() { return "%P"; }',
+        'func apiKey() string { return "%P" }',
+        'const getApiKey = () => "%P";',
+        '    private val password by lazy { "%P" }',
+        '    password: Some("%P".into()),',
+        '    password: Some(String::from("%P")),',
+        'let k = env::var("API_KEY").unwrap_or(String::from("%P"));',
+        'x = "dckr_pat_%P12345678"',
+        'tok = "ya29.a0%P"',
+        'password = lambda: "%P"',
+        'password: {{ .Values.db.password | default "%P" | b64enc | quote }}',
+        'password = models.CharField(default="%P")',
+        'std::string token{"%P"};',
+    ],
+)
+def test_headers_getters_wrappers_vendor_prefixes_and_template_defaults_are_redacted(text):
+    from repo2graph.security import redact_content
+
+    secret = "Zq9xPt4vLm2wRk8sAb12"
+    assert secret not in redact_content(text.replace("%P", secret))[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "$password = $config['password'];",
+        "$apiKey = $_ENV['API_KEY'] ?? null;",
+        "my $password = $ENV{DB_PASSWORD};",
+        "my $token = $cfg->{token};",
+        'get_token = lambda: os.environ["TOKEN"]',
+        'headers = {"Authorization": f"Bearer {token}"}',
+        "Authorization: ${{ secrets.GH_TOKEN }}",
+        '  get tokenType() { return "Bearer"; }',
+        "password = models.CharField(max_length=128)",
+        'def get_api_key():\n    return os.environ["API_KEY"]',
+    ],
+)
+def test_array_and_hash_reads_lambdas_and_header_expressions_are_kept(text):
+    from repo2graph.security import redact_content
+
+    assert redact_content(text)[0] == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'public string ApiKey { get; set; } = "%P";',
+        'public required string Password { get; init; } = "%P";',
+        'let token: String = String::from("%P");',
+        'let token: Option<String> = Some("%P".to_string());',
+        'var apiKey: String? = "%P"',
+        'APIKey string `envconfig:"API_KEY" default:"%P"`',
+        'Password string `env:"DB_PASSWORD" envDefault:"%P"`',
+        'new BasicAWSCredentials(\n    "AKIAZQ9XK2MPW8RTY4NB",\n    "%PAbCdEfGhIjKlMnOpQ")',
+    ],
+)
+def test_typed_declarations_auto_properties_tag_defaults_and_split_aws_pairs_are_redacted(text):
+    from repo2graph.security import redact_content
+
+    secret = "Zq9xK2mPw8RtY4nB7vLc3Hd"
+    assert secret not in redact_content(text.replace("%P", secret))[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "data class Cfg(val apiKey: String?, val password: String?)",
+        "func auth(token: String?) -> Bool",
+        '@field:JsonProperty("api_key") val apiKey: String?,',
+        "var apiKey: String? = BuildConfig.API_KEY",
+        'public string ApiKey { get; set; } = "";',
+    ],
+)
+def test_nullable_type_annotations_are_kept(text):
+    from repo2graph.security import redact_content
+
+    assert redact_content(text)[0] == text
+
+
+_R49 = "Xk9vQ2mPz7Lr4Tn8Wq3e"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # URL userinfo with an empty user (Heroku Redis TLS, NATS, any scheme)
+        "REDIS_TLS_URL=rediss://:%P@ec2-1-2-3-4.compute-1.amazonaws.com:6380",
+        'x = "nats://:%P@h:4222"',
+        "https://:%P@h/x",
+        # a spaced label
+        '"API Key": "%P"',
+        "Secret Key: %P",
+        "Private Key: %P",
+        # salts and peppers
+        "      WORDPRESS_NONCE_SALT: %P",
+        "define('NONCE_SALT', '%P');",
+        "HASH_SALT=%P",
+        "'salt' => '%P',",
+        'pepper = "%P"',
+        # pre-shared keys
+        'network={\n    ssid="office"\n    psk="%P"\n}',
+        "[wifi-security]\npsk=%P",
+        ': PSK "%P"',
+        # a credential column in a CSV/TSV/Markdown table
+        "name,url,username,password\nprod,https://x,admin,%P",
+        "id\tapi_key\towner\n1\t%P\tbob",
+        "| env | user | password |\n|---|---|---|\n| prod | admin | %P |",
+        # labelled values in documents
+        "**Password:** %P",
+        "<b>Token:</b> %P",
+        "Password - %P",
+        "Default password is `%P`",
+    ],
+)
+def test_round_49_secret_shapes_are_redacted(text):
+    assert _R49 not in redact_content(text.replace("%P", _R49))[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "DB_PASSWORD: op://vault/item/password",  # a 1Password reference
+        "export API_KEY=op://dev/stripe/credential",
+        "            password,\n            hide_input=True,\n            err=True,",  # code, not CSV
+        "salt = os.urandom(16)",
+        "basalt: granite",
+        "Get an API key from the dashboard",
+        "Password - required",
+        "http://host:443?contact=a@b",
+    ],
+)
+def test_round_49_lookalikes_stay_visible(text):
+    assert redact_content(text)[0] == text
+
+
+def test_a_run_of_spaces_after_a_key_is_scanned_in_linear_time():
+    start = time.perf_counter()
+    list(security.UNQUOTED_SECRET_RE.finditer("api_key:" + " " * 300_000))
+    assert time.perf_counter() - start < 1.2  # 2.4 s when every space started a 40-char key
+
+
+def test_per_match_line_scans_are_bounded_on_a_one_line_file():
+    text = "x" * 10_000 + "\n" + "y" * 10_000
+    assert security._line_start(text, 20_000) == 20_000 - 4096
+    assert security._line_start(text, 10_500) == 10_001
+    # A possessive value: `password=password=...` cannot backtrack 1024 characters per match.
+    assert "{16,1024}+)" in security._LOOSE_SECRET_RE.pattern
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # An XML secret element with attributes, a `<Value>` child, a short tag, pretty-printed
+        '<Pass encoding="base64">%P</Pass>\n',
+        '<wsse:Password Type="http://docs.oasis-open.org/wss#PasswordText">%P</wsse:Password>\n',
+        "<AdministratorPassword>\n  <Value>%P</Value>\n  <PlainText>true</PlainText>\n"
+        "</AdministratorPassword>\n",
+        "<pwd>%P</pwd>\n",
+        "<SecretKey>%P</SecretKey>\n",
+        "<keyPass>%P</keyPass>\n",
+        "<password>\n    %P\n</password>\n",
+        "<key>password</key>\n<data>%P</data>\n",
+        '<data name="ApiKey" xml:space="preserve">\n  <value>%P</value>\n</data>\n',
+        '<string name="google_maps_key" translatable="false">%P</string>\n',
+        # A vendor key named for its service
+        'consumer_key = "%P"\n',
+        'const weatherKey = "%P";\n',
+        "params = {'appid': '%P'}\n",
+        'url = f"https://api.openweathermap.org/data/2.5/weather?q=x&appid=%P"\n',
+        'headers = {"Ocp-Apim-Subscription-Key": "%P"}\n',
+        "x-functions-key: %P\n",
+        # CloudFormation: a password parameter's default
+        "Parameters:\n  DBPassword:\n    Type: String\n    NoEcho: true\n    Default: %P\n",
+    ],
+)
+def test_round_50_secret_shapes_are_redacted(text):
+    assert _R49 not in redact_content(text.replace("%P", _R49))[0]
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        # Each token split in two: an invented fixture GitHub's push protection reads as real.
+        "xai-" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5BcDeFgHiJkLmNoPqRsTuVwXyZ0123456789abcdefghij",
+        "r8_aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5BcD",
+        "secret_aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5BcDeFgH",
+        "dp.st." + "prd.aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5BcDeFgHi",
+        "sk." + "eyJ1IjoiYm9iIiwiYSI6ImNrMWFiY2RlZjAxMjM0NTY3ODkwYWJjZCJ9.aB3dE5fG7hJ9kL1mN3pQ5r",
+        "aB3dE5fG7hJ9kL.atlasv1.aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5BcDeFgHiJkLmNoPqRsTuVwXyZ0123456789ab",
+    ],
+)
+def test_a_vendor_token_is_redacted_with_no_key_naming_it(token):
+    assert token not in redact_content(f'client = Client("{token}")\n')[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Design tokens, prices and labels under a "token" column are no credentials
+        "| Token | Value |\n|---|---|\n| color.brand.500 | #ff0000 |\n| font.size.h1 | 2.5rem |\n",
+        "| Model | Input token | Output token |\n|---|---|---|\n| gpt-4o | $2.50/1M | $10.00/1M |\n",
+        "endpoint,auth_token,rate\n/api,OAuth2,100\n/v2,APIKey-v2,50\n",
+        "| Rule | Password |\n|---|---|\n| min length | 12 characters |\n",
+        "<bypass>localhost-only</bypass>\n",
+        'cache_key = "user:profile:12345678:v2"\n',
+    ],
+)
+def test_round_50_lookalikes_stay_visible(text):
+    assert redact_content(text)[0] == text
+
+
+def test_a_run_of_underscores_is_scanned_in_linear_time():
+    start = time.perf_counter()
+    redact_content("_" * 200_000)
+    redact_content("__a" * 60_000)
+    assert time.perf_counter() - start < 3.0
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [r"(?i)api[-_]?key|password", r"\bsb_secret_[A-Za-z0-9]{20}", r"(?:abc|cde)fg", r"abc(?!x)def"],
+)
+def test_a_rule_needle_is_held_by_every_match(pattern):
+    rx = re.compile(pattern)
+    needles = security._required_literals(rx)
+    assert needles is not None
+    for sample in ("API-KEY", "PASSWORD", "sb_secret_" + "A" * 20, "abcfg", "cdefg", "abcdef"):
+        if rx.search(sample):
+            assert any(n in security._fold(sample) for n in needles)
+
+
+def test_a_rule_needle_survives_letters_case_folding_maps_to_ascii():
+    # `(?i)` matches U+0131 and U+0130 as `i`, U+017F as `s`: the needle check must too
+    text = "pr\u0131vate_key = 'Xk9vQ2mPz7Lr4Tn8Wq3e'"
+    rx = re.compile(r"(?i)private_key")
+    assert rx.search(text)
+    assert all(n in security._fold(text) for n in security._required_literals(rx) or ())
+    assert "secret" in security._fold("\u017fecret") and "pin" in security._fold("P\u0130N")
+
+
+def test_only_rules_that_cannot_span_lines_are_scanned_from_keyword_lines():
+    assert security._line_local(r"""(?P<value>[^"'\s]{6,99})""")
+    assert not security._line_local(r"a[^>]{0,200}?b")
+    assert not security._line_local(r"a\s*b")
+    assert not security._line_local(r"a\Wb")
+    multi = [rx for rx in security._CLI_KEYWORD_RULES if not security._line_local(rx.pattern)]
+    assert multi == []
+
+
+def test_a_name_then_value_flag_pair_is_scanned_in_linear_time():
+    # CodeQL py/redos: the flags between `--name` and `--value` once matched many ways
+    start = time.perf_counter()
+    list(security.WRAPPED_VALUE_RE.finditer("--name password" + "\t=!\t---" * 5000))
+    list(security.WRAPPED_VALUE_RE.finditer("--name password" + " --a =b" * 20000))
+    assert time.perf_counter() - start < 1.0
+    text = f"aws ssm put-parameter --name /prod/db/password --type SecureString --value {_R49}"
+    assert _R49 not in redact_content(text)[0]

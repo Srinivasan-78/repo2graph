@@ -145,6 +145,17 @@
       "generated_at": "2026-10-12T08:39:54Z"
     },
     {
+      "repository": "https://github.com/terraform-aws-modules/terraform-aws-vpc",
+      "commit": "de96717ffa9ef9315ea14687055c0d53f85db5c6",
+      "repo2graph_version": "5.3.0",
+      "files": 111,
+      "nodes": 2076,
+      "edges": 4857,
+      "clone_seconds": 2.6,
+      "build_seconds": 1.7,
+      "generated_at": "2026-12-21T08:52:23Z"
+    },
+    {
       "repository": "https://github.com/nvm-sh/nvm",
       "commit": "2c3c81460220c3164d991cfcd68f130dc85e25e2",
       "repo2graph_version": "5.3.0",

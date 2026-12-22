@@ -1,6 +1,38 @@
 {
-  "markdown": "# Repo map: mini_src\n\nfiles: 5  nodes: 11  edges: 12\nlanguages: python=3, md=1\n\n## Most depended-on files\n- pkg/audit.py (in=1)\n\n## Most called symbols\n- pkg/audit.py::audit_event (function, in=1)\n\n## Top entry points\n- `route_request` - pkg/gateway.py (reach 1)\n\n---\n\n### [cite: docs/notes.md:1-9] `docs/notes.md` (seed)\n# Notes\n\nThe gateway dispatches an inbound request to a handler.\n# Notes\n\nThe gateway dispatches an inbound request to a handler.\n# Notes\n\nThe gateway dispatches an inbound request to a handler.\n\n\n### [cite: pkg/audit.py:2-7] `audit_event` (seed)\ndef audit_event(name):\n    \"\"\"Append one entry to the tamper evident journal of handled events.\n\n    The journal is append only so that a later reader can replay it verbatim.\n    \"\"\"\n    return {\"event\": name}\n\n### [cite: pkg/gateway.py:5-13] `route_request` (seed)\ndef route_request(request):\n    \"\"\"Dispatch one inbound request to its handler and record the outcome.\n\n    The router keeps no state of its own, which makes it safe to call from any\n    worker thread, and it deliberately never touches a socket or a clock.\n    \"\"\"\n    handler = request.get(\"handler\")\n    audit_event(handler)\n    return handler\n\n",
+  "markdown": "# Repo map: mini_src\n\nfiles: 5  nodes: 11  edges: 12\nlanguages: python=3, md=1\n\n## Most depended-on files\n- pkg/audit.py (in=1)\n\n## Most called symbols\n- pkg/audit.py::audit_event (function, in=1)\n\n## Top entry points\n- `route_request` - pkg/gateway.py (reach 1)\n\n---\n\n### [cite: pkg/gateway.py:5-13] `route_request` (seed)\ndef route_request(request):\n    \"\"\"Dispatch one inbound request to its handler and record the outcome.\n\n    The router keeps no state of its own, which makes it safe to call from any\n    worker thread, and it deliberately never touches a socket or a clock.\n    \"\"\"\n    handler = request.get(\"handler\")\n    audit_event(handler)\n    return handler\n\n### [cite: docs/notes.md:1-9] `docs/notes.md` (seed)\n# Notes\n\nThe gateway dispatches an inbound request to a handler.\n# Notes\n\nThe gateway dispatches an inbound request to a handler.\n# Notes\n\nThe gateway dispatches an inbound request to a handler.\n\n\n### [cite: pkg/audit.py:2-7] `audit_event` (seed)\ndef audit_event(name):\n    \"\"\"Append one entry to the tamper evident journal of handled events.\n\n    The journal is append only so that a later reader can replay it verbatim.\n    \"\"\"\n    return {\"event\": name}\n\n",
   "chunks": [
+    {
+      "id": "sym:pkg/gateway.py::route_request",
+      "node_id": "sym:pkg/gateway.py::route_request",
+      "type": "symbol",
+      "kind": "function",
+      "path": "pkg/gateway.py",
+      "lang": "python",
+      "name": "route_request",
+      "qualname": "route_request",
+      "start_line": 5,
+      "end_line": 13,
+      "entrypoint": true,
+      "callers": [],
+      "callees": [
+        "pkg/audit.py::audit_event"
+      ],
+      "callees_external": [
+        "get"
+      ],
+      "caller_edges": [],
+      "callee_edges": [
+        {
+          "target": "pkg/audit.py::audit_event",
+          "edge_type": "CALLS",
+          "edge_direction": "outbound"
+        }
+      ],
+      "base_edges": [],
+      "text": "def route_request(request):\n    \"\"\"Dispatch one inbound request to its handler and record the outcome.\n\n    The router keeps no state of its own, which makes it safe to call from any\n    worker thread, and it deliberately never touches a socket or a clock.\n    \"\"\"\n    handler = request.get(\"handler\")\n    audit_event(handler)\n    return handler",
+      "score": 4.817,
+      "why": "seed"
+    },
     {
       "id": "file:docs/notes.md",
       "node_id": "file:docs/notes.md",
@@ -51,43 +83,43 @@
       "base_edges": [],
       "text": "def audit_event(name):\n    \"\"\"Append one entry to the tamper evident journal of handled events.\n\n    The journal is append only so that a later reader can replay it verbatim.\n    \"\"\"\n    return {\"event\": name}",
       "score": 0.418,
-      "why": "seed"
-    },
-    {
-      "id": "sym:pkg/gateway.py::route_request",
-      "node_id": "sym:pkg/gateway.py::route_request",
-      "type": "symbol",
-      "kind": "function",
-      "path": "pkg/gateway.py",
-      "lang": "python",
-      "name": "route_request",
-      "qualname": "route_request",
-      "start_line": 5,
-      "end_line": 13,
-      "entrypoint": true,
-      "callers": [],
-      "callees": [
-        "pkg/audit.py::audit_event"
-      ],
-      "callees_external": [
-        "get"
-      ],
-      "caller_edges": [],
-      "callee_edges": [
-        {
-          "target": "pkg/audit.py::audit_event",
-          "edge_type": "CALLS",
-          "edge_direction": "outbound"
-        }
-      ],
-      "base_edges": [],
-      "text": "def route_request(request):\n    \"\"\"Dispatch one inbound request to its handler and record the outcome.\n\n    The router keeps no state of its own, which makes it safe to call from any\n    worker thread, and it deliberately never touches a socket or a clock.\n    \"\"\"\n    handler = request.get(\"handler\")\n    audit_event(handler)\n    return handler",
-      "score": 4.817,
       "why": "seed"
     }
   ],
   "seeds": [
     {
+      "id": "sym:pkg/gateway.py::route_request",
+      "node_id": "sym:pkg/gateway.py::route_request",
+      "type": "symbol",
+      "kind": "function",
+      "path": "pkg/gateway.py",
+      "lang": "python",
+      "name": "route_request",
+      "qualname": "route_request",
+      "start_line": 5,
+      "end_line": 13,
+      "entrypoint": true,
+      "callers": [],
+      "callees": [
+        "pkg/audit.py::audit_event"
+      ],
+      "callees_external": [
+        "get"
+      ],
+      "caller_edges": [],
+      "callee_edges": [
+        {
+          "target": "pkg/audit.py::audit_event",
+          "edge_type": "CALLS",
+          "edge_direction": "outbound"
+        }
+      ],
+      "base_edges": [],
+      "text": "def route_request(request):\n    \"\"\"Dispatch one inbound request to its handler and record the outcome.\n\n    The router keeps no state of its own, which makes it safe to call from any\n    worker thread, and it deliberately never touches a socket or a clock.\n    \"\"\"\n    handler = request.get(\"handler\")\n    audit_event(handler)\n    return handler",
+      "score": 4.817,
+      "why": "seed"
+    },
+    {
       "id": "file:docs/notes.md",
       "node_id": "file:docs/notes.md",
       "type": "file",
@@ -137,38 +169,6 @@
       "base_edges": [],
       "text": "def audit_event(name):\n    \"\"\"Append one entry to the tamper evident journal of handled events.\n\n    The journal is append only so that a later reader can replay it verbatim.\n    \"\"\"\n    return {\"event\": name}",
       "score": 0.418,
-      "why": "seed"
-    },
-    {
-      "id": "sym:pkg/gateway.py::route_request",
-      "node_id": "sym:pkg/gateway.py::route_request",
-      "type": "symbol",
-      "kind": "function",
-      "path": "pkg/gateway.py",
-      "lang": "python",
-      "name": "route_request",
-      "qualname": "route_request",
-      "start_line": 5,
-      "end_line": 13,
-      "entrypoint": true,
-      "callers": [],
-      "callees": [
-        "pkg/audit.py::audit_event"
-      ],
-      "callees_external": [
-        "get"
-      ],
-      "caller_edges": [],
-      "callee_edges": [
-        {
-          "target": "pkg/audit.py::audit_event",
-          "edge_type": "CALLS",
-          "edge_direction": "outbound"
-        }
-      ],
-      "base_edges": [],
-      "text": "def route_request(request):\n    \"\"\"Dispatch one inbound request to its handler and record the outcome.\n\n    The router keeps no state of its own, which makes it safe to call from any\n    worker thread, and it deliberately never touches a socket or a clock.\n    \"\"\"\n    handler = request.get(\"handler\")\n    audit_event(handler)\n    return handler",
-      "score": 4.817,
       "why": "seed"
     }
   ],

@@ -551,7 +551,7 @@ def test_cli_doc_tables_cover_every_flag_of_the_retrieval_commands():
         assert flag in explain, flag
 
 
-def test_build_reports_the_resolved_absolute_out_path(tmp_path, capsys):
+def test_build_reports_the_resolved_absolute_out_path(tmp_path, monkeypatch, capsys):
     """`build` reports the resolved index path, not the `-o` argument verbatim.
 
     A relative `out` in the report sends a reader looking in whichever directory
@@ -570,6 +570,8 @@ def test_build_reports_the_resolved_absolute_out_path(tmp_path, capsys):
         "def go():\n    return TITLE\n",
         encoding="utf-8",
     )
+    # A relative `-o` resolves against the cwd: never let that be the checkout.
+    monkeypatch.chdir(tmp_path)
     assert main(["build", str(repo), "-o", ".r2g"]) == 0
     report = json.loads(capsys.readouterr().out)
     assert Path(report["out"]).is_absolute(), report["out"]

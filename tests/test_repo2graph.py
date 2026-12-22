@@ -112,7 +112,7 @@ def test_parse_extracts_symbols_calls_and_imports():
     pf = parse_source(PKG_MAIN.encode(), "python")
     kinds = {s.qualname: s.kind for s in pf.symbols}
     assert kinds["Runner"] == "class"
-    assert kinds["Runner.run"] == "function"
+    assert kinds["Runner.run"] == "method"
     assert kinds["entry"] == "function"
     run = next(s for s in pf.symbols if s.qualname == "Runner.run")
     assert "helper" in run.calls
@@ -256,7 +256,11 @@ def test_build_lua_calls_edge(tmp_path):
 
 
 def test_import_targets_python():
-    assert import_targets("from .util import helper", "python") == [".util"]
+    assert import_targets("from .util import helper", "python") == [".util.helper"]
+    assert import_targets("from .routers import users, items", "python") == [
+        ".routers.users",
+        ".routers.items",
+    ]
     assert import_targets("import os, sys as system", "python") == ["os", "sys"]
 
 
@@ -266,6 +270,19 @@ def test_import_targets_relative_bare_dot():
     fix, import_targets() returned ["."]/[".."] and dropped the names entirely."""
     assert import_targets("from . import utils", "python") == [".utils"]
     assert import_targets("from .. import utils, foo", "python") == ["..utils", "..foo"]
+
+
+def test_resolve_import_relative_names_prefer_a_submodule_then_the_module():
+    files = {"app/__init__.py", "app/main.py", "app/util.py", "app/routers/__init__.py"}
+    files |= {"app/routers/users.py"}
+    ctx = path_index(files)
+    assert resolve_import(".routers.users", "app/main.py", "python", files, ctx) == (
+        "app/routers/users.py"
+    )
+    assert resolve_import(".util.helper", "app/main.py", "python", files, ctx) == "app/util.py"
+    assert resolve_import(".routers.get_db", "app/main.py", "python", files, ctx) == (
+        "app/routers/__init__.py"
+    )
 
 
 def test_resolve_import_relative_bare_dot():
@@ -644,9 +661,12 @@ def test_parse_formats_rejects_unknown():
         parse_formats("jsonl,parquet")
 
 
+FORMATS_ALL = ("jsonl", "graphml", "cypher", "overview", "html")
+
+
 def test_build_writes_all_artifacts(tmp_path, sample_repo, capsys):
     out = tmp_path / "idx"
-    main(["build", str(sample_repo), "-o", str(out)])
+    main(["build", str(sample_repo), "-o", str(out), "--formats", ",".join(FORMATS_ALL)])
     for name in (
         "nodes.jsonl",
         "edges.jsonl",
@@ -669,7 +689,7 @@ def test_build_writes_all_artifacts(tmp_path, sample_repo, capsys):
 
 def test_output_is_split_into_human_and_agent_sections(tmp_path, sample_repo, capsys):
     out = tmp_path / "idx"
-    main(["build", str(sample_repo), "-o", str(out)])
+    main(["build", str(sample_repo), "-o", str(out), "--formats", ",".join(FORMATS_ALL)])
     assert sorted(p.name for p in (out / "human").iterdir()) == [
         "CHANGELOG.md",
         "graph.graphml",
@@ -1834,8 +1854,12 @@ def test_action_and_workflow_format_defaults_are_valid_cli_formats():
 
     index_repo = (WORKFLOW_DIR / "index-repo.yml").read_text(encoding="utf-8")
     spec = _defaults(_action_text())["formats"]
-    assert parse_formats(spec) == set(FORMATS)
+    assert parse_formats(spec) <= set(FORMATS)
+    # The Action, the workflow and the CLI write the same set unless told otherwise.
     assert spec in index_repo
+    from repo2graph.cli import _common_flags
+
+    assert spec == _common_flags().get_default("formats")
 
 
 def test_workflows_only_pass_inputs_and_read_outputs_the_action_declares():
@@ -2540,7 +2564,7 @@ protocol Named {
     assert pf.symbols, "swift grammar produced no symbols"
     kinds = {s.qualname: s.kind for s in pf.symbols}
     assert kinds["Greeter"] == "class"
-    assert kinds["Greeter.greet"] == "function"
+    assert kinds["Greeter.greet"] == "method"
     assert kinds["Named"] == "protocol"
     greet = next(s for s in pf.symbols if s.qualname == "Greeter.greet")
     assert "print" in greet.calls and "helper" in greet.calls
@@ -2841,7 +2865,10 @@ def test_graph_warns_once_past_the_large_graph_threshold(monkeypatch, capsys):
         g.add_node(f"file:{i}", type="file")
     err = capsys.readouterr().err
     assert err.count("warning: graph has grown past") == 1
-    assert "with no size limit set; pass max_files= to build() to bound memory use." in err
+    assert (
+        "with no size limit set; pass --max-files (CLI) or max_files= (build()) to bound memory use."
+        in err
+    )
 
 
 def test_graph_warns_with_max_files_context(monkeypatch, capsys):

@@ -59,8 +59,10 @@ def test_repo_search_takes_repo_map(orders):
 
     assert _heading(orders) not in search()
     assert _heading(orders) in search(repo_map=True)
-    # Anything but a real boolean leaves the answer as it was.
-    assert search(repo_map="yes") == search() == search(repo_map=False)
+    # Anything but a real boolean leaves the answer as it was, with a note (#45).
+    assert search() == search(repo_map=False)
+    noted = search(repo_map="yes")
+    assert noted == "_note: repo_map='yes' is not true or false; used the default._\n\n" + search()
 
 
 def test_a_pack_holds_source_lines_not_generated_headers(orders):
@@ -83,8 +85,8 @@ def test_spare_budget_goes_to_further_definitions_unless_k_was_chosen(tmp_path):
     for k in (3, 12):
         assert len(idx.pack_context(QUERY, k=k, hops=0)["seeds"]) == k
     assert len(idx.pack_context(QUERY, hops=0, fill=False)["seeds"]) == 8
-    # An unbounded budget has no spare to spend, and a page is exactly k seeds.
-    assert len(idx.pack_context(QUERY, hops=0, budget_chars=0)["seeds"]) == 8
+    # No budget holds at least what any budget does; a page is exactly k seeds.
+    assert len(idx.pack_context(QUERY, hops=0, budget_chars=0)["seeds"]) > 8
     assert len(idx.pack_context(QUERY, hops=0, seed_offset=0)["seeds"]) == 8
     ids = [c["id"] for c in idx.pack_context(QUERY)["chunks"]]
     assert len(ids) == len(set(ids))
@@ -103,6 +105,10 @@ def test_a_symbol_split_by_size_is_packed_whole_with_a_true_citation(tmp_path):
     (part,) = idx.pack_context("balance books", budget_chars=6000)["seeds"]
     s, e = part["start_line"], part["end_line"]
     assert s > 1 and part["text"].rstrip("\n").split("\n") == source[s - 1 : e]
+    # The whole symbol stands for its own part, not for another candidate.
+    credit: list[int] = []
+    out = idx.pack_context("balance books", budget_chars=0, k=1, credit=credit)
+    assert len(out["seeds"]) == 1 and credit[:1] == [0], credit
 
 
 def test_a_file_the_parser_named_few_symbols_in_can_give_several_seeds(tmp_path):
@@ -192,3 +198,22 @@ def test_long_queries_limit_infix_matching_but_keep_exact_matches(tmp_path):
     assert matches("keep") == {"net.py"}
     assert matches(longer_terms + " keep") == set()
     assert matches(longer_terms + " keepalive") == {"net.py"}
+
+
+def test_a_filler_is_credited_with_the_copy_it_suppressed(tmp_path):
+    copy = (
+        "def ledger_round(amount, places):\n    scaled = amount * (10 ** places)\n"
+        "    return int(scaled + 0.5) / (10 ** places)\n"
+    )
+    files = {
+        "main.py": "def ledger_balance(ledger):\n    return sum(ledger)  # ledger balance\n",
+        "a/fmt.py": copy,
+        "b/fmt.py": copy,
+    }
+    idx = _index(tmp_path, files)
+    credit: list[int] = []
+    out = idx.pack_context("ledger balance", budget_chars=4000, k=1, fill=True, credit=credit)
+    ids = [c["id"] for c in out["chunks"]]
+    assert sum("fmt.py" in i for i in ids) == 1, ids
+    # A merge that drops the packed copy must count the suppressed one too.
+    assert credit[next(n for n, i in enumerate(ids) if "fmt.py" in i)] == 1, credit

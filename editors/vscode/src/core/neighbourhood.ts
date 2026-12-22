@@ -41,6 +41,8 @@ export interface NeighboursPayload {
   neighbours: NeighbourRow[];
   cochange: CochangeRow[];
   truncated: boolean;
+  /** More co-changed files exist than `cochange` lists (absent from older servers). */
+  cochange_truncated?: boolean;
   next_cursor?: string | null;
 }
 
@@ -58,6 +60,7 @@ export interface Neighbourhood {
   sections: Section[];
   cochange: CochangeRow[];
   truncated: boolean;
+  cochangeTruncated: boolean;
   nextCursor: string | null;
   notes: string[];
   stale: boolean;
@@ -235,6 +238,7 @@ export class SymbolNavigator {
       sections: groupSections(payload.neighbours),
       cochange: payload.cochange ?? [],
       truncated: payload.truncated,
+      cochangeTruncated: payload.cochange_truncated ?? false,
       nextCursor: payload.next_cursor ?? null,
       notes: allNotes,
       stale: allNotes.some(isStaleNote),
@@ -247,13 +251,16 @@ export class SymbolNavigator {
     if (!current.nextCursor) {
       return current;
     }
-    const { payload } = await this.neighbours(current.node.node_id, current.nextCursor);
+    const { payload, notes } = await this.neighbours(current.node.node_id, current.nextCursor);
     const rows = [...current.sections.flatMap((s) => s.rows), ...payload.neighbours];
+    const allNotes = [...new Set([...current.notes, ...notes])];
     const next: Neighbourhood = {
       ...current,
       sections: groupSections(rows),
       truncated: payload.truncated,
       nextCursor: payload.next_cursor ?? null,
+      notes: allNotes,
+      stale: current.stale || allNotes.some(isStaleNote),
     };
     if (this.last?.node.node_id === next.node.node_id) {
       this.last = next;

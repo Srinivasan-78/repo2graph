@@ -292,7 +292,8 @@ LANG_CFG: dict[str, LangConfig] = {
             "method_declaration": "method",
             "type_spec": "type",
         },
-        "call_types": {"call_expression"},
+        # `type_conversion_expression`: how `util.Generic[int](x)` parses.
+        "call_types": {"call_expression", "type_conversion_expression"},
         "import_types": {"import_spec"},
         "doc": "line",
     },
@@ -313,7 +314,9 @@ LANG_CFG: dict[str, LangConfig] = {
         "kind_map": {
             "method_declaration": "method",
             "constructor_declaration": "method",
+            "compact_constructor_declaration": "method",
             "class_declaration": "class",
+            "record_declaration": "class",
             "interface_declaration": "interface",
             "enum_declaration": "enum",
         },
@@ -346,6 +349,7 @@ LANG_CFG: dict[str, LangConfig] = {
         "kind_map": {
             "method_declaration": "method",
             "class_declaration": "class",
+            "record_declaration": "class",
             "interface_declaration": "interface",
             "struct_declaration": "struct",
         },
@@ -737,6 +741,14 @@ def _name_of(src: bytes, node: Node, lang: str) -> str | None:
     return None
 
 
+def _generic_callee(fn: Node) -> Node:
+    """The callee under explicit type arguments: Rust `util::ident::<i32>`, Go
+    `util.Generic[int]`."""
+    if fn.type in ("generic_function", "generic_type"):
+        return fn.child_by_field_name("function") or fn.child_by_field_name("type") or fn
+    return fn
+
+
 def _callee_name(src: bytes, node: Node) -> str | None:
     # "method": Ruby's `call`, whose first named child is the receiver.
     # "macro": Rust `macro_invocation`.
@@ -753,6 +765,9 @@ def _callee_name(src: bytes, node: Node) -> str | None:
             fn = node.named_children[0]
         else:
             return None
+    if node.type == "type_conversion_expression" and fn.type != "generic_type":
+        return None  # Go `[]byte(x)`: a conversion; `util.Box[int](x)` is a call
+    fn = _generic_callee(fn)
     txt = _text(src, fn).strip()
     if not txt:
         return None
@@ -829,9 +844,11 @@ def _receiver_of(src: bytes, node: Node) -> tuple[str, bool]:
         gap = src[recv.end_byte : meth.start_byte] if meth is not None else b""
         return head, b"::" in gap
     fn = node.child_by_field_name("function")
+    if fn is None and node.type == "type_conversion_expression":
+        fn = node.child_by_field_name("type")
     if fn is None:
         return "", False
-    return _split_receiver_text(_text(src, fn).strip())
+    return _split_receiver_text(_text(src, _generic_callee(fn)).strip())
 
 
 def _classify_receiver(
@@ -848,6 +865,8 @@ def _classify_receiver(
     """
     if not head:
         return "none"
+    if lang == "rust" and head.split("::")[0] == "super":
+        return "other"  # `super::fm()`: the parent module, not a base class
     if head in _SELF_RECEIVERS or head in self_names or head.startswith("super("):
         return "self"
     if head in _LANG_SELF_RECEIVERS.get(lang, ()):
@@ -1638,6 +1657,8 @@ def _js_import_details(raw: str) -> list[ImportDetail]:
     module = m.group(1) if m else ""
     named = _JS_NAMED_RE.search(raw)
     names = _JS_COMMENT_RE.sub("", named.group(1)) if named else ""
+    if names and not raw.lstrip().startswith(("import", "export")):
+        names = re.sub(r"\s*:\s*", " as ", names)  # `{ add: plus } = require(...)`
     details = _named_imports(raw, names, module)
     ns = _JS_NAMESPACE_RE.search(raw)
     if ns:
@@ -1785,7 +1806,73 @@ def _cpp_retry_helps(parser: Parser, root: Node, source: bytes, filepath: Path |
 
 
 #: Grammars whose imports are ordinary nodes, told apart by their text.
-_IMPORTS_BY_TEXT = {"ruby": {"call"}, "bash": {"command"}, "hcl": {"attribute"}}
+_IMPORTS_BY_TEXT = {
+    "ruby": {"call"},
+    "bash": {"command"},
+    "hcl": {"attribute"},
+    # CommonJS `require('./x')`: the module system jest and node tests still use.
+    "javascript": {"call_expression"},
+    "typescript": {"call_expression"},
+    "tsx": {"call_expression"},
+}
+
+
+_CJS_EXPORT_TARGETS = ("exports", "module.exports")
+
+
+def _cjs_forwarding(src: bytes, call: Node) -> str | None:
+    """The raw import text for a `require()` a CommonJS barrel forwards, else None:
+    `module.exports = {...require('./x'), own}`, `{ w: require('./x').w }`,
+    `module.exports = require('./x')`, `exports.x = require('./x')`,
+    `Object.assign(module.exports, require('./x'))`, and
+    `const x = require('./x'); module.exports = {...x}`."""
+    up = call.parent
+    while up is not None and up.type in ("member_expression", "parenthesized_expression"):
+        up = up.parent  # `require('./x').work`
+    if up is not None and up.type in ("spread_element", "pair") and up.parent is not None:
+        up = up.parent.parent if up.parent.type == "object" else None
+    elif up is not None and up.type == "arguments" and up.parent is not None:
+        fn = up.parent.child_by_field_name("function")
+        first = up.named_children[0] if up.named_children else None
+        if (
+            fn is not None
+            and _text(src, fn) == "Object.assign"
+            and first is not None
+            and _text(src, first) in _CJS_EXPORT_TARGETS
+        ):
+            return _text(src, up.parent).strip()
+        return None
+    elif up is not None and up.type == "variable_declarator":
+        name = up.child_by_field_name("name")
+        if (
+            name is not None
+            and name.type == "identifier"
+            and _exported_later(src, _text(src, name))
+        ):
+            return "module.exports = " + _text(src, call).strip()
+        return None
+    if up is None or up.type != "assignment_expression":
+        return None
+    left = up.child_by_field_name("left")
+    lhs = _text(src, left) if left is not None else ""
+    if lhs in _CJS_EXPORT_TARGETS or lhs.startswith(("exports.", "module.exports.")):
+        return _text(src, up).strip()
+    return None
+
+
+def _exported_later(src: bytes, name: str) -> bool:
+    """Whether the file hands `name` on: `module.exports = {...name}`, `= name`,
+    `exports.x = name`, `Object.assign(module.exports, name)`."""
+    n = re.escape(name)
+    text = src.decode("utf8", "replace")
+    return (
+        re.search(
+            rf"(?:module\.)?exports(?:\.\w+)?\s*=\s*(?:{n}\b|\{{[^}}]*\b{n}\b)"
+            rf"|Object\.assign\(\s*(?:module\.)?exports\s*,[^)]*\b{n}\b",
+            text,
+        )
+        is not None
+    )
 
 
 def _import_statement(
@@ -1797,6 +1884,24 @@ def _import_statement(
         return _text(src, node).strip()
     if lang == "ruby" and ntype == "call":
         if _callee_name(src, node) in ("require", "require_relative", "load"):
+            return _text(src, node).strip()
+    elif ntype == "call_expression" and lang in ("javascript", "typescript", "tsx"):
+        args = node.child_by_field_name("arguments")
+        fn = node.child_by_field_name("function")
+        literal = args is not None and [c.type for c in args.named_children] == ["string"]
+        # A bare `require` only: `registry.require('./m')` is an application method.
+        is_require = fn is not None and fn.type == "identifier" and _text(src, fn) == "require"
+        # `await import('../x.js')` too.
+        if literal and fn is not None and (is_require or fn.type == "import"):
+            decl = node.parent
+            if decl is not None and decl.type == "await_expression":
+                decl = decl.parent
+            name = decl.child_by_field_name("name") if decl is not None else None
+            if decl is not None and decl.type == "variable_declarator" and name is not None:
+                if name.type == "object_pattern":  # `const { add } = require('./math')`
+                    return _text(src, decl).strip()
+            if is_require and (forward := _cjs_forwarding(src, node)) is not None:
+                return forward
             return _text(src, node).strip()
     elif lang == "bash" and ntype == "command":
         cmd_name = _callee_name(src, node)
@@ -1842,11 +1947,82 @@ def _record_call(
         "line": node.start_point[0] + 1,
         **_receiver_fields(recv_head, recv_static, self_names, lang),
     }
+    head = detail.get("receiver_head", "")
+    if redact and any(q in head for q in "\"'`"):
+        # A chained call's receiver holds its arguments: `client(key="...").list()`.
+        detail["receiver_head"] = redact_content(head)[0]
     owner.call_details.append(detail)
     binds.call(owner, detail, node)
+    if node.type == "macro_invocation":
+        _record_macro_calls(src, node, owner, redact)
+
+
+_JSX_ELEMENTS = frozenset({"jsx_self_closing_element", "jsx_opening_element"})
+
+
+def _is_call(src: bytes, node: Node, call_types: set[str]) -> bool:
+    """A call node, or a React component rendered as `<Button />`: a call of `Button`."""
+    return node.type in call_types or (node.type in _JSX_ELEMENTS and _is_component(src, node))
+
+
+def _is_component(src: bytes, node: Node) -> bool:
+    """`<Button>` or `<ui.Card>`, not an HTML tag (`<div>`)."""
+    name = node.child_by_field_name("name")
+    return name is not None and _text(src, name).rpartition(".")[2][:1].isupper()
+
+
+def _record_macro_calls(src: bytes, node: Node, owner: Symbol, redact: bool = True) -> None:
+    """Calls inside a Rust macro's arguments (`assert_eq!(tokenize("a").len(), 1)`), which
+    tree-sitter leaves as an unparsed token tree: `name(`, `path::name(`, `recv.name(`."""
+    stack = [c for c in node.children if c.type == "token_tree"]
+    while stack:
+        toks = stack.pop().children
+        for i, tok in enumerate(toks):
+            if tok.type == "token_tree":
+                stack.append(tok)
+            nxt = toks[i + 1] if i + 1 < len(toks) else None
+            if tok.type != "identifier" or nxt is None or nxt.type != "token_tree":
+                continue
+            if not _text(src, nxt).startswith("("):
+                continue
+            j = i
+            head: list[str] = []
+            while (
+                j >= 2
+                and toks[j - 1].type in ("::", ".")
+                and toks[j - 2].type
+                in (
+                    "identifier",
+                    "self",
+                    "crate",
+                    "super",
+                )
+            ):
+                head[:0] = [_text(src, toks[j - 2]), toks[j - 1].type]
+                j -= 2
+            if not head and i >= 2 and toks[i - 1].type == ".":
+                # `Rect::square(1).scaled(2)`: a method on an expression, never a free fn.
+                # Redacted before the cut, as `_clip` does: `Client::new("ghp_...").send()`.
+                recv = _text(src, toks[i - 2])
+                head = [(redact_content(recv)[0] if redact else recv)[:80], "."]
+            sep = head[-1] if head else ""
+            detail = {
+                "name": _text(src, tok),
+                "kind": "static",
+                "line": tok.start_point[0] + 1,
+                **_receiver_fields("".join(head[:-1]), sep == "::", frozenset({"self"}), "rust"),
+            }
+            owner.calls.append(detail["name"])
+            owner.call_details.append(detail)
 
 
 _FUNCTION_VALUES = ("arrow_function", "function", "function_expression")
+
+
+#: Symbol kinds whose member functions are methods (Python, C++, Rust `impl`, Kotlin, ...).
+_METHOD_OWNERS = frozenset(
+    {"class", "struct", "interface", "trait", "impl", "object", "protocol", "enum"}
+)
 
 
 def _resolve_kind(
@@ -1862,7 +2038,7 @@ def _resolve_kind(
     if kind == "maybe_function":
         value = node.child_by_field_name("value")
         if value is not None and value.type in _FUNCTION_VALUES:
-            return "function", name
+            return _function_kind(owner), name
         # An exported binding to a bare reference aliases an existing definition.
         if _exported_declarator_alias(src, node):
             return "alias", name
@@ -1878,7 +2054,12 @@ def _resolve_kind(
     if lang == "kotlin" and node.type == "class_declaration":
         if any(c.type == "interface" for c in node.children):
             return "interface", name
-    return kind, name
+    return (_function_kind(owner) if kind == "function" else kind), name
+
+
+def _function_kind(owner: Symbol | None) -> str:
+    """A function defined in a type is a method, in every language."""
+    return "method" if owner is not None and owner.kind in _METHOD_OWNERS else "function"
 
 
 def _add_decorator_call(src: bytes, sym: Symbol, dec: Node, text: str, binds: Bindings) -> None:
@@ -1913,8 +2094,11 @@ def _add_decorators(
         for child in node.parent.children:
             if child.type != "decorator":
                 continue
+            # `@a.b(x)` wraps a call: name its callee, not the call's whole text,
+            # whose last "." can sit inside an argument string.
+            expr = child.named_children[0] if child.named_children else None
             dec_text = (
-                _callee_name(src, child)
+                _callee_name(src, expr if expr is not None and expr.type == "call" else child)
                 or _text(src, child).strip().lstrip("@").split("(")[0].strip()
             )
             if dec_text:
@@ -2063,7 +2247,7 @@ def parse_source(
                 {"name": ref, "kind": "static", "line": node.start_point[0] + 1}
                 | _receiver_fields("", False)
             )
-        if ntype in call_types and owner is not None:
+        if owner is not None and _is_call(source, node, call_types):
             # File-scope calls produce no edge, so are not recorded.
             _record_call(
                 source, node, owner, lang, go_self.get(id(owner), frozenset()), binds, redact
@@ -2178,7 +2362,7 @@ class ChunkedParsedFile(ParsedFile):
 # Bump whenever extraction output or a cache entry's shape changes: an older
 # cache is ignored wholesale, never half-read, so an incremental build can never
 # differ from a full one. The per-version history is in git.
-PARSE_CACHE_FORMAT = 14  # 14: signatures, docstrings and imports are redacted
+PARSE_CACHE_FORMAT = 20  # 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
 
 
 def cache_entry(

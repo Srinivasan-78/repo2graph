@@ -14,9 +14,9 @@ on:
         required: false
         default: "200"
       formats:
-        description: "Comma list: jsonl,graphml,cypher,overview,html"
+        description: "Comma list of jsonl,graphml,cypher,overview,html (graphml and cypher are opt-in exports)"
         required: false
-        default: "jsonl,graphml,cypher,overview,html"
+        default: "jsonl,overview,html"
       exclude:
         description: "Space-separated globs to exclude, e.g. '**/test/**'"
         required: false

@@ -393,12 +393,12 @@ jobs:
 
       - name: Build sdist and wheel
         run: |
-          python -m pip install --upgrade build
+          python -m pip install "build==1.6.1"
           python -m build
 
       - name: Check metadata PyPI will render
         run: |
-          python -m pip install --upgrade twine
+          python -m pip install "twine==7.0.0"
           python -m twine check dist/*
 
       - name: Publish to PyPI
@@ -607,7 +607,7 @@ jobs:
             echo "- **GitHub Release**: https://github.com/Srinivasan-78/repo2graph/releases/tag/v$VERSION"
             echo
             echo '```bash'
-            echo "uvx --from 'repo2graph[mcp]' repo2graph-mcp /path/to/project"
+            echo "uvx --from 'repo2graph[mcp]==$VERSION' repo2graph-mcp /path/to/project"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -661,6 +661,8 @@ jobs:
             echo "::error::NPM_TOKEN is not set; repo2graph-mcp $VERSION cannot be published to npm"
             exit 1
           fi
+          # npm packs LICENSE only from the package's own folder; MIT requires it ship.
+          cp ../LICENSE LICENSE
           # The token goes in a file outside the checkout, never on argv.
           printf '//registry.npmjs.org/:_authToken=%s\n' "$NODE_AUTH_TOKEN" > "$RUNNER_TEMP/npmrc"
           NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/npmrc" npm publish --provenance --access public
