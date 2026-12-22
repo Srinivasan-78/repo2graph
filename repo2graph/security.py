@@ -401,7 +401,9 @@ CONTENT_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 # dropped like a secret-named file, so no id, edge or manifest entry ever carries it.
 _VENDOR_SHAPE = (
     r"(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}"
-    r"|(?:sk|rk)_live_[A-Za-z0-9]{20,}|sk-(?:ant-)?(?=[A-Za-z_-]{0,40}\d)[A-Za-z0-9_-]{32,}"
+    r"|(?:sk|rk)_live_[A-Za-z0-9]{20,}"
+    # `sk-`: key material is 20+ unbroken letters and digits mixed, not hyphenated words
+    r"|sk-(?:[A-Za-z0-9_]{0,40}-){0,8}?(?=[A-Za-z]{0,60}\d)(?=\d{0,60}[A-Za-z])[A-Za-z0-9]{20,}[A-Za-z0-9_-]*"
     r"|xox[abprs]-\d[-0-9A-Za-z]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Za-z]))"
 )
 _PATH_TOKEN_RE = re.compile(rf"(?<![A-Za-z0-9]){_VENDOR_SHAPE}")
@@ -2162,6 +2164,13 @@ def _rule_matches(
     return _keyword_matches(rx, text, windows) if keyword else rx.finditer(text)
 
 
+#: A name/value entry's name that names a secret: not a bare `key1`, nor a pagination cursor.
+_ENTRY_NAME_RE = re.compile(
+    r"(?i)pass|pw|secret|(?<!page[-_])(?<!page)(?<!next[-_])(?<!next)token|salt|pepper|psk"
+    r"|dockerconfigjson|[a-z0-9][-_.]?key(?![a-z0-9])"
+)
+
+
 def _header_and_env_spans(
     text: str, windows: list[tuple[int, int, int]]
 ) -> list[tuple[str, int, int]]:
@@ -2193,7 +2202,7 @@ def _header_and_env_spans(
         else ()
     ):
         name = m.group("name").rpartition("/")[2]  # SSM `/prod/db/password`: the last segment
-        if _KEYWORD_HINT_RE.search(name) and _json_secret_value_ok(m.group("value")):
+        if _ENTRY_NAME_RE.search(name) and _json_secret_value_ok(m.group("value")):
             out.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
     for m in (
         _rule_matches(WRAPPED_VALUE_RE, text, folded, windows, kw_starts)
@@ -2466,13 +2475,21 @@ def _mixed_classes(value: str) -> bool:
 
 def _unquoted_not_secret(text: str, m: re.Match[str], value: str) -> bool:
     """R4S-9: a template field, a `$PWD:/repo` volume mount, or hyphenated prose."""
-    if _UNQUOTED_NOT_SECRET_RE.fullmatch(value):
+    if _UNQUOTED_NOT_SECRET_RE.fullmatch(value) or _GO_CODE_VALUE_RE.match(value):
         return True
     key = m.group("key")
     if key == "PWD" and text[m.start("key") - 1 : m.start("key")] == "$":
         return True
     # `per source token: scip-python`: a sentence, then hyphenated lowercase words
     return key.count(" ") >= 2 and re.fullmatch(r"[a-z]+(?:-[a-z]+)+[.,]?", value) is not None
+
+
+#: Code, not a value: a `[]string{` type, an empty `T{}` literal, or a dotted read of another
+#: credential field (`e2eTopology.Password`).
+_GO_CODE_VALUE_RE = re.compile(
+    r"\[\]\*?[A-Za-z_][\w.]*\{|[A-Za-z_][\w.]*\{\}[,;)}\]]*$"
+    r"|(?:[A-Za-z_]\w*\.)+(?i:password|passwd|secret|token|apikey)[,;)}\]]*$"
+)
 
 
 def _unquoted_spans(text: str, windows: list[tuple[int, int, int]]) -> list[tuple[str, int, int]]:
@@ -2745,6 +2762,209 @@ def _multiline_secret_spans(
     return out
 
 
+# "Secret-context literal": one general rule for the forms no per-syntax rule names (setters,
+# comparisons, constructors, collections, headers). A statement naming a secret makes its
+# string literals candidates; `_context_value_ok` carries the precision.
+_CONTEXT_HINT_RE = re.compile(r"(?i)pass|pwd|secret|token|key|auth|credential")
+_CONTEXT_NAME_RE = re.compile(
+    r"(?i)(?:password|passwd|pwd|secret|token(?!i[sz])|api[-_]?key|(?:access|private|session)[-_]?key"
+    r"|credential|auth(?![a-z])|authorization)s?"
+)
+_CONTEXT_COUNT_RE = re.compile(
+    r"(?i)^(?:num|max|min|total|n)_|^(?:num|max|min|total)(?-i:[A-Z])|(?:total|size|limit|len|length)$"
+    r"|count|budget|used"
+)
+_CONTEXT_STRING_RE = re.compile(
+    r""""(?P<d>(?:\\.|[^"\\\n])*)"|(?:(?<![A-Za-z0-9_])|(?<=\b[rbfu])|(?<=\b[rbf][rbf]))'(?P<s>(?:\\.|[^'\\\n])*)'"""
+    r"""|`(?P<b>(?:\\.|[^`\\\n])*)`"""
+)
+_CONTEXT_BRACKET_RE = re.compile(rf"{_CONTEXT_STRING_RE.pattern}|[\[\](){{}}]")
+#: A `{` that opens a collection (`= {`, `([{`, `[]string{`), not a code block.
+_COLLECTION_BRACE_RE = re.compile(r"(?:[=:(\[{,]|\breturn|\]\s{0,8}\*?[\w.]{0,60})\s{0,8}$")
+_CONTEXT_REJECT_RE = re.compile(
+    r"^(?:[$%/~<{#.\[]|\d{4}-\d\d-\d\d)"  # reference, path, selector, date
+    r"|[-_.]$|^[\w.-]*:\d+$"  # a prefix constant, a host:port
+    r"|^[A-Za-z]+(?:/[A-Za-z]+)+$|^(?:[A-Z][a-z]+){2,}$|^[A-Za-z_]+\[[A-Za-z_]*$|<\w+>|[\w.]\(.*\)"  # words, code
+    r"|://|\\|\{[^{}]*\}|%[-\d.]*[sdvqwxf]\b|\$\{|\[[^\]]*[-=][^\]]*\]"  # URL, regex, format, selector
+    r"|[:=]$|^[A-Za-z]+[#|]|\|[a-z]+:|^X-[\w-]+$"  # a label, a selector, a rule list, a header name
+    r"|^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$"  # an env var or constant name
+    r"|^[a-z]+/[\w.+-]+$"  # a MIME type
+    r"|(?i:example|change[-_]?me|placeholder|dummy|^your[-_]|x{6}|\*{3})"
+    # algorithm and encoding names: `PBKDF2WithHmacSHA256`, `aes-256-gcm`, `base64`
+    r"|^(?i:pbkdf2|hmac|sha|aes|rsa|md5|ecdsa|hs|rs|es|utf|base|oauth)[-_]?\d*(?:(?i:with)\w+|[-_][\w-]+)?$"
+)
+#: `curl -H "Authorization: X"`: the header and its value are one literal.
+_CONTEXT_HEADER_RE = re.compile(
+    r"(?i)\bauthorization:[ \t]+(?:(?:bearer|basic|token|apikey)[ \t]+)?(?P<value>[^\s\"'`]{6,512})"
+)
+#: Spring XML: `<property name="password">` then `<value>X</value>`.
+_CONTEXT_XML_RE = re.compile(
+    r"""(?i)<property\b[^<>]{0,200}?\bname=["'][\w.:-]{0,80}?(?:password|passwd|secret|token|api[-_.]?key)"""
+    r"""[\w.:-]{0,40}["'][^<>]{0,200}>\s{0,80}<value>(?P<value>[^<\s]{6,512})</value>"""
+)
+#: The literal is a log or error message, not a value.
+_CONTEXT_MESSAGE_RE = re.compile(
+    r"(?:\b(?:print|printf|println|fmt\.\w+|log(?:ger|ging)?\.\w+|console\.\w+)|\w*(?:Error|Exception))\($"
+)
+#: A literal that can name a secret: a key (`"Authorization"`, `"auth.token"`), not prose.
+_CONTEXT_KEY_LITERAL_RE = re.compile(r"[\w.:-]*")
+#: Where a value sits: after an operator, an opener, or a `(` attached to its callee. A
+#: backticked one only after those attached forms, since prose quotes names in backticks.
+_VALUE_BEFORE_RE = re.compile(r"(?:[=:,\[{(+?]|\|\||\breturn|\beq)$")
+_BACKTICK_BEFORE_RE = re.compile(r"(?:[=:\[{]|\w\()$")
+_VALUE_AFTER_RE = re.compile(r"[=!]==?|\.(?:equals|to_string|into|toCharArray)\b")
+#: `Addr: "..."`, `encoding="..."`: the literal belongs to the field or keyword before it.
+_FIELD_BEFORE_RE = re.compile(
+    r"""(?<![\w"'])(?:["']([A-Za-z_]\w*)["']\s*:\s*|([A-Za-z_]\w*)(?::\s*|=))$"""
+)
+_COMMENT_LINE_RE = re.compile(r"[ \t]*(?:#|//|/\*|\*)")
+#: One letter case, separated words, none of them long: a name (`tiktoken:cl100k_base`).
+_CONTEXT_NAME_VALUE_RE = re.compile(
+    r"(?=.*[_./=:-])(?!.*[A-Za-z0-9]{21})(?:[A-Z0-9_./=:,-]+|[a-z0-9_./=:,-]+)"
+)
+_CONTEXT_REACH = 200
+_CONTEXT_SPAN_CHARS = 4000
+
+
+#: A pagination cursor, not a credential: `page_token`, `nextToken`.
+_PAGE_TOKEN_RE = re.compile(r"(?i)(?:page|next|continuation|sync)[-_]?token")
+
+
+def _context_value_ok(value: str) -> bool:
+    """A literal that reads as a secret's value: not prose, a name, a placeholder or a path."""
+    return (
+        8 <= len(value) <= 512
+        and not any(c.isspace() for c in value)
+        and not _CONTEXT_REJECT_RE.search(value)
+        and not _CONTEXT_NAME_VALUE_RE.fullmatch(value)
+        and not _DOTTED_PATH_RE.fullmatch(value)
+        and not _CAMEL_LABEL_RE.fullmatch(value)  # `accessTokenV2`: a storage key's name
+        and _json_secret_value_ok(value)
+    )
+
+
+def _context_names(line: str) -> list[int]:
+    """Where `line` names a secret, in code or in a key-like literal (never in prose)."""
+    prose = [
+        m.span()
+        for m in _CONTEXT_STRING_RE.finditer(line)
+        if not _CONTEXT_KEY_LITERAL_RE.fullmatch(m[m.lastgroup or 0])
+    ]
+    out = []
+    for m in _CONTEXT_NAME_RE.finditer(line):
+        if any(a < m.start() < b for a, b in prose):
+            continue
+        a, b = m.start(), m.end()
+        while a and (line[a - 1].isalnum() or line[a - 1] in "_-"):
+            a -= 1
+        while b < len(line) and (line[b].isalnum() or line[b] in "_-"):
+            b += 1
+        name, suffix = line[a:b], line[m.end() : b]
+        if not (
+            _CONTEXT_COUNT_RE.search(name)
+            or _NEVER_SECRET_KEY_RE.search(name)
+            or _PAGE_TOKEN_RE.search(name)
+            or _POINTER_SUFFIX_RE.match(suffix)
+            or _NON_SECRET_SUFFIX_RE.match(suffix)
+            or _LABEL_SUFFIX_RE.search(suffix)
+        ):
+            out.append(m.start())
+    return out
+
+
+def _context_literal(text: str, m: re.Match[str]) -> tuple[int, int] | None:
+    """The span of the string literal `m` when it is a value: not a key, not a message."""
+    group = m.lastgroup
+    if group is None or not _context_value_ok(m[group]):
+        return None
+    # a backticked value shares its line with what precedes it: a wrapped one is prose
+    before = text[max(0, m.start() - 60) : m.start()].rstrip(" \t" if group == "b" else None)
+    after = text[m.end() : m.end() + 16].lstrip()
+    if before[-1:] in ("b", "r", "f", "u", "@"):  # `b"X"`, `@"X"`
+        before = before[:-1]
+    if before.endswith("=>"):
+        return None  # `(token) => "x"` returns it; hash rockets have their own rule
+    if after.startswith(":") and before[-1:] in ("", "{", ","):
+        return None  # a dict key
+    rx = _BACKTICK_BEFORE_RE if group == "b" else _VALUE_BEFORE_RE
+    if not (rx.search(before) or _VALUE_AFTER_RE.match(after)):
+        return None
+    field = _FIELD_BEFORE_RE.search(before)
+    name = field and (field[1] or field[2])
+    if name and name not in ("value", "default") and not _CONTEXT_NAME_RE.search(name):
+        return None
+    return None if _CONTEXT_MESSAGE_RE.search(before) else m.span(group)
+
+
+def _context_opener(line: str, first_name: int) -> int | None:
+    """The outermost call or collection a secret name opens and `line` leaves unclosed."""
+    stack: list[tuple[int, bool]] = []
+    for m in _CONTEXT_BRACKET_RE.finditer(line):
+        c = m[0]
+        if c in ("(", "[", "{"):
+            block = c == "{" and not _COLLECTION_BRACE_RE.search(line, 0, m.start())
+            stack.append((m.start(), block))
+        elif c in (")", "]", "}") and stack:
+            stack.pop()
+    if any(block for _, block in stack):
+        return None  # `describe("auth", () => {`: code, not an argument list
+    return next((pos for pos, _ in stack if pos > first_name), None)
+
+
+def _context_body(text: str, start: int) -> tuple[list[tuple[int, int]], int]:
+    """The value literals inside the bracket at `start`, and where the scan stopped."""
+    out: list[tuple[int, int]] = []
+    depth, pos = 0, start
+    for m in _CONTEXT_BRACKET_RE.finditer(text, start, start + _CONTEXT_SPAN_CHARS):
+        c, pos = m[0], m.end()
+        if c == "{" and not _COLLECTION_BRACE_RE.search(text, max(0, m.start() - 80), m.start()):
+            break
+        if c in ("(", "[", "{"):
+            depth += 1
+        elif c in (")", "]", "}"):
+            depth -= 1
+            if depth <= 0:
+                break
+        elif span := _context_literal(text, m):
+            out.append(span)
+    return out, pos
+
+
+def _context_line_spans(text: str, start: int, end: int, names: list[int]) -> list[tuple[int, int]]:
+    """Value literals on the line `text[start:end]` near one of its secret `names`."""
+    out = []
+    for m in _CONTEXT_STRING_RE.finditer(text, start, end):
+        at = bisect_left(names, m.start() - start)
+        after = bisect_left(names, m.end() - start)
+        near = names[max(0, at - 1) : at] + names[after : after + 1]
+        if any(abs(m.start() - start - n) <= _CONTEXT_REACH for n in near):
+            if span := _context_literal(text, m):
+                out.append(span)
+    return out
+
+
+def _context_spans(text: str) -> list[tuple[str, int, int]]:
+    spans: list[tuple[int, int]] = []
+    scanned = 0  # bracket bodies already read
+    for start, end in _hint_lines(text, _CONTEXT_HINT_RE):
+        line = text[start:end]
+        if _COMMENT_LINE_RE.match(line):
+            continue
+        names = _context_names(line)
+        if not names:
+            continue
+        spans += _context_line_spans(text, start, end, names)
+        opener = _context_opener(line, names[0]) if start >= scanned else None
+        if opener is not None:
+            body, scanned = _context_body(text, start + opener)
+            spans += body
+    folded = _fold(text)
+    for rx, needle in ((_CONTEXT_HEADER_RE, "authorization:"), (_CONTEXT_XML_RE, "<property")):
+        if needle in folded:
+            spans += [m.span("value") for m in rx.finditer(text) if _context_value_ok(m["value"])]
+    return [("CREDENTIAL_ASSIGNMENT", a, b) for a, b in sorted(set(spans))]
+
+
 def scan_content_secrets(text: str, *, _unescaped: bool = False) -> list[tuple[str, int, int]]:
     """Scan string for known credential patterns.
 
@@ -2831,6 +3051,11 @@ def scan_content_secrets(text: str, *, _unescaped: bool = False) -> list[tuple[s
     if '\\"' in text and not _unescaped:  # one level: a backslash run must not recurse
         findings.extend(_escaped_quote_spans(text, findings))
 
+    seen = sorted((a, b) for _, a, b in findings)
+    for hit in _context_spans(text):  # what a specific rule already covers keeps its name
+        at = bisect_right(seen, (hit[1], len(text))) - 1
+        if at < 0 or seen[at][1] < hit[2]:
+            findings.append(hit)
     findings = _drop_weak_pass_names(text, findings)
     findings.extend(
         _loose_spans(text, loose_windows)
