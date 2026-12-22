@@ -121,3 +121,20 @@ def test_self_rooted_fluent_chain_is_kept_as_a_guess(tmp_path):
         },
     )
     assert ("A.run", "A.b", 0.2) in calls
+
+
+def test_cpp_constructor_call_is_one_edge_to_the_class(tmp_path):
+    """`Point(2)` with out-of-line constructors: one 1.0 edge to the class, not a 3-way split."""
+    from repo2graph.graph import build
+
+    (tmp_path / "p.h").write_text(
+        "class Point {\npublic:\n  Point(int x);\n  Point();\n  int x;\n};\n"
+        "Point::Point(int x) : x(x) {}\nPoint::Point() : x(0) {}\n",
+        encoding="utf8",
+    )
+    (tmp_path / "u.cpp").write_text(
+        '#include "p.h"\nint use() { Point q = Point(2); return q.x; }\n', encoding="utf8"
+    )
+    g = build(str(tmp_path))
+    calls = [(e["dst"], e.get("confidence")) for e in g.edges if e.get("type") == "CALLS"]
+    assert calls == [("sym:p.h::Point", 1.0)]

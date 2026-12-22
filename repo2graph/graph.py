@@ -230,8 +230,14 @@ _NEVER_CALLED = frozenset({"property", "extension", "method_signature", "macro"}
 
 
 def _never_called(kind: str | None, lang: str | None, name: str, qualname: str) -> bool:
-    # `new X()` is one call of the class `X`, not a split with its Java/C# constructors.
-    if kind == "method" and lang in ("java", "csharp") and qualname.split(".")[-2:] == [name] * 2:
+    # `new X()` is one call of the class `X`, not a split with its constructors
+    # (C++ out-of-line `X::X()` definitions are kind "function").
+    ctor_kinds = ("method", "function") if lang == "cpp" else ("method",)
+    if (
+        kind in ctor_kinds
+        and lang in ("java", "csharp", "cpp")
+        and qualname.split(".")[-2:] == [name] * 2
+    ):
         return True
     # A Go type is called (a conversion); a Rust or Scala type alias never is.
     return kind in _NEVER_CALLED or (kind == "type" and lang in ("rust", "scala"))
