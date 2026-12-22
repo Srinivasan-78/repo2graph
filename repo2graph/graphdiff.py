@@ -3355,6 +3355,7 @@ def find_affected_tests(
     `incomplete_reason` says why; a CI caller should then run the full suite.
     """
     from .query import Index
+    from .runner_config import config_reasons
 
     _source.cache_clear()  # the files may have changed since the last run
     _import_aliases.cache_clear()
@@ -3454,6 +3455,7 @@ def find_affected_tests(
 
     walk.tests.update(_doctest_modules(walk, spans))
     reasons_early += _framework_reasons(index, walk, spans, module_level, root)
+    reasons_early += config_reasons(index, walk, spans, root)
 
     blast_radius = len(walk.visited)
     risk_score = round(min(1.0, len(walk.impacted) * 0.08 + blast_radius * 0.02), 2)

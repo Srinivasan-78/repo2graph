@@ -803,6 +803,12 @@ deleted definitions carry their own reasons too):
 - **Two indexes are compared and either lacks `index.state.json`.** With
   `FROM`/`TO`, a body-only edit (`x + 1` to `x + 2`) changes no node or edge;
   it is found by comparing the per-file sha256 each build records there.
+- **Runner config the graph cannot follow.** A `pytest_plugins` value that is not a literal,
+  a jest/vitest setup file that cannot be read, or a jest `modulePaths` / `moduleDirectories` /
+  `roots` or vite `resolve.alias` with an import left unresolved. Where the config says which
+  tests are affected they are selected: all tests in scope of a changed `pytest_plugins` / `-p`
+  module or setup file (never the setup file itself), and `--doctest-glob` documents importing
+  a changed module.
 - **A build left files out.** With `FROM`/`TO`, neither index hashed a skipped file (binary,
   vendor, secret, dotfile, over the size limit, or cut by `--include`/`--exclude`), so an edit
   to one cannot be seen. In both modes, test files cut by those filters are reported.
