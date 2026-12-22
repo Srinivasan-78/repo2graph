@@ -899,7 +899,7 @@ def test_resolve_import_multilanguage_heuristics():
     # super::
     assert (
         graph_mod.resolve_import(
-            "super::config", "src/models/user.rs", "rust", rust_files, rust_ctx
+            "super::super::config", "src/models/user.rs", "rust", rust_files, rust_ctx
         )
         == "src/config.rs"
     )

@@ -283,6 +283,10 @@ LANG_CFG: dict[str, LangConfig] = {
             # `export { Hono as HonoBase }`; `maybe_alias` keeps the bare
             # `export { Hono }` and re-exports out. See _export_specifier_alias.
             "export_specifier": "maybe_alias",
+            # `const A = class {}`, `module.exports = class Foo {}`
+            "class": "class",
+            # `export const api = { get: () => 1 }`; see _resolve_kind.
+            "pair": "maybe_function",
         },
         "call_types": {"call_expression", "new_expression"},
         "import_types": {"import_statement", "export_statement"},
@@ -293,6 +297,7 @@ LANG_CFG: dict[str, LangConfig] = {
             "function_declaration": "function",
             "method_declaration": "method",
             "type_spec": "type",
+            "type_alias": "type",
         },
         # `type_conversion_expression`: how `util.Generic[int](x)` parses.
         "call_types": {"call_expression", "type_conversion_expression"},
@@ -478,6 +483,8 @@ LANG_CFG["typescript"]["kind_map"] = dict(
     type_alias_declaration="type",
     enum_declaration="enum",
     abstract_class_declaration="class",
+    internal_module="namespace",
+    abstract_method_signature="method",
     # TypeScript's grammar names the class-field node differently from
     # JavaScript's `field_definition`, so inheriting the map is not enough.
     public_field_definition="maybe_function",
@@ -835,6 +842,16 @@ def _name_of(src: bytes, node: Node, lang: str) -> str | None:
     if (fixed := _FIXED_NAMES.get((lang, node.type))) is not None:
         # Swift `subscript`'s `name` field holds its return type.
         return fixed
+    if node.type == "pair":
+        key = node.child_by_field_name("key")
+        return _text(src, key) if key is not None and key.type == "property_identifier" else None
+    # `const A = class Named {}` is used as `A`.
+    if (
+        node.type == "class"
+        and node.parent is not None
+        and node.parent.type == "variable_declarator"
+    ):
+        node = node.parent
     n = node.child_by_field_name("name")
     if n is not None:
         return _text(src, n).strip()
@@ -1453,7 +1470,8 @@ def _bases_with_details(
         if n is not None:
             for t in _split_bases(_text(src, n).strip("(): ")):
                 clean = t.strip()
-                if clean:
+                # Python `metaclass=M` is a class keyword, not a base.
+                if clean and not re.match(r"\w+\s*=", clean):
                     details.append({"name": clean, "subtype": "INHERITS", "raw": t})
     for clause in _base_clauses(node):
         details += _clause_bases(src, clause)
@@ -2378,9 +2396,18 @@ def _resolve_kind(
                 value = values[0] if len(values) == 1 else None
             is_function = value is not None and value.type == "function_definition"
             return (_function_kind(owner) if is_function else None), name
+        if node.type == "pair":
+            # Only an object a file binds or exports: a callback in an options
+            # literal stays part of the function that passes it.
+            fn = _unwrap_function(node.child_by_field_name("value"))
+            if owner is None and fn is not None and _is_bound_object(node.parent):
+                return "function", name
+            return None, name
         if node.type == "assignment_expression":
             return (_function_kind(owner), name) if name else (None, name)
         value = node.child_by_field_name("value")
+        if value is not None and value.type == "class":
+            return None, name  # the class itself is the symbol
         if _unwrap_function(value, owner is None or owner.kind in _METHOD_OWNERS):
             return _function_kind(owner), name
         # An exported binding to a bare reference aliases an existing definition.
@@ -2399,6 +2426,18 @@ def _resolve_kind(
         if any(c.type == "interface" for c in node.children):
             return "interface", name
     return (_function_kind(owner) if kind == "function" else kind), name
+
+
+def _is_bound_object(obj: Node | None) -> bool:
+    """`const x = {...}`, `module.exports = {...}`, `export default {...}`."""
+    parent = obj.parent if obj is not None else None
+    while parent is not None and parent.type in _VALUE_WRAPPERS:
+        parent = parent.parent
+    return parent is not None and parent.type in (
+        "variable_declarator",
+        "assignment_expression",
+        "export_statement",
+    )
 
 
 def _function_kind(owner: Symbol | None) -> str:
@@ -2585,7 +2624,8 @@ def parse_source(
         )
         for raw in raws:
             raw = _safe_import(raw, lang) if redact else raw
-            imports.append(raw[:300])
+            # A grouped Rust `use` names a file per item: a short cut would drop edges.
+            imports.append(raw[: 4000 if lang == "rust" else 300])
             imports_full.append((raw, node.start_point[0] + 1))
         if (
             lang == "hcl"
