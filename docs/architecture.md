@@ -493,20 +493,20 @@ language has been exercised against real code".
 | Language | Tier | Overall | Parsing | Symbols | Calls | Imports | Tests Link | Framework | Repo Tests |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **tsx** | Tier 1 | **94 (A)** | 95 (A) | 100 (A) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 1 funcs |
-| **typescript** | Tier 1 | **94 (A)** | 95 (A) | 100 (A) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 6 funcs |
+| **typescript** | Tier 1 | **94 (A)** | 95 (A) | 100 (A) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 7 funcs |
 | **javascript** | Tier 1 | **90 (A-)** | 95 (A) | 80 (B) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 11 funcs |
 | **python** | Tier 1 | **85 (B+)** | 95 (A) | 55 (D) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 24 funcs |
-| **java** | Tier 2 | **73 (B-)** | 90 (A-) | 65 (C+) | 75 (B-) | 80 (B) | 92 (A-) | 20 (F) | 14 funcs |
-| **go** | Tier 2 | **72 (B-)** | 95 (A) | 65 (C+) | 55 (D) | 100 (A) | 86 (B+) | 0 (F) | 19 funcs |
+| **go** | Tier 2 | **74 (B-)** | 95 (A) | 75 (B-) | 55 (D) | 100 (A) | 86 (B+) | 0 (F) | 20 funcs |
+| **java** | Tier 2 | **73 (B-)** | 90 (A-) | 65 (C+) | 75 (B-) | 80 (B) | 92 (A-) | 20 (F) | 15 funcs |
 | **kotlin** | Tier 2 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 11 funcs |
 | **php** | Tier 3 | **79 (B)** | 90 (A-) | 90 (A-) | 80 (B) | 90 (A-) | 94 (A) | 0 (F) | 11 funcs |
-| **csharp** | Tier 3 | **76 (B-)** | 90 (A-) | 90 (A-) | 65 (C+) | 90 (A-) | 90 (A-) | 0 (F) | 10 funcs |
-| **rust** | Tier 3 | **70 (B-)** | 90 (A-) | 75 (B-) | 55 (D) | 100 (A) | 56 (D) | 0 (F) | 21 funcs |
+| **csharp** | Tier 3 | **76 (B-)** | 90 (A-) | 90 (A-) | 65 (C+) | 90 (A-) | 90 (A-) | 0 (F) | 11 funcs |
+| **rust** | Tier 3 | **70 (B-)** | 90 (A-) | 75 (B-) | 55 (D) | 100 (A) | 56 (D) | 0 (F) | 25 funcs |
 | **ruby** | Tier 3 | **68 (C+)** | 90 (A-) | 45 (F) | 80 (B) | 80 (B) | 94 (A) | 0 (F) | 4 funcs |
-| **c** | Tier 3 | **60 (C)** | 75 (B-) | 60 (C) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 4 funcs |
-| **cpp** | Tier 3 | **60 (C)** | 75 (B-) | 60 (C) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 18 funcs |
-| **scala** | Tier 4 | **71 (B-)** | 90 (A-) | 75 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 2 funcs |
-| **swift** | Tier 4 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 7 funcs |
+| **c** | Tier 3 | **60 (C)** | 75 (B-) | 60 (C) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 5 funcs |
+| **cpp** | Tier 3 | **60 (C)** | 75 (B-) | 60 (C) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 19 funcs |
+| **scala** | Tier 4 | **71 (B-)** | 90 (A-) | 75 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 3 funcs |
+| **swift** | Tier 4 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 8 funcs |
 | **objc** | Tier 4 | **67 (C+)** | 85 (B+) | 85 (B+) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 2 funcs |
 | **bash** | Tier 4 | **57 (D)** | 85 (B+) | 35 (F) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 4 funcs |
 | **hcl** | Tier 4 | **46 (F)** | 85 (B+) | 10 (F) | 55 (D) | 50 (D) | 56 (D) | 0 (F) | 3 funcs |

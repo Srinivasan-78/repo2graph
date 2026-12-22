@@ -220,6 +220,18 @@ _RUST_STD_TYPES = frozenset(
     " Arc Mutex RwLock Cell RefCell OnceCell Command Duration Instant SystemTime Option Result"
     " Cow OsString OsStr Ordering Wrapping NonNull PhantomData Weak Condvar Barrier".split()
 )
+# Declarations that are no call target and no base, in any tier.
+_NEVER_CALLED = frozenset({"property", "extension", "method_signature", "macro"})
+
+
+def _never_called(kind: str | None, lang: str | None, name: str, qualname: str) -> bool:
+    # `new X()` is one call of the class `X`, not a split with its Java/C# constructors.
+    if kind == "method" and lang in ("java", "csharp") and qualname.split(".")[-2:] == [name] * 2:
+        return True
+    # A Go type is called (a conversion); a Rust or Scala type alias never is.
+    return kind in _NEVER_CALLED or (kind == "type" and lang in ("rust", "scala"))
+
+
 _GO_TYPE_KINDS = frozenset({"class", "struct", "interface", "type"})
 IMPORT_RESOLUTION_KINDS = ("import_alias", "imported_symbol")
 # File stems that stand for their directory (`pkg/__init__.py` is `pkg`).
@@ -1889,10 +1901,12 @@ class _CallResolver:
         for rel, pf in parsed.items():
             for s_ in pf.symbols:
                 sid = f"sym:{rel}::{symbol_key(s_)}"
-                if (scope_id := self.scope_of(rel, s_.parent)) is not None:
+                # A signature is not even declared: `self.m()` resolves as without it.
+                scope = None if s_.kind == "method_signature" else s_.parent
+                if (scope_id := self.scope_of(rel, scope)) is not None:
                     self.declared_members[scope_id].add(s_.name)
                     # A C# property is never called: `new Color()` is not `Color Color`.
-                    if sid in g.nodes and s_.kind != "property":
+                    if sid in g.nodes and not _never_called(s_.kind, pf.lang, s_.name, s_.qualname):
                         self.members[scope_id][s_.name].append(sid)
         # Same-named symbols per file and per directory, so the scoped tiers
         # never filter every same-named symbol in the repo (#456).
@@ -1900,7 +1914,9 @@ class _CallResolver:
         self.by_name_dir: dict[tuple[str, str], list[str]] = defaultdict(list)
         self.sym_order: dict[str, int] = {}
         for nid, n in g.nodes.items():
-            if n["type"] == "symbol" and n.get("kind") != "property":
+            if n["type"] == "symbol" and not _never_called(
+                n.get("kind"), n.get("lang"), n["name"], n["qualname"]
+            ):
                 self.by_name[n["name"]].append(nid)
                 path = n.get("path", "")
                 self.by_name_path[(n["name"], path)].append(nid)
@@ -1941,6 +1957,15 @@ class _CallResolver:
             and n.get("kind") == "method"
             and n.get("lang") in ("javascript", "typescript", "tsx")
         )
+
+    @cached_property
+    def macros(self) -> dict[str, list[str]]:
+        """Rust `macro_rules!` by name: only `name!()` reaches them."""
+        found: dict[str, list[str]] = defaultdict(list)
+        for nid, n in self.g.nodes.items():
+            if n["type"] == "symbol" and n.get("kind") == "macro":
+                found[n["name"]].append(nid)
+        return found
 
     def _drop_nested(self, cands: list[str], attr_only: bool) -> list[str]:
         """`cands` without functions nested in a function, for an attribute call."""
@@ -2282,7 +2307,13 @@ class _CallResolver:
         if own := [c for c in all_cands if self._cand_home(c) & types]:
             # `Config::default()` beside its own `struct Config`: that one, not a namesake.
             return [c for c in own if self.g.nodes[c].get("path") == rel] or own
-        return [] if types <= _RUST_STD_TYPES - self.by_name.keys() else None
+        # `impl Tr for Vec<T>` extends the std type, it does not define one.
+        defined = {
+            t
+            for t in types
+            if any(self.g.nodes[c]["kind"] != "impl" for c in self.by_name.get(t, ()))
+        }
+        return [] if types <= _RUST_STD_TYPES - defined else None
 
     def names_home(self, rel: str, cd: Record, cand: str) -> bool:
         """Whether a call's receiver visibly names where `cand` lives.
@@ -2924,7 +2955,16 @@ class _CallResolver:
         module = None
         if orig is None and rust and not all_cands:
             orig, module = self.rust_pub_aliases.get(callee, (None, None))
-        if orig:
+        macros = self.macros.get(callee, []) if rust else []
+        sites = facts.details.get(callee, [])
+        if macros and sites and all(cd.get("macro") for cd in sites):
+            here = [m for m in macros if self.g.nodes[m]["path"] == rel]
+            chosen = here or macros
+            res_kind = "same_file" if here else "unique_global_name"
+            if len(chosen) > 1:
+                res_kind = "ambiguous_global_name"
+            scope_dist, uncertain_base = (1 if here else 4), False
+        elif orig:
             # `pub use calc::double_it as dbl;` then `rsone::dbl(3)`: the alias names `double_it`.
             all_cands = self.by_name.get(orig, [])
             # Prefer the module the `use` names over every same-named function (and the cap).
