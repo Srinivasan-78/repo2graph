@@ -196,8 +196,9 @@ default `--limit-policy warn`, every cut is recorded in `stats.json`.
 Every build writes `agent/parse.cache.json`: each file's sha256 alongside the
 symbols and imports parsed out of it. With `--incremental`, the next build into
 the same `--out` re-reads every file but only *re-parses* the ones whose hash or
-language changed. When nothing changed at all, it keeps the index as it is and reports
-`"unchanged": true`.
+language changed. The first incremental build after a full one rewrites the index (it has to record
+what it saw). A later incremental build with nothing changed keeps the index as it is
+and reports `"unchanged": true`.
 
 The result is byte-for-byte identical to a full rebuild, and that is a property
 of the design rather than a hope. A file's symbol table depends on its own bytes
@@ -594,7 +595,7 @@ is the whole configuration surface.
 | `REPO2GRAPH_CACHE_DIR` | alongside the index | Moves the SQLite query cache out of the index directory. Set it when the index lives on a read-only or network volume. The path must be a usable directory — a file standing where a directory must go is a hard error naming the variable, not a silent fallback. |
 | `NEO4J_USER` / `NEO4J_PASSWORD` | `neo4j` / unset | Credentials for `build --neo4j-uri`. |
 | `REPO2GRAPH_MCP_AUTH_TOKEN` | unset | Bearer token for the MCP SSE transport, equivalent to `--auth-token`. See [docs/mcp.md](mcp.md). |
-| `REPO2GRAPH_ALLOW_INSECURE_OLLAMA` | unset | **A security control, not a convenience.** `1` disables the SSRF guard on `OLLAMA_HOST`, allowing `rag --answer` to post your code pack to a loopback, link-local, private-range or otherwise blocked address. Set it only when such a host is genuinely your own Ollama server. Leaving it unset is what keeps a crafted `OLLAMA_HOST` from turning `--answer` into a request against your internal network. |
+| `REPO2GRAPH_ALLOW_INSECURE_OLLAMA` | unset | **A security control, not a convenience.** The guard on `OLLAMA_HOST` refuses cloud instance-metadata, link-local, multicast, unspecified and reserved addresses; loopback and private-range (LAN) hosts are allowed without it. `1` lifts the refusal, allowing `rag --answer` to post your code pack to one of those blocked addresses. Set it only when such a host is genuinely your own Ollama server. Leaving it unset is what keeps a crafted `OLLAMA_HOST` from turning `--answer` into a request against your internal network. |
 | `OLLAMA_HOST` | unset | Where `rag --answer --provider ollama` sends the pack; it is that provider's required credential slot, so there is no default. Must be an `http(s)` URL or `host:port` (a schemeless `127.0.0.1:11434` is accepted and gets `http://`). Plain HTTP to a non-loopback host warns: the code and the answer cross the network unencrypted. |
 | `GITHUB_SERVER_URL` | `https://github.com` | The GitHub host `repo2graph github` and GitHub-spec targets clone from, for GitHub Enterprise. Also scopes which host the token header is attached to, so a token is not sent to github.com when you are pointed at an Enterprise server. |
 | `GITHUB_TOKEN` / `GH_TOKEN` | unset | Credentials for cloning a private repository. Passed to git through `GIT_CONFIG_*` for the configured server only, never written to disk. |

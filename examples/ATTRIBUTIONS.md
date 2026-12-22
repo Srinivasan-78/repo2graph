@@ -4,7 +4,7 @@ Every repository under `examples/` is someone else's copyrighted work. This file
 analyzed, under what license, what was and was not copied out of it, and what attribution each
 license requires. License identifiers below were pulled from each repository's own license file
 (`COPYING`/`LICENSE`) or GitHub's license API on 2026-09-17 — not assumed. The six repositories
-added on 2026-10-11 were checked the same way, from the license files at each pinned commit.
+added on 2026-10-11 were checked the same way, from the license files at each recorded commit.
 
 ## Why `chunks.jsonl` is not committed
 
@@ -16,7 +16,7 @@ own repository. `scripts/generate_examples.py` builds it transiently (to run the
 then discards it — see the module docstring in
 [`scripts/generate_examples.py`](../scripts/generate_examples.py).
 
-What is committed for each repository is two prose files: `README.md` (the pinned commit, the scope,
+What is committed for each repository is two prose files: `README.md` (the recorded commit, the scope,
 and counters) and `overview.md` (the prose repo map). Neither contains source text. The generator
 also writes `nodes.jsonl.gz`, `edges.jsonl.gz`, `manifest.json`, `stats.json`, `graph.html` and
 `flows/*.json`, and those are deliberately *not* committed either — they were dropped in `4e96b628`

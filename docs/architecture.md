@@ -89,7 +89,7 @@ A symbol node's id is `sym:<path>::<qualname>`. When two definitions in one file
 | `TESTS` | test symbol -> non-test symbol it reaches through at most 2 `CALLS` hops |
 
 `TESTS` means **tests that reach this symbol via calls**, not tests that assert on it: nothing
-reads an assertion. A test symbol is any symbol defined in a file `testpaths.is_test_path`
+reads an assertion. A test symbol is any symbol defined in a file `edgemeta.is_test_path`
 claims (`tests/`, `test/`, `__tests__/`, `spec/`, `test_*.py`, `*_test.py`, `*_test.go`,
 `*.test.ts`, `*.spec.ts`, `*Test.java`, `*_spec.rb`, ...), helpers and fixtures included.
 `derived.add_tests_edges` walks `CALLS` out of each one up to `TESTS_MAX_HOPS` (2), through test
@@ -270,9 +270,10 @@ moved off its recorded line; regenerate it with the code.
 
 Every edge goes through `Graph.add_edge()`, which normalises three fields:
 
-- **`method`** — how the edge was derived (for example `same_file`, `import_resolved`,
-  `receiver_typed`, `name_only`, or `call-graph` for `TESTS`, which is derived from `CALLS`
-  edges rather than read from source). It records the evidence class, not a quality score.
+- **`method`** — how the edge was derived (one of `tree-sitter/<lang>`, `name-resolver`,
+  `reference-resolver`, `framework-resolver`, `filesystem`, `git-log`, `scip`, or `call-graph` for
+  `TESTS`, which is derived from `CALLS` edges rather than read from source; the finer
+  `resolution_kind` such as `same_file` is a separate field). It records the evidence class, not a quality score.
 - **`confidence`** — a float on `CALLS` edges (and `TESTS`, which inherits it), reflecting how
   much the resolution narrowed the candidate set. It deliberately does **not** encode "how likely is this call at runtime": a
   dynamically dispatched call that resolved to exactly one candidate scores high.
@@ -532,7 +533,7 @@ at 20 and Go at 0. See *Framework edges* above for what each edge does and does 
 since the edge table in §2 above was written (`derived.add_tests_edges`), but the generator
 asserted "TESTS edge type not yet implemented" and gave every language 30 or 50, costing all
 nineteen 10% of their weighted total for a feature that was already there. The dimension now
-scores the two things the edge actually depends on: whether `testpaths.is_test_path` recognises
+scores the two things the edge actually depends on: whether `edgemeta.is_test_path` recognises
 the language's test files — directory conventions count for everything, filename suffixes are
 read back out of the suffix tables — and the language's own `Calls` score, because a `TESTS` edge
 is derived by walking `CALLS` and cannot exist where calls do not resolve. That is why Go and

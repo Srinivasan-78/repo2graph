@@ -8,7 +8,7 @@ For each registry entry this:
   2. records the exact commit SHA that was checked out;
   3. runs repo2graph.graph.build() + export.dump_all() against the local
      checkout only (analysis phase — no network access from this point on;
-     see docs/benchmarks.md "Network behavior");
+     the clone phase is the only one that touches the network);
   4. runs a handful of real repo2graph queries against the built index to
      produce examples/<id>/flows/*.json, then discards the chunk text (source
      code) the index needed to answer them;
@@ -109,8 +109,7 @@ def clone_scoped(entry: dict, dest: Path) -> str:
     Only ever runs: clone (--filter=blob:none, optionally --depth), sparse-checkout
     set, checkout. No submodules, no hooks (clone-triggered hooks do not exist;
     none are ever invoked), no build/test/install commands — that is the whole
-    contract of "treat the target repository as untrusted input" from
-    docs/benchmarks.md.
+    contract of "treat the target repository as untrusted input".
     """
     url, ref, depth = entry["url"], entry["ref"], entry["clone_depth"]
     clone_args = ["clone", "--quiet", "--filter=blob:none", "--no-checkout"]
@@ -273,7 +272,7 @@ def _write_readme(entry: dict, meta: dict, repo_dir: Path) -> None:
     lang_table = "\n".join(f"- {lang}" for lang in entry["language_focus"])
     query_list = "\n".join(f"- {q}" for q in entry["queries"])
     scope_note = (
-        "The full repository at the pinned commit was indexed — no `--include`/`--exclude` narrowing."
+        "The full repository at the recorded commit was indexed — no `--include`/`--exclude` narrowing."
         if entry["scope"] == "full"
         else "Only the subtrees listed below were cloned and indexed (a **scoped benchmark**, "
         "not the whole repository) — see [docs/architecture.md](../../docs/architecture.md#3-indexing-behaviour)."

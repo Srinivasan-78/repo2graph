@@ -22,7 +22,7 @@ The gallery's first Terraform (HCL) entry, and the first infrastructure-as-code 
 
 ## Why this scope
 
-The full repository at the pinned commit was indexed — no `--include`/`--exclude` narrowing.
+The full repository at the recorded commit was indexed — no `--include`/`--exclude` narrowing.
 
 ## Repository statistics
 
