@@ -782,7 +782,9 @@ you are parsing. Treat `truncated` as "run the full suite" — the subset is a
 speed-up, not a correctness boundary.
 
 Besides the hop limit, `truncated` is set (with a reason in `incomplete_reason`,
-reasons joined by `; `) when:
+reasons joined by `; `) in cases such as these (the list is not exhaustive; custom jest/vitest
+test patterns, module-level values holding an edited function, Rust in-source tests and
+deleted definitions carry their own reasons too):
 
 - **The index is older than the working tree** (`--base-commit`): changed lines are matched to
   the index's symbols, so an added function lies outside every one of them. A warning on stderr
@@ -807,10 +809,9 @@ module: every symbol in the file is treated as changed, and so is every symbol o
 the non-test files that import it (through re-exporting `__init__.py` / `index.js`
 files). JS/TS tests that load code with CommonJS `require('./x')` are linked to
 it like an `import`, and so is an import through a `paths` alias (`@/lib/x`) in the
-repository's root `tsconfig.json` or `jsconfig.json`. Only that root file is read: an alias
-defined by `extends` or by a package's own config in a monorepo stays unresolved, and a test
-reaching code only through one is missed without a warning, so gate such a repository on the
-full suite. An index of a subdirectory of the git repository reads the
+repository's root `tsconfig.json` or `jsconfig.json`, read through its `extends` and `references`
+chain and an Nx `tsconfig.base.json`. An alias still left unresolved is matched by path suffix,
+and the selection is flagged incomplete. An index of a subdirectory of the git repository reads the
 diff relative to that subdirectory. A reached `conftest.py` hook or helper (not a
 fixture) sets `truncated`: it can apply to every test under its directory.
 
@@ -982,7 +983,8 @@ the single rule that decided it — not a trace of every rule that was checked.
 absolute; `--include`/`--exclude` are each repeatable, one glob per occurrence.
 `-o`/`--out` (default `.r2g`, resolved exactly as `build`'s) names the output
 directory a build would write to: discovery never indexes it, nor any directory
-holding a repo2graph `agent/manifest.json` (an earlier build's index), and
+holding a repo2graph `agent/manifest.json` next to its `nodes.jsonl` or `chunks.jsonl`
+(an earlier build's index), and
 `explain-path` reports those as `output_dir` / `index_dir` at step 2 — so
 `explain-path .r2g/agent/nodes.jsonl` says EXCLUDED, as the build behaves. It
 never opens the index, so it does not know the flags the build was run with:

@@ -30,11 +30,11 @@ if TYPE_CHECKING:
 def _is_index_dir(d: Path) -> bool:
     """True when `d` is a repo2graph output directory (any build, any -o)."""
     manifest = d / "agent" / "manifest.json"
-    nodes = d / "agent" / "nodes.jsonl"
     try:
-        # A valid index has both manifest.json and nodes.jsonl.
-        # Requiring nodes.jsonl stops a planted agent/manifest.json from dropping subtrees (W20).
-        if not manifest.is_file() or not nodes.is_file() or manifest.stat().st_size > 5_000_000:
+        # A valid index has manifest.json plus nodes.jsonl, or chunks.jsonl when built without jsonl.
+        # Requiring a companion file stops a planted agent/manifest.json from dropping subtrees (W20).
+        has_data = any((d / "agent" / name).is_file() for name in ("nodes.jsonl", "chunks.jsonl"))
+        if not manifest.is_file() or not has_data or manifest.stat().st_size > 5_000_000:
             return False
         import json
 

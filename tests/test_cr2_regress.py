@@ -177,3 +177,20 @@ def test_numbers_under_count_keys_are_not_redacted():
     for key in ("total_tokens", "max_keys", "token_count", "num_secrets", "prompt_tokens"):
         assert sanitize_value(key, 123456) == 123456, key
     assert sanitize_value("password", 482913) != 482913
+
+
+def test_index_built_without_jsonl_is_not_indexed_as_source(tmp_path):
+    """R3D-2: `--formats overview,html` writes no nodes.jsonl; the next build must still skip that index."""
+    from repo2graph.discovery import _is_index_dir
+
+    agent = tmp_path / "idx" / "agent"
+    agent.mkdir(parents=True)
+    import json
+
+    from repo2graph.discovery import INDEX_MARKER_FORMAT
+
+    (agent / "manifest.json").write_text(
+        json.dumps({"format": INDEX_MARKER_FORMAT}), encoding="utf8"
+    )
+    (agent / "chunks.jsonl").write_text("", encoding="utf8")
+    assert _is_index_dir(tmp_path / "idx")

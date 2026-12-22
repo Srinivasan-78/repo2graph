@@ -33,8 +33,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Changed
 
-- Methods are `kind: "method"` in every language; Python, Swift and Kotlin methods used to be
-  `function`. The parse cache format moves to 16, so the first build after upgrading reparses.
+- Methods are `kind: "method"` in every language but Lua; Python, Swift and Kotlin methods used to be
+  `function`. The parse cache format changes, so the first build after upgrading reparses.
 - Pack blocks are grouped by file in the order their files were first picked, not sorted by path,
   so the best match leads instead of `CHANGELOG.md` or an unrelated module header.
 - The MCP auto-build reads the last 200 commits of local git history for `CO_CHANGE` edges.
