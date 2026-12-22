@@ -102,9 +102,10 @@ def _redact_served(text: str) -> str | None:
     return _redact_once(text)
 
 
-TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]+")
+# Unicode-aware (`[^\W\d]` is a letter or `_`): `数据处理`, `café_ouvert` are identifiers too.
+TOKEN_RE = re.compile(r"[^\W\d]\w+")
 # IDENT_RE permits single-character identifiers (e.g. generic type params).
-IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+IDENT_RE = re.compile(r"[^\W\d]\w*")
 _QUALIFIED_RE = re.compile(r"(?<!\w)[A-Za-z_]\w*(?:(?:\.|::)[A-Za-z_]\w*)+")
 # An HTTP route named in a question ("GET /users/{uid}"), matched against the
 # `route:<METHOD> <path>` nodes `--framework-edges` writes (derived.py).

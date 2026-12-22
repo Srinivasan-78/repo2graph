@@ -51,6 +51,9 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- `query`, `rag` and MCP search find non-ASCII identifiers and paths (`数据处理`, `café_ouvert`): the search tokenizer was ASCII-only, so they returned nothing.
+- `rag --edge-type` is case-insensitive and rejects an unknown type; before, `calls` or a typo silently turned graph expansion off.
+- `diff --base-commit` with a bad ref shows git's reason (`unknown revision`), and a missing `-r` directory says so, rather than a git argv dump or a misleading git-version hint.
 - `fn.call()`, `fn.apply()` and `el.addEventListener()` on a receiver of unknown type are low-confidence guesses at a same-named repo function, not 1.0 calls; and `map.get(k)` keeps an imported `get` at 1.0 only when the file imports that name, not merely its module.
 - `diff --base-commit --affected-tests` with an index older than the working tree sets `truncated` (reason: the index is older than the working tree), so the documented CI recipe runs the full suite instead of a selection that may miss tests. `resolution_kind` values are now documented in docs/architecture.md, and `static_type` counts as a scoped call.
 - A member call on a receiver declared or built with a type (`Helper _helper;`, `pet: Pet`, `const s = new ParseStatus()`) is no guess when that type holds the method.

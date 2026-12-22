@@ -622,6 +622,10 @@ def get_git_diff_spans(base_commit: str, repo_path: str | Path = ".") -> DiffSpa
     if base_commit.startswith("-"):
         raise ValueError(f"failed to run git diff against '{base_commit}': not a revision")
     env = _no_repo_filters(repo_path)
+    if env is None and not Path(repo_path).is_dir():
+        raise ValueError(
+            f"failed to run git diff against '{base_commit}': {repo_path} is not a directory"
+        )
     if env is None:
         raise ValueError(
             f"failed to run git diff against '{base_commit}': unreadable git config, "
@@ -657,7 +661,10 @@ def get_git_diff_spans(base_commit: str, repo_path: str | Path = ".") -> DiffSpa
         raise ValueError(f"failed to run git diff against '{base_commit}': {exc}") from exc
     if proc.returncode != 0:
         failed = subprocess.CalledProcessError(proc.returncode, proc.args, proc.stdout, proc.stderr)
-        raise ValueError(f"failed to run git diff against '{base_commit}': {failed}") from failed
+        why = proc.stderr.decode("utf8", "replace").strip().splitlines()
+        raise ValueError(
+            f"failed to run git diff against '{base_commit}': {why[0] if why else failed}"
+        ) from failed
     spans = parse_git_diff_ranges(proc.stdout.decode("utf8", "surrogateescape"))
     try:
         shown = subprocess.run(

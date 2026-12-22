@@ -202,6 +202,25 @@ def _explicit_dests(
 
 # Commands that only read an index: run from a subdirectory, they find the
 # repo's `.r2g` the way git finds `.git`. `build` still writes where it is told.
+# Every edge type a graph can hold (viz.EDGE_TYPES + REFERENCE_ + FRAMEWORK_ + USES_FIXTURE);
+# kept inline so the parser stays import-light. test_rag_edge_type_choices guards drift.
+RAG_EDGE_TYPES = (
+    "CALLS",
+    "CALLS_EXTERNAL",
+    "CO_CHANGE",
+    "CONTAINS",
+    "DEFINES",
+    "IMPORTS",
+    "INHERITS",
+    "INJECTS",
+    "MODELS",
+    "READS",
+    "REFERENCES",
+    "ROUTES_TO",
+    "TESTS",
+    "USES_FIXTURE",
+    "WRITES",
+)
 _READS_INDEX = frozenset({"query", "rag", "embed", "map", "stats", "index-status", "explain"})
 
 
@@ -644,6 +663,8 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
         default=[],
         dest="edge_types",
         metavar="TYPE",
+        type=str.upper,
+        choices=RAG_EDGE_TYPES,
         help="follow only this edge type (CALLS, IMPORTS, INHERITS, DEFINES, CO_CHANGE, TESTS; "
         "with framework edges built: ROUTES_TO, INJECTS, MODELS); repeatable, overrides the preset's types",
     )
