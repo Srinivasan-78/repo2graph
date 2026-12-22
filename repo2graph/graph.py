@@ -2074,7 +2074,29 @@ class _CallResolver:
             return imp_base[:1], base_cands
         if clean_base not in COMMON_STDLIB_BASES:
             return base_cands[: self.max_call_candidates], base_cands
-        return [], base_cands
+        return self._same_package(rel, base_cands)[:1], base_cands
+
+    def _same_package(self, rel: str, cands: list[str]) -> list[str]:
+        """Java/Kotlin see their own package with no import, whatever the class is called."""
+        if (pf := self.parsed.get(rel)) is None or pf.lang not in ("java", "kotlin"):
+            return []
+        own = _jvm_package(rel)
+        return [c for c in cands if _jvm_package(str(self.g.nodes[c].get("path") or "")) == own]
+
+    def _has_unresolved_base(self, cls_id: str) -> bool:
+        """Whether `cls_id` or an ancestor declares a base the graph cannot see into."""
+        seen, stack = {cls_id}, [cls_id]
+        while stack:
+            cid = stack.pop()
+            crel, bases = self.class_bases.get(cid, ("", []))
+            pscope = self.g.nodes.get(cid, {}).get("qualname", "").rpartition(".")[0] or None
+            for base in bases:
+                matched = self.match_bases(crel, base, pscope, exclude_sid=cid)[0]
+                if not matched:
+                    return True
+                stack += [m for m in matched if m not in seen]
+                seen.update(matched)
+        return False
 
     def _scope_methods(self, cls_id: str, callee: str) -> list[str]:
         node = self.g.nodes.get(cls_id, {})
@@ -2359,6 +2381,47 @@ class _CallResolver:
             for cd in sites
         )
 
+    def _own_or_any(
+        self,
+        rel: str,
+        sites: Sequence[Record],
+        scope_members: list[str],
+        all_cands: list[str],
+        pool: Container[str],
+    ) -> tuple[list[str], str, int, bool] | None:
+        """For a receiver that may be the caller's own class: every definition, own first,
+        none sure. None when it is visibly another object."""
+        if self._keeps_own_as_guess(sites, scope_members, all_cands, pool):
+            return [], "same_class", 0, True  # [] stands for the caller's own tier
+        if all(self._visibly_elsewhere(rel, cd) for cd in sites):
+            return None
+        own = [c for c in scope_members if c in pool]
+        others = [
+            c
+            for c in all_cands
+            if c in pool and c not in scope_members and not self._sealed_in_module(rel, c)
+        ]
+        return [*own, *others], "ambiguous_global_name", 5, not others
+
+    def _visibly_elsewhere(self, rel: str, cd: Record) -> bool:
+        """A receiver that is visibly another object: a constructor call, a name of a
+        declared type, an attribute chain. An untyped name or a call result is not."""
+        head = str(cd.get("receiver_head") or "")
+        if head.startswith("new ") or re.match(r"(?:\w+(?:\.|::))*[A-Z]\w*(?:<[^()]*>)?\(", head):
+            return True
+        # `ann:T` is declared; `new:fn` is an object only when `fn` is a class, not `copy.copy`.
+        kind, _, hint = str(cd.get("receiver_type") or "").partition(":")
+        built = hint.rpartition(".")[2][:1].isupper() or hint in (
+            "str",
+            "list",
+            "dict",
+            "set",
+            "tuple",
+        )
+        if kind == "ann" or built or self._declared_names(rel, head):
+            return True
+        return "." in head and not head.endswith(")")
+
     @staticmethod
     def _keeps_own_as_guess(
         sites: Sequence[Record],
@@ -2385,11 +2448,11 @@ class _CallResolver:
         ):
             return set()
         enclosing = set(sym.qualname.split("."))  # a class initializer is its own caller
+        classes = [cid for name in enclosing for cid in self.by_name.get(name, ())]
+        if any(self._has_unresolved_base(cid) for cid in classes):
+            return set()  # it may be inherited from there: guess, never call it external
         reachable = {
-            m
-            for name in enclosing
-            for cid in self.by_name.get(name, ())
-            for m in self._base_methods_with_uncertainty(cid, callee)[0]
+            m for cid in classes for m in self._base_methods_with_uncertainty(cid, callee)[0]
         }
         return {
             c
@@ -2791,8 +2854,8 @@ class _CallResolver:
         tier1 = [c for c in scope_members if c != sid]
         if in_type and tier1 and self._foreign_receiver(rel, sym, sites):
             # `new X().A().M()` is no call of the caller's own `M`: other definitions win.
-            if self._keeps_own_as_guess(sites, scope_members, all_cands, pool):
-                return tier1, "same_class", 0, True
+            if guess := self._own_or_any(rel, sites, scope_members, all_cands, pool):
+                return guess[0] or tier1, *guess[1:]
             pool = _AllExcept({sid, *excluded, *scope_members})
             tier1 = []
         if scope_id and tier1:

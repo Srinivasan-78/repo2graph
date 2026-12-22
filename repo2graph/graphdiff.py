@@ -1384,6 +1384,42 @@ def _trait_impl_users(index: Any, ids: set[str]) -> set[str]:
     }
 
 
+def _uncalled_definition(node: Record) -> bool:
+    """A definition used by name, not through a CALLS edge: a Rust `type` or macro, a Scala
+    `type` or `given`, a signature, an extension. Outside a container, an edit to one is
+    module-level code."""
+    kind = node.get("kind")
+    path = str(node.get("path") or "")
+    if kind == "type":
+        return path.endswith((".rs", ".scala", ".sc"))
+    if path.endswith((".scala", ".sc")) and str(node.get("signature") or "").startswith("given "):
+        return True
+    return kind in ("macro", "signature", "method_signature", "extension")
+
+
+def _unreferenced_reasons(index: Any, walk: _TestWalk, spans: Any) -> list[str]:
+    """An edited `type`, macro or signature that led to no test: its users may name it
+    where no edge records them, so an empty selection proves nothing."""
+    if walk.tests:
+        return []
+    hit = sorted(
+        _format_sym(str(n["id"]))
+        for n in index.nodes.values()
+        if n.get("type") == "symbol"
+        and _uncalled_definition(n)
+        and any(
+            a <= int(n.get("end_line") or 0) and int(n.get("start_line") or 0) <= b
+            for a, b in spans.get((n.get("path") or "").replace("\\", "/"), ())
+        )
+    )
+    if not hit:
+        return []
+    return [
+        f"{len(hit)} edited definition(s) are used by name rather than called "
+        f"({', '.join(hit[:5])}) and no test was traced to them"
+    ]
+
+
 def _modified_symbols(
     index: Any,
     spans: dict[str, list[tuple[int, int]]],
@@ -1403,7 +1439,8 @@ def _modified_symbols(
     for rel_path, line_spans in spans.items():
         rel = rel_path.replace("\\", "/")
         sym_nodes = by_path.get(rel, [])
-        if not line_spans or _outside_symbols(line_spans, sym_nodes):
+        holders = [s for s in sym_nodes if not _uncalled_definition(s)]
+        if not line_spans or _outside_symbols(line_spans, holders):
             module_level.add(rel)
             ids.update(s["id"] for s in sym_nodes)
             continue
@@ -1415,6 +1452,14 @@ def _modified_symbols(
                 and isinstance(s.get("end_line"), int)
                 and not (end < s["start_line"] or start > s["end_line"])
             ]
+            # An uncalled definition is a seed only when something does call it, and
+            # never narrows away the container that stands for it.
+            ids.update(
+                s["id"]
+                for s in hit
+                if _uncalled_definition(s) and _has_sure_caller(reverse_edges or {}, s["id"])
+            )
+            hit = [s for s in hit if not _uncalled_definition(s)]
             ids.update(s["id"] for s in _narrowest(reverse_edges or {}, hit, start, end))
     return ids, module_level
 
@@ -3513,6 +3558,7 @@ def find_affected_tests(
         reasons += walk.fixture_reasons(conftests)
     reasons += _uncalled_reasons(index, walk)
     reasons += _ruby_reasons(spans, walk)
+    reasons += _unreferenced_reasons(index, walk, spans)
     if gone:
         reasons.append(
             f"{len(gone)} deleted definition(s) the index no longer holds "
