@@ -1378,14 +1378,14 @@ def test_low_confidence_calls_do_not_count_for_hotspots_or_entrypoints(tmp_path:
         _write(
             tmp_path,
             {
-                "views.py": "def get(request):\n    return 1\n",
+                "views.py": "class View:\n    def get(self, request):\n        return 1\n",
                 "util.py": "".join(f"def f{i}(d):\n    return d.get({i})\n\n" for i in range(4)),
             },
         )
     )
-    assert set(_call_edges(g, "sym:util.py::f0")) == {"sym:views.py::get"}  # guess kept
-    assert "sym:views.py::get" not in _indegree(g.edges)
-    assert g.nodes["sym:views.py::get"].get("entrypoint") is True
+    assert set(_call_edges(g, "sym:util.py::f0")) == {"sym:views.py::View.get"}  # guess kept
+    assert "sym:views.py::View.get" not in _indegree(g.edges)
+    assert g.nodes["sym:views.py::View.get"].get("entrypoint") is True
 
 
 def test_untyped_receiver_count_in_stats_text_and_manifest(tmp_path: Path):

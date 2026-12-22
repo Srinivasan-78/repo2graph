@@ -83,7 +83,8 @@ class TestValidateOutdir:
 
         repo = tmp_path / "repo"
         (repo / ".git" / "objects").mkdir(parents=True)
-        for out in (repo / ".git", repo / ".git" / "objects"):
+        main_git = tmp_path / "main" / ".git" / "worktrees" / "wt"  # another checkout's gitdir
+        for out in (repo / ".git", repo / ".git" / "objects", main_git):
             with pytest.raises(ValueError, match=r"\.git"):
                 validate_outdir(out, repo_root=repo, force=True)
 

@@ -2428,7 +2428,8 @@ class _CallResolver:
         # not a call of the import, so the imported file's symbols are no tier.
         tier3, how = (
             ([], "")
-            if sites and all(cd.get("local") for cd in sites)
+            if (sites and all(cd.get("local") for cd in sites))
+            or self._unbound_python_name(rel, callee, sites)
             else self.tier3_imported(rel, callee, pool)
         )
         if tier3 and sites and all(cd.get("receiver") == "other" for cd in sites):
@@ -2449,19 +2450,50 @@ class _CallResolver:
         if tier4 := [
             c
             for c in self._drop_nested(self.by_name_dir.get((callee, rel_dir), []), attr_only)
-            if c in pool and not self._sealed_in_module(rel, c)
+            if c in pool
+            and not self._sealed_in_module(rel, c)
+            and not self._free_on_attr(rel, c, sites)
         ]:
             return tier4, "same_module", 3, False
         globals_ = [
             c
             for c in self._drop_nested(all_cands, attr_only)
-            if c in pool and not self._sealed_in_module(rel, c)
+            if c in pool
+            and not self._sealed_in_module(rel, c)
+            and not self._free_on_attr(rel, c, sites)
         ]
         if len(globals_) == 1:
             return self._lone_global(rel, globals_, all_cands, sites, attr_only)
         if len(globals_) > 1:
             return self._jvm_visible(rel, globals_), "ambiguous_global_name", 5, False
         return [], "", 0, False
+
+    def _unbound_python_name(self, rel: str, callee: str, sites: Sequence[Record]) -> bool:
+        """A bare Python call of a name no import binds: importing `other_b` from `b`
+        does not make `b.dup` callable as `dup()`. A star import may bind anything."""
+        pf = self.parsed[rel]
+        return (
+            pf.lang == "python"
+            and bool(sites)
+            and all(cd.get("receiver") == "none" for cd in sites)
+            and callee not in self.import_bound.get(rel, {})
+            and not any(imp.name == "*" for imp in getattr(pf, "import_details", []))
+        )
+
+    def _free_on_attr(self, rel: str, cand: str, sites: Iterable[Record]) -> bool:
+        """`x.solo()` on a receiver that names no home for it never calls a top-level function
+        in Python, Go or Rust (Kotlin extension functions and JS object properties can be);
+        `rs::solo()` and an imported `mod.solo()` name one."""
+        node = self.g.nodes[cand]
+        return (
+            self.parsed[rel].lang in ("python", "go", "rust")
+            and node.get("kind") == "function"
+            and "." not in node.get("qualname", "")
+            and bool(sites)
+            and all(
+                cd.get("receiver") == "other" and not self.names_home(rel, cd, cand) for cd in sites
+            )
+        )
 
     def _lone_global(
         self,

@@ -135,7 +135,9 @@ def test_receiver_home_memoized_and_uses_full_candidates_before_cap(monkeypatch,
     (tmp_path / "b.py").write_text(
         "class B:\n    def get(self, k):\n        return k\n", encoding="utf8"
     )
-    (tmp_path / "store.py").write_text("def get(k):\n    return k\n", encoding="utf8")
+    (tmp_path / "store.py").write_text(
+        "class S:\n    def get(self, k):\n        return k\n", encoding="utf8"
+    )
     (tmp_path / "caller.py").write_text(
         "def f(d):\n"
         "    d.get('a')\n"

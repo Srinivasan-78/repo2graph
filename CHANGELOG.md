@@ -51,6 +51,11 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- `diff --base-commit` and `--pr-mode` no longer mark every symbol of a file modified when a function is added with blank lines around it: blank added lines are module-level lines of no symbol.
+- A bare Python call of a name the file never imports no longer resolves as `imported_symbol` at confidence 1.0 because another name came from the same module.
+- `x.f()` on a receiver that names no home no longer binds to a top-level Python, Go or Rust function.
+- `-o` refuses any `.git` directory, not only the indexed repository's own: a linked worktree's gitdir lives in the main checkout's `.git/worktrees/`.
+
 - A Python call through an imported external module (`dataclasses.asdict`,
   `datetime(...).isoformat()`) or an external dotted base class (`urllib.request.Request`)
   no longer binds to a same-named repo function or class at confidence 1.0.
