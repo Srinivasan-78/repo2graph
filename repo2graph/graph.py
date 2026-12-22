@@ -51,6 +51,7 @@ from .imports import (
     go_package_files,
     import_targets,
     js_condition_targets,
+    jvm_import_files,
     package_manifests,
     path_index,
     repo_context,
@@ -1620,10 +1621,12 @@ def _add_imports(
             if resolved == rel:
                 continue  # a file never imports itself
             # A conditional export loads one of several files: each is a dependency.
-            # A Go import names a package: every file of it is imported, not one.
+            # A Go or JVM package import names every file of it, not one.
             alts = (
                 go_package_files(target, ctx)
                 if lang == "go"
+                else jvm_import_files(target, lang, file_index, ctx)
+                if lang in ("java", "kotlin", "scala")
                 else js_condition_targets(target, lang, file_index, ctx)
             )
             for alt in alts if resolved else ():
@@ -1638,8 +1641,10 @@ def _add_imports(
                         evidence=imp_evidence,
                         **forwards,
                         # Calls bind to one condition's file; the walk must not stop here.
-                        # A Go package's files are each plainly imported: no `alternate`.
-                        **({} if lang == "go" else {"alternate": True}),
+                        # A Go/JVM package's files are each plainly imported: no `alternate`.
+                        **(
+                            {} if lang in ("go", "java", "kotlin", "scala") else {"alternate": True}
+                        ),
                     )
             if resolved:
                 g.add_edge(
