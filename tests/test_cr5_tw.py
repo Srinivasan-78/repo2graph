@@ -101,3 +101,15 @@ def test_an_out_of_line_cpp_constructor_is_reached_through_its_class(tmp_path):
     assert "foo_test.cpp" in res["affected_tests"], res["incomplete_reason"]
     nodes = Index(tmp_path / "idx").nodes.values()
     assert not [n["id"] for n in nodes if n.get("entrypoint") and n.get("name") == "Foo"]
+
+
+def test_dollar_prefixed_names_are_found_after_a_space_or_dot(tmp_path):
+    """`import { $ZodType }` / `core.$ZodType` name `$ZodType`; `\\b` cannot bound it."""
+    from repo2graph.graphdiff import _names_any
+
+    (tmp_path / "a.ts").write_text(
+        "import { $ZodType } from './core';\nlet t: core.$ZodType;\n", encoding="utf8"
+    )
+    (tmp_path / "b.ts").write_text("let x: $ZodTypeDef;\n", encoding="utf8")
+    assert _names_any(tmp_path, "a.ts", {"$ZodType"})
+    assert not _names_any(tmp_path, "b.ts", {"$ZodType"})

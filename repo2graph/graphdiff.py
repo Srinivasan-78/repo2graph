@@ -1348,9 +1348,10 @@ def _names_any(root: Any, path: str, names: set[str]) -> bool:
     if not names.isdisjoint(_words(root, path)):
         return True
     src = _source(root, path) or ""
-    # `$ZodType` is not one word, so the word set cannot answer for it.
+    # `$ZodType` is not one word, so the word set cannot answer for it; and `\b` never
+    # matches before `$` after a space or `.`, so identifier lookarounds bound it instead.
     return any(
-        name in src and re.search(rf"\b{re.escape(name)}\b", src)
+        name in src and re.search(rf"(?<![\w$]){re.escape(name)}(?![\w$])", src)
         for name in names
         if not re.fullmatch(r"\w+", name)
     )
