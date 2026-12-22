@@ -51,6 +51,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- `app.before_request()` stays a confident `unique_global_name` call when the name's other definitions are nested functions, which no attribute call reaches.
+- A JS `obj.prop = function` inside a function body is no symbol (parse cache 23): `result.once = ...` in one method took every `x.once()` call in the repo. Top-level and `.prototype` assignments still are.
 - A Java or Kotlin static import of a repo method binds its bare calls again, and a class's own same-named method wins over an external static import.
 - C# treats only well-known .NET types (`Task`, `Math`, `Path`, ...) as external call receivers, so an inherited `Context` property's calls bind again.
 - A Rust path call is external only through `std::`/`core::`/`alloc::` or a std type the repo never defines; a `use ... as` alias falls back to name resolution.

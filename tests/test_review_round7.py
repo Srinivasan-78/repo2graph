@@ -70,3 +70,29 @@ def test_csharp_inherited_pascal_case_member_receiver_still_binds(tmp_path):
         },
     )
     assert ("sym:D.cs::D.F", "sym:Ctx.cs::Ctx.Run") in calls
+
+
+def test_attribute_call_with_only_nested_namesakes_stays_unique(tmp_path):
+    calls = _calls(
+        tmp_path,
+        {
+            "app.py": "class Flask:\n    def before_request(self, f):\n        return f\n",
+            "test_a.py": "def test_x(app):\n    @app.before_request\n    def before_request():\n"
+            "        pass\n    app.before_request(1)\n",
+        },
+    )
+    assert ("sym:test_a.py::test_x", "sym:app.py::Flask.before_request") in calls
+
+
+def test_js_member_assignment_inside_a_function_is_no_symbol(tmp_path):
+    from repo2graph.graph import build
+
+    (tmp_path / "a.js").write_text(
+        "function prep() {\n  const result = {};\n  result.once = function () {};\n  return result;\n}\n"
+        "function use(e) {\n  e.once('x');\n}\nFoo.prototype.bar = function () {};\n"
+        "app.handler = function () {};\n"
+    )
+    g = build(tmp_path)
+    names = {n["qualname"] for n in g.nodes.values() if n["type"] == "symbol"}
+    assert "prep.result.once" not in names and not any(q.endswith(".once") for q in names)
+    assert {"Foo.bar", "app.handler"} <= names

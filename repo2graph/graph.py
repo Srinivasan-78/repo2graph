@@ -2638,8 +2638,9 @@ class _CallResolver:
     ) -> tuple[list[str], str, int, bool]:
         """One name-only match: unique when the name has one definition. One survivor of several
         is not unique, and a call on a receiver that names no home for it is a guess among them
-        (`session.request()`)."""
-        if len(all_cands) == 1:
+        (`session.request()`). Nested functions are no definitions an attribute call can reach:
+        `app.before_request()` with tests' local `def before_request()` stays unique."""
+        if len(self._drop_nested(all_cands, attr_only)) == 1:
             # `factory.init(null)` on a javax type is no call of the repo's lone `CipherSuite.init`.
             guess = self._jvm_neighbour_guess(rel, globals_, sites, attr_only)
             return globals_, "unique_global_name", 4, guess

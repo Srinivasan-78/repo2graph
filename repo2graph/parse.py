@@ -716,9 +716,15 @@ def _js_member_assignment(src: bytes, node: Node) -> tuple[str, str] | None:
     obj, prop = left.child_by_field_name("object"), left.child_by_field_name("property")
     if obj is None or prop is None or prop.type != "property_identifier":
         return None
-    o = _text(src, obj).strip().removesuffix(".prototype")
+    raw = _text(src, obj).strip()
+    o = raw.removesuffix(".prototype")
     # shortcut: plain dotted receivers only (no `this.x =`, no `a[0].b =`).
     if not re.fullmatch(r"[\w$]+(?:\.[\w$]+)*", o) or o.split(".")[0] == "this":
+        return None
+    stmt = node.parent
+    if raw == o and not (stmt and stmt.parent and stmt.parent.type == "program"):
+        # `result.once = fn` inside a function is a local object's property, not an API:
+        # as a symbol it took every `x.once()` call. A prototype method counts anywhere.
         return None
     return o, _text(src, prop).strip()
 
@@ -2426,7 +2432,7 @@ class ChunkedParsedFile(ParsedFile):
 # Bump whenever extraction output or a cache entry's shape changes: an older
 # cache is ignored wholesale, never half-read, so an incremental build can never
 # differ from a full one. The per-version history is in git.
-PARSE_CACHE_FORMAT = 22  # 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
+PARSE_CACHE_FORMAT = 23  # 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
 
 
 def cache_entry(
