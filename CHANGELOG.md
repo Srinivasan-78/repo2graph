@@ -51,6 +51,7 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- `fn.call()`, `fn.apply()` and `el.addEventListener()` on a receiver of unknown type are low-confidence guesses at a same-named repo function, not 1.0 calls; and `map.get(k)` keeps an imported `get` at 1.0 only when the file imports that name, not merely its module.
 - `diff --base-commit --affected-tests` with an index older than the working tree sets `truncated` (reason: the index is older than the working tree), so the documented CI recipe runs the full suite instead of a selection that may miss tests. `resolution_kind` values are now documented in docs/architecture.md, and `static_type` counts as a scoped call.
 - A member call on a receiver declared or built with a type (`Helper _helper;`, `pet: Pet`, `const s = new ParseStatus()`) is no guess when that type holds the method.
 - Rust `io::Error::new()` after `use std::io` is std's, and `Config::default()` beside its own `struct Config` binds to that one, not a namesake elsewhere.

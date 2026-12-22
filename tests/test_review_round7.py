@@ -151,3 +151,26 @@ def test_affected_tests_from_a_stale_index_is_marked_truncated(tmp_path, capsys)
     )
     out = json.loads(capsys.readouterr().out)
     assert out["truncated"] is True and "older than the working tree" in out["incomplete_reason"]
+
+
+def test_builtin_named_member_calls_are_no_confident_repo_calls(tmp_path):
+    from repo2graph.graph import build
+
+    for name, text in {
+        "src/runtime.js": "export function get(k) {\n  return k;\n}\nexport function other() {}\n",
+        "src/builders.js": "export function call(f) {\n  return f;\n}\n",
+        "src/context.js": "import { other } from './runtime.js';\nconst m = new Map();\n"
+        "export function read(key) {\n  other();\n  Object.prototype.hasOwnProperty.call(m, key);\n"
+        "  return m.get(key);\n}\n",
+    }.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    g = build(tmp_path)
+    sure = {
+        e["dst"]
+        for e in g.edges
+        if e["type"] == "CALLS"
+        and e["src"] == "sym:src/context.js::read"
+        and e["confidence"] == 1.0
+    }
+    assert sure == {"sym:src/runtime.js::other"}

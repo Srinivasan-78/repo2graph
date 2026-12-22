@@ -142,8 +142,9 @@ UNTYPED_RECEIVER_BUILTIN_METHODS = frozenset(
         "execute", "executemany", "fetchone", "fetchall", "commit", "rollback",
         "cursor", "connect", "bind", "listen", "accept", "parse_args",
         "add_argument", "debug", "info", "warning", "error", "exception", "log",
-        # promises / objects
-        "then", "catch", "finally", "equals", "hashCode",
+        # promises / objects / functions / DOM events
+        "then", "catch", "finally", "equals", "hashCode", "call", "apply",
+        "addEventListener", "removeEventListener", "dispatchEvent",
         # JVM / Kotlin / Swift collections and strings
         "addAll", "removeAll", "containsAll", "removeAt", "removeLast",
         "removeFirst", "lastIndexOf", "substring", "charAt", "flatMap",
@@ -2783,10 +2784,16 @@ class _CallResolver:
         # its type. An imported top-level function is never called on a `dict`.
         untyped = False
         if res_kind != "self_recursive" and callee in UNTYPED_RECEIVER_BUILTIN_METHODS:
-            is_imported_free = res_kind in IMPORT_RESOLUTION_KINDS and all(
-                self.g.nodes[c].get("kind") == "function"
-                and "." not in self.g.nodes[c].get("qualname", "")
-                for c in chosen
+            # Only a name the file imports: `context_map.get(k)` in a file importing `runtime`
+            # for other names is a builtin `get`, not `runtime.get`.
+            is_imported_free = (
+                res_kind in IMPORT_RESOLUTION_KINDS
+                and callee in self.import_bound.get(rel, {})
+                and all(
+                    self.g.nodes[c].get("kind") == "function"
+                    and "." not in self.g.nodes[c].get("qualname", "")
+                    for c in chosen
+                )
             )
             if not is_imported_free:
                 seen_recv: dict[tuple[bool, str], bool] = {}
