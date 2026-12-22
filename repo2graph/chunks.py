@@ -663,6 +663,7 @@ def iter_chunks(
     # Content redaction is governed by --secret-policy alone: --include-secrets
     # only lifts the secret-PATH refusal and must never turn off text scanning.
     policy = getattr(getattr(g, "config", None), "secret_policy", "redact-match")
+    _redact.cache_clear()  # per build: a test or caller may swap the scanner between builds
     sources = _Sources(g)
     covered: dict[str, list[tuple[int, int]]] = defaultdict(list)
     # Symbols left per file, so its source can leave the cache once done.
