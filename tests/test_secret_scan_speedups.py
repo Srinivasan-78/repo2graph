@@ -35,6 +35,8 @@ SAMPLES = {
     "sendgrid_key": "SG." + "a" * 20 + "." + "b" * 20,
     "hashicorp_vault_token": "hvb." + "a" * 24,
     "azure_storage_sas_token": "sv=2022-11-02&sp=r&sig=" + "a" * 24,
+    "url_signature": "?X-Amz-Signature=" + "a" * 24,
+    "session_cookie": "Cookie: sid=" + "a" * 12,
     "slack_webhook_url": "https://hooks.slack.com/services/" + "A" * 24,
     "teams_webhook_url": "https://x.webhook.office.com/webhookb2/" + "a" * 24,
     "discord_webhook_url": "https://discord.com/api/webhooks/1/" + "a" * 24,

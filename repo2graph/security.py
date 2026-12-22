@@ -10,6 +10,7 @@ Provides:
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterable
@@ -196,11 +197,13 @@ SECRET_KEY_RE = re.compile(
 # (`auth_modes`, `budget_tokens`). An allowlist rather than a narrower
 # SECRET_KEY_RE, so names nobody has written yet still redact; their values
 # still go through the shape, URL and path checks.
-NON_SECRET_KEYS = frozenset({"auth_modes", "budget_tokens", "result_tokens", "max_tokens"})
+NON_SECRET_KEYS = frozenset(
+    {"auth_modes", "budget_tokens", "reserve_tokens", "result_tokens", "max_tokens"}
+)
 
 # Sensitive query parameters to redact in logged URLs.
 SENSITIVE_QUERY_PARAMS_RE = re.compile(
-    r"(?i)([?&](?:token|key|api[-_]?key|secret|password|auth|access[-_]?token)=)([^&#]+)"
+    r"(?i)([?&#](?:token|key|api[-_]?key|secret|password|passwd|pwd|auth|access[-_]?token|client[-_]?secret|refresh[-_]?token|id[-_]?token)=)([^&#]+)"
 )
 
 # PEM BEGIN and END are separate patterns paired by `_pem_spans`: one pattern
@@ -331,6 +334,16 @@ CONTENT_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "azure_storage_sas_token",
         re.compile(r"\bsv=\d{4}-\d{2}-\d{2}&(?:[^&\s\"'<>]+&){1,10}sig=[A-Za-z0-9%+/]{20,}"),
     ),
+    # A bare `sig=` (Azure SAS without `sv=` first) or a presigned S3/GCS signature.
+    (
+        "url_signature",
+        re.compile(r"(?:(?<=[?&])sig|\bX-(?:Amz|Goog)-Signature)=[A-Za-z0-9%+/=_-]{16,}"),
+    ),
+    # A session value in an HTTP header dump.
+    (
+        "session_cookie",
+        re.compile(r"(?i)\b(?:Set-)?Cookie:[ \t]*[\w.-]+=[^\s;]{6,}[^\r\n]*"),
+    ),
     ("slack_webhook_url", re.compile(r"https://hooks\.slack\.com/services/[A-Za-z0-9/+]{20,}")),
     (
         "teams_webhook_url",
@@ -420,6 +433,8 @@ _PATTERN_NEEDLES: dict[str, tuple[str, ...]] = {
     "sendgrid_key": ("SG.",),
     "hashicorp_vault_token": ("hvs.", "hvb."),
     "azure_storage_sas_token": ("sig=",),
+    "url_signature": ("sig=", "-Signature="),
+    "session_cookie": ("Cookie:", "cookie:", "COOKIE:"),
     "slack_webhook_url": ("https://hooks.slack.com/services/",),
     "teams_webhook_url": (".webhook.office.com/webhookb2/",),
     "discord_webhook_url": ("/api/webhooks/",),
@@ -1512,7 +1527,13 @@ def _json_secret_spans(
 
 # Bidi overrides/isolates and zero-width characters (CVE-2021-42574, "Trojan
 # Source"). U+FEFF past offset 0 is a zero-width no-break space, not a BOM.
-HIDDEN_UNICODE_RE = re.compile("[\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]")
+# Also the Unicode Tag block ("ASCII smuggling"), soft hyphen, fillers and variation
+# selectors. U+FE0E/U+FE0F stay out: they follow ordinary emoji, and chunks.py counts
+# every match as a hidden character.
+HIDDEN_UNICODE_RE = re.compile(
+    "[\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069"
+    "\u3164\ufe00-\ufe0d\ufeff\U000e0000-\U000e007f\U000e0100-\U000e01ef]"
+)
 # C0 controls (tab included), DEL, C1 controls, and U+2028/U+2029.
 _CONTROL_RE = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 
@@ -1569,9 +1590,16 @@ MAX_SANITIZE_DEPTH = 12
 MAX_CONTAINER_ITEMS = 128
 
 
+# Per-process salt: stable within a run (correlation), but an unsalted 32-bit prefix
+# lets a dictionary recover a weak password from a log.
+_FINGERPRINT_SALT = os.urandom(16)
+
+
 def _fingerprint(value: str) -> str:
-    """A short, stable, non-reversible tag for a redacted value."""
-    digest = hashlib.blake2b(value.encode("utf8", "surrogateescape"), digest_size=16).hexdigest()
+    """A short, run-stable, non-reversible tag for a redacted value."""
+    digest = hashlib.blake2b(
+        value.encode("utf8", "backslashreplace"), digest_size=16, key=_FINGERPRINT_SALT
+    ).hexdigest()
     return digest[:REDACTION_HASH_CHARS]
 
 
@@ -2415,6 +2443,68 @@ def _doc_secret_spans(text: str, windows: list[tuple[int, int, int]]) -> list[tu
     return out
 
 
+# A secret-named key whose value starts on a later line: YAML `password:` + next line or
+# a `|`/`>` block, and a TOML/Python triple-quoted string. The one-line rules forbid
+# newlines in a value, so these never reach them.
+_MULTILINE_KEY_RE = re.compile(
+    r"(?i)[ \t]*(?:-[ \t]+)?[\"']?[A-Za-z0-9_.-]{0,40}?"
+    r"(?:pass(?:word|wd|phrase)|pwd|secret|token|api[-_]?key|private[-_]?key|access[-_]?key)"
+    r"(?P<suffix>[A-Za-z0-9_.-]{0,40})[\"']?[ \t]*(?P<sep>[:=])[ \t]*(?P<rest>[^\n]*)"
+)
+_YAML_BLOCK_HEAD_RE = re.compile(r"(?:[|>][-+0-9]*)?[ \t]*(?:#[^\n]*)?\r?")
+_TRIPLE_HEAD_RE = re.compile(r"[rRuUbBfF]{0,2}(\"\"\"|''')\r?")
+_MAX_MULTILINE_CHARS = 8192
+
+
+def _multiline_secret_spans(
+    text: str, windows: list[tuple[int, int, int]]
+) -> list[tuple[str, int, int]]:
+    out: list[tuple[str, int, int]] = []
+    skip_to = 0
+    for start, end, _ in windows:
+        if start < skip_to or (m := _MULTILINE_KEY_RE.fullmatch(text, start, end)) is None:
+            continue
+        if _NON_SECRET_SUFFIX_RE.match(m["suffix"]) or _LABEL_SUFFIX_RE.search(m["suffix"]):
+            continue
+        rest = m["rest"]
+        if t := _TRIPLE_HEAD_RE.fullmatch(rest):
+            body = end - (1 if rest.endswith("\r") else 0)
+            close = text.find(t[1], body, body + _MAX_MULTILINE_CHARS)
+            if close > body and text[body:close].strip():
+                out.append(("CREDENTIAL_ASSIGNMENT", body, close))
+                skip_to = close
+            continue
+        if m["sep"] != ":" or not _YAML_BLOCK_HEAD_RE.fullmatch(rest):
+            continue
+        indent = len(text[start:end]) - len(text[start:end].lstrip(" \t"))
+        block = rest[:1] in ("|", ">")
+        pos, first, last = end + 1, -1, -1
+        while pos <= len(text) and pos - end < _MAX_MULTILINE_CHARS:
+            nl = text.find("\n", pos)
+            line = text[pos : len(text) if nl < 0 else nl].rstrip("\r")
+            if line.strip():
+                lead = len(line) - len(line.lstrip(" \t"))
+                if lead <= indent:
+                    break
+                if first < 0:
+                    first = pos + lead
+                last = pos + len(line.rstrip())
+                if not block:
+                    break
+            if nl < 0:
+                break
+            pos = nl + 1
+        if first < 0:
+            continue
+        value = text[first:last]
+        if block or (
+            not re.search(r"\s|^[-#{\[&*!]|:$", value) and _json_secret_value_ok(value.strip("\"'"))
+        ):
+            out.append(("CREDENTIAL_ASSIGNMENT", first, last))
+            skip_to = last
+    return out
+
+
 def scan_content_secrets(text: str, *, _unescaped: bool = False) -> list[tuple[str, int, int]]:
     """Scan string for known credential patterns.
 
@@ -2457,6 +2547,7 @@ def scan_content_secrets(text: str, *, _unescaped: bool = False) -> list[tuple[s
         findings.extend(_secret_list_spans(text))
     windows = _keyword_windows(text)
     findings.extend(_doc_secret_spans(text, windows))
+    findings.extend(_multiline_secret_spans(text, windows))
     for m in _keyword_matches(ASSIGNMENT_RE, text, windows):
         secret = m.group("value")
         plain = _PLAIN_VALUE_RE.fullmatch(secret) is not None
@@ -2697,6 +2788,22 @@ def sanitize_url(url: str) -> str:
     return SENSITIVE_QUERY_PARAMS_RE.sub(r"\g<1>[redacted:query_param]", s)
 
 
+def _is_secret_key(key: str) -> bool:
+    return bool(SECRET_KEY_RE.search(key or "")) and (key or "").lower() not in NON_SECRET_KEYS
+
+
+def _redact_number(key: str, value: float) -> Any:
+    # A short number is a count or a flag; 4+ digits can be a PIN or a numeric token.
+    if _is_secret_key(key) and sum(c.isdigit() for c in str(value)) >= 4:
+        return redact(str(value), f"key:{clean_identifier(key)}")
+    return value
+
+
+def _child_key(parent: str, key: str) -> str:
+    """A value nested under a secret-named parent stays under that name."""
+    return parent if _is_secret_key(parent) else key
+
+
 def sanitize_value(
     key: str,
     value: Any,
@@ -2732,13 +2839,13 @@ def sanitize_value(
             items = list(value.items())
             if len(items) > MAX_CONTAINER_ITEMS:
                 truncated_dict = {
-                    str(k): sanitize_value(str(k), v, depth=depth + 1, seen=seen)
+                    str(k): sanitize_value(_child_key(key, str(k)), v, depth=depth + 1, seen=seen)
                     for k, v in items[:MAX_CONTAINER_ITEMS]
                 }
                 truncated_dict["..."] = f"[truncated:+{len(items) - MAX_CONTAINER_ITEMS} items]"
                 return truncated_dict
             return {
-                str(k): sanitize_value(str(k), v, depth=depth + 1, seen=seen)
+                str(k): sanitize_value(_child_key(key, str(k)), v, depth=depth + 1, seen=seen)
                 for k, v in value.items()
             }
 
@@ -2756,8 +2863,10 @@ def sanitize_value(
             s_list = sorted(str(x) for x in value)
             return sanitize_value(key, s_list, depth=depth, seen=seen)
 
-        if isinstance(value, bool) or value is None or isinstance(value, (int, float)):
+        if isinstance(value, bool) or value is None:
             return value
+        if isinstance(value, (int, float)):
+            return _redact_number(key, value)
 
         if isinstance(value, str):
             text = value
@@ -2767,8 +2876,8 @@ def sanitize_value(
             except Exception:  # noqa: BLE001 - resilience boundary: arbitrary object __str__ failure must not crash sanitizer
                 return f"[unprintable:{type(value).__name__}]"
 
-        if SECRET_KEY_RE.search(key or "") and (key or "").lower() not in NON_SECRET_KEYS:
-            return redact(text, f"key:{key}")
+        if _is_secret_key(key):
+            return redact(text, f"key:{clean_identifier(key)}")
 
         if "://" in text and ("?" in text or "@" in text):
             text = sanitize_url(text)
