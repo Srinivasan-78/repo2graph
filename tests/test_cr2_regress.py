@@ -169,3 +169,11 @@ def test_rg7_redaction_keeps_the_closing_quote(quote):
     assert n == 1 and FAKE not in out and out.endswith(']"\n')
     out, n = redact_content(f'Cookie: a={FAKE}; b="{FAKE}"\n')
     assert FAKE not in out
+
+
+def test_numbers_under_count_keys_are_not_redacted():
+    from repo2graph.security import sanitize_value
+
+    for key in ("total_tokens", "max_keys", "token_count", "num_secrets", "prompt_tokens"):
+        assert sanitize_value(key, 123456) == 123456, key
+    assert sanitize_value("password", 482913) != 482913

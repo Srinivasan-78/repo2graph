@@ -2829,9 +2829,19 @@ def _is_secret_key(key: str) -> bool:
     return bool(SECRET_KEY_RE.search(key or "")) and (key or "").lower() not in NON_SECRET_KEYS
 
 
+#: A key naming a count of secrets (`total_tokens`, `max_keys`), not a secret itself.
+_COUNT_KEY_RE = re.compile(
+    r"(?i)(?:tokens|keys|count|total|size|limit|len|length)$|^(?:num|max|min|total|n)_"
+)
+
+
 def _redact_number(key: str, value: float) -> Any:
     # A short number is a count or a flag; 4+ digits can be a PIN or a numeric token.
-    if _is_secret_key(key) and sum(c.isdigit() for c in str(value)) >= 4:
+    if (
+        _is_secret_key(key)
+        and not _COUNT_KEY_RE.search(key or "")
+        and sum(c.isdigit() for c in str(value)) >= 4
+    ):
         return redact(str(value), f"key:{clean_identifier(key)}")
     return value
 
