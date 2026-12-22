@@ -194,3 +194,15 @@ def test_index_built_without_jsonl_is_not_indexed_as_source(tmp_path):
     )
     (agent / "chunks.jsonl").write_text("", encoding="utf8")
     assert _is_index_dir(tmp_path / "idx")
+
+
+def test_astral_hidden_characters_escape_to_valid_json():
+    """A Tag-block character (U+E0001) escapes to a surrogate pair, not a 5-digit `\\u`."""
+    import json
+
+    from repo2graph.security import HIDDEN_UNICODE_RE, escape_hidden_unicode
+
+    for text in ("\U000e0001", "a\U000e0041b", "\U000e01ef\u200b"):
+        line = escape_hidden_unicode(json.dumps(text, ensure_ascii=False))
+        assert not HIDDEN_UNICODE_RE.search(line)
+        assert json.loads(line) == text

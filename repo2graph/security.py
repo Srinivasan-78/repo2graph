@@ -1635,7 +1635,11 @@ def _has_digit_and_letter(value: str) -> bool:
 
 
 def _escape_char(m: re.Match[str]) -> str:
-    return f"\\u{ord(m.group(0)):04x}"
+    cp = ord(m.group(0))
+    if cp > 0xFFFF:  # JSON has no 5-digit escape: a Tag character becomes a surrogate pair
+        cp -= 0x10000
+        return f"\\u{0xD800 + (cp >> 10):04x}\\u{0xDC00 + (cp & 0x3FF):04x}"
+    return f"\\u{cp:04x}"
 
 
 def has_unsafe_path_chars(path: str) -> bool:
