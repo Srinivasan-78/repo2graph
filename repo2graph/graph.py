@@ -229,6 +229,11 @@ _RUBY_CONSTANT_RE = re.compile(r"(?:::)?(?:[A-Z]\w*::)*([A-Z]\w*)")
 _NEVER_CALLED = frozenset({"property", "extension", "method_signature", "macro"})
 
 
+def _rust_owner(name: str) -> str:
+    """`&'de mut Value` -> `Value`: the type whose methods `self.m()` can name."""
+    return re.sub(r"^&\s*(?:'\w+\s+)?(?:mut\s+)?", "", name)
+
+
 def _never_called(kind: str | None, lang: str | None, name: str, qualname: str) -> bool:
     # `new X()` is one call of the class `X`, not a split with its constructors
     # (C++ out-of-line `X::X()` definitions are kind "function").
@@ -243,6 +248,14 @@ def _never_called(kind: str | None, lang: str | None, name: str, qualname: str) 
     return kind in _NEVER_CALLED or (kind == "type" and lang in ("rust", "scala"))
 
 
+_JS_LANGS = ("javascript", "typescript", "tsx")
+#: JDK methods whose result is a JDK stream, view or string.
+_JDK_PRODUCERS = frozenset(
+    "stream parallelStream map filter flatMap sorted collect keySet entrySet values iterator"
+    " toString getClass asList".split()
+)
+#: Rust kinds that define a type a `T::m()` path can name.
+_RUST_TYPE_KINDS = frozenset({"struct", "enum", "trait", "type", "union"})
 _GO_TYPE_KINDS = frozenset({"class", "struct", "interface", "type"})
 IMPORT_RESOLUTION_KINDS = ("import_alias", "imported_symbol")
 # File stems that stand for their directory (`pkg/__init__.py` is `pkg`).
@@ -1849,6 +1862,25 @@ _LUA_STDLIB = frozenset({"table", "string", "math", "os", "io", "coroutine", "ut
 _TOP_TYPES = frozenset({"Object", "Any", "object"})
 
 
+def _uncallable_and_rust_types(
+    g: "Graph", parsed: dict[str, Any]
+) -> tuple[set[str], dict[str, set[str]]]:
+    """(ids never called: Rust modules and traits, though they stay bases and receivers
+    (a Terraform `module` block is referenced, so other languages keep theirs);
+    Rust names that declare a type -> their kinds)."""
+    uncallable = {
+        nid
+        for nid, n in g.nodes.items()
+        if n.get("lang") == "rust" and n.get("kind") in ("module", "trait")
+    }
+    rust_types: dict[str, set[str]] = defaultdict(set)
+    for pf in parsed.values():
+        for s in pf.symbols if pf.lang == "rust" else ():
+            if s.kind in _RUST_TYPE_KINDS:
+                rust_types[s.name].add(s.kind)
+    return uncallable, rust_types
+
+
 class _CallResolver:
     """Name indexes over every parsed symbol, and the tiers that resolve calls and bases."""
 
@@ -1942,6 +1974,7 @@ class _CallResolver:
                 self.by_name_path[(n["name"], path)].append(nid)
                 self.by_name_dir[(n["name"], path.rpartition("/")[0])].append(nid)
                 self.sym_order[nid] = len(self.sym_order)
+        self.uncallable, self.rust_types = _uncallable_and_rust_types(g, parsed)
         # (file, name) -> whether a JS/TS function's name leaves its file.
         self._escapes: dict[tuple[str, str], bool] = {}
         # Per-build file text, read once through the hash-checked reader (None: unreadable).
@@ -2491,7 +2524,8 @@ class _CallResolver:
         qualify; a std path or std type the repo never defines (`HashSet::new`) is external.
         None (the name tiers decide) when a site names no type (`crate::util::f()`,
         `Self::new()`), an alias, a crate's type, or a repo type lacking it."""
-        heads = {str(cd.get("receiver_head") or "") for cd in sites}
+        # `Vec::<u8>::default` names `Vec`.
+        heads = {re.sub(r"::<.*>", "", str(cd.get("receiver_head") or "")) for cd in sites}
         types = {h.rpartition("::")[2] for h in heads}
         if (
             not sites
@@ -2507,13 +2541,96 @@ class _CallResolver:
         if own := [c for c in all_cands if self._cand_home(c) & types]:
             # `Config::default()` beside its own `struct Config`: that one, not a namesake.
             return [c for c in own if self.g.nodes[c].get("path") == rel] or own
-        # `impl Tr for Vec<T>` extends the std type, it does not define one.
-        defined = {
-            t
-            for t in types
-            if any(self.g.nodes[c]["kind"] != "impl" for c in self.by_name.get(t, ()))
-        }
-        return [] if types <= _RUST_STD_TYPES - defined else None
+        return self._rust_type_lacking(rel, sites[0]["name"], types)
+
+    def _rust_type_lacking(self, rel: str, callee: str, types: set[str]) -> list[str] | None:
+        """`T::m()` with no `impl` of T holding `m`: only a trait T implements may supply it.
+        None (the name tiers decide) for a type alias, a renamed import or a generic parameter."""
+        renamed = self.rust_aliases.get(rel, {}).keys() | self.rust_pub_aliases.keys()
+        for t in types:
+            kinds = self.rust_types.get(t, set())
+            # shortcut: a generic parameter is told by its short name (`T`, `De`).
+            if "type" in kinds or t in renamed or (not kinds and len(t) <= 2):
+                return None
+        return list(
+            dict.fromkeys(
+                m
+                for t in types
+                if t in self.rust_types
+                for cid in self.by_name.get(t, ())
+                for m in self._base_methods_with_uncertainty(cid, callee)[0]
+            )
+        )
+
+    def _rust_self_call(
+        self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record], all_cands: list[str]
+    ) -> list[str] | None:
+        """`self.m()` in a Rust impl: only the type's own methods, in any file, or those of a
+        trait it implements. None when this is not such a call."""
+        owner = _rust_owner(_last_segment(sym.parent or ""))
+        if (
+            self.parsed[rel].lang != "rust"
+            or not sites
+            or not all(cd.get("receiver_head") == "self" for cd in sites)
+            or "trait" in self.rust_types.get(owner, ())
+        ):
+            return None
+        if own := [
+            c
+            for c in all_cands
+            if _rust_owner(_last_segment(self.g.nodes[c].get("qualname", "").rpartition(".")[0]))
+            == owner
+        ]:
+            return own
+        impls = [f"sym:{rel}::{symbol_parent_key(sym)}", *self.by_name.get(owner, ())]
+        return list(
+            dict.fromkeys(
+                m for c in impls for m in self._base_methods_with_uncertainty(c, callee)[0]
+            )
+        )
+
+    def _jvm_external_this(
+        self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record]
+    ) -> bool:
+        """`this.m()` that the class neither declares nor inherits from the repository, under a
+        base the graph cannot see (`ArrayList`): it is that base's `m`."""
+        scope_id = self.scope_of(rel, sym.parent) or ""
+        cls_id = f"sym:{rel}::{symbol_parent_key(sym)}"
+        return (
+            self.parsed[rel].lang in ("java", "kotlin", "csharp")
+            and bool(sites)
+            and all(cd.get("receiver_head") == "this" for cd in sites)
+            and callee not in self.declared_members.get(scope_id, ())
+            and self._has_unresolved_base(cls_id)
+            and not self._base_methods_with_uncertainty(cls_id, callee)[0]
+        )
+
+    def _jvm_chained(self, rel: str, chosen: list[str], sites: Sequence[Record]) -> bool:
+        """Java/Kotlin/C# `a.stream().map(f).collect()`: the receiver is a JDK or library
+        call's result, so a match by name is a guess."""
+        return (
+            self.parsed[rel].lang in ("java", "kotlin", "csharp")
+            and bool(sites)
+            and all(
+                cd.get("receiver") == "other"
+                and self._library_result(str(cd.get("receiver_head") or ""))
+                and not any(self.names_home(rel, cd, c) for c in chosen)
+                for cd in sites
+            )
+        )
+
+    def _library_result(self, head: str) -> bool:
+        """Whether the last call of a receiver chain is a JDK producer or nothing the repo
+        defines, or a JDK producer comes earlier in the chain."""
+        if not head.endswith(")"):
+            return False
+        flat, n = head, 1
+        while n:  # empty every argument list, innermost first
+            flat, n = re.subn(r"\((?:[^()]|\(\))+\)", "()", flat)
+        calls = re.findall(r"(?<!new )\b(\w+)\(\)", flat)
+        return bool(calls) and (
+            calls[-1] not in self._repo_names or not _JDK_PRODUCERS.isdisjoint(calls)
+        )
 
     def names_home(self, rel: str, cd: Record, cand: str) -> bool:
         """Whether a call's receiver visibly names where `cand` lives.
@@ -2831,6 +2948,8 @@ class _CallResolver:
         sites = facts.details.get(callee, ())
         excluded = self._go_types_on_attr(rel, all_cands, sites)
         excluded |= self._kotlin_unreachable(rel, sym, callee, sites, all_cands)
+        excluded |= self.uncallable
+        all_cands = [c for c in all_cands if c not in self.uncallable]
         pool: Container[str] = _AllExcept(excluded if recurse_ok else {sid, *excluded})
         # Bare, and not through a local alias, so never one of a type's methods.
         # A bare PHP `substr()` is a function, never a method.
@@ -2874,6 +2993,8 @@ class _CallResolver:
             )
             if inherited:
                 return inherited, "base_class", 0, uncertain
+        if (own := self._own_type_only(rel, sym, callee, sites, all_cands, in_type)) is not None:
+            return own, "same_class" if own else "", 0, False
         tier2 = [c for c in self.by_name_path.get((callee, rel), ()) if c in pool]
         # A bare call of a name a function binds itself (assignment, parameter,
         # loop or `with` target, nested `def`) calls that value, never a
@@ -2901,6 +3022,7 @@ class _CallResolver:
             or self._unbound_python_name(rel, callee, sites)
             else self.tier3_imported(rel, callee, pool)
         )
+        tier3 = self._drop_js_free(rel, tier3, sites)
         if tier3 and sites and all(cd.get("receiver") == "other" for cd in sites):
             # `s.area()` on a `dyn Shape`: an imported file's `Circle.area` is one implementation
             # among several, not the target, unless the receiver names its type.
@@ -2909,7 +3031,7 @@ class _CallResolver:
             if methods and not any(self.names_home(rel, cd, c) for cd in sites for c in methods):
                 others = [
                     c
-                    for c in all_cands
+                    for c in self._drop_js_free(rel, all_cands, sites)
                     if c in pool and c not in tier3 and not self._sealed_in_module(rel, c)
                 ]
                 tier3 = [*tier3, *others]
@@ -2934,9 +3056,29 @@ class _CallResolver:
         ]
         if len(globals_) == 1:
             return self._lone_global(rel, globals_, all_cands, sites, attr_only)
-        if len(globals_) > 1:
-            return self._jvm_visible(rel, globals_), "ambiguous_global_name", 5, False
-        return [], "", 0, False
+        several = self._jvm_visible(rel, globals_) if globals_ else []
+        return several, "ambiguous_global_name" if several else "", 5 if several else 0, False
+
+    def _drop_js_free(self, rel: str, cands: list[str], sites: Sequence[Record]) -> list[str]:
+        if self.parsed[rel].lang not in _JS_LANGS:
+            return cands
+        return [c for c in cands if not self._free_on_attr(rel, c, sites)]
+
+    def _own_type_only(
+        self,
+        rel: str,
+        sym: Symbol,
+        callee: str,
+        sites: Sequence[Record],
+        all_cands: list[str],
+        in_type: bool,
+    ) -> list[str] | None:
+        """The answer for a self call the name tiers must not widen (empty: external)."""
+        if not in_type:
+            return None
+        if self._jvm_external_this(rel, sym, callee, sites):
+            return []
+        return self._rust_self_call(rel, sym, callee, sites, all_cands)
 
     def _super_choice(
         self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record]
@@ -2969,6 +3111,8 @@ class _CallResolver:
         in Python, Go or Rust (Kotlin extension functions and JS object properties can be);
         `rs::solo()` and an imported `mod.solo()` name one."""
         node = self.g.nodes[cand]
+        if self.parsed[rel].lang in _JS_LANGS:
+            return self._js_free_on_member(rel, node, sites)
         return (
             self.parsed[rel].lang in ("python", "go", "rust")
             and (
@@ -2981,6 +3125,37 @@ class _CallResolver:
             and all(
                 cd.get("receiver") == "other" and not self.names_home(rel, cd, cand) for cd in sites
             )
+        )
+
+    def _js_free_on_member(self, rel: str, node: Record, sites: Iterable[Record]) -> bool:
+        """`this.get()` / `z.string().optional()` never calls another file's `function get`:
+        only a receiver that is that file's module does. Methods, object-literal and
+        member-assigned functions stay reachable."""
+        path, name = str(node.get("path") or ""), str(node.get("name") or "")
+        if node.get("kind") != "function" or path == rel or not sites:
+            return False
+        if not all(
+            cd.get("receiver") != "none" and not self._names_module(rel, cd, node) for cd in sites
+        ):
+            return False
+        lines = (self._file_text(path) or "").split("\n")
+        start = int(node.get("start_line") or 0)
+        line = lines[start - 1] if 0 < start <= len(lines) else ""
+        n = re.escape(name)
+        if re.search(rf"(?<![\w$.]){n}\s*:", line):
+            # An object literal's property: `obj.x()` may hold that object, `this.x()`
+            # only where the caller imports it (`Object.assign(proto, require(...))`).
+            return path not in self.imported_files.get(rel, ()) and all(
+                cd.get("receiver") == "self" for cd in sites
+            )
+        declared = re.search(rf"(?:\bfunction\s*\*?|\b(?:const|let|var))\s*{n}(?![\w$])", line)
+        return bool(declared) and not re.search(rf"\.{n}\s*=", line)
+
+    def _names_module(self, rel: str, cd: Record, node: Record) -> bool:
+        head = str(cd.get("receiver_head") or "")
+        home = _home_names(node)
+        return bool(self.import_bound.get(rel, {}).get(head, set()) & home) or (
+            head.rsplit(".", 1)[-1] in home and head.rsplit(".", 1)[-1][:1].isupper()
         )
 
     def _lone_global(
@@ -3222,7 +3397,10 @@ class _CallResolver:
         untyped_builtin, shadowed_builtin = self._guesses(rel, callee, chosen, res_kind, facts)
         if untyped_builtin and self._library_receiver(rel, facts.details.get(callee, [{}])):
             chosen = []  # `List<String> xs; xs.add(s)` is no call of a repo `Calc.add`
-        guessed_call = untyped_builtin or shadowed_builtin or uncertain_base
+        chained = res_kind not in ("same_class", "base_class", "static_type") and (
+            self._jvm_chained(rel, chosen, facts.details.get(callee, []))
+        )
+        guessed_call = untyped_builtin or shadowed_builtin or uncertain_base or chained
         common: dict[str, Any] = dict(
             count=count,
             call_kind=call_kind,

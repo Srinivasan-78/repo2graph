@@ -179,7 +179,7 @@ def _calls(tmp_path, files: dict[str, str]) -> set[tuple[str, str]]:
 
 
 @pytest.mark.parametrize("escapes", [False, True])
-def test_a_method_call_does_not_reach_a_function_sealed_in_another_module(tmp_path, escapes):
+def test_a_call_does_not_reach_a_function_sealed_in_another_module(tmp_path, escapes):
     a = (
         "// read the rows once\nasync function read(id: string) {\n  return id;\n}\n"
         "export async function load() {\n  return read('x');\n}\n"
@@ -188,7 +188,7 @@ def test_a_method_call_does_not_reach_a_function_sealed_in_another_module(tmp_pa
         a += "export { read };\n"
     calls = _calls(
         tmp_path,
-        {"a.ts": a, "b.ts": "export function pull(r: any) {\n  return r.read();\n}\n"},
+        {"a.ts": a, "b.ts": "export function pull() {\n  return read('y');\n}\n"},
     )
     assert ("sym:a.ts::load", "sym:a.ts::read") in calls  # its own file still resolves
     assert (("sym:b.ts::pull", "sym:a.ts::read") in calls) is escapes
