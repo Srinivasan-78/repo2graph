@@ -2,13 +2,14 @@
 
 import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { spawnEnv } from "../core/cli";
 import { EDGE_TYPES, EXT_LANG, LANGUAGES, NODE_TYPES } from "../core/generated";
 import { groupSections, type NeighbourRow, SECTION_LABELS, SymbolNavigator } from "../core/neighbourhood";
-import { graphUrl, languageOf, repoRelative, resolveAgainst, revealPage, serverExecutable } from "../core/paths";
+import { graphUrl, indexStamp, languageOf, repoRelative, resolveAgainst, revealPage, serverExecutable } from "../core/paths";
 import { contentSecurityPolicy, escapeHtml, isPageCommand, makeNonce, renderBody, shellHtml } from "../core/render";
 import { buildArgs, formatAge, serverArgs, summarizeStatus, type IndexStatusReport } from "../core/status";
 import { isStaleNote, parseJsonReply, splitNotes } from "../core/toolText";
@@ -151,6 +152,37 @@ test("a later page's notes and the co-change cut reach the neighbourhood", async
 });
 
 // -------------------------------------------------------------------- status
+
+test("a rebuild from outside drops the cached neighbourhood", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "r2g-stamp-"));
+  const manifest = path.join(dir, "agent", "manifest.json");
+  fs.mkdirSync(path.dirname(manifest));
+  fs.writeFileSync(manifest, "{}");
+  const node = { node_id: "sym:a.py::f", name: "f", path: "a.py" };
+  let fetched = 0;
+  const nav = new SymbolNavigator(
+    {
+      callTool: async (name: string) => {
+        if (name === "repo_find_symbol") {
+          return { isError: false, text: JSON.stringify([node]) };
+        }
+        fetched++;
+        return { isError: false, text: JSON.stringify({ node, neighbours: [], cochange: [], truncated: false }) };
+      },
+    },
+    { indexStamp: () => indexStamp(dir) },
+  );
+  try {
+    await nav.at("a.py", 1);
+    await nav.at("a.py", 1);
+    assert.equal(fetched, 1);
+    fs.utimesSync(manifest, new Date(), new Date(Date.now() + 5000));
+    await nav.at("a.py", 1);
+    assert.equal(fetched, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("ages match the CLI's buckets", () => {
   assert.equal(formatAge(null), "unknown");

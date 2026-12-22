@@ -322,6 +322,14 @@ def _query_index_dir(target: str) -> Path:
     root = _read_json(here / LOCAL_FILE).get("source_root")
     if isinstance(root, str) and Path(root).resolve() == tpath.resolve():
         return here
+    if tpath.name == ".r2g" or not tpath.exists():
+        # The target is where the index should go, not a repository to build.
+        parent = tpath.parent
+        repo = str(parent) if tpath.name == ".r2g" and parent.is_dir() else "."
+        raise SystemExit(
+            f"{target!r} holds no index: build one there with "
+            f"`repo2graph build {shell_arg(repo)} -o {shell_arg(target)}`"
+        )
     raise SystemExit(
         f"{target!r} holds no index: build it with `repo2graph build {shell_arg(target)}`, "
         f"or run `repo2graph rag {shell_arg(target)} <question>`, which builds one"
@@ -355,15 +363,18 @@ def _rag_index_dir(args: argparse.Namespace) -> Path:
     try:
         parse_spec(target)
     except ValueError:
-        raise SystemExit(f"cannot resolve target {target!r}: {RAG_TARGET_HELP}") from None
+        missing = "" if "://" in target or tpath.exists() else " (path does not exist)"
+        raise SystemExit(f"cannot resolve target {target!r}{missing}: {RAG_TARGET_HELP}") from None
     # `src/app` is a valid owner/repo spelling too. A target written as a path,
     # or whose first component exists here, is a mistyped local path: stop
     # rather than send a clone to github.com with the user's token.
-    if "://" not in target and not target.startswith("git@"):
+    remote = "://" in target or target.startswith("git@")
+    if not remote:
         head = target.split("/", 1)[0]
         if target.startswith((".", "/", "~", "\\")) or "\\" in target or Path(head).exists():
             raise SystemExit(
-                f"{target!r} is not a directory or an index here; refusing to treat it "
+                f"{target!r} is not a directory or an index here"
+                f"{'' if tpath.exists() else ' (path does not exist)'}; refusing to treat it "
                 "as a GitHub repository. For a remote, use https://github.com/owner/repo."
             )
     from .cli_build import _build_lock, _validate_auto_build_out
@@ -372,7 +383,13 @@ def _rag_index_dir(args: argparse.Namespace) -> Path:
     _validate_auto_build_out(out, None)
     diagnostic(f"note: {target!r} is not a local path; fetching it from GitHub")
     with _build_lock(out, args):
-        index_github(target, out, formats="jsonl,overview")
+        try:
+            index_github(target, out, formats="jsonl,overview")
+        except RuntimeError as exc:  # a failed clone: one line, not a traceback
+            why = " ".join(str(exc).split())
+            # `scr/core` is also a valid owner/repo, so a mistyped path only shows up here.
+            missing = "" if remote else f"path {target!r} does not exist, and as a GitHub repo: "
+            raise SystemExit(f"error: {missing}{why}") from None
     return out
 
 
@@ -841,15 +858,19 @@ def format_stats_summary(data: dict[str, Any]) -> str:
 
 
 def cmd_stats(args: argparse.Namespace) -> int | None:
-    raw = _require_index(Path(args.out), "stats.json").read_text(encoding="utf8")
+    out = Path(args.out)
+    path = _require_index(out, "stats.json")
+    try:
+        raw = path.read_text(encoding="utf8")
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("stats.json is not a JSON object")
+    except ValueError as exc:
+        raise _corrupt_index(out, exc) from None
     if getattr(args, "json", False) or getattr(args, "format", "json") == "json":
         _emit(raw)
     else:
-        try:
-            data = json.loads(raw)
-            _emit(format_stats_summary(data))
-        except (ValueError, TypeError, KeyError):
-            _emit(raw)
+        _emit(format_stats_summary(data))
     return None
 
 
@@ -1101,7 +1122,7 @@ def cmd_index_status(args: argparse.Namespace) -> int:
     except (OSError, ValueError) as exc:
         raise SystemExit(
             f"error: could not read the index at {args.out}: {exc}\n"
-            f"       check it with `repo2graph doctor {args.out}`"
+            f"       check it with `repo2graph doctor {shell_arg(args.out)}`"
         ) from None
 
     if getattr(args, "json", False):
