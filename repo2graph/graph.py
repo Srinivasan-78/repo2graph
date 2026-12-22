@@ -6,7 +6,7 @@ import re
 import sys
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Container, Iterable, Sequence
+from collections.abc import Callable, Container, Iterable, Iterator, Sequence
 from functools import cached_property
 from pathlib import Path
 from typing import IO, Any, NamedTuple, TypeVar
@@ -388,6 +388,31 @@ def _rust_aliases(
                     if raw.lstrip().startswith("pub"):
                         public.setdefault(m[2], (m[1], _rust_use_module(raw[: m.start()])))
     return per_file, public
+
+
+def _object_literals(text: str, names: Iterable[str]) -> Iterator[str]:
+    """The own-level text of each object literal bound to one of `names` (`default` also
+    covers `module.exports`): brackets and everything nested in them dropped."""
+    text = re.sub(r"(?s)/\*.*?\*/|(?<![:\\])//[^\n]*", "", text)
+    heads = [
+        rf"\b(?:const|let|var)\s+{re.escape(n)}\s*(?::[^=;]+)?=|\bexports\.{re.escape(n)}\s*="
+        for n in names
+        if n != "default"
+    ]
+    if "default" in names:
+        heads.append(r"\bexport\s+default\b|\bmodule\.exports\s*=")
+    for m in re.finditer(rf"(?:{'|'.join(heads)})\s*(?:Object\.freeze\(\s*)?\{{", text):
+        depth, own = 0, []
+        for ch in text[m.end() :]:
+            if ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                if not depth:
+                    break
+                depth -= 1
+            elif not depth:
+                own.append(ch)
+        yield "".join(own)
 
 
 def _in_module(path: str, module: str) -> bool:
@@ -1893,6 +1918,7 @@ class _CallResolver:
         ctx: dict[str, Any],
     ):
         self.g, self.parsed, self.max_call_candidates = g, parsed, max_call_candidates
+        self.ctx = ctx
         self._declared_types: dict[tuple[str, str], str | None] = {}  # (file, receiver) -> type
         self._head_types: dict[tuple[str, str], set[str]] = {}  # (file, receiver) -> its types
         self.imported_files: dict[str, set[str]] = defaultdict(set)
@@ -2517,6 +2543,49 @@ class _CallResolver:
             for raw in self.parsed[rel].imports
         )
 
+    @cached_property
+    def _rust_local_roots(self) -> set[str]:
+        """Names a Rust path may start with and stay in this repository."""
+        roots = {"crate", "self", "super", *self.ctx.get("rust_crates", ())}
+        roots.add(str(self.ctx.get("rust_crate", "")))
+        for rel, pf in self.parsed.items():
+            if pf.lang == "rust":
+                roots.update(Path(rel).with_suffix("").parts)
+                roots.update(s.name for s in pf.symbols if s.kind == "module")
+        return roots
+
+    def _rust_external_path(self, rel: str, path: str) -> bool:
+        """`fnv::HashMap`: a lowercase first segment that is no module or crate of the repo."""
+        first, sep, _ = path.removeprefix("::").partition("::")
+        return (
+            bool(sep)
+            and first[:1].islower()
+            and first not in self._rust_local_roots
+            and first not in self.rust_aliases.get(rel, {})
+        )
+
+    def _rust_external_alias(self, rel: str, name: str) -> bool:
+        """Every repo `type name = ...` stands for a std or other crate's type."""
+        targets = []
+        decls = (
+            (rel_, sym)
+            for rel_, pf in self.parsed.items()
+            if pf.lang == "rust"
+            for sym in pf.symbols
+            if sym.name == name and sym.kind == "type"
+        )
+        for path, sym in decls:
+            lines = (self._file_text(path) or "").split("\n")
+            decl = "\n".join(lines[sym.start_line - 1 : sym.end_line])
+            m = re.search(rf"\btype\s+{name}\b[^=;]*=\s*((?:::)?[\w:]*\w)", decl)
+            targets.append(m[1].removeprefix("::") if m else "")
+        return bool(targets) and all(
+            t.startswith(("std::", "core::", "alloc::"))
+            or self._rust_external_path(rel, t)
+            or ("::" not in t and len(t) > 2 and t not in self.rust_types)
+            for t in targets
+        )
+
     def _rust_type_path(
         self, rel: str, sites: Sequence[Record], all_cands: list[str]
     ) -> list[str] | None:
@@ -2533,11 +2602,17 @@ class _CallResolver:
             or not all(re.fullmatch(r"[A-Z]\w*", t) and t != "Self" for t in types)
         ):
             return None
-        if all(
-            h.startswith(("std::", "core::", "alloc::")) or self._rust_std_module(rel, h)
+        # A std or other crate's path names no repo type, also beside a call that does.
+        local = {
+            h
             for h in heads
-        ):
+            if not h.startswith(("std::", "core::", "alloc::"))
+            and not self._rust_std_module(rel, h)
+            and not self._rust_external_path(rel, h)
+        }
+        if not local:
             return []
+        types = {h.rpartition("::")[2] for h in local}
         if own := [c for c in all_cands if self._cand_home(c) & types]:
             # `Config::default()` beside its own `struct Config`: that one, not a namesake.
             return [c for c in own if self.g.nodes[c].get("path") == rel] or own
@@ -2549,6 +2624,8 @@ class _CallResolver:
         renamed = self.rust_aliases.get(rel, {}).keys() | self.rust_pub_aliases.keys()
         for t in types:
             kinds = self.rust_types.get(t, set())
+            if kinds == {"type"} and self._rust_external_alias(rel, t):
+                continue
             # shortcut: a generic parameter is told by its short name (`T`, `De`).
             if "type" in kinds or t in renamed or (not kinds and len(t) <= 2):
                 return None
@@ -3138,6 +3215,8 @@ class _CallResolver:
             cd.get("receiver") != "none" and not self._names_module(rel, cd, node) for cd in sites
         ):
             return False
+        if any(self._js_object_member(rel, node, cd) for cd in sites):
+            return False
         lines = (self._file_text(path) or "").split("\n")
         start = int(node.get("start_line") or 0)
         line = lines[start - 1] if 0 < start <= len(lines) else ""
@@ -3150,6 +3229,41 @@ class _CallResolver:
             )
         declared = re.search(rf"(?:\bfunction\s*\*?|\b(?:const|let|var))\s*{n}(?![\w$])", line)
         return bool(declared) and not re.search(rf"\.{n}\s*=", line)
+
+    def _js_object_member(self, rel: str, node: Record, cd: Record) -> bool:
+        """`helpers.wrap()` where `helpers`, local or imported, is an object literal holding
+        `wrap` (`{ wrap }`, `{ wrap: wrap }`) in a file that has that function."""
+        head, name = str(cd.get("receiver_head") or ""), str(node.get("name") or "")
+        if not re.fullmatch(r"[A-Za-z_$][\w$]*", head):
+            return False
+        files, names = {rel}, {head}
+        if head in self.import_bound.get(rel, {}):
+            files |= self.imported_files.get(rel, set())
+            original = self.import_aliases.get(rel, {}).get(head, ("", None))[1]
+            names |= {original or "default", "default"}
+        member = re.compile(rf"(?:^|,)\s*(?:{re.escape(name)}\s*:\s*)?{re.escape(name)}\s*(?=,|$)")
+        for f in files:
+            if f != node.get("path") and node.get("path") not in self.imported_files.get(f, ()):
+                continue
+            text = self._file_text(f) or ""
+            # `const api = {..}; export default api;`
+            exported = re.findall(r"\bexport\s+default\s+([\w$]+)\s*;?\s*$", text, re.M)
+            bound = names | set(exported if f != rel and "default" in names else ())
+            if any(member.search(body) for body in _object_literals(text, bound)):
+                return True
+        return False
+
+    def _js_unknown_receiver(
+        self, rel: str, callee: str, sites: Sequence[Record], all_cands: list[str]
+    ) -> bool:
+        """A JS member call dropped from a repo function on a receiver nothing proves external:
+        "no definition here" is then a guess."""
+        return (
+            getattr(self.parsed.get(rel), "lang", None) in _JS_LANGS
+            and any(cd.get("receiver") == "other" for cd in sites)
+            and not self._stays_external(rel, callee, sites, False)
+            and any(self._free_on_attr(rel, c, sites) for c in all_cands)
+        )
 
     def _names_module(self, rel: str, cd: Record, node: Record) -> bool:
         head = str(cd.get("receiver_head") or "")
@@ -3410,12 +3524,16 @@ class _CallResolver:
 
         if not chosen:
             # Confidence 1.0: "no definition in this repository" is certain.
+            unsure = self._js_unknown_receiver(
+                rel, callee, facts.details.get(callee, []), all_cands
+            )
             self._add_external(
                 sid,
                 callee,
                 resolution_kind="unresolved_external",
                 candidate_count=0,
-                confidence=1.0,
+                confidence=0.5 if unsure else 1.0,
+                **({"ambiguous": True} if unsure else {}),
                 **common,
             )
             return
