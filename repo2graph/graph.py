@@ -313,11 +313,29 @@ _RUST_USE_HEAD_RE = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?use\s+(?:::)?(\w+)")
 _RUST_USE_ALIAS_RE = re.compile(r"\b([A-Za-z_]\w*)\s+as\s+([A-Za-z_]\w*)")
 
 
-def _rust_aliases(parsed: dict[str, Any]) -> tuple[dict[str, dict[str, str]], dict[str, str]]:
+def _rust_use_module(prefix: str) -> str:
+    """The module segment before an aliased name: `calc` in `use calc::x` and `calc::{y, x`."""
+    if not prefix.endswith("::"):
+        depth = 0
+        for i in range(len(prefix) - 1, -1, -1):
+            if prefix[i] == "}":
+                depth += 1
+            elif prefix[i] == "{":
+                if not depth:
+                    prefix = prefix[:i].rstrip()
+                    break
+                depth -= 1
+    m = re.search(r"(\w+)\s*::$", prefix)
+    return m[1] if m else ""
+
+
+def _rust_aliases(
+    parsed: dict[str, Any],
+) -> tuple[dict[str, dict[str, str]], dict[str, tuple[str, str]]]:
     """`use path::name as alias` renames: per file (alias -> name), and the crate's
-    `pub use` re-exports, which other files and the crate's tests reach by the alias."""
+    `pub use` re-exports (alias -> name, module), which other files and tests reach by the alias."""
     per_file: dict[str, dict[str, str]] = defaultdict(dict)
-    public: dict[str, str] = {}
+    public: dict[str, tuple[str, str]] = {}
     rust = [rel for rel, pf in parsed.items() if pf.lang == "rust"]
     # Only paths into this crate: `use serde_json::to_string as json` names no repo function.
     local = {"crate", "self", "super"} | {
@@ -332,8 +350,14 @@ def _rust_aliases(parsed: dict[str, Any]) -> tuple[dict[str, dict[str, str]], di
                 if m[1] not in ("self", "super", "crate") and m[2] != "_":
                     per_file[rel][m[2]] = m[1]
                     if raw.lstrip().startswith("pub"):
-                        public.setdefault(m[2], m[1])
+                        public.setdefault(m[2], (m[1], _rust_use_module(raw[: m.start()])))
     return per_file, public
+
+
+def _in_module(path: str, module: str) -> bool:
+    """Whether `path` is the file of Rust module `module`: `calc.rs` or `calc/mod.rs`."""
+    p = Path(path)
+    return (p.parent.name if p.stem == "mod" else p.stem) == module
 
 
 def _package_names(root: Path, files: Iterable[str]) -> set[str]:
@@ -2897,13 +2921,17 @@ class _CallResolver:
         # Rust callers only: a JS `import {dbl} from 'pkg'` is no Rust `pub use ... as dbl`.
         rust = getattr(self.parsed.get(rel), "lang", None) == "rust"
         orig = self.rust_aliases.get(rel, {}).get(callee) if rust else None
+        module = None
         if orig is None and rust and not all_cands:
-            orig = self.rust_pub_aliases.get(callee)
+            orig, module = self.rust_pub_aliases.get(callee, (None, None))
         if orig:
             # `pub use calc::double_it as dbl;` then `rsone::dbl(3)`: the alias names `double_it`.
             all_cands = self.by_name.get(orig, [])
             # Prefer the module the `use` names over every same-named function (and the cap).
-            via_use = self.named_in(orig, self.imported_files.get(rel) or ())
+            if module is None:
+                via_use = self.named_in(orig, self.imported_files.get(rel) or ())
+            else:  # the caller's imports say nothing about what a crate re-export names
+                via_use = [c for c in all_cands if _in_module(g.nodes[c]["path"], module)]
             chosen, res_kind, scope_dist, uncertain_base = (
                 list(via_use or all_cands),
                 "import_alias",
