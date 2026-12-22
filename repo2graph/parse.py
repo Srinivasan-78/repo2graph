@@ -2025,6 +2025,9 @@ _METHOD_OWNERS = frozenset(
 )
 
 
+_C_SPECIFIERS = frozenset({"struct_specifier", "enum_specifier", "class_specifier"})
+
+
 def _resolve_kind(
     src: bytes,
     node: Node,
@@ -2035,6 +2038,8 @@ def _resolve_kind(
     rs: _RefState | None,
 ) -> tuple[str | None, str | None]:
     """Settle a provisional `maybe_*` / `hcl` kind into a real kind (or None) and name."""
+    if node.type in _C_SPECIFIERS and node.child_by_field_name("body") is None:
+        return None, name  # `struct T *x;`, `enum E f(void)`: a use of the type, not its definition
     if kind == "maybe_function":
         value = node.child_by_field_name("value")
         if value is not None and value.type in _FUNCTION_VALUES:

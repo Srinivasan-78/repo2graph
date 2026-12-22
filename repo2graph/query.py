@@ -105,6 +105,7 @@ def _redact_served(text: str) -> str | None:
 TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]+")
 # IDENT_RE permits single-character identifiers (e.g. generic type params).
 IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_QUALIFIED_RE = re.compile(r"[A-Za-z_]\w*(?:(?:\.|::)[A-Za-z_]\w*)+")
 # An HTTP route named in a question ("GET /users/{uid}"), matched against the
 # `route:<METHOD> <path>` nodes `--framework-edges` writes (derived.py).
 _ROUTE_RE = re.compile(r"(?:\b([A-Za-z]+)\s+)?(/[^\s?#'\"`]*)")
@@ -1376,6 +1377,12 @@ class Index:
         tests_ok = asks_about_tests(query)
         for i in code | self._chunks_named(plain, acc):
             if i in code or tests_ok or not is_test_path(self.chunks[i].get("path") or ""):
+                acc[i] *= IDENT_BOOST
+        # `Index.pack_context` names one definition, not every `pack_context`: boost it again.
+        quals = {q.replace("::", ".").lower() for q in _QUALIFIED_RE.findall(query)}
+        for i in self._chunks_named({q.rpartition(".")[2] for q in quals}, acc):
+            own = (self.chunks[i].get("qualname") or "").replace("::", ".").lower()
+            if any(own == q or own.endswith("." + q) for q in quals):
                 acc[i] *= IDENT_BOOST
 
     def _chunks_named(self, names: set[str], acc: dict[int, float]) -> set[int]:

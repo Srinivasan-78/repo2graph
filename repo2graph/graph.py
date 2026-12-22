@@ -159,6 +159,15 @@ UNTYPED_RECEIVER_BUILTIN_METHODS = frozenset(
         "ToUpper", "Substring", "Format", "Wait", "ContinueWith",
         "ConfigureAwait", "GetAwaiter", "Read", "Write", "Close", "Flush",
         "Start", "Stop",
+        # Ruby Hash/Enumerable/Object
+        "respond_to?", "fetch", "merge", "merge!", "key?", "include?", "empty?",
+        "each", "to_s", "to_h", "to_a", "dup",
+        # Fetch API Response, JVM iterators
+        "clone", "text", "json", "blob", "arrayBuffer", "iterator", "next", "hasNext",
+        # Rust Option/Result/iterators/strings
+        "as_ref", "as_mut", "unwrap", "expect", "unwrap_or", "map_err", "ok",
+        "is_some", "is_none", "iter", "iter_mut", "into_iter", "to_string",
+        "to_owned", "len", "is_empty",
     }
 )  # fmt: skip
 UNTYPED_RECEIVER_CONFIDENCE = 0.2

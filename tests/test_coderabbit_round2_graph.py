@@ -249,3 +249,18 @@ def test_django_url_traversal_respects_budget_and_fail_policy(tmp_path: Path):
             limit_policy="fail",
             config=BuildConfig(framework_edges=True, max_nodes=base_nodes + 1),
         )
+
+
+def test_rust_option_as_ref_is_not_a_call_of_a_repo_as_ref(tmp_path):
+    """`self.root.as_ref()` (Option::as_ref) was bound to a test helper's `as_ref` at 1.0."""
+    (tmp_path / "util.rs").write_text(
+        'pub struct TempDir;\nimpl TempDir {\n    pub fn as_ref(&self) -> &str { "" }\n}\n',
+        encoding="utf8",
+    )
+    (tmp_path / "walk.rs").write_text(
+        "pub struct W { root: Option<String> }\n"
+        "impl W {\n    pub fn go(&self) -> bool { self.root.as_ref().is_some() }\n}\n",
+        encoding="utf8",
+    )
+    edges = _edges_from(build(tmp_path), "sym:walk.rs::W.go")
+    assert edges and all(e.get("untyped_receiver") for e in edges.values()), edges

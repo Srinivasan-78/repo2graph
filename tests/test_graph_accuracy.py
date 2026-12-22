@@ -680,3 +680,19 @@ def test_a_builtin_or_external_package_receiver_is_not_a_repo_method(
     tmp_path, files, caller, bogus
 ):
     assert bogus not in targets(make(tmp_path, files), caller)
+
+
+def test_c_type_uses_are_not_type_definitions(tmp_path):
+    """`struct T *x;` and `enum E f()` name a type; they made bogus struct/enum symbols."""
+    (tmp_path / "a.c").write_text(
+        "struct node { struct node *next; };\nenum color { RED };\n"
+        "enum color pick(void) { struct lconv *l = 0; return RED; }\n",
+        encoding="utf8",
+    )
+    nodes = build(tmp_path).nodes
+    syms = sorted(
+        (n.get("qualname"), n.get("kind"))
+        for n in (nodes.values() if isinstance(nodes, dict) else nodes)
+        if n.get("type") == "symbol"
+    )
+    assert syms == [("color", "enum"), ("node", "struct"), ("pick", "function")], syms

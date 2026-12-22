@@ -51,6 +51,14 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- Calls of common Ruby, Rust, Fetch-API and JVM-iterator methods (`respond_to?`, `fetch`,
+  `as_ref`, `unwrap`, `clone`, `text`, `next`, ...) on a receiver of unknown type are marked
+  `untyped_receiver` at low confidence, as `get` and `append` already were. They bound to a
+  same-named repo function at confidence 1.0: production `Option::as_ref` to a test helper.
+- A question naming `Class.method` (or `Type::fn`) ranks that definition above same-named
+  methods of other classes, test fakes among them.
+- C/C++ `struct T *x;`, `enum E f()` and `struct S;` no longer create struct/enum symbols:
+  only a definition with a body does.
 - `repo2graph github` with a wrong repository or `--ref` prints the clone error, not a traceback.
 - `explain` and `map` on a missing or corrupt index name the problem, as `query` and `rag` do,
   instead of a traceback.
