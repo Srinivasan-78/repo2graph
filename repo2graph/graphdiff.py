@@ -1975,7 +1975,9 @@ def _value_users(index: Any, walk: _TestWalk, near: set[str], root: Any = None) 
         if _value_ref_re(node) is None and not go_fn:
             continue
         scope = _value_scope(index, walk, by_path, path)
-        for f in sorted(scope | _rust_crate_files(by_path, path)):
+        # Code only: a CHANGELOG naming the function holds no value.
+        readers = scope | _rust_crate_files(by_path, path)
+        for f in sorted(x for x in readers if _is_code_file(index, x)):
             # `mod x;` is no import edge: the rest of the crate must name the module.
             module = None if f in scope else _rust_module(path)
             rx = _value_ref_re(node, local=f == path, module=module)
@@ -2710,6 +2712,8 @@ class _TestWalk:
             if e.get("capped_candidates") and e.get("type") == "CALLS":
                 self.capped_by_name[self._name(e.get("dst", ""))].append(e)
         self.tests: set[str] = set()
+        # Files a runner config's own patterns name as tests, set by `find_affected_tests`.
+        self.custom_tests: set[str] = set()
         # Java tests under `src/test` that Surefire's default names leave out.
         self.surefire_skipped: set[str] = set()
         # Files that define a function or class: one that defines none (a barrel, a config
@@ -2775,7 +2779,8 @@ class _TestWalk:
         elif base in ("test_helper.rb", "spec_helper.rb", "rails_helper.rb"):
             pass  # loaded by the tests, never run itself
         elif (
-            self.is_test_path(base)
+            path in self.custom_tests
+            or self.is_test_path(base)
             # Jest collects every file in `__tests__`; cargo every `tests/*.rs`.
             or folder == "__tests__"
             or (folder == "tests" and base.endswith(".rs"))
@@ -2843,7 +2848,12 @@ class _TestWalk:
 
     def _test_like(self, path: str) -> bool:
         """Under the usual test layout, or collected by pytest's own `python_files` (`shop/x_tests.py`)."""
-        return self.is_test_path(path) or self._pytest_collects(path) or _runner_collects(path)
+        return (
+            path in self.custom_tests
+            or self.is_test_path(path)
+            or self._pytest_collects(path)
+            or _runner_collects(path)
+        )
 
     def _name(self, nid: str) -> str:
         n = self.index.store.node(nid) or {}
@@ -3527,7 +3537,7 @@ def find_affected_tests(
     `incomplete_reason` says why; a CI caller should then run the full suite.
     """
     from .query import Index
-    from .runner_config import config_reasons
+    from .runner_config import config_reasons, custom_tests
 
     _source.cache_clear()  # the files may have changed since the last run
     _words.cache_clear()
@@ -3546,6 +3556,7 @@ def find_affected_tests(
     walk = _TestWalk(index, min_confidence, follow_shadowed_builtins)
     walk.root = repo_path or index.repo_root
     pytest_options.cache_clear()
+    walk.custom_tests, pattern_reasons = custom_tests(spans, walk.root)
     walk.rspec_requires = _rspec_requires(repo_path or index.repo_root)
     walk.pytest_relaxed = bool(
         pytest_python_files(repo_path or index.repo_root)
@@ -3554,7 +3565,7 @@ def find_affected_tests(
         rel_norm = rel_path.replace("\\", "/")
         # Data under `tests/` is no test to start: it falls to the untraceable files.
         # A test the index has not seen yet (a PR adding it) is one, if it is code.
-        if walk.is_test_path(rel_norm) and (
+        if (walk.is_test_path(rel_norm) or rel_norm in walk.custom_tests) and (
             _is_code_file(index, rel_norm)
             or (f"file:{rel_norm}" not in index.nodes and _looks_like_code(rel_norm))
         ):
@@ -3587,7 +3598,8 @@ def find_affected_tests(
         for e in walk.reverse_edges.get(nid, ())
         if e.get("type") in _CALLER_EDGES
     }
-    reasons_early = _alias_imports(index, walk, spans, repo_path or index.repo_root)
+    reasons_early = pattern_reasons
+    reasons_early += _alias_imports(index, walk, spans, repo_path or index.repo_root)
     raw = _value_users(index, walk, near, repo_path or index.repo_root)
     raw |= _load_time_members(index, near, repo_path or index.repo_root)
     raw |= _class_attr_readers(index, walk, near)

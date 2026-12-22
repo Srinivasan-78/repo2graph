@@ -809,6 +809,12 @@ deleted definitions carry their own reasons too):
   tests are affected they are selected: all tests in scope of a changed `pytest_plugins` / `-p`
   module or setup file (never the setup file itself), and `--doctest-glob` documents importing
   a changed module.
+  Any other repo file a runner config references (jest/vitest/vite, Playwright, Cypress, mocha,
+  karma, `angular.json` test options, `package.json` test scripts, PHPUnit `bootstrap`,
+  `DJANGO_SETTINGS_MODULE`, CRA `src/setupTests.*`, Angular `src/test.ts`) selects every test under
+  that config's folder when it changes or imports a change. PHPUnit `suffix`, mocha `spec` and
+  Playwright `testMatch` patterns are applied (flagged when one cannot be), and a unittest
+  `load_tests` that reaches the change is flagged.
 - **A build left files out.** With `FROM`/`TO`, neither index hashed a skipped file (binary,
   vendor, secret, dotfile, over the size limit, or cut by `--include`/`--exclude`), so an edit
   to one cannot be seen. In both modes, test files cut by those filters are reported.

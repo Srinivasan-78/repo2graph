@@ -1,7 +1,8 @@
 """Tests a runner's configuration reaches with no edge in the graph.
 
 pytest plugins (`pytest_plugins`, `-p`) and `--doctest-glob`, jest/vitest setup files,
-jest module paths and vite aliases. Select where the config says which tests; else
+jest module paths and vite aliases, files any runner config references (bootstrap, global
+setup, require hooks, Django settings), custom test patterns and `load_tests`. Select where the config says which tests; else
 return a reason, which marks the selection incomplete.
 """
 
@@ -34,6 +35,18 @@ _PYTEST_CONFIGS = frozenset(
 _SETUP_KEYS = ("setupFiles", "setupFilesAfterEnv", "globalSetup", "globalTeardown")
 _PATH_KEYS = ("modulePaths", "moduleDirectories", "roots")
 _STRING_RE = re.compile(r"""(['"`])((?:\\.|(?!\1)[^\\\n])*)\1""")
+_STR = r"""(?:'[^'\n]*'|"[^"\n]*")"""
+#: Ways a config spells a path beside itself.
+_PATH_CALL_RE = re.compile(
+    r"(?<![\w.])(?:path\.)?(?:resolve|join)\(\s*(?:__dirname|import\.meta\.dirname)\s*"
+    rf"((?:,\s*{_STR}\s*)+),?\s*\)"
+)
+_PATH_URL_RE = re.compile(
+    r"(?P<wrap>\bfileURLToPath\(\s*)?\bnew\s+URL\(\s*"
+    rf"(?P<path>{_STR})\s*,\s*import\.meta\.url\s*\)"
+    r"(?(wrap)\s*\)|(?:\.pathname\b)?)"
+)
+_REQUIRE_RESOLVE_RE = re.compile(rf"require\.resolve\(\s*({_STR})\s*\)")
 _NODE_BUILTINS = frozenset(
     "assert assert/strict async_hooks buffer child_process cluster console constants crypto "
     "dgram dns dns/promises events fs fs/promises http http2 https module net os path "
@@ -55,9 +68,23 @@ def config_reasons(index: Any, walk: _TestWalk, spans: Any, root: Any) -> list[s
     if any(p.endswith(".py") for p in reached):
         reasons += _pytest_plugins(index, walk, changed, reached, files, root)
     _doctest_globs(walk, changed, reached, files, root)
+    reasons += _referenced_files(index, walk, changed, reached, files, root)
+    reasons += _load_tests(index, changed, reached, files, root)
     if any(p.endswith(_JS_SOURCE_EXTS) for p in reached):
         reasons += _js_configs(index, walk, changed, reached, files, root)
     return reasons
+
+
+def _plain_paths(text: str) -> str:
+    """`path.resolve(__dirname, "x")`, `new URL("x", import.meta.url)` and the like as the
+    literal they name."""
+
+    def joined(m: re.Match[str]) -> str:
+        return f"'./{posixpath.join(*(s[1:-1] for s in re.findall(_STR, m[1])))}'"
+
+    text = _PATH_CALL_RE.sub(joined, text)
+    text = _PATH_URL_RE.sub(lambda m: f"'./{m['path'][1:-1].removeprefix('./')}'", text)
+    return _REQUIRE_RESOLVE_RE.sub(r"\1", text)
 
 
 def _under(path: str, folder: str) -> bool:
@@ -282,7 +309,7 @@ class _JsConfig:
             if posixpath.basename(rel) == "package.json":
                 self.data = self.data.get("jest") if isinstance(self.data, dict) else None
         else:
-            self.text = _js_uncomment(src)
+            self.text = _plain_paths(_js_uncomment(src))
         roots, _ = self.values("rootDir")
         self.base = self.join(self.folder, roots[0]) if roots else self.folder
 
@@ -317,7 +344,8 @@ def _is_js_config(rel: str) -> bool:
         return False
     if name == "package.json" or (stem == "jest" and name.endswith(".json")):
         return True
-    return stem in ("jest", "vitest", "vite") and (".config." in name or ".workspace." in name)
+    runners = ("jest", "vitest", "vite", "playwright")
+    return stem in runners and (".config." in name or ".workspace." in name)
 
 
 def _js_configs(
@@ -355,7 +383,9 @@ def _setup_files(
             for entry in entries:
                 local = entry.startswith((".", "<rootDir>"))
                 target = c.join(c.base, entry.replace("<rootDir>", "."))
-                found = next((s for s in _js_stem_cands(target, "") if s in files), None)
+                beside = c.join(c.folder, entry.replace("<rootDir>", "."))  # `__dirname`
+                cands = _js_stem_cands(target, "") + _js_stem_cands(beside, "")
+                found = next((s for s in cands if s in files), None)
                 if found is None:
                     if local:
                         unsure.append(c.rel)
@@ -461,4 +491,350 @@ def _bare_imports(
         f"a jest module path or vite alias is configured and {len(unresolved)} import(s) stay "
         f"unresolved ({', '.join(sorted(unresolved)[:5])}), so tests reaching the change "
         "through them may be missing"
+    ]
+
+
+# --- files a runner's configuration references
+
+_RUNNER_CONFIG_RE = re.compile(
+    r"(?:jest|vitest|vite|playwright|cypress)\.(?:config|workspace)\.[\w.]+"
+    r"|\.mocharc(?:\.\w+)?|karma\.conf\.\w+"
+)
+_RUNNER_COMMAND_RE = re.compile(
+    r"\b(?:jest|vitest|mocha|playwright|cypress|karma|ava|react-scripts test|node\b.*--test)\b"
+)
+#: Keys naming the tests themselves or the code built, not what every test loads.
+_NOT_LOADED_KEYS = frozenset(
+    "spec testMatch testRegex include exclude coverage collectCoverageFrom alias build "
+    "entry input".split()
+)
+_NOT_LOADED_RE = re.compile(rf"\b(?:{'|'.join(sorted(_NOT_LOADED_KEYS))})\b['\"]?\s*:\s*")
+_DJANGO_RE = re.compile(
+    r"""(?:DJANGO_SETTINGS_MODULE['"]?\s*[\]),=:]+|--ds[= ])\s*=?\s*['"]?([A-Za-z_][\w.]*)"""
+)
+_PHP_BOOTSTRAP_RE = re.compile(r"""\bbootstrap\s*=\s*["']([^"']+)["']""")
+_PHPUNIT_CONFIGS = ("phpunit.xml", "phpunit.xml.dist", "phpunit.dist.xml")
+
+
+def _drop_values(text: str) -> str:
+    """`text` without the values of `_NOT_LOADED_KEYS`, whole bracketed blocks included."""
+    out, last = [], 0
+    for m in _NOT_LOADED_RE.finditer(text):
+        if m.start() < last:
+            continue
+        i, depth = m.end(), 0
+        while i < len(text):
+            c = text[i]
+            if c in "[{(":
+                depth += 1
+            elif c in "]})":
+                if not depth:
+                    break
+                depth -= 1
+            elif c in ",\n" and not depth and i > m.end():
+                break
+            i += 1
+        out.append(text[last : m.end()])
+        last = i
+    return "".join(out) + text[last:]
+
+
+def _strings(data: Any) -> Iterator[str]:
+    if isinstance(data, str):
+        yield data
+    elif isinstance(data, list):
+        for v in data:
+            yield from _strings(v)
+    elif isinstance(data, dict):
+        for k, v in data.items():
+            if k not in _NOT_LOADED_KEYS:
+                yield from _strings(v)
+
+
+def _load_json(root: Any, rel: str) -> dict[str, Any]:
+    try:
+        data = json.loads(_source(root, rel) or "{}")
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _is_yaml(rel: str) -> bool:
+    return rel.endswith((".yml", ".yaml")) or posixpath.basename(rel) == ".mocharc"
+
+
+_YAML_SPEC_RE = re.compile(r"(?m)^spec\s*:(.*(?:\n[ \t]*-.*)*)")
+
+
+def _yaml_words(text: str) -> list[str]:
+    return [w for w in re.findall(r"[^\s'\",\[\]{}:]+", text) if w != "-"]
+
+
+def _package_refs(root: Any, rel: str) -> list[str]:
+    data = _load_json(root, rel)
+    out = list(_strings([data.get("jest"), data.get("mocha")]))
+    scripts = data.get("scripts")
+    for command in _strings(scripts if isinstance(scripts, dict) else {}):
+        for part in re.split(r"&&|\|\||[;|]", command):
+            if _RUNNER_COMMAND_RE.search(part):
+                out += [w.strip("'\"") for w in re.split(r"[\s=]+", part)]
+    if "react-scripts" in _declared_packages([rel], root):  # CRA's setup file, no config
+        out += [f"src/setupTests.{e}" for e in ("js", "ts", "jsx", "tsx")]
+    return out
+
+
+def _angular_refs(root: Any, rel: str) -> list[str]:
+    out: list[str] = []
+    projects = _load_json(root, rel).get("projects")
+    for project in projects.values() if isinstance(projects, dict) else ():
+        if isinstance(project, dict):
+            targets = project.get("architect") or project.get("targets") or {}
+            out += _strings((targets.get("test") or {}).get("options"))
+    return out
+
+
+def _js_literals(root: Any, rel: str) -> tuple[list[str], str]:
+    """(literals, rootDir folder) of a JS/TS, JSON or YAML runner config."""
+    if _is_yaml(rel):
+        text = re.sub(r"(?m)#.*$", "", _source(root, rel) or "")
+        return _yaml_words(_YAML_SPEC_RE.sub("", text)), posixpath.dirname(rel)
+    config = _JsConfig(rel, root)
+    if config.data is not None:
+        return list(_strings(config.data)), config.base
+    return [m[2] for m in _STRING_RE.finditer(_drop_values(config.text))], config.base
+
+
+def _resolve(literal: str, folder: str, base: str, files: set[str]) -> str | None:
+    """The repo file a config literal names: as written, or with a JS extension."""
+    if not literal or any(c in literal for c in "*\n$"):
+        return None
+    if literal.startswith("<rootDir>"):
+        literal, folder = "." + literal.removeprefix("<rootDir>"), base
+    for start in dict.fromkeys((folder, base)):
+        target = _JsConfig.join(start, literal)
+        for found in (target, *_js_stem_cands(target, "")):
+            # A folder's index is not taken: `alias: './src'` names a folder.
+            if found in files and (found == target or found.startswith(f"{target}.")):
+                return found
+    return None
+
+
+def _config_refs(
+    rel: str, root: Any, files: set[str], ordered: list[str]
+) -> tuple[str, tuple[str, ...], set[str]]:
+    """(scope folder, test extensions, referenced files) of one config; no files if none."""
+    name = posixpath.basename(rel)
+    folder = base = posixpath.dirname(rel)
+    literals: list[str] = []
+    found: set[str] = set()
+    exts: tuple[str, ...] = _JS_SOURCE_EXTS
+    if name == "manage.py" or name in _PYTEST_CONFIGS:
+        exts = (".py",)
+        for module in _DJANGO_RE.findall(_source(root, rel) or ""):
+            found |= set(_module_files(module, ordered))
+    elif name in _PHPUNIT_CONFIGS:
+        exts = (".php",)
+        literals = _PHP_BOOTSTRAP_RE.findall(_source(root, rel) or "")
+    elif name == "package.json":
+        literals = _package_refs(root, rel)
+    elif name == "angular.json":
+        literals = _angular_refs(root, rel)
+    elif _RUNNER_CONFIG_RE.fullmatch(name):
+        literals, base = _js_literals(root, rel)
+    found |= {f for x in literals if (f := _resolve(x, folder, base, files))}
+    return base, exts, found - {rel}
+
+
+def _angular_entries(files: list[str], root: Any) -> Iterator[tuple[str, str]]:
+    """(entry, project folder) of the Angular CLI's `src/test.ts`, named by no config."""
+    listed = set(files)
+    for f in files:
+        if f != "src/test.ts" and not f.endswith("/src/test.ts"):
+            continue
+        folder = f.removesuffix("src/test.ts").rstrip("/")
+        text = _source(root, f) or ""
+        if posixpath.join(folder, "angular.json") in listed or "zone.js/testing" in text:
+            yield f, folder
+
+
+def _referenced_files(
+    index: Any,
+    walk: _TestWalk,
+    changed: set[str],
+    reached: set[str],
+    files: list[str],
+    root: Any,
+) -> list[str]:
+    """A file a runner config references runs for every test of that runner: when it runs
+    the change, select every test under the config's folder, else say they are unknown."""
+    own = [f for f in files if "node_modules" not in f.split("/")]
+    listed = set(own)
+    imports = _imports(index)
+    hits: list[tuple[str, str, tuple[str, ...], set[str]]] = []
+    for rel in own:
+        folder, exts, refs = _config_refs(rel, root, listed, own)
+        if loaded := {f for f in refs if _loads_change(f, imports, changed, reached)}:
+            hits.append((rel, folder, exts, loaded))
+    for entry, folder in _angular_entries(own, root):
+        if _loads_change(entry, imports, changed, reached):
+            hits.append((entry, folder, _JS_SOURCE_EXTS, {entry}))
+    if not hits:
+        return []
+    paths = [
+        str(n.get("path") or "").replace("\\", "/")
+        for n in index.nodes.values()
+        if n.get("type") == "file"
+    ]
+    empty: list[str] = []
+    for rel, folder, exts, loaded in hits:
+        tests = {
+            p
+            for p in paths
+            if p.endswith(exts)
+            and p not in loaded
+            and posixpath.basename(p) != "conftest.py"
+            and _under(p, folder)
+            and walk._test_like(p)
+        }
+        for p in tests:
+            walk.record_test_path(p)
+        if not tests & walk.tests:
+            empty.append(rel)
+    if not empty:
+        return []
+    return [
+        f"{', '.join(empty[:5])} loads changed code for every test it runs, and none of "
+        "those tests could be told"
+    ]
+
+
+_LOAD_TESTS_RE = re.compile(r"(?m)^def load_tests\s*\(")
+
+
+def _load_tests(
+    index: Any, changed: set[str], reached: set[str], files: list[str], root: Any
+) -> list[str]:
+    """unittest's `load_tests` picks its tests in code: a file list cannot follow it."""
+    imports = _imports(index)
+    hits = []
+    for f in files:
+        # unittest only calls it from what discovery imports: a test module or package.
+        if not (f.endswith(".py") and "test" in f.lower()):
+            continue
+        if not _LOAD_TESTS_RE.search(_source(root, f) or ""):
+            continue
+        package = f.removesuffix("__init__.py") if f.endswith("/__init__.py") else None
+        if _loads_change(f, imports, changed, reached) or (
+            package and any(p.startswith(package) for p in reached)
+        ):
+            hits.append(f)
+    if not hits:
+        return []
+    return [
+        f"`load_tests` in {', '.join(hits[:5])} chooses the tests it runs, so those reaching "
+        "the change may be missing"
+    ]
+
+
+# --- custom test patterns
+
+
+def _glob_re(glob: str) -> re.Pattern[str] | None:
+    """A path glob (`**`, `*`, `?`, `{a,b}`) as a regex; None for extglobs and the like."""
+    if any(c in glob for c in "()[]!+@|"):
+        return None
+    wild = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
+    out, depth = [], 0
+    for part in re.findall(r"\*\*/|\*\*|.", glob):
+        if part in wild:
+            out.append(wild[part])
+        elif part == "{":
+            depth += 1
+            out.append("(?:")
+        elif part == "}" and depth:
+            depth -= 1
+            out.append(")")
+        else:
+            out.append("|" if part == "," and depth else re.escape(part))
+    return None if depth else re.compile("".join(out))
+
+
+def _spec_values(rel: str, root: Any) -> tuple[list[str], bool]:
+    """(values, unreadable) of a mocha `spec` or playwright `testMatch`."""
+    name = posixpath.basename(rel)
+    if name == "package.json":
+        mocha = _load_json(root, rel).get("mocha")
+        return list(_strings(mocha.get("spec") if isinstance(mocha, dict) else None)), False
+    if name.startswith("playwright.config."):
+        return _JsConfig(rel, root).values("testMatch")
+    if not name.startswith(".mocharc"):
+        return [], False
+    if _is_yaml(rel):
+        m = _YAML_SPEC_RE.search(_source(root, rel) or "")
+        return (_yaml_words(m[1]) if m else []), False
+    return _JsConfig(rel, root).values("spec")
+
+
+def _js_patterns(rel: str, root: Any, files: list[str]) -> tuple[set[str], bool]:
+    """The test files a mocha `spec` or playwright `testMatch` names, and whether some
+    pattern could not be applied."""
+    values, unsure = _spec_values(rel, root)
+    if not (values or unsure):
+        return set(), False
+    folder = posixpath.dirname(rel)
+    if posixpath.basename(rel).startswith("playwright."):
+        dirs, _ = _JsConfig(rel, root).values("testDir")
+        folders = [_JsConfig.join(folder, d) for d in dirs] or [folder]
+        # Playwright matches `testMatch` against the absolute path.
+        patterns = [(f, v if v.startswith("**/") else f"**/{v}") for f in folders for v in values]
+    else:
+        patterns = [(folder, v.removeprefix("./")) for v in values]
+    sources = [f for f in files if f.endswith(_JS_SOURCE_EXTS)]
+    found: set[str] = set()
+    for base, glob in patterns:
+        rx = _glob_re(glob)
+        if rx is None:
+            unsure = True
+            continue
+        named = _JsConfig.join(base, glob)  # a `spec` entry that is a folder
+        found |= {
+            f
+            for f in sources
+            if _under(f, base)
+            and (rx.fullmatch(f[len(base) + 1 if base else 0 :]) or f.startswith(f"{named}/"))
+        }
+    return found, unsure
+
+
+def _php_patterns(rel: str, root: Any, files: list[str]) -> set[str]:
+    """The test files of PHPUnit `<directory suffix="...">` entries."""
+    found: set[str] = set()
+    for attrs, folder in re.findall(
+        r"<directory\b([^>]*)>\s*([^<]*?)\s*</directory>", _source(root, rel) or ""
+    ):
+        if m := re.search(r"""\bsuffix\s*=\s*["']([^"']+)""", attrs):
+            base = _JsConfig.join(posixpath.dirname(rel), folder)
+            found |= {f for f in files if _under(f, base) and f.endswith(m[1])}
+    return found
+
+
+def custom_tests(spans: Any, root: Any) -> tuple[set[str], list[str]]:
+    """Files the runner configs' own patterns call tests, and why some may be missed."""
+    files = [f for f in _repo_files(root) if "node_modules" not in f.split("/")]
+    found: set[str] = set()
+    unsure: list[str] = []
+    for rel in files:
+        name = posixpath.basename(rel)
+        if name in _PHPUNIT_CONFIGS:
+            found |= _php_patterns(rel, root, files)
+        elif name == "package.json" or _RUNNER_CONFIG_RE.fullmatch(name):
+            matched, unread = _js_patterns(rel, root, files)
+            found |= matched
+            if unread:
+                unsure.append(rel)
+    if not unsure or not any(p.endswith(_JS_SOURCE_EXTS) for p in spans):
+        return found, []
+    return found, [
+        f"{', '.join(unsure[:5])} sets test patterns that could not be applied, so tests "
+        "it names may be missing"
     ]
