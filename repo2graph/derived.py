@@ -422,6 +422,10 @@ def add_url_pattern_edges(
 def _add_route(
     g: Graph, rel: str, sid: str, fact: dict[str, Any], full: str, how: str = "decorator"
 ) -> None:
+    # A token in a URL path reaches every export through the id: redact it first.
+    from .graph import _redact_metadata
+
+    full = _redact_metadata(full, g)
     rid = f"route:{fact['method']} {full}"
     g.add_node(
         rid,

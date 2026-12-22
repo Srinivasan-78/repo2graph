@@ -2476,15 +2476,27 @@ def _add_decorator_call(src: bytes, sym: Symbol, dec: Node, text: str, binds: Bi
         binds.call(sym, detail, expr)
 
 
-def _add_routes(src: bytes, sym: Symbol, dec: Node, lang: str) -> None:
-    sym.frameworks.extend(route_from_decorator(src, dec, lang))
+def _add_routes(src: bytes, sym: Symbol, dec: Node, lang: str, redact: bool) -> None:
+    facts = route_from_decorator(src, dec, lang)
     prefix = mount_prefix(src, dec)
     if prefix is not None:
-        sym.frameworks.append({"kind": "mount", "path": prefix, "line": dec.start_point[0] + 1})
+        facts.append({"kind": "mount", "path": prefix, "line": dec.start_point[0] + 1})
+    if redact:  # a URL path can hold a token, and these facts go to the parse cache
+        for fact in facts:
+            for key in ("path", "prefix"):
+                if key in fact:
+                    fact[key] = redact_content(fact[key])[0]
+    sym.frameworks.extend(facts)
 
 
 def _add_decorators(
-    src: bytes, node: Node, sym: Symbol, lang: str, want_fw: bool, binds: Bindings
+    src: bytes,
+    node: Node,
+    sym: Symbol,
+    lang: str,
+    want_fw: bool,
+    binds: Bindings,
+    redact: bool,
 ) -> None:
     """Record `node`'s decorators/annotations as decorator calls (and routes, if wanted)."""
     # The two branches must stay exclusive: a decorated Python function's
@@ -2503,7 +2515,7 @@ def _add_decorators(
             if dec_text:
                 _add_decorator_call(src, sym, child, dec_text, binds)
             if want_fw:
-                _add_routes(src, sym, child, lang)
+                _add_routes(src, sym, child, lang, redact)
         return
     # Java annotations and JS/TS decorators are the previous sibling.
     prev = node.prev_sibling
@@ -2520,7 +2532,7 @@ def _add_decorators(
         if walk.is_named:
             if walk.type not in ("annotation", "decorator"):
                 break
-            _add_routes(src, sym, walk, lang)
+            _add_routes(src, sym, walk, lang, redact)
         walk = walk.prev_sibling
 
 
@@ -2684,7 +2696,7 @@ def parse_source(
                     used_keys,
                     redact,
                 )
-                _add_decorators(source, node, sym, lang, want_fw, binds)
+                _add_decorators(source, node, sym, lang, want_fw, binds, redact)
                 if want_fw:
                     # `Depends(...)` sits in the parameters, an ORM relation in the body.
                     sym.frameworks.extend(injected_dependencies(source, node))
@@ -2771,7 +2783,7 @@ class ChunkedParsedFile(ParsedFile):
 # Bump whenever extraction output or a cache entry's shape changes: an older
 # cache is ignored wholesale, never half-read, so an incremental build can never
 # differ from a full one. The per-version history is in git.
-PARSE_CACHE_FORMAT = 25  # 25: review round 2 extraction (C/C++ operators, includes, typedefs; C# ctors, enums, members; PHP traits, enums, grouped use, include; Ruby mixins; Bash source; Swift init, protocols, modules; Java/Kotlin/Scala imports, annotations, Scala defs, Lua assigned functions); 24: 23's restriction undone (it dropped `got.extend` and zod's `inst._zod.parse`); 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
+PARSE_CACHE_FORMAT = 26  # 26: route paths redacted, more secret rules; 25: review round 2 extraction (C/C++ operators, includes, typedefs; C# ctors, enums, members; PHP traits, enums, grouped use, include; Ruby mixins; Bash source; Swift init, protocols, modules; Java/Kotlin/Scala imports, annotations, Scala defs, Lua assigned functions); 24: 23's restriction undone (it dropped `got.extend` and zod's `inst._zod.parse`); 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
 
 
 def cache_entry(
