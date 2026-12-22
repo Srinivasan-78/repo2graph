@@ -7,6 +7,7 @@ The public names are re-exported here as the single import point.
 
 from __future__ import annotations
 
+import json
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -28,6 +29,7 @@ from .common import (
     MCP_READ_CONTEXT,
     _build_index,
     _has_index,
+    _path_secret,
     _staleness_note,
     _str,
     build_snapshot,
@@ -35,6 +37,7 @@ from .common import (
     open_index,
     open_index_or_task,
     prepend_note,
+    secret_path,
 )
 from .retrieval import (
     _bool_arg,
@@ -111,7 +114,35 @@ def read_resource(index: Any, uri: str) -> tuple[str, str]:
     path = artifact_path(index.dir, artifact)
     if not path.is_file():
         raise ValueError(f"{uri}: this index has no {artifact}")
-    return path.read_text(encoding="utf8", errors="replace"), mime
+    text = path.read_text(encoding="utf8", errors="replace")
+    return (
+        _hide_secrets(index, text) if artifact in ("stats.json", "manifest.json") else text
+    ), mime
+
+
+def _hide_secrets(index: Any, text: str) -> str:
+    """stats.json / manifest.json without the hubs and entry points the server hides.
+
+    Both were written at build time, before the server's --secret-dir/--secret-keyword."""
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return text
+    if not isinstance(doc, dict):
+        return text
+    if isinstance(doc.get("top_hub_nodes"), list):
+        doc["top_hub_nodes"] = [
+            h
+            for h in doc["top_hub_nodes"]
+            if not (isinstance(h, dict) and _path_secret(index, str(h.get("node_id") or "")))
+        ]
+    if isinstance(doc.get("entrypoints"), list):
+        doc["entrypoints"] = [
+            e
+            for e in doc["entrypoints"]
+            if not (isinstance(e, dict) and secret_path(str(e.get("path") or "")))
+        ]
+    return json.dumps(doc, indent=2) + "\n"
 
 
 # name -> (description, [(argument, description, required)], message template)
