@@ -56,6 +56,7 @@ from .imports import (
     path_index,
     repo_context,
     resolve_import,
+    swift_module_files,
 )
 from .parse import (  # noqa: F401
     CONFIG_EXT,
@@ -1621,14 +1622,15 @@ def _add_imports(
             if resolved == rel:
                 continue  # a file never imports itself
             # A conditional export loads one of several files: each is a dependency.
-            # A Go or JVM package import names every file of it, not one.
-            alts = (
-                go_package_files(target, ctx)
-                if lang == "go"
-                else jvm_import_files(target, lang, file_index, ctx)
-                if lang in ("java", "kotlin", "scala")
-                else js_condition_targets(target, lang, file_index, ctx)
-            )
+            # A Go, Swift-module or JVM package import names every file of it, not one.
+            if lang == "go":
+                alts = go_package_files(target, ctx)
+            elif lang == "swift" and resolved:
+                alts = swift_module_files(target, resolved, ctx)
+            elif lang in ("java", "kotlin", "scala"):
+                alts = jvm_import_files(target, lang, file_index, ctx)
+            else:
+                alts = js_condition_targets(target, lang, file_index, ctx)
             for alt in alts if resolved else ():
                 if alt != resolved and alt != rel:
                     g.add_edge(
@@ -1641,9 +1643,11 @@ def _add_imports(
                         evidence=imp_evidence,
                         **forwards,
                         # Calls bind to one condition's file; the walk must not stop here.
-                        # A Go/JVM package's files are each plainly imported: no `alternate`.
+                        # A Go/Swift/JVM package's files are each plainly imported: no `alternate`.
                         **(
-                            {} if lang in ("go", "java", "kotlin", "scala") else {"alternate": True}
+                            {}
+                            if lang in ("go", "swift", "java", "kotlin", "scala")
+                            else {"alternate": True}
                         ),
                     )
             if resolved:
