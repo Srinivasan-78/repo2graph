@@ -480,6 +480,7 @@ def tool_repo_neighbours(
                 edge_dirs=ALL_EDGE_DIRS,
                 min_confidence=floor,
                 max_results=MCP_MAX_PAGED_NEIGHBOURS + 1,
+                skip=lambda nid: _path_secret(index, nid),
             )
             for row in walk:
                 if (
@@ -557,6 +558,7 @@ def _first_hop(
         per_hop=MCP_MAX_PAGED_NEIGHBOURS,
         edge_dirs=ALL_EDGE_DIRS,
         min_confidence=floor,
+        skip=lambda nid: _path_secret(index, nid),
     ):
         etype, way = best.get(dst, (etype, way))
         if not _path_secret(index, dst):
@@ -661,6 +663,7 @@ def _paged_neighbours(
         min_confidence=floor,
         per_hop=MCP_MAX_PAGED_NEIGHBOURS,
         max_results=MCP_MAX_PAGED_NEIGHBOURS + 1,
+        skip=lambda nid: _path_secret(index, nid),
     )
     walk += [
         (dst, "TESTS", direction, node_id) for dst, direction, _ in _tests_of(index, node_id, floor)

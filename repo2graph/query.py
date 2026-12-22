@@ -1724,6 +1724,7 @@ class Index:
         min_confidence: float = 1.0,
         edge_dirs: Mapping[str, tuple[str, ...]] | None = None,
         max_results: int | None = None,
+        skip: Callable[[str], bool] | None = None,
     ) -> list[tuple[str, str, str, str]]:
         """Traverse graph outward from seed nodes.
 
@@ -1735,6 +1736,7 @@ class Index:
             min_confidence: Minimum confidence threshold for CALLS and TESTS edges.
             edge_dirs: Direction filter mapping per edge type.
             max_results: Stop once this many neighbours are found (None: no cap).
+            skip: Nodes it accepts are neither returned nor walked through.
 
         Returns:
             List of (dst_node_id, edge_type, direction, src_node_id) tuples.
@@ -1755,7 +1757,7 @@ class Index:
                     break
                 added_for_nid = 0
                 for dst, etype, direction, edge in self.store.neighbours(nid):
-                    if etype not in wanted or dst in seen:
+                    if etype not in wanted or dst in seen or (skip and skip(dst)):
                         continue
                     allowed = dirs.get(etype)
                     if allowed is not None and direction not in allowed:
