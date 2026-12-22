@@ -13,7 +13,6 @@ import hmac
 import io
 import json
 import os
-import re
 import sys
 from collections import Counter
 from collections.abc import Sequence
@@ -22,6 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from .events import shell_arg
 from .export import LOCAL_FILE, SECTIONS, atomic_write
 from .export import path as artifact_path
 from .integrity import (
@@ -141,7 +141,7 @@ def stored_remote_source(agent_dir: Path) -> str | None:
 def remote_refresh_command(remote: str, out: Path | str) -> str:
     """The command that rebuilds a remote index: `github owner/repo`, never `build <cwd>`."""
     spec = remote.split(":", 1)[-1].rsplit("@", 1)[0]
-    return f"repo2graph github {spec} -o {out}"
+    return f"repo2graph github {spec} -o {shell_arg(out)}"
 
 
 def remote_freshness(remote: str, agent_dir: Path, out: Path | str) -> Freshness:
@@ -544,7 +544,7 @@ def index_status(out: Path | str, repo: Path | str | None = None) -> dict[str, A
     manifest_file = agent / "manifest.json"
     if not manifest_file.exists():
         raise FileNotFoundError(
-            f"no repo2graph index at {out}: run `repo2graph build <repo> -o {out}` first"
+            f"no repo2graph index at {out}: run `repo2graph build <repo> -o {shell_arg(out)}` first"
         )
 
     manifest = json.loads(manifest_file.read_text(encoding="utf8", errors="replace"))
@@ -810,23 +810,10 @@ def format_status(report: dict[str, Any]) -> str:
             "Refresh it (only re-parses what changed): re-run the command that built it,",
             "with --incremental added. Keep all its flags (filters, limits, --formats):",
             "dropping one silently widens or reshapes the index.",
-            f"  repo2graph build {_shell_arg(src['path'])} -o {_shell_arg(idx['path'])}"
+            f"  repo2graph build {shell_arg(src['path'])} -o {shell_arg(idx['path'])}"
             " ... --incremental",
         ]
     return "\n".join(lines)
-
-
-def _shell_arg(path: str) -> str:
-    """`path` quoted for pasting into this platform's shell, when it needs it."""
-    if re.fullmatch(r"[\w./\\:+@-]+", path):
-        return path
-    if os.name == "nt":
-        if re.search(r"[$`']", path):  # PowerShell expands these inside "..."
-            return "'" + path.replace("'", "''") + "'"
-        return f'"{path}"'  # cmd and PowerShell both take a double-quoted path
-    import shlex
-
-    return shlex.quote(path)
 
 
 # --- Whether `build --incremental` would write the index that is already there.

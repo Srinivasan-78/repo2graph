@@ -274,8 +274,12 @@ def _common_flags() -> argparse.ArgumentParser:
         f"(default: {MAX_NODES}; 0 draws an empty graph; "
         f"'all' draws every node)",
     )
-    common.add_argument("--include", nargs="*", default=None, help="glob(s) to include")
-    common.add_argument("--exclude", nargs="*", default=None, help="glob(s) to exclude")
+    common.add_argument(
+        "--include", nargs="*", action="extend", default=None, help="glob(s) to include"
+    )
+    common.add_argument(
+        "--exclude", nargs="*", action="extend", default=None, help="glob(s) to exclude"
+    )
     common.add_argument(
         "--exclude-group",
         action="append",

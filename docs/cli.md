@@ -196,9 +196,8 @@ default `--limit-policy warn`, every cut is recorded in `stats.json`.
 Every build writes `agent/parse.cache.json`: each file's sha256 alongside the
 symbols and imports parsed out of it. With `--incremental`, the next build into
 the same `--out` re-reads every file but only *re-parses* the ones whose hash or
-language changed. The first incremental build after a full one rewrites the index (it has to record
-what it saw). A later incremental build with nothing changed keeps the index as it is
-and reports `"unchanged": true`.
+language changed. An incremental build with nothing changed, including the first one after a
+full build with the same flags, keeps the index as it is and reports `"unchanged": true`.
 
 The result is byte-for-byte identical to a full rebuild, and that is a property
 of the design rather than a hope. A file's symbol table depends on its own bytes

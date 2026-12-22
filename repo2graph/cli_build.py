@@ -13,7 +13,7 @@ from typing import Any
 
 from .chunks import iter_chunks
 from .cli_common import PARSE_TIMEOUT_S, _effective_exclude, _emit, _with_repo_config, parse_formats
-from .events import diagnostic
+from .events import diagnostic, shell_arg
 from .export import atomic_write, dump_all, load_parse_cache_report, register_written
 from .export import path as artifact_path
 from .export import rel as artifact_rel
@@ -714,7 +714,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
             # Built by hand: only its owner knows the flags a rebuild must keep.
             verdict = (
                 f"stale ({', '.join(fresh.reasons)}); refresh it with "
-                f"`repo2graph build {root} -o {out} --incremental` and your usual flags"
+                f"`repo2graph build {shell_arg(root)} -o {shell_arg(out)} --incremental` and your usual flags"
             )
     if verdict in ("built", "rebuilt"):
         try:

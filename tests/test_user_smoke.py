@@ -154,12 +154,12 @@ def test_a_read_command_finds_the_index_from_a_subdirectory(tmp_path, monkeypatc
 
 
 def test_the_refresh_hint_quotes_a_path_with_spaces():
-    from repo2graph.status import _shell_arg
+    from repo2graph.events import shell_arg
 
-    assert _shell_arg(".r2g") == ".r2g"
+    assert shell_arg(".r2g") == ".r2g"
     if os.name == "nt":  # PowerShell expands `$` and backticks inside "..."
-        assert _shell_arg("C:/a $b's") == "'C:/a $b''s'"
-    quoted = _shell_arg("/tmp/My Project (copy)")
+        assert shell_arg("C:/a $b's") == "'C:/a $b''s'"
+    quoted = shell_arg("/tmp/My Project (copy)")
     assert quoted != "/tmp/My Project (copy)" and "My Project (copy)" in quoted
 
 
