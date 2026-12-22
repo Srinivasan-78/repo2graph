@@ -11,6 +11,7 @@ import { type GraphNode, type Neighbourhood, SymbolNavigator, ToolCallError } fr
 import {
   graphHtmlPath,
   indexPresent,
+  indexStamp,
   languageOf,
   repoRelative,
   resolveAgainst,
@@ -81,7 +82,10 @@ class Session {
     }
     this.client = client;
     client.onExit((error) => this.log.appendLine(`repo2graph-mcp stopped: ${error.message}`));
-    this.navigator = new SymbolNavigator(client, { limit: this.config.limit });
+    this.navigator = new SymbolNavigator(client, {
+      limit: this.config.limit,
+      indexStamp: () => indexStamp(this.indexDir),
+    });
     return this.navigator;
   }
 

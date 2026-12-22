@@ -490,7 +490,17 @@ def run_doctor(path: str | Path = ".") -> DoctorReport:
     report.checks.append(check_git(target_path))
     report.checks.append(check_tree_sitter())
     report.checks.append(check_mcp_server())
-    report.checks.append(check_permissions(target_path))
+    # check_permissions creates what is missing, so a typo'd path would pass it.
+    report.checks.append(
+        check_permissions(target_path)
+        if target_path.exists()
+        else CheckResult(
+            "Permissions",
+            "fail",
+            f"{target_path} does not exist",
+            remediation="Check the path passed to `repo2graph doctor`.",
+        )
+    )
     report.checks.append(check_artifact_integrity(target_path))
     return report
 
