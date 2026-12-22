@@ -165,6 +165,25 @@ On Windows use a forward-slash path: `"C:/path/to/project"`.
 
 Same block, in your workspace or global `.cursor/mcp.json`.
 
+### OpenAI Codex CLI
+
+Add this table to `~/.codex/config.toml` or, for one trusted project, to
+`.codex/config.toml` in that project. Replace `/path/to/project` with the
+absolute path to the repository you want to query. See the
+[Codex MCP guide](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
+for configuration scope and [stdio options](https://learn.chatgpt.com/docs/config-file/config-reference).
+
+```toml
+[mcp_servers.repo2graph]
+command = "uvx"
+args = ["--from", "repo2graph[mcp]", "repo2graph-mcp", "/path/to/project"]
+```
+
+Run `codex mcp get repo2graph` to check the command and path. Start a new
+Codex session and ask, for example, “Use repo2graph's `repo_search` to find
+where the CLI parses its arguments.” The [first tool call](#the-index-builds-itself)
+can take longer while the index builds.
+
 ### Generic MCP clients
 
 Any stdio client can reference it directly:
