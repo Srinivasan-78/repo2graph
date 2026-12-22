@@ -696,3 +696,54 @@ def test_c_type_uses_are_not_type_definitions(tmp_path):
         if n.get("type") == "symbol"
     )
     assert syms == [("color", "enum"), ("node", "struct"), ("pick", "function")], syms
+
+
+@pytest.mark.parametrize(
+    ("callee_line", "bogus"),
+    [
+        ("dataclasses.asdict(obj)", "sym:pkg/util.py::asdict"),
+        ("datetime(2021, 7, 26).isoformat()", "sym:pkg/util.py::isoformat"),
+        ("urllib.request.urlopen(obj)", "sym:pkg/util.py::urlopen"),
+        ("asdict(obj)", "sym:pkg/util.py::asdict"),
+    ],
+)
+def test_a_python_call_through_an_external_import_is_not_a_repo_function(
+    tmp_path, callee_line, bogus
+):
+    files = {
+        "pkg/main.py": "import dataclasses\nimport urllib.request\nfrom datetime import datetime\n"
+        f"from dataclasses import asdict\n\n\ndef enc(obj):\n    return {callee_line}\n",
+        "pkg/util.py": "def asdict(x):\n    return {}\n\n\ndef isoformat(o):\n    return ''\n\n\ndef urlopen(u):\n    return u\n",
+    }
+    assert bogus not in targets(make(tmp_path, files), "pkg/main.py::enc")
+
+
+def test_a_dotted_base_through_an_external_import_is_not_a_local_class(tmp_path):
+    g = make(
+        tmp_path,
+        {
+            "pkg/main.py": "import urllib.request\n\n\nclass Request:\n    def __init__(self, a=None):\n        self.a = a\n\n\n"
+            "class Compat(urllib.request.Request):\n    def __init__(self, r):\n        super().__init__(url=str(r))\n",
+        },
+    )
+    assert not [e for e in g.edges if e["type"] == "INHERITS"]
+    assert "sym:pkg/main.py::Request.__init__" not in targets(g, "pkg/main.py::Compat.__init__")
+
+
+def test_a_unique_global_name_is_the_only_definition_of_it(tmp_path):
+    """`session.request()` among same-named definitions only one of which is reachable is a guess."""
+    local = "import fs from 'fs';\n\nfunction request(c) {\n  return fs.x(c);\n}\n\nexport function run%s(c) {\n  return request(c);\n}\n"
+    g = make(
+        tmp_path,
+        {
+            "lib/core.js": "export class Axios {\n  request(c) {\n    return c;\n  }\n}\n",
+            "lib/adapters/http.js": "import http2 from 'http2';\n\nexport function send(h) {\n  const session = http2.connect(h);\n  return session.request(h);\n}\n",
+            "lib/a.js": local % "A",
+            "lib/b.js": local % "B",
+        },
+    )
+    sent = [
+        e for e in g.edges if e["type"] == "CALLS" and e["src"] == "sym:lib/adapters/http.js::send"
+    ]
+    assert sent
+    assert all(e["confidence"] < 1.0 and e["resolution_kind"] != "unique_global_name" for e in sent)

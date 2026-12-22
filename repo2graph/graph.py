@@ -244,6 +244,8 @@ def _external_names(
                     parts[-2] if len(parts) > 1 and _GO_MAJOR_RE.fullmatch(parts[-1]) else parts[-1]
                 )
                 names[rel].add(leaf.split(".", 1)[0])
+        if pf.lang == "python":
+            names[rel] |= _python_external_names(pf, external_specs.get(rel, ()))
         if pf.lang not in ("javascript", "typescript", "tsx"):
             continue
         for imp in getattr(pf, "import_details", []):
@@ -251,6 +253,22 @@ def _external_names(
             if bound and imp.module in external_specs.get(rel, ()):
                 names[rel].add(bound)
     return names
+
+
+def _python_external_names(pf: Any, external_specs: Iterable[str]) -> set[str]:
+    """The names a Python file's imports of modules outside the repository bind
+    (`import urllib.request` binds `urllib`), less any it also binds, or defines, itself."""
+    specs = set(external_specs)
+    ext: set[str] = set()
+    internal = {s_.name for s_ in pf.symbols}
+    for imp in getattr(pf, "import_details", []):
+        if not imp.module or imp.module.startswith(".") or not imp.name:
+            continue
+        whole = imp.name == imp.module  # `import a.b`, not `from a import b`
+        bound = imp.alias or (imp.name.split(".")[0] if whole else imp.name)
+        is_ext = imp.module in specs or f"{imp.module}.{imp.name}" in specs
+        (ext if is_ext and imp.name != "*" else internal).add(bound)
+    return ext - internal
 
 
 _RUST_USE_HEAD_RE = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?use\s+(?:::)?(\w+)")
@@ -1890,6 +1908,10 @@ class _CallResolver:
             base.split("[")[0].split("<")[0].split("::")[-1].split("\\")[-1].split(".")[-1].strip()
         )
         base_cands = self.by_name.get(clean_base, [])
+        # `urllib.request.Request` names the package's class, never a repo `Request`.
+        head, dot, _ = base.partition(".")
+        if dot and head in self.external_names.get(rel, ()):
+            return [], base_cands
         if scope and (pf := self.parsed.get(rel)) is not None and pf.lang == "python":
             text = base.split("[", 1)[0].strip()
             if text and all(part.isidentifier() for part in text.split(".")):
@@ -2034,6 +2056,7 @@ class _CallResolver:
             "typescript",
             "tsx",
             "go",
+            "python",
         ) and root in self.external_names.get(rel, ())
 
     def names_home(self, rel: str, cd: Record, cand: str) -> bool:
@@ -2435,10 +2458,26 @@ class _CallResolver:
             if c in pool and not self._sealed_in_module(rel, c)
         ]
         if len(globals_) == 1:
-            return globals_, "unique_global_name", 4, False
+            return self._lone_global(rel, globals_, all_cands, sites, attr_only)
         if len(globals_) > 1:
             return self._jvm_visible(rel, globals_), "ambiguous_global_name", 5, False
         return [], "", 0, False
+
+    def _lone_global(
+        self,
+        rel: str,
+        globals_: list[str],
+        all_cands: list[str],
+        sites: Iterable[Record],
+        attr_only: bool,
+    ) -> tuple[list[str], str, int, bool]:
+        """One name-only match: unique when the name has one definition. One survivor of several
+        is not unique, and a call on a receiver that names no home for it is a guess among them
+        (`session.request()`)."""
+        if len(all_cands) == 1:
+            return globals_, "unique_global_name", 4, False
+        guess = attr_only and not any(self.names_home(rel, cd, globals_[0]) for cd in sites)
+        return globals_, "ambiguous_global_name", 5, guess
 
     @cached_property
     def _jvm_bases(self) -> set[str]:

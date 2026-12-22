@@ -51,6 +51,12 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- A Python call through an imported external module (`dataclasses.asdict`,
+  `datetime(...).isoformat()`) or an external dotted base class (`urllib.request.Request`)
+  no longer binds to a same-named repo function or class at confidence 1.0.
+- `unique_global_name` is reported only for a name with one definition in the repository; one
+  survivor of several is `ambiguous_global_name`, and on an unrelated receiver a low-confidence
+  guess (axios `session.request()` had `candidate_count` 51 and "unique").
 - A bare JS/TS package import (`from 'react'`) no longer binds to a same-named repo file
   (`src/react.ts`, which then imported itself); a tsconfig/jsconfig `baseUrl` now resolves
   `components/App` under it, as TypeScript does. No file imports itself in any language.
