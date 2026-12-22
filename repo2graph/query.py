@@ -8,6 +8,7 @@ import math
 import re
 import sys
 import time
+import unicodedata
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
@@ -103,9 +104,11 @@ def _redact_served(text: str) -> str | None:
 
 
 # Unicode-aware (`[^\W\d]` is a letter or `_`): `数据处理`, `café_ouvert` are identifiers too.
-TOKEN_RE = re.compile(r"[^\W\d]\w+")
+# `\w` leaves out combining marks (Devanagari and Tamil vowel signs), so add them.
+_MARKS = "".join(c for c in map(chr, range(0x300, 0x20000)) if unicodedata.category(c)[0] == "M")
+TOKEN_RE = re.compile(rf"[^\W\d][\w{_MARKS}]+")
 # IDENT_RE permits single-character identifiers (e.g. generic type params).
-IDENT_RE = re.compile(r"[^\W\d]\w*")
+IDENT_RE = re.compile(rf"[^\W\d][\w{_MARKS}]*")
 _QUALIFIED_RE = re.compile(r"(?<!\w)[A-Za-z_]\w*(?:(?:\.|::)[A-Za-z_]\w*)+")
 # An HTTP route named in a question ("GET /users/{uid}"), matched against the
 # `route:<METHOD> <path>` nodes `--framework-edges` writes (derived.py).
@@ -666,7 +669,7 @@ def is_lexical_weak(
     return False
 
 
-BM25_FORMAT = "repo2graph/bm25-1"
+BM25_FORMAT = "repo2graph/bm25-2"
 
 
 def write_bm25(
@@ -787,6 +790,33 @@ def read_bm25(
         return postings, list(lengths), float(avgdl)
     except (OSError, ValueError, KeyError, TypeError):
         return None
+
+
+def _is_named(query: str, chunk: Mapping[str, Any]) -> bool:
+    """Does `query` name, exactly, what this container chunk declares?
+
+    A class by its name; a file residual by a `NAME = ...` line in it. Plain
+    lowercase words are not naming anything.
+    """
+    split = chunk.get("split")
+    if isinstance(split, dict) and split.get("part") != 1:
+        return False  # only the first part of a class declares it
+    idents = {
+        t
+        for t in IDENT_RE.findall(query)
+        if t.lower() not in QUERY_STOPWORDS and not (t.isalpha() and t.islower())
+    }
+    if not idents:
+        return False
+    if not idents.isdisjoint(declared_names(chunk)):
+        return True
+    if not str(chunk.get("node_id", "")).startswith("file:"):
+        return False
+    # shortcut: assignment-style constants only, not `#define X` or `const X T =`.
+    decl = r"^(?:(?:export|pub|const|static|final|let|var)\s+)*"
+    names = "|".join(map(re.escape, sorted(idents)))
+    pattern = rf"{decl}(?:{names})\s*(?::[^=\n]+)?=(?!=)"
+    return re.search(pattern, chunk.get("text") or "", re.M) is not None
 
 
 def declared_names(chunk: Mapping[str, Any]) -> set[str]:
@@ -1316,6 +1346,7 @@ class Index:
         query_terms: frozenset[str],
         chunk: Mapping[str, Any],
         *,
+        query: str = "",
         boost_tests: bool = False,
         holds_code_cache: dict[str, bool] | None = None,
     ) -> float:
@@ -1338,12 +1369,15 @@ class Index:
                 holds_code = self._holds_code(chunk)
                 if holds_code_cache is not None:
                     holds_code_cache[nid] = holds_code
+        # The definition the question names exactly is the answer, however bulky.
+        named = is_container and _is_named(query, chunk)
         bulky_container = (
             is_container
             and not holds_code
+            and not named
             and count_tokens(chunk.get("text") or "") > CONTAINER_PENALTY_MIN_TOKENS
         )
-        score = 1.0
+        score = NAME_TERM_BOOST if named else 1.0
         if bulky_container:
             score *= CONTAINER_SEED_PENALTY
         # The name boost is for finding an implementation, so it is withheld from
@@ -1353,6 +1387,7 @@ class Index:
         # the question's words, and 2.0 * TEST_SEED_PENALTY still beats 1.0).
         if (
             query_terms
+            and not named
             and not bulky_container
             and chunk.get("kind") != "alias"
             and (boost_tests or not is_test_path(chunk.get("path") or ""))
@@ -1935,6 +1970,7 @@ class Index:
     def _demote_containers(
         self,
         ranked: list[tuple[float, int]],
+        query: str = "",
     ) -> list[tuple[float, int]]:
         """Apply container seed penalty to top candidates without disturbing other ranks."""
         head = ranked[:RERANK_CANDIDATES]
@@ -1945,6 +1981,7 @@ class Index:
             if (
                 self.is_container_chunk(c)
                 and count_tokens(c.get("text") or "") >= CONTAINER_PENALTY_MIN_TOKENS
+                and not _is_named(query, c)
             ):
                 s = s * CONTAINER_SEED_PENALTY
             rescored.append((s, i))
@@ -1964,6 +2001,7 @@ class Index:
                     * self._answerability(
                         terms,
                         self.chunks[i],
+                        query=query,
                         boost_tests=boost_tests,
                         holds_code_cache=holds_code_cache,
                     ),
@@ -2069,9 +2107,12 @@ class Index:
         """
         bare = {**c, "text": _without_header(c.get("text") or "")}
         split = c.get("split")
+        parts = self.by_node.get(c.get("node_id", ""), [])
+        if _cut_mid_line(c, parts):
+            of = f"part {split['part']} of {split['of']}, " if isinstance(split, dict) else ""
+            bare["fragment"] = f"{of}cut inside a long line"
         if not isinstance(split, dict) or c.get("type") != "symbol":
             return [bare]
-        parts = self.by_node.get(c["node_id"], [])
         whole = _join_parts(parts)
         if whole is None or len(parts) != split.get("of"):
             return [bare]
@@ -2280,7 +2321,7 @@ class Index:
         # A cross-encoder that ran has already judged answer-shape, but still
         # needs container demotion so large class/file headers do not crowd bodies.
         if reranked:
-            ranked = self._demote_containers(ranked)
+            ranked = self._demote_containers(ranked, query)
         elif rerank_answerability:
             ranked = self._rerank_by_answerability(query, ranked, asks_tests)
         rerank_ms = (time.perf_counter() - t_rerank) * 1000.0
@@ -2426,7 +2467,7 @@ class Index:
             "chunks": chunks,
             "seeds": [c for c in chunks if c["why"] == "seed"],
             "neighbors": [c for c in chunks if c["why"] != "seed"],
-            "truncated": truncated,
+            "truncated": truncated or any(c.get("fragment") for c in chunks),
             "budget_chars": budget_chars,
             "used_chars": len(markdown),
             "tokens_used": measure_tokens(markdown),
@@ -2548,6 +2589,23 @@ def _join_parts(parts: Sequence[Record]) -> str | None:
             return None
         lines[at:] = body
     return "\n".join(lines) if lines else None
+
+
+def _cut_mid_line(chunk: Mapping[str, Any], parts: Sequence[Record]) -> bool:
+    """Does `chunk` show only a piece of a source line the chunker cut in several?"""
+    from .chunks import MAX_CHARS
+
+    # A cut piece fills its part to the ceiling, so it is that part's last line.
+    cut = {
+        p.get("end_line")
+        for p in parts
+        if len(text := p.get("text") or "") >= MAX_CHARS
+        and len(_without_header(text).removesuffix("\n").rpartition("\n")[2]) >= MAX_CHARS
+    }
+    start, end = chunk.get("start_line"), chunk.get("end_line")
+    if not isinstance(start, int) or not isinstance(end, int):
+        return False
+    return any(isinstance(n, int) and start <= n <= end for n in cut)
 
 
 def _held_by(rec: Record, picked: list[tuple[Record, str]]) -> set[int]:
@@ -2867,6 +2925,8 @@ def _cite_block(chunk: Record, text: str) -> str:
             if chunk.get("excerpt_exact")
             else f" [header and first line only, of {span}]"
         )
+    if chunk.get("fragment"):
+        mark += f" [fragment: {chunk['fragment']}]"
     nid = chunk.get("node_id") or chunk.get("id") or ""
     nid_tag = f" [{nid}]" if chunk.get("citation_only") and nid else ""
     if chunk.get("route"):

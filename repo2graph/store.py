@@ -142,7 +142,7 @@ _SOURCES = ("nodes.jsonl", "edges.jsonl", "chunks.jsonl", "bm25.jsonl", "bm25.me
 
 #: Bumped when the schema changes, so a database written by an older version is
 #: rebuilt rather than queried through a reader that expects a new table.
-SQLITE_STORE_FORMAT = 3
+SQLITE_STORE_FORMAT = 4
 
 
 class SqliteGraphStore(_ClosingContext):
