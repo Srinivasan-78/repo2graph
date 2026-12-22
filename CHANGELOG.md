@@ -51,6 +51,10 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- A Java or Kotlin static import of a repo method binds its bare calls again, and a class's own same-named method wins over an external static import.
+- C# treats only well-known .NET types (`Task`, `Math`, `Path`, ...) as external call receivers, so an inherited `Context` property's calls bind again.
+- A Rust path call is external only through `std::`/`core::`/`alloc::` or a std type the repo never defines; a `use ... as` alias falls back to name resolution.
+- `Child.parentStatic()` falls back to name resolution when one of `Child`'s bases is not the repo's.
 - Rust `File::open()` and `HashSet::new()` no longer bind to a same-named method of the caller's own type: a path call names its type, and one the repo never defines is std's or a crate's.
 - A Go member call `r.Context()` never binds to a `Context` struct.
 - `diff --base-commit` warns when the index is older than the working tree: changed lines are matched to the index's symbols, so a stale one flags the wrong ones.

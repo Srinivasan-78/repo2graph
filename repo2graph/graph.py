@@ -201,6 +201,20 @@ BUILTIN_FREE_FUNCTIONS = frozenset(
 )  # fmt: skip
 
 # Tiers that reached the candidate through the calling file's own imports.
+#: Static .NET types a C# call names (`Task.FromResult()`), never a repo method's home.
+_CSHARP_BCL_TYPES = frozenset(
+    "Task ValueTask Math Console String Guid DateTime DateTimeOffset TimeSpan Enumerable Array"
+    " Convert Path File Directory Environment Interlocked Volatile Debug Trace Activator Encoding"
+    " Regex Thread Monitor Buffer BitConverter Uri Stopwatch GC Marshal Nullable Tuple"
+    " ValueTuple Enum Object Int32 Int64 Double Decimal Boolean Char Delegate Expression"
+    " ArgumentNullException ArgumentException ObjectDisposedException ImmutableArray".split()
+)
+#: Rust std types a `Type::f()` path names when the repo defines none of that name.
+_RUST_STD_TYPES = frozenset(
+    "File Path PathBuf HashMap HashSet BTreeMap BTreeSet Vec VecDeque BinaryHeap String Box Rc"
+    " Arc Mutex RwLock Cell RefCell OnceCell Command Duration Instant SystemTime Option Result"
+    " Cow OsString OsStr Ordering Wrapping NonNull PhantomData Weak Condvar Barrier".split()
+)
 _GO_TYPE_KINDS = frozenset({"class", "struct", "interface", "type"})
 IMPORT_RESOLUTION_KINDS = ("import_alias", "imported_symbol")
 # File stems that stand for their directory (`pkg/__init__.py` is `pkg`).
@@ -230,6 +244,13 @@ def _external_names(
             if spec not in own and not any(spec.startswith(f"{n}/") for n in own):
                 external_specs[e["src"].split(":", 1)[1]].add(spec)
     names: dict[str, set[str]] = defaultdict(set)
+    # (owner class, name) of every Java/Kotlin symbol: a static import of one is the repo's.
+    jvm_defs = {
+        (s.qualname.rpartition(".")[0].rpartition(".")[2], s.name)
+        for pf in parsed.values()
+        if pf.lang in ("java", "kotlin")
+        for s in pf.symbols
+    }
     for rel, pf in parsed.items():
         if pf.lang == "go":
             # `encoding/json` binds `json`; `gopkg.in/yaml.v3` `yaml`; `.../cobra/v2` `cobra`;
@@ -254,6 +275,8 @@ def _external_names(
                     imp.name
                     and imp.name != "*"
                     and f"{imp.module}.{imp.name}" in external_specs.get(rel, ())
+                    and (imp.module.rpartition(".")[2], imp.name) not in jvm_defs
+                    and ("", imp.name) not in jvm_defs  # a Kotlin top-level function
                 ):
                     names[rel].add(imp.alias or imp.name)
         if pf.lang not in ("javascript", "typescript", "tsx"):
@@ -1772,7 +1795,6 @@ class _CallResolver:
     ):
         self.g, self.parsed, self.max_call_candidates = g, parsed, max_call_candidates
         self._declared_types: dict[tuple[str, str], str | None] = {}  # (file, receiver) -> type
-        self._cs_types: dict[tuple[str, str], bool] = {}
         self.imported_files: dict[str, set[str]] = defaultdict(set)
         for e in g.edges:
             if (
@@ -2047,6 +2069,7 @@ class _CallResolver:
             self.parsed[rel].lang in ("java", "kotlin")
             and bool(sites)
             and all(cd.get("receiver") == "none" for cd in sites)
+            and not self.by_name_path.get((callee, rel))  # an own method shadows the import
         )
         if bare and callee in self.external_names.get(rel, ()):
             return True
@@ -2066,7 +2089,7 @@ class _CallResolver:
         head = cd.get("receiver_head", "")
         if re.fullmatch(r"[A-Z][a-z]\w*", root) and (
             lang in ("java", "kotlin")
-            or (lang == "csharp" and (head.startswith("new ") or self._csharp_type_name(rel, root)))
+            or (lang == "csharp" and (head.startswith("new ") or root in _CSHARP_BCL_TYPES))
         ):
             return True  # `List.of(...)`, `new List<int>().Add(1)`: a type the repo never defines
         return lang in (
@@ -2088,16 +2111,6 @@ class _CallResolver:
             and all("." in self.g.nodes[c].get("qualname", "") for c in cands)
             and not any(self.names_home(rel, cd, c) for cd in sites for c in cands)
         )
-
-    def _csharp_type_name(self, rel: str, root: str) -> bool:
-        """`Task` in `Task.FromResult()`: no repo type, and no member of this file's own named so
-        (`Context.Run()` on a `Context` property is a value, not a type)."""
-        key = (rel, root)
-        if key not in self._cs_types:
-            text = _safe_read_bytes(Path(self.g.root) / rel).decode("utf-8", "replace")
-            member = rf"\b{root}\b\s*(?:\{{|=>|=[^=]|;)|[\w>\]]\s+{root}\s*[,)]"
-            self._cs_types[key] = not re.search(member, text)
-        return self._cs_types[key]
 
     def _named_target(
         self, rel: str, callee: str, sites: Sequence[Record], free_only: bool, all_cands: list[str]
@@ -2127,12 +2140,21 @@ class _CallResolver:
         if own := [c for c in all_cands if head in self._cand_home(c)]:
             return own
         # `Child.parentStatic()`: a member `Child` inherits from a repo base.
-        return [
-            m
+        types = [
+            cid
             for cid in self.by_name[head]
             if self.g.nodes[cid].get("kind") in ("class", "interface", "object", "struct")
-            for m in self._base_methods_with_uncertainty(cid, callee)[0]
         ]
+        if inherited := [
+            m for cid in types for m in self._base_methods_with_uncertainty(cid, callee)[0]
+        ]:
+            return inherited
+        # External only when every base is the repo's: an unresolved one may hold it.
+        for cid in types:
+            crel, bases = self.class_bases.get(cid, ("", []))
+            if any(not self.match_bases(crel, b, exclude_sid=cid)[0] for b in bases):
+                return None
+        return []
 
     def _go_types_on_attr(self, rel: str, cands: list[str], sites: Sequence[Record]) -> set[str]:
         """Go types a member call names no home for: `r.Context()` never calls a `Context`."""
@@ -2146,17 +2168,22 @@ class _CallResolver:
 
     def _rust_type_path(self, sites: Sequence[Record], all_cands: list[str]) -> list[str] | None:
         """`File::open()`, `Walker::new()`: each site names a type, so only that type's members
-        qualify, and a type the repo never defines (`HashSet::new`) is std's or a crate's. None
-        when a site names no type (`crate::util::f()`, `Self::new()`) or a repo type lacks it."""
-        types = {str(cd.get("receiver_head") or "").rpartition("::")[2] for cd in sites}
+        qualify; a std path or std type the repo never defines (`HashSet::new`) is external.
+        None (the name tiers decide) when a site names no type (`crate::util::f()`,
+        `Self::new()`), an alias, a crate's type, or a repo type lacking it."""
+        heads = {str(cd.get("receiver_head") or "") for cd in sites}
+        types = {h.rpartition("::")[2] for h in heads}
         if (
             not sites
             or not all(cd.get("receiver_static") and cd.get("receiver") == "other" for cd in sites)
             or not all(re.fullmatch(r"[A-Z]\w*", t) and t != "Self" for t in types)
         ):
             return None
-        own = [c for c in all_cands if self._cand_home(c) & types]
-        return own if own or not types & self.by_name.keys() else None
+        if all(h.startswith(("std::", "core::", "alloc::")) for h in heads):
+            return []
+        if own := [c for c in all_cands if self._cand_home(c) & types]:
+            return own
+        return [] if types <= _RUST_STD_TYPES - self.by_name.keys() else None
 
     def names_home(self, rel: str, cd: Record, cand: str) -> bool:
         """Whether a call's receiver visibly names where `cand` lives.
@@ -2526,6 +2553,7 @@ class _CallResolver:
             return tier2, "same_file", 1, False
         # A call through a local binding (a parameter shadowing the import) is
         # not a call of the import, so the imported file's symbols are no tier.
+        # Nor is a Python name no import binds: it falls to the name-only tiers.
         tier3, how = (
             ([], "")
             if (sites and all(cd.get("local") for cd in sites))

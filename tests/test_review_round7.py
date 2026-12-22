@@ -1,0 +1,72 @@
+"""Calls the stricter resolution rules must keep (or drop) — review round 7."""
+
+from repo2graph.graph import build
+
+
+def _calls(tmp_path, files):
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    g = build(tmp_path)
+    return {(e["src"], e["dst"]) for e in g.edges if e["type"] == "CALLS"}
+
+
+def test_java_static_import_of_a_repo_method_binds(tmp_path):
+    calls = _calls(
+        tmp_path,
+        {
+            "p/Util.java": "package p;\nclass Util {\n  static int helper() { return 1; }\n}\n",
+            "q/User.java": "package q;\nimport static p.Util.helper;\n"
+            "class User {\n  int a() { return helper(); }\n}\n",
+        },
+    )
+    assert ("sym:q/User.java::User.a", "sym:p/Util.java::Util.helper") in calls
+
+
+def test_java_own_method_shadows_an_external_static_import(tmp_path):
+    calls = _calls(
+        tmp_path,
+        {
+            "T.java": "import static org.junit.Assert.assertEquals;\nclass T {\n"
+            "  void assertEquals(int a, int b) {}\n  void t() { assertEquals(1, 1); }\n}\n"
+        },
+    )
+    assert ("sym:T.java::T.t", "sym:T.java::T.assertEquals") in calls
+
+
+def test_rust_alias_falls_back_and_std_path_stays_external(tmp_path):
+    calls = _calls(
+        tmp_path,
+        {
+            "lib.rs": "mod w;\nuse crate::w::Walker as W2;\n"
+            'fn a() { W2::new(); }\nfn b() { std::fs::File::open("x"); }\n',
+            "w.rs": "pub struct Walker;\nimpl Walker { pub fn new() -> Walker { Walker } }\n"
+            "pub struct File;\nimpl File { pub fn open(p: &str) {} }\n",
+        },
+    )
+    assert ("sym:lib.rs::a", "sym:w.rs::Walker.new") in calls
+    assert not [c for c in calls if c[0] == "sym:lib.rs::b"]
+
+
+def test_java_inherited_static_call_through_an_unresolved_base_falls_back(tmp_path):
+    calls = _calls(
+        tmp_path,
+        {
+            "Base.java": "public class Base {\n  public static int make() { return 1; }\n}\n",
+            "Child.java": "public class Child extends Base {\n}\n",
+            "Use.java": "class Use {\n  int f() { return Child.make(); }\n}\n",
+        },
+    )
+    assert ("sym:Use.java::Use.f", "sym:Base.java::Base.make") in calls
+
+
+def test_csharp_inherited_pascal_case_member_receiver_still_binds(tmp_path):
+    calls = _calls(
+        tmp_path,
+        {
+            "Ctx.cs": "class Ctx { public void Run() {} }\n",
+            "B.cs": "class B { protected Ctx Context { get; } }\n",
+            "D.cs": "class D : B { void F() { Context.Run(); } }\n",
+        },
+    )
+    assert ("sym:D.cs::D.F", "sym:Ctx.cs::Ctx.Run") in calls
