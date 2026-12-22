@@ -52,6 +52,17 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- `build --formats html` (or `graphml`, `overview`) into a directory that already holds an index refuses instead of silently deleting its `nodes.jsonl` and `edges.jsonl`; add `jsonl` or pass `--force`.
+- `build --force` refuses the home directory, any directory above it, and a directory holding a `.git`, as it already refused `.git` itself: `--force` empties the output directory.
+- `index-status` checks the artifacts' checksums and reports `[CORRUPT]` (exit 1) for a truncated index instead of `[CURRENT]`.
+- `--include` is applied before the secret-directory test, so the "not indexed" note no longer counts files the include never selected.
+- `diff --affected-tests`: an edit to a build tag (`//go:build`), shebang or pragma comment is no longer read as comment-only; `git diff` gets `--`, so a file named like the revision no longer breaks it; a rename is paired only when unambiguous on both sides; an `incomplete` mark on passed-in spans is kept; a non-table pytest TOML value no longer raises; names in the text PR summary are escaped.
+- Secret redaction covers YAML values on the next line or in a `|`/`>` block, triple-quoted values under a secret name, `client_secret`/`refresh_token`/`id_token`/`passwd`/`pwd` in URLs and fragments, signed-URL signatures (`sig=`, `X-Amz-Signature=`, `X-Goog-Signature=`), `Cookie`/`Set-Cookie` values, and 4+ digit numbers or nested values under a secret key. The redaction tag's fingerprint is salted per process (a weak password was recoverable from it) and its key name is escaped; a lone surrogate no longer raises.
+- Hidden-Unicode detection covers Unicode Tag characters, soft hyphen, U+034F, U+180E, U+2065, U+3164 and variation selectors (except the emoji presentation selectors U+FE0E/FE0F).
+- Import resolution no longer depends on Python's hash seed: duplicate Cargo crate names and a shared tsconfig alias resolved to different files on different runs.
+- Build time is linear again on files with thousands of functions or `require()` calls (a 4000-function file: 58s to 3s) and on long lines with generics; a file deleted mid-build no longer raises out of `build()`.
+- Rust `use crate::m::f as g; g()` resolves through the imported module, as the unaliased form does.
+- `CONTRIBUTING.md` counts fifteen example repositories, and `examples/ATTRIBUTIONS.md` covers nvm and terraform-aws-vpc.
 - `query`, `rag` and MCP search find non-ASCII identifiers and paths (`数据处理`, `café_ouvert`): the search tokenizer was ASCII-only, so they returned nothing.
 - `rag --edge-type` is case-insensitive and rejects an unknown type; before, `calls` or a typo silently turned graph expansion off.
 - `diff --base-commit` with a bad ref shows git's reason (`unknown revision`), and a missing `-r` directory says so, rather than a git argv dump or a misleading git-version hint.
