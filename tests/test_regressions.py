@@ -755,7 +755,7 @@ def test_git_diff_spans_runs_a_hardened_git(monkeypatch: pytest.MonkeyPatch) -> 
     argv = seen["argv"]
     assert isinstance(argv, list)
     assert argv[: 1 + len(integrity.GIT_HARDENING_ARGS)] == ["git", *integrity.GIT_HARDENING_ARGS]
-    assert argv[-1] == "HEAD~1"
+    assert argv[-2:] == ["HEAD~1", "--"]
     env = seen["kw"]["env"]  # type: ignore[index]
     assert "GIT_DIR" not in env
 

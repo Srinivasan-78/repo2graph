@@ -24,7 +24,7 @@ import hashlib
 import json
 import re
 import subprocess
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from functools import lru_cache, partial
 from pathlib import Path, PurePosixPath
@@ -96,12 +96,18 @@ def _pair_renames(
     for nid, n in added.items():
         if n.get("type") == "symbol" and nid in new_hash:
             by_body[(*kind(n), new_hash[nid])].append(nid)
+    # A pair needs one candidate on each side; two identical removed bodies are ambiguous.
+    old_bodies = Counter(
+        (*kind(n), old_hash[nid])
+        for nid, n in removed.items()
+        if n.get("type") == "symbol" and nid in old_hash
+    )
     for nid in sorted(removed):
         n = removed[nid]
         if n.get("type") != "symbol" or nid not in old_hash:
             continue
         cands = by_body.get((*kind(n), old_hash[nid]), [])
-        if len(cands) == 1:
+        if len(cands) == 1 and old_bodies[(*kind(n), old_hash[nid])] == 1:
             renames.append({"from": nid, "to": cands.pop(), "match": "same body"})
     paired_old = {r["from"] for r in renames}
     paired_new = {r["to"] for r in renames}
@@ -111,12 +117,17 @@ def _pair_renames(
     for nid, n in added.items():
         if n.get("type") == "symbol" and nid not in paired_new:
             by_qual[(*kind(n), n.get("qualname"))].append(nid)
+    old_quals = Counter(
+        (*kind(n), n.get("qualname"))
+        for nid, n in removed.items()
+        if n.get("type") == "symbol" and nid not in paired_old
+    )
     for nid in sorted(removed):
         n = removed[nid]
         if n.get("type") != "symbol" or nid in paired_old:
             continue
         cands = by_qual.get((*kind(n), n.get("qualname")), [])
-        if len(cands) == 1:
+        if len(cands) == 1 and old_quals[(*kind(n), n.get("qualname"))] == 1:
             possible.append({"from": nid, "to": cands.pop(), "match": "same name, body changed"})
     return renames, possible
 
@@ -423,6 +434,21 @@ _LINE_COMMENT = {
 }
 
 
+#: Comments that change behaviour: build tags, shebang, encoding and pragma-style magic comments.
+_DIRECTIVE_PREFIXES = (
+    "//go:",
+    "// +build",
+    "#!",
+    "# frozen_string_literal:",
+    "# -*-",
+    "# type:",
+    "# noqa",
+    "# pragma",
+    "# shellcheck",
+    "# rubocop",
+)
+
+
 def _inert(path: str, body: list[str], hunk: list[str]) -> bool:
     """Whether a hunk's added and removed lines are all blank or line comments.
 
@@ -435,7 +461,7 @@ def _inert(path: str, body: list[str], hunk: list[str]) -> bool:
         return False
     return all(
         not (text := ln[1:].strip())
-        or (text.startswith(marker) and not text.startswith(("///", "//!")))
+        or (text.startswith(marker) and not text.startswith(("///", "//!", *_DIRECTIVE_PREFIXES)))
         for ln in body
     )
 
@@ -654,6 +680,7 @@ def get_git_diff_spans(base_commit: str, repo_path: str | Path = ".") -> DiffSpa
                 "--dst-prefix=b/",
                 "-U0",
                 base_commit,
+                "--",  # a file named like the revision would be ambiguous
             ],
             cwd=str(repo_path),
             capture_output=True,
@@ -671,6 +698,17 @@ def get_git_diff_spans(base_commit: str, repo_path: str | Path = ".") -> DiffSpa
         ) from failed
     spans = parse_git_diff_ranges(proc.stdout.decode("utf8", "surrogateescape"))
     try:
+        # `git diff` never lists untracked files, so a new uncommitted file would be missed.
+        new = subprocess.run(
+            ["git", *GIT_HARDENING_ARGS, "ls-files", "--others", "--exclude-standard", "-z"],
+            cwd=str(repo_path),
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=GIT_DIFF_TIMEOUT,
+            env=env,
+        )
+        if new.returncode == 0 and new.stdout:
+            spans.incomplete.append("untracked files are not in the diff")
         shown = subprocess.run(
             ["git", *GIT_HARDENING_ARGS, "rev-parse", "--show-prefix"],
             cwd=str(repo_path),
@@ -747,6 +785,7 @@ def _spans_to_check(
         given = DiffSpans()  # keeps `.deleted` when a caller passes a parsed diff
         given.update({k.replace("\\", "/"): v for k, v in modified_spans.items()})
         given.deleted = {p.replace("\\", "/") for p in getattr(modified_spans, "deleted", ())}
+        given.incomplete = list(getattr(modified_spans, "incomplete", ()))
         given.removed_defs = {
             p.replace("\\", "/"): v for p, v in getattr(modified_spans, "removed_defs", {}).items()
         }
@@ -1284,8 +1323,11 @@ def pytest_python_files(start: str | Path | None) -> tuple[str, ...]:
             try:
                 if not section:
                     opts = tomllib.loads(f.read_text(encoding="utf-8"))
-                    opts = opts.get("tool", {}).get("pytest", {}).get("ini_options")
-                    if opts is None:
+                    node: Any = opts
+                    for key in ("tool", "pytest", "ini_options"):
+                        node = node.get(key) if isinstance(node, dict) else None
+                    opts = node
+                    if not isinstance(opts, dict):
                         continue
                     value = opts.get("python_files", "")
                 else:
@@ -2999,19 +3041,19 @@ def render_pr_summary_text(result: dict[str, Any]) -> str:
     lines = [
         "PR Semantic Blast Radius:",
         f"  Modified symbols ({len(mod_syms)}):",
-        *(f"    + {s}" for s in mod_syms[:20]),
+        *(f"    + {_reason_text(s)}" for s in mod_syms[:20]),
         *(["    ... and more"] if len(mod_syms) > 20 else []),
         f"  Impacted callers & routes ({len(callers)}):",
-        *(f"    + {c}" for c in callers[:20]),
+        *(f"    + {_reason_text(c)}" for c in callers[:20]),
         *(["    ... and more"] if len(callers) > 20 else []),
         f"  Affected tests ({len(tests)}):",
-        *(f"    * {t}" for t in tests),
+        *(f"    * {_reason_text(t)}" for t in tests),
         f"  Blast radius nodes: {nodes}",
         f"  Risk assessment: {risk_label} (score: {risk_score:g})",
     ]
     if wide := result.get("module_level_changes"):
         lines.append(
-            f"  Note: {', '.join(wide[:5])} changed outside any function or class, so every "
+            f"  Note: {', '.join(_reason_text(w) for w in wide[:5])} changed outside any function or class, so every "
             "symbol there counts as modified."
         )
     if result.get("truncated"):
