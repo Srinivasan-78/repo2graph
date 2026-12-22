@@ -31,6 +31,8 @@ _TEST_BASENAME_SUFFIXES = (
     ".spec.mts",
     ".test.cts",
     ".spec.cts",
+    # Cypress specs and Nest's `app.e2e-spec.ts`.
+    *(f"{kind}.{ext}" for kind in (".cy", ".e2e-spec") for ext in ("ts", "tsx", "js", "jsx")),
     # Deno's `{*_,*.,}test.*` and Bun's `*_test.*` / `*_spec.*`.
     *(
         f"_{kind}.{ext}"

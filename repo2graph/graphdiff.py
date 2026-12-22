@@ -898,7 +898,7 @@ def _outside_symbols(line_spans: list[tuple[int, int]], sym_nodes: list[Record])
     return any(not any(lo <= a and b <= hi for lo, hi in ranges) for a, b in line_spans)
 
 
-def _inline_test(index: Any, nid: str) -> bool:
+def _inline_test(index: Any, nid: str, root: Any = None) -> bool:
     """Whether `nid` is a test function defined in a non-test file (`mod tests { fn t() }`)."""
     node = index.store.node(nid) or {}
     from .edgemeta import is_test_path
@@ -914,9 +914,197 @@ def _inline_test(index: Any, nid: str) -> bool:
         return True
     qual = str(node.get("qualname") or "")
     parts = qual.split(".")
-    return node.get("kind") in ("function", "method") and (
-        "tests" in parts[:-1] or parts[-1].startswith("test_")
+    if node.get("kind") not in ("function", "method"):
+        return False
+    if "tests" in parts[:-1] or parts[-1].startswith("test_"):
+        return True
+    return path.endswith(".rs") and _rust_test_item(
+        _source(root, path) or "", node.get("start_line"), parts[:-1]
     )
+
+
+#: `#[test]`, `#[tokio::test]`, `#[rstest]`, `#[test_case(..)]`, `#[cfg(test)]` on a function.
+_RUST_TEST_ATTR_RE = re.compile(
+    r"#\[\s*(?:(?:\w+::)*(?:test|rstest|test_case|wasm_bindgen_test|quickcheck)\b|cfg\(test\))"
+)
+_RUST_TEST_MOD_RE = re.compile(
+    r"#\[cfg\((?:all\()?\s*test\b[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)"
+)
+#: Macros that generate tests from a body the parser sees no function in.
+_RUST_TEST_MACRO_RE = re.compile(r"\b(?:proptest|quickcheck)!\s*[({\[]")
+
+
+def _rust_test_item(src: str, start: Any, owners: list[str]) -> bool:
+    """A function under a test attribute, or inside a `#[cfg(test)]` module of any name."""
+    if set(_RUST_TEST_MOD_RE.findall(src)) & set(owners):
+        return True
+    if not isinstance(start, int):
+        return False
+    lines = src.splitlines()
+    i = min(start, len(lines)) - 1
+    head = [lines[i]] if i >= 0 else []
+    for ln in reversed(lines[max(0, i - 15) : max(0, i)]):
+        ln = ln.strip()
+        if ln.endswith(("{", "}", ";")) and not ln.startswith("//"):
+            break
+        head.append(ln)
+    return any(_RUST_TEST_ATTR_RE.search(ln) for ln in head if not ln.lstrip().startswith("//"))
+
+
+def _rust_macro_tests(
+    index: Any, walk: _TestWalk, near: set[str], spans: Any, root: Any
+) -> list[str]:
+    """Source files whose `proptest!` tests may run changed code: the macro body has no symbol."""
+    reached = {p.replace("\\", "/") for p in spans}
+    reached |= {walk._path_of(n) for n in walk.visited | walk.impacted}
+    reached = {p for p in reached if p.endswith(".rs")}
+    if not reached:
+        return []
+    files = {str(c.get("path") or "").replace("\\", "/") for c in index.chunks}
+    crate = set().union(*(_rust_crate_files(dict.fromkeys(files), p) for p in reached))
+    names = {walk._name(n) for n in near}
+    named = (
+        re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(names))) + r")\b") if names else None
+    )
+    out = []
+    for f in sorted(crate | reached):
+        src = _source(root, f) or ""
+        if (
+            not is_test_path(f.rpartition("/")[0] + "/x.rs")
+            and _RUST_TEST_MACRO_RE.search(src)
+            and (f in reached or (named and named.search(src)))
+        ):
+            out.append(f)
+    return out
+
+
+#: Languages with package or file level values their siblings read with no import.
+_PACKAGE_VALUE_EXTS = (".go", ".kt", ".kts", ".swift", ".scala")
+_PACKAGE_DECL_RE = re.compile(
+    r"(?:(?:public|private|internal|fileprivate|open|static|final|lazy|implicit|override"
+    r"|protected|actual|expect|nonisolated|@\w+(?:\([^)]*\))?)\s+)*(?:const\s+)?"
+    r"(?:const|var|val|let|type|typealias)\s+(?:(\()|(?:<[^>]*>\s*)?(?:[\w.<>?]+\.)?`?(\w+))"
+)
+
+
+def _package_decls(src: str) -> list[tuple[int, int, set[str], str]]:
+    """(first line, last line, names, text) of each top-level const/var/type/val/let."""
+    statements: list[list[tuple[int, str]]] = []
+    for i, ln in enumerate(src.splitlines(), 1):
+        if not ln.strip() or _COMMENT_LINE_RE.match(ln):
+            continue
+        if statements and (ln[0] in " \t)}]"):
+            statements[-1].append((i, ln))
+        else:
+            statements.append([(i, ln)])
+    out = []
+    for st in statements:
+        if not (m := _PACKAGE_DECL_RE.match(st[0][1])):
+            continue
+        if m[1]:  # Go `const (` block: an `iota` edit renumbers every member
+            names = {
+                n
+                for _, ln in st[1:]
+                if (member := re.match(r"\s+(\w+(?:[ \t]*,[ \t]*\w+)*)", ln))
+                for n in re.findall(r"\w+", member[1])
+            }
+        else:
+            names = {m[2]}
+        out.append((st[0][0], st[-1][0], names - {"_"}, "\n".join(ln for _, ln in st)))
+    return out
+
+
+def _package_value_users(
+    index: Any, walk: _TestWalk, spans: Any, root: Any
+) -> tuple[set[str], list[str]]:
+    """Users of a changed package-level value or type in a shared-namespace language: a
+    sibling file names it with no import and no call. Returns the symbols to walk from,
+    records test files naming it, and lists the changed names nothing was found to use."""
+    by_path: dict[str, list[Record]] = defaultdict(list)
+    for c in index.chunks:
+        by_path[str(c.get("path") or "").replace("\\", "/")].append(c)
+    users: set[str] = set()
+    unused: list[str] = []
+    for rel, line_spans in spans.items():
+        path = rel.replace("\\", "/")
+        if not path.endswith(_PACKAGE_VALUE_EXTS):
+            continue
+        names = {
+            n
+            for lo, hi, decl, _ in _package_decls(_source(root, path) or "")
+            if not line_spans or any(a <= hi and b >= lo for a, b in line_spans)
+            for n in decl
+        }
+        if not names:
+            continue
+        scope = _value_scope(index, walk, by_path, path) | {
+            p for p in by_path if p.rpartition("/")[0] == path.rpartition("/")[0]
+        }
+        decls = [d for f in scope for d in _package_decls(_source(root, f) or "")]
+        while True:  # `const Double = Rate * 2` carries the change on
+            rx = re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(names))) + r")\b")
+            more = {n for *_, decl, text in decls if rx.search(text) for n in decl} - names
+            if not more:
+                break
+            names |= more
+        found = False
+        for f in scope:
+            if walk._test_like(f):
+                if f != path and rx.search(_source(root, f) or ""):
+                    walk.record_test_path(f)
+                    found = True
+                continue
+            for c in by_path.get(f, ()):
+                user = str(c.get("node_id") or "")
+                own = f == path and user.rpartition("::")[2].partition(".")[0] in names
+                if (
+                    user.startswith("sym:")
+                    and not own
+                    and rx.search(_code_of(str(c.get("text") or "")))
+                ):
+                    users.add(user)
+                    found = True
+        if not found:
+            unused += sorted(names)
+    return users, unused
+
+
+def _custom_js_matchers(root: Any, spans: Any) -> list[str]:
+    """jest / vitest configs above a changed script that name their own test files."""
+    base = Path(root or ".")
+    folders: set[str] = set()
+    for rel in spans:
+        parts = rel.replace("\\", "/").split("/")
+        if parts[0] != ".." and parts[-1].endswith(_JS_SOURCE_EXTS):
+            folders |= {"/".join(parts[:i]) for i in range(len(parts))}
+    out = []
+    for folder in sorted(folders):
+        try:
+            names = sorted(p.name for p in (base / folder).iterdir())
+        except OSError:
+            continue
+        for name in names:
+            rel = f"{folder}/{name}" if folder else name
+            stem = name.split(".")[0]
+            if name == "package.json":
+                try:
+                    jest = json.loads(_source(root, rel) or "{}").get("jest")
+                except (ValueError, AttributeError):
+                    continue
+                custom = isinstance(jest, dict) and bool({"testMatch", "testRegex"} & set(jest))
+            elif stem in ("jest", "vitest", "vite") and ".config." in name:
+                text = re.sub(r"coverage\s*:\s*\{[^{}]*\}", "", _source(root, rel) or "")
+                if stem == "jest":
+                    custom = re.search(r"\btest(?:Match|Regex)\b", text) is not None
+                else:
+                    custom = re.search(r"\btest\s*:\s*\{", text) is not None and bool(
+                        re.search(r"\binclude(?:Source)?\s*:", text)
+                    )
+            else:
+                continue
+            if custom:
+                out.append(rel)
+    return out
 
 
 #: A fence opening in a Rust doc comment (`/// ```rust,no_run`): its info string.
@@ -1295,13 +1483,26 @@ def pytest_python_files(start: str | Path | None) -> tuple[str, ...]:
     The defaults (`test_*.py`, `*_test.py`) are `is_test_path`'s own; this is only
     a widened setting (paramiko: `python_files = *`).
     """
+    return _ini_list(pytest_options(start).get("python_files"))
+
+
+def _ini_list(value: Any) -> tuple[str, ...]:
+    return tuple(value.split() if isinstance(value, str) else map(str, value or ()))
+
+
+@lru_cache(maxsize=4096)
+def pytest_options(start: str | Path | None) -> dict[str, Any]:
+    """The settings of the nearest pytest config at or above `start`, else {}."""
     import configparser
     import tomllib
 
     here = Path(start or ".").resolve()
     for d in (here, *here.parents):
         for name, section in (
+            ("pytest.toml", "pytest"),
+            (".pytest.toml", "pytest"),
             ("pytest.ini", "pytest"),
+            (".pytest.ini", "pytest"),
             ("pyproject.toml", ""),
             ("tox.ini", "pytest"),
             ("setup.cfg", "tool:pytest"),
@@ -1310,28 +1511,26 @@ def pytest_python_files(start: str | Path | None) -> tuple[str, ...]:
             if not f.is_file():
                 continue
             try:
-                if not section:
-                    opts = tomllib.loads(f.read_text(encoding="utf-8"))
-                    node: Any = opts
-                    for key in ("tool", "pytest", "ini_options"):
+                if name.endswith(".toml"):
+                    node: Any = tomllib.loads(f.read_text(encoding="utf-8"))
+                    for key in (section,) if section else ("tool", "pytest"):
                         node = node.get(key) if isinstance(node, dict) else None
-                    opts = node
-                    if not isinstance(opts, dict):
+                    if not section and isinstance(node, dict):
+                        node = node.get("ini_options", node)
+                    if not isinstance(node, dict):
                         continue
-                    value = opts.get("python_files", "")
-                else:
-                    cp = configparser.ConfigParser(interpolation=None)
-                    cp.read(f, encoding="utf-8")
-                    if not cp.has_section(section):
-                        continue
-                    value = cp.get(section, "python_files", fallback="")
+                    return node
+                cp = configparser.ConfigParser(interpolation=None)
+                cp.read(f, encoding="utf-8")
+                if not cp.has_section(section):
+                    continue
+                # pytest stops at the first config that has the section, set or not.
+                return dict(cp.items(section))
             except (OSError, ValueError, configparser.Error):
                 continue
-            # pytest stops at the first config that has the section, set or not.
-            return tuple(value.split() if isinstance(value, str) else map(str, value))
         if (d / ".git").exists():
             break
-    return ()
+    return {}
 
 
 _JS_TEST_EXTS = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx")
@@ -2312,8 +2511,12 @@ class _TestWalk:
         }
         # Helpers `.rspec` loads into every spec (`spec/spec_helper.rb`), set by `find_affected_tests`.
         self.rspec_requires: set[str] = set()
-        # pytest's widened `python_files`, set by `find_affected_tests`.
-        self.python_files: tuple[str, ...] = ()
+        # (kind, name) of each file's functions and classes, for `python_functions`.
+        self.py_defs: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        for n in index.nodes.values():
+            if n.get("kind") in ("function", "method", "class"):
+                path = str(n.get("path") or "").replace("\\", "/")
+                self.py_defs[path].append((str(n["kind"]), str(n.get("name", ""))))
         # Files that define a `test_*` function or `Test*` class: what pytest collects
         # from a file `python_files` matches (paramiko: `python_files = *`).
         self.defines_tests = {
@@ -2370,21 +2573,53 @@ class _TestWalk:
         # else a helper under a test directory (`tests/_server.py`, `test/fixtures/x.ts`):
         # no runner collects it, and the walk still passes through it to its callers.
 
+    def _pytest_configs(self, path: str) -> list[dict[str, Any]]:
+        """The root's pytest settings and the nearest ones above `path` (a monorepo package's)."""
+        root = Path(self.root or ".")
+        parent = path.rpartition("/")[0]
+        return [pytest_options(root), pytest_options(root / parent)]
+
+    def doctests(self, path: str) -> bool:
+        """A module whose `>>>` examples `--doctest-modules` runs."""
+        return (
+            path.endswith(".py")
+            and any(
+                "--doctest-modules" in str(c.get("addopts", "")) for c in self._pytest_configs(path)
+            )
+            and re.search(r"(?m)^[ \t]*>>> ", _source(self.root, path) or "") is not None
+        )
+
     def _pytest_collects(self, path: str) -> bool:
         """A `.py` file the configured `python_files` names that defines a test."""
         base = path.rpartition("/")[2]
         # pytest-relaxed collects every public class and function of a spec file
         # (paramiko `tests/pkey.py`: `class PKey_:` with `def loads_from_str`).
-        defines = path in self.defines_tests or (
-            self.pytest_relaxed
-            and not base.startswith("_")
-            and self.is_test_path(path)
-            and path in self.has_public_defs
+        if not base.endswith(".py"):
+            return False
+        configs = self._pytest_configs(path)
+        functions = [p for c in configs for p in _ini_list(c.get("python_functions"))]
+        classes = [p for c in configs for p in _ini_list(c.get("python_classes"))]
+        custom = any(
+            name.startswith(p) or fnmatch.fnmatch(name, p)
+            for kind, name in self.py_defs.get(path, ())
+            for p in (classes if kind == "class" else functions)
         )
-        return (
-            base.endswith(".py")
-            and defines
-            and any(fnmatch.fnmatch(base, pat) for pat in self.python_files)
+        defines = (
+            path in self.defines_tests
+            or custom
+            or (
+                self.pytest_relaxed
+                and not base.startswith("_")
+                and self.is_test_path(path)
+                and path in self.has_public_defs
+            )
+        )
+        return defines and any(
+            (fnmatch.fnmatch(path, pat) or fnmatch.fnmatch(path, f"*/{pat}"))
+            if "/" in pat
+            else fnmatch.fnmatch(base, pat)
+            for c in configs
+            for pat in _ini_list(c.get("python_files"))
         )
 
     def _test_like(self, path: str) -> bool:
@@ -2800,6 +3035,42 @@ def _uncalled_reasons(index: Any, walk: _TestWalk) -> list[str]:
     return reasons
 
 
+def _doctest_modules(walk: _TestWalk, spans: Any) -> set[str]:
+    """Changed or reached modules whose doc tests pytest runs."""
+    paths = {k.replace("\\", "/") for k in spans}
+    paths |= {walk._path_of(n) for n in walk.visited | walk.impacted}
+    return {p for p in paths - getattr(spans, "deleted", set()) if walk.doctests(p)}
+
+
+def _unread_test_reasons(
+    index: Any,
+    walk: _TestWalk,
+    near: set[str],
+    spans: Any,
+    unused_values: list[str],
+    root: Any,
+) -> list[str]:
+    """Tests the selection cannot see: macro bodies, unused values, custom JS patterns."""
+    reasons: list[str] = []
+    if macros := _rust_macro_tests(index, walk, near, spans, root):
+        reasons.append(
+            f"{', '.join(macros[:5])} holds `proptest!`/`quickcheck!` tests with no symbol to "
+            "walk, which a file list cannot select"
+        )
+    if unused_values:
+        reasons.append(
+            f"no user was found for the changed package-level name(s) "
+            f"{', '.join(unused_values[:5])}; files sharing the namespace read them without "
+            "an import"
+        )
+    if configs := _custom_js_matchers(root, spans):
+        reasons.append(
+            f"{', '.join(configs[:5])} sets its own jest/vitest test patterns, which are not "
+            "read, so tests it names may be missing"
+        )
+    return reasons
+
+
 def find_affected_tests(
     index_or_dir: Any,
     *,
@@ -2855,11 +3126,11 @@ def find_affected_tests(
 
     walk = _TestWalk(index, min_confidence, follow_shadowed_builtins)
     walk.root = repo_path or index.repo_root
-    walk.python_files = pytest_python_files(repo_path or index.repo_root)
+    pytest_options.cache_clear()
     walk.rspec_requires = _rspec_requires(repo_path or index.repo_root)
-    walk.pytest_relaxed = bool(walk.python_files) and _uses_pytest_relaxed(
-        repo_path or index.repo_root
-    )
+    walk.pytest_relaxed = bool(
+        pytest_python_files(repo_path or index.repo_root)
+    ) and _uses_pytest_relaxed(repo_path or index.repo_root)
     for rel_path in spans:
         rel_norm = rel_path.replace("\\", "/")
         # Data under `tests/` is no test to start: it falls to the untraceable files.
@@ -2883,6 +3154,10 @@ def find_affected_tests(
     importers |= _trait_impl_users(index, modified_sym_ids) - modified_sym_ids
     importers |= _mocked_module_users(index, walk, spans) - modified_sym_ids
     importers |= _type_users(index, walk, modified_sym_ids, repo_path or index.repo_root)
+    value_users, unused_values = _package_value_users(
+        index, walk, spans, repo_path or index.repo_root
+    )
+    importers |= value_users - modified_sym_ids
     walk.impacted |= importers
     frontier = walk.run(modified_sym_ids | importers, max_hops)
     # The edited symbols and their direct callers only, one round: from whatever a long
@@ -2932,6 +3207,8 @@ def find_affected_tests(
         walk.record_test_path(t)
     walk.tests.update(_rust_mod_users(index, walk))
 
+    walk.tests.update(_doctest_modules(walk, spans))
+
     blast_radius = len(walk.visited)
     risk_score = round(min(1.0, len(walk.impacted) * 0.08 + blast_radius * 0.02), 2)
     high_risk = bool(blast_radius >= 20 or len(walk.impacted) >= 8)
@@ -2973,13 +3250,16 @@ def find_affected_tests(
             f"{walk.shadowed_builtin_skipped} CALLS edge(s) were skipped as calls to a "
             "shadowed builtin or a builtin container method, which is a heuristic"
         )
-    inline = sorted(n for n in walk.impacted | set(modified_sym_ids) if _inline_test(index, n))
+    inline = sorted(
+        n for n in walk.impacted | set(modified_sym_ids) if _inline_test(index, n, root)
+    )
     if inline:
         # Rust `#[cfg(test)] mod tests` and the like: a test no file selection runs.
         reasons.append(
             f"{len(inline)} test function(s) live inside source files "
             f"({', '.join(_format_sym(n) for n in inline[:5])}), which a file list cannot select"
         )
+    reasons += _unread_test_reasons(index, walk, near, spans, unused_values, root)
     conftests = sorted(walk.conftests)
     if conftests:
         reasons += walk.fixture_reasons(conftests)
