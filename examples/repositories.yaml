@@ -12,7 +12,7 @@
 # authoritative record of what was actually indexed — `sparse_paths` is only
 # a bandwidth optimization and must be a superset of `include`.
 #
-# scope: full   -> the whole repository at the pinned commit was indexed.
+# scope: full   -> the whole repository at the recorded commit was indexed.
 # scope: scoped -> only the listed subtrees were indexed; see each repo's
 #                  README.md "Why this scope" section for the reasoning.
 # `git_history` > 0 requires a clone deep enough to carry that many commits

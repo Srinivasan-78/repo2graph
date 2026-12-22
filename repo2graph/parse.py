@@ -278,6 +278,8 @@ LANG_CFG: dict[str, LangConfig] = {
             # `class C { json = (body) => ... }` defines a method;
             # `maybe_function` keeps `limit = 42` out.
             "field_definition": "maybe_function",
+            # `res.send = function send() {}`; see _js_member_assignment.
+            "assignment_expression": "maybe_function",
             # `export { Hono as HonoBase }`; `maybe_alias` keeps the bare
             # `export { Hono }` and re-exports out. See _export_specifier_alias.
             "export_specifier": "maybe_alias",
@@ -478,7 +480,8 @@ DEFAULT_SKIP_DIRS = {
     "node_modules",
     "venv",
     ".venv",
-    "env",
+    # Not "env": axios keeps source in `lib/env/`. A virtualenv of any name is pruned
+    # by its `pyvenv.cfg` (discovery._walk_files), and its packages by "site-packages".
     "__pycache__",
     "dist",
     "build",
@@ -703,7 +706,27 @@ class ParsedFile:
     parse_skipped: str = ""
 
 
+def _js_member_assignment(src: bytes, node: Node) -> tuple[str, str] | None:
+    """`(object, property)` of `obj.prop = <function>`; `Foo.prototype.bar` gives `Foo`."""
+    left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
+    if left is None or left.type != "member_expression" or right is None:
+        return None
+    if _unwrap_function(right) is None:
+        return None
+    obj, prop = left.child_by_field_name("object"), left.child_by_field_name("property")
+    if obj is None or prop is None or prop.type != "property_identifier":
+        return None
+    o = _text(src, obj).strip().removesuffix(".prototype")
+    # shortcut: plain dotted receivers only (no `this.x =`, no `a[0].b =`).
+    if not re.fullmatch(r"[\w$]+(?:\.[\w$]+)*", o) or o.split(".")[0] == "this":
+        return None
+    return o, _text(src, prop).strip()
+
+
 def _name_of(src: bytes, node: Node, lang: str) -> str | None:
+    if node.type == "assignment_expression":
+        target = _js_member_assignment(src, node)
+        return target[1] if target else None
     n = node.child_by_field_name("name")
     if n is not None:
         return _text(src, n).strip()
@@ -2017,12 +2040,47 @@ def _record_macro_calls(src: bytes, node: Node, owner: Symbol, redact: bool = Tr
 
 
 _FUNCTION_VALUES = ("arrow_function", "function", "function_expression")
+_VALUE_WRAPPERS = (
+    "parenthesized_expression",
+    "as_expression",
+    "satisfies_expression",
+    "non_null_expression",
+)
+
+
+def _unwrap_function(node: Node | None, allow_call: bool = False, depth: int = 3) -> Node | None:
+    """The function value under `(f) as T`, `f!`, and (if `allow_call`) `memo(f)`; else None."""
+    while node is not None and depth > 0:
+        if node.type in _FUNCTION_VALUES:
+            return node
+        depth -= 1
+        if node.type in _VALUE_WRAPPERS:
+            node = node.named_children[0] if node.named_children else None
+        elif allow_call and node.type == "call_expression":
+            fn, args = node.child_by_field_name("function"), node.child_by_field_name("arguments")
+            if fn is None or args is None or not args.named_children:
+                return None
+            if fn.type != "identifier" and not (
+                fn.type == "member_expression"
+                and all(
+                    c.type in ("identifier", "property_identifier", "member_expression")
+                    for c in fn.named_children
+                )
+            ):
+                return None
+            node = args.named_children[0]
+        else:
+            return None
+    return None
 
 
 #: Symbol kinds whose member functions are methods (Python, C++, Rust `impl`, Kotlin, ...).
 _METHOD_OWNERS = frozenset(
     {"class", "struct", "interface", "trait", "impl", "object", "protocol", "enum"}
 )
+
+
+_C_SPECIFIERS = frozenset({"struct_specifier", "enum_specifier", "class_specifier"})
 
 
 def _resolve_kind(
@@ -2035,9 +2093,13 @@ def _resolve_kind(
     rs: _RefState | None,
 ) -> tuple[str | None, str | None]:
     """Settle a provisional `maybe_*` / `hcl` kind into a real kind (or None) and name."""
+    if node.type in _C_SPECIFIERS and node.child_by_field_name("body") is None:
+        return None, name  # `struct T *x;`, `enum E f(void)`: a use of the type, not its definition
     if kind == "maybe_function":
+        if node.type == "assignment_expression":
+            return (_function_kind(owner), name) if name else (None, name)
         value = node.child_by_field_name("value")
-        if value is not None and value.type in _FUNCTION_VALUES:
+        if _unwrap_function(value, owner is None or owner.kind in _METHOD_OWNERS):
             return _function_kind(owner), name
         # An exported binding to a bare reference aliases an existing definition.
         if _exported_declarator_alias(src, node):
@@ -2148,6 +2210,8 @@ def _new_symbol(
         recv_type = _go_receiver_type(src, node)
     elif lang == "kotlin" and ntype == "function_declaration" and not scope:
         recv_type = _kotlin_receiver_type(src, node)
+    elif ntype == "assignment_expression" and (t := _js_member_assignment(src, node)):
+        recv_type = t[0]
     sym_scope = (*scope, clean_identifier(recv_type)) if recv_type else scope
     qualname = clean_identifier(".".join((*sym_scope, name)), MAX_QUALNAME_CHARS)
     start_line = node.start_point[0] + 1
@@ -2362,7 +2426,7 @@ class ChunkedParsedFile(ParsedFile):
 # Bump whenever extraction output or a cache entry's shape changes: an older
 # cache is ignored wholesale, never half-read, so an incremental build can never
 # differ from a full one. The per-version history is in git.
-PARSE_CACHE_FORMAT = 20  # 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
+PARSE_CACHE_FORMAT = 24  # 24: 23's restriction undone (it dropped `got.extend` and zod's `inst._zod.parse`); 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
 
 
 def cache_entry(

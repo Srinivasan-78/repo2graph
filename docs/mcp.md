@@ -231,7 +231,7 @@ the installed version. Grouped by what they change:
 | `--async-build` | off | Build a missing index on a background thread and return a `task_id` immediately instead of blocking the first tool call. Poll it with `repo_build_status`. |
 | `--cache-size` | `256` | Cached tool results before the least recently used is evicted. `0` disables the cache; a negative number is refused. |
 | `--cache-ttl` | `60` | Seconds a cached result is served before it is recomputed. A negative number is refused. |
-| `--staleness-ttl` | `0` | Seconds the working-tree check behind the stale-index note is reused, instead of re-scanning the tree on every tool call (max 300). That scan costs tens of milliseconds per call on a mid-sized repository; an editor that calls on every cursor move (#400) sets this. `0` checks every call. A rebuilt index is checked afresh regardless. |
+| `--staleness-ttl` | `0` | Seconds the working-tree check behind the stale-index note is reused, instead of re-scanning the tree on every tool call (max 300). That scan costs tens of milliseconds per call on a mid-sized repository, and over 100 ms on one of ~1,000 files; an editor that calls on every cursor move (#400) sets this. `0` checks every call. A rebuilt index is checked afresh regardless. |
 | `--secret-keyword` | none | Extra keyword marking a file or path as secret, as `repo2graph build --secret-keyword` takes it. Applied to auto-builds and, at answer time, to every tool and the repo map, so an index built without it is filtered too. Repeatable. |
 | `--secret-dir` | none | Extra directory name treated as secret, applied the same way. Repeatable. |
 
@@ -304,8 +304,8 @@ Notes count against the reply's budget: `repo_search` and paged
 notes, so a reply carrying them still fits `budget_tokens` (or a page's
 ceiling). When the index is refreshed while the call runs, the call is run
 again with room for the note saying so. A budget too small for any result
-gets the "no content fit" message instead, which fits too: the 256-token
-minimum leaves room for it.
+gets the "no content fit" message instead, which fits too: the minimum
+leaves room for it.
 
 They precede the body in the JSON formats exactly as they do in markdown, so a
 client that calls `JSON.parse` on a whole reply fails the first time any
@@ -350,8 +350,9 @@ non-finite) takes the default **and the reply starts with a one-line
 `_note: k='abc' is not an integer; used the default 8._`** so the substitution is
 visible. `budget_tokens` also treats zero or
 negative as "not a budget anyone means": it takes the **default** with a note.
-A positive budget below 256 is raised to 256, also with a note: that is room
-for every note a reply can carry and the "no content fit" message.
+A positive budget below the floor is raised to it, also with a note. The floor is 256,
+or more when the reply carries notes of its own (such as the stale-index note): those
+are reserved on top, so e.g. `budget_tokens=100` on a stale index was raised to 323.
 The same kind of note names an argument the tool does not take (and so
 ignored), a string argument sent as another type, a value outside an `enum`
 (`detail: "bogus"`), and a `number`, `boolean` or `array` argument of the wrong
@@ -371,7 +372,7 @@ runs of non-Latin script) can still exceed it.
 | --- | --- | ---: | ---: | ---: |
 | `k` | `repo_search` | 8 | 1 | 50 |
 | `hops` | `repo_search`, `repo_neighbours` | 1 | 0 | 4 |
-| `budget_tokens` | `repo_search` | 6 000 | 256 (≤ 0 → default) | 12 000 |
+| `budget_tokens` | `repo_search` | 6 000 | 256, higher when the reply carries notes (≤ 0 → default) | 12 000 |
 | `limit` | `repo_neighbours` | 20 | 1 | 50 |
 | `limit` | `repo_find_symbol` | 20 | 1 | 50 |
 | `line` | `repo_find_symbol` | — | 1 (below is an error) | — |
@@ -471,7 +472,7 @@ before it can call `repo_neighbours`, `repo_read`, `repo_path_between` or
 | Parameter | Type | Meaning |
 |---|---|---|
 | `name` | string | Symbol or file name to look up (e.g. `"validate_token"`), a qualified name (`"Index.pack_context"`), a node id or a repo-relative file path. Required unless `path` and `line` are given. |
-| `kind` | string (optional) | Node `kind` filter (e.g. `"function"`, `"class"`, `"method"`), case-insensitive. Parsers differ on methods (Python's are `function`, TypeScript's `method`), so `"function"` also admits methods, and `"method"` also admits a `function` whose qualname is dotted (`User.login`). |
+| `kind` | string (optional) | Node `kind` filter (e.g. `"function"`, `"class"`, `"method"`), case-insensitive. Parsers differ on methods (Python's and TypeScript's are `method`; some others index methods as `function`), so `"function"` also admits methods, and `"method"` also admits a `function` whose qualname is dotted (`User.login`). |
 | `path_prefix` | string (optional) | Only node ids whose path starts with this prefix (a leading `./` and `\` separators are normalised). |
 | `path` | string (optional) | Only nodes in exactly this repo-relative file (a leading `./` and `\` separators are normalised). |
 | `line` | integer (optional) | With `path`: only the nodes whose span contains this 1-based line. |
@@ -817,13 +818,14 @@ One command. `--` separates Claude Code's flags from the server's.
 claude mcp add repo2graph -- uvx --from "repo2graph[mcp]" repo2graph-mcp /absolute/path/to/project
 ```
 
-Three details account for most failed setups, and `repo2graph doctor` checks
-all three for you:
+Three details account for most failed setups. `repo2graph doctor` checks the SDK
+and launcher half (the `[mcp]` extra); it does not read your client's config, so the
+path and JSON are yours to check:
 
 | Detail | Why it matters |
 |---|---|
 | `--from "repo2graph[mcp]"` | Without the `[mcp]` extra the server has no SDK to start against. `uvx --from repo2graph repo2graph-mcp` installs and then exits telling the client to install an SDK, which the client reports only as "server failed to start". |
-| An **absolute** path | MCP clients launch servers from an unspecified working directory. A relative path resolves somewhere you did not mean. |
+| An **absolute** path | MCP clients launch servers from an unspecified working directory. A relative path resolves somewhere you did not mean (`repo2graph setup` nonetheless writes `.` for Claude Code, a project-scoped `.mcp.json`, and `${workspaceFolder}` for Cursor and VS Code). |
 | Valid JSON, if editing a config file by hand | A trailing comma also surfaces as "server failed to start", with no mention of JSON. |
 
 ### Scope
@@ -883,10 +885,10 @@ off, one command tells you which of the three failure modes you hit:
 repo2graph doctor .
 ```
 
-Its **MCP Client Configuration** check reads Claude Code's own config, finds
-the repo2graph entry, and names the problem — command not on `PATH`, missing
-`[mcp]` extra, relative or non-existent path, or unparseable JSON. It never
-echoes an entry's `env` values.
+Its **MCP Server** check runs the same SDK preflight the server runs at startup
+and reports whether `repo2graph-mcp` is on `PATH`, so a missing `[mcp]` extra is
+legible. It does not read your client's config file: a relative path or invalid
+JSON there is not reported.
 
 #### The nine tools
 
@@ -1002,7 +1004,7 @@ you pass `--include-paths`.
 
 #### What not to rely on
 
-- **Completeness of callers.** Call resolution is name-based. Across the thirteen
+- **Completeness of callers.** Call resolution is name-based. Across the fourteen
   gallery repositories in [`examples/`](../examples/README.md), 10%–25% of `CALLS`
   edges are ambiguous ([limitations](architecture.md)). No edge does not prove no call.
 - **Freshness.** The index is a snapshot and nothing watches the filesystem.
@@ -1065,13 +1067,13 @@ because Cursor surfaces all of them as the same red dot:
 
 - `--from "repo2graph[mcp]"`, not `--from repo2graph` — without the extra the
   server exits asking for an SDK.
-- An **absolute** path. Cursor launches servers from an unspecified working
-  directory.
+- An **absolute** path, or `${workspaceFolder}`. Cursor launches servers from an
+  unspecified working directory, so a bare relative path is unreliable.
 - Valid JSON. A trailing comma in `.cursor/mcp.json` is the single most common
   cause of "server failed to start".
 
-`repo2graph doctor .` checks all three, and it reads `.cursor/mcp.json` at both
-project and user scope.
+`repo2graph doctor .` checks only the first (the SDK); it does not read
+`.cursor/mcp.json`.
 
 ### If you committed `.cursor/mcp.json`
 
@@ -1083,8 +1085,9 @@ and on a public repo it leaks your directory layout. Either:
 - commit it with a placeholder path and a line in `CONTRIBUTING.md` telling
   people to substitute theirs.
 
-There is no repo-relative form that works here; the server needs a real path at
-launch.
+Cursor and VS Code expand `${workspaceFolder}` to the opened folder, so the
+repo-relative form `"${workspaceFolder}"` is safe to commit; it is what
+`repo2graph setup --client cursor` writes.
 
 #### Verify it worked in Cursor
 
@@ -1094,8 +1097,8 @@ panel, with Agent mode on:
 > Use repo_map to summarise this repository.
 
 If the tool list is empty, the server did not start. If the tools are listed but
-calls return nothing, the path argument is the usual cause — `repo2graph doctor .`
-validates it.
+calls return nothing, the path argument is the usual cause — check it against the
+folder you opened; `repo2graph doctor .` does not validate it.
 
 #### What differs from Claude Code
 

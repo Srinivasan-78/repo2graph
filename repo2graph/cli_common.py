@@ -274,7 +274,11 @@ def _add_retired_flags(parser: argparse.ArgumentParser, *, precision_first: bool
 
 
 def _add_no_chunks_and_candidates_flags(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--no-chunks", action="store_true")
+    parser.add_argument(
+        "--no-chunks",
+        action="store_true",
+        help="graph only: write no retrieval chunks, so query and rag find no code text",
+    )
     parser.add_argument(
         "--max-call-candidates",
         type=_posint,
@@ -293,6 +297,8 @@ def parse_formats(spec: str) -> set[str]:
         raise SystemExit(
             f"unknown format(s): {', '.join(unknown)}; choose from {', '.join(FORMATS)}"
         )
+    if not wanted:  # `--formats ''` would publish an index with no artifacts over a good one
+        raise SystemExit(f"--formats is empty; choose from {', '.join(FORMATS)}")
     return wanted
 
 

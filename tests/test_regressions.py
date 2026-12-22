@@ -1553,3 +1553,111 @@ def test_action_pull_request_summary_asks_for_no_permission() -> None:
     (step,) = [s for s in action["runs"]["steps"] if s.get("name") == "Summarise the pull request"]
     assert "token" not in json.dumps(step).lower()
     assert step["if"] == "${{ github.event_name == 'pull_request' }}"
+
+
+def test_explain_and_map_name_a_missing_or_corrupt_index(built, tmp_path: Path) -> None:
+    """`explain` and `map` tracebacked where `query` names the problem."""
+    with pytest.raises(SystemExit) as exc:
+        main(["explain", "node", "x", "-o", str(tmp_path / "nowhere")])
+    assert "index" in str(exc.value)
+    _repo_dir, out = built
+    (out / "agent" / "nodes.jsonl").write_text("{not json\n", encoding="utf8")
+    for argv in (["explain", "node", "x", "-o", str(out)], ["map", "-o", str(out)]):
+        with pytest.raises(SystemExit) as exc:
+            main(argv)
+        assert "corrupt index" in str(exc.value)
+
+
+def test_github_clone_failure_is_a_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*a: object, **k: object) -> None:
+        raise RuntimeError("git clone failed: repository not found")
+
+    monkeypatch.setattr(fetch, "clone", fail)
+    with pytest.raises(SystemExit, match="error: git clone failed"):
+        main(["github", "owner/nope", "-o", str(tmp_path / "out")])
+
+
+def test_empty_formats_is_refused(tmp_path: Path) -> None:
+    """`--formats ''` published an artifact-less index over a good one."""
+    with pytest.raises(SystemExit, match="--formats is empty"):
+        main(["build", str(tmp_path), "-o", str(tmp_path / "out"), "--formats", ""])
+
+
+def test_a_no_chunks_index_is_a_readable_graph_only_index(tmp_path: Path) -> None:
+    """`--no-chunks` wrote no chunks.jsonl, so query failed and doctor called it corrupt."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "m.py").write_text("def f():\n    return 1\n", encoding="utf8")
+    out = tmp_path / "out"
+    main(["build", str(repo), "-o", str(out), "--no-chunks"])
+    assert (out / "agent" / "chunks.jsonl").read_text(encoding="utf8") == ""
+    assert main(["query", "-o", str(out), "f"]) in (0, None)
+
+
+def test_blank_lines_around_an_added_function_are_no_module_code():
+    from repo2graph import graphdiff
+
+    diff = (
+        "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n"
+        "@@ -9,0 +10,6 @@ def f1():\n+def newf():\n+    pass\n+\n+\n+def g():\n+    pass\n"
+    )
+    assert graphdiff.parse_git_diff_ranges(diff)["x.py"] == [(10, 11), (14, 15)]
+
+
+def test_python_unimported_bare_name_and_member_call_on_a_free_function(tmp_path):
+    from repo2graph.graph import build
+
+    (tmp_path / "b.py").write_text(
+        "def dup():\n    pass\n\ndef other_b():\n    pass\n\ndef solo():\n    pass\n"
+    )
+    (tmp_path / "c.py").write_text("def dup():\n    pass\n")
+    (tmp_path / "d.py").write_text(
+        "from b import other_b\n\ndef c1():\n    dup()\n\ndef c3(x):\n    x.solo()\n"
+    )
+    g = build(tmp_path)
+    calls = {(e["src"], e["dst"]): e for e in g.edges if e["type"] == "CALLS"}
+    c1 = [e for (s, _), e in calls.items() if s == "sym:d.py::c1"]
+    assert c1 and all(e["resolution_kind"] != "imported_symbol" and e["confidence"] < 1 for e in c1)
+    assert not [d for s, d in calls if s == "sym:d.py::c3"]
+
+
+def test_minified_line_is_redacted_once_not_per_symbol(tmp_path, monkeypatch):
+    from repo2graph import chunks, security
+    from repo2graph.cli import main
+
+    line = ";".join(f"function f{i}(a){{return a+{i}}}" for i in range(30))
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "m.js").write_text(line + "\n")
+    calls = []
+    real = security.redact_content
+    monkeypatch.setattr(security, "redact_content", lambda t, **k: calls.append(t) or real(t, **k))
+    chunks._redact.cache_clear()
+    main(["build", str(tmp_path / "src"), "-o", str(tmp_path / "o"), "--force"])
+    assert calls.count(line) == 1
+
+
+def test_rust_type_path_calls_bind_to_that_type_or_stay_external(tmp_path):
+    from repo2graph.graph import build
+
+    (tmp_path / "lib.rs").write_text(
+        "struct MmapChoice;\nimpl MmapChoice {\n    fn open(&self) {}\n"
+        '    fn go(&self) { File::open("x"); Walker::new(); }\n}\n'
+        "struct Walker;\nimpl Walker { fn new() -> Walker { Walker } }\n"
+        "struct State;\nimpl State { fn new() -> State { State } }\n"
+    )
+    g = build(tmp_path)
+    dsts = {
+        e["dst"] for e in g.edges if e["type"] == "CALLS" and e["src"].endswith("MmapChoice.go")
+    }
+    assert dsts == {"sym:lib.rs::Walker.new"}
+
+
+def test_go_member_call_never_binds_to_a_type(tmp_path):
+    from repo2graph.graph import build
+
+    (tmp_path / "go.mod").write_text("module ex\n\ngo 1.21\n")
+    (tmp_path / "a.go").write_text(
+        "package m\n\ntype Context struct{}\n\nfunc H(r *Req) {\n\tr.Context()\n}\n"
+    )
+    g = build(tmp_path)
+    assert not [e for e in g.edges if e["type"] == "CALLS" and e["dst"].endswith("::Context")]

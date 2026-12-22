@@ -1,5 +1,6 @@
 """Turn graph nodes into retrieval chunks: code text + graph context header."""
 
+import functools
 import hashlib
 import re
 from collections import Counter, defaultdict
@@ -18,7 +19,10 @@ MAX_IMPORTS = 20
 MAX_DEFINES = 40
 
 
+@functools.lru_cache(maxsize=8)
 def _redact(text: str, policy: str) -> tuple[str, int]:
+    # Cached: every symbol on a minified file's one long line has that line as its body,
+    # and rescanning it per symbol took minutes.
     from .security import redact_content
 
     return redact_content(text, policy=policy)
@@ -659,6 +663,7 @@ def iter_chunks(
     # Content redaction is governed by --secret-policy alone: --include-secrets
     # only lifts the secret-PATH refusal and must never turn off text scanning.
     policy = getattr(getattr(g, "config", None), "secret_policy", "redact-match")
+    _redact.cache_clear()  # per build: a test or caller may swap the scanner between builds
     sources = _Sources(g)
     covered: dict[str, list[tuple[int, int]]] = defaultdict(list)
     # Symbols left per file, so its source can leave the cache once done.

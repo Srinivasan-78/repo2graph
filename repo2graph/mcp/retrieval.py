@@ -20,6 +20,7 @@ from ..query import (
     _fit_lines,
     _header_len,
     count_tokens,
+    disarm_cites,
 )
 from .common import (
     BUDGET_DEFAULTED,
@@ -866,6 +867,8 @@ def _residual_runs(index: Index, c: dict[str, Any], whole: bool) -> list[dict[st
     if len(inside) != len(body):
         return []
     placed = dict(zip(inside, body, strict=True))
+    if free and free[-1] == total and total not in placed:
+        free.pop()  # `lines` is newline count + 1: after a final newline that is no line
     runs: list[dict[str, Any]] = []
     for n in free:
         text = placed.get(n, "")
@@ -1195,7 +1198,7 @@ def tool_repo_read(
     # A body line posing as a cite header is disarmed as `query._cite_block` does,
     # so neither a client nor `_shrink_last_cite` takes it for a real header.
     text = "\n\n".join(
-        f"### [cite: {norm}:{lo}-{hi}]\n\n{_disarm_cites(body)}" for lo, hi, body in parts
+        f"### [cite: {norm}:{lo}-{hi}]\n\n{disarm_cites(body)}" for lo, hi, body in parts
     )
 
     # Serve-time redaction, as `Index._served` does for search, and always: the
@@ -1216,13 +1219,6 @@ def tool_repo_read(
         text = _shrink_last_cite(_fit_lines(text, ceiling - len(note), len))
 
     return note + text
-
-
-def _disarm_cites(body: str) -> str:
-    """Prefix a backslash to body lines that start like a cite header (same rule as the ask path)."""
-    return "\n".join(
-        "\\" + ln if ln.lstrip().startswith("### [cite:") else ln for ln in body.split("\n")
-    )
 
 
 _READ_CITE_RE = re.compile(r"^### \[cite: (?P<path>.+):(?P<lo>\d+)-(?P<hi>\d+)\]\n\n", re.M)

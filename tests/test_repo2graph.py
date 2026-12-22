@@ -362,6 +362,35 @@ def test_resolve_import_go_without_module_matches_the_first_dir_by_tail():
     assert resolve_import("x.com/any/missing", "cmd/main.go", "go", files, ctx) is None
 
 
+def test_go_import_links_every_file_of_the_package(tmp_path):
+    """A Go import names a package, so every non-test file of it gains the importer."""
+    (tmp_path / "go.mod").write_text("module example.com/m\n\ngo 1.21\n")
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    (tmp_path / "a" / "one.go").write_text("package a\n\nfunc One() int { return 1 }\n")
+    (tmp_path / "a" / "two.go").write_text("package a\n\nfunc Two() int { return 2 }\n")
+    (tmp_path / "a" / "two_test.go").write_text("package a\n\nfunc TestTwo() {}\n")
+    (tmp_path / "b" / "b.go").write_text(
+        'package b\n\nimport "example.com/m/a"\n\nfunc B() int { return a.One() }\n'
+    )
+    g = build(tmp_path)
+    edges = edges_of(g, "IMPORTS")
+    assert ("file:b/b.go", "file:a/one.go") in edges
+    assert ("file:b/b.go", "file:a/two.go") in edges
+    assert ("file:b/b.go", "file:a/two_test.go") not in edges
+    assert not any(src.startswith("file:a/") and dst.startswith("file:a/") for src, dst in edges)
+
+
+def test_go_import_without_go_mod_stays_one_guessed_file(tmp_path):
+    """No go.mod: `"log"` (likely the stdlib) matched by name must not fan out over a `log/` dir."""
+    (tmp_path / "log").mkdir()
+    for n in ("f1", "f2", "f3"):
+        (tmp_path / "log" / f"{n}.go").write_text(f"package log\n\nfunc {n.upper()}() {{}}\n")
+    (tmp_path / "main.go").write_text('package main\n\nimport "log"\n\nfunc main() {}\n')
+    targets = [dst for src, dst in edges_of(build(tmp_path), "IMPORTS") if src == "file:main.go"]
+    assert len([t for t in targets if t.startswith("file:log/")]) <= 1, targets
+
+
 # ---------- graph ----------
 
 
@@ -895,7 +924,7 @@ def test_chunk_neighbours_carry_structured_edge_info(tmp_path):
 def test_no_chunks_flag(tmp_path, sample_repo):
     out = tmp_path / "idx"
     main(["build", str(sample_repo), "-o", str(out), "--formats", "jsonl", "--no-chunks"])
-    assert not (artifact_path(out, "chunks.jsonl")).exists()
+    assert (artifact_path(out, "chunks.jsonl")).read_text(encoding="utf8") == ""  # graph only
 
 
 def test_cypher_output_is_quoted(tmp_path, sample_repo):
@@ -908,15 +937,17 @@ def test_cypher_output_is_quoted(tmp_path, sample_repo):
 
 
 def test_graphml_is_loadable(tmp_path, sample_repo):
-    nx = pytest.importorskip("networkx")
+    import xml.etree.ElementTree as ET
+
     out = tmp_path / "idx"
     main(["build", str(sample_repo), "-o", str(out), "--formats", "graphml"])
-    G = nx.read_graphml(artifact_path(out, "graph.graphml"))
-    assert "sym:pkg/util.py::helper" in G
+    # stdlib: networkx is no dependency
+    root = ET.parse(artifact_path(out, "graph.graphml")).getroot()
+    ids = {n.get("id") for n in root.iter("{http://graphml.graphdrawing.org/xmlns}node")}
+    assert "sym:pkg/util.py::helper" in ids
 
 
 def test_graphml_carries_yfiles_layout(tmp_path, sample_repo):
-    pytest.importorskip("networkx")
     out = tmp_path / "idx"
     main(["build", str(sample_repo), "-o", str(out), "--formats", "graphml"])
     text = (artifact_path(out, "graph.graphml")).read_text()
@@ -2996,7 +3027,7 @@ def test_index_github_options(tmp_path, monkeypatch):
     assert "sym:vendor/v.py::vend" in ids2
     manifest2 = json.loads(artifact_path(out2, "manifest.json").read_text(encoding="utf8"))
     assert "chunks" not in manifest2.get("counts", {})
-    assert not artifact_path(out2, "chunks.jsonl").exists()
+    assert artifact_path(out2, "chunks.jsonl").read_text(encoding="utf8") == ""
 
 
 def test_graph_max_nodes_limit(tmp_path):

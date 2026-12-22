@@ -197,6 +197,14 @@ def test_both_walks_count_pruned_vendor_dirs(
     assert stats == {"skipped_vendor_dir": 2}
 
 
+def test_a_dir_named_env_is_source_and_a_virtualenv_is_not(tmp_path: Path) -> None:
+    """`env` was skipped by name: axios keeps `lib/env/data.js` there."""
+    _write(tmp_path / "lib" / "env" / "data.js", "export const VERSION = 1;\n")
+    _write(tmp_path / "myvenv" / "pyvenv.cfg", "home = /usr/bin\n")
+    _write(tmp_path / "myvenv" / "bin" / "activate", "x\n")
+    assert _walk_files(tmp_path) == [tmp_path / "lib" / "env" / "data.js"]
+
+
 # --- 6: a tracked file deleted from the tree is not "unreadable"
 
 

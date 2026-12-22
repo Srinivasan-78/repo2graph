@@ -121,10 +121,11 @@ body:
   - type: textarea
     id: doctor
     attributes:
-      label: Output of `repo2graph doctor`
+      label: Output of `repo2graph bug-report`
       description: >
-        Diagnoses environment, dependencies, permissions and index integrity in one command.
-        Paste it if the bug involves an existing index — it rules out half the usual causes.
+        Environment, dependencies and index integrity with your paths and names left out, so it is
+        safe to paste in a public issue (`doctor` prints absolute paths). Paste it if the bug
+        involves an existing index — it rules out half the usual causes.
       render: shell
     validations:
       required: false

@@ -91,7 +91,8 @@ agents' own config files, keeping whatever else is in them:
 | VS Code | `.vscode/mcp.json` | when the project has a `.vscode` folder |
 
 `--client` picks clients explicitly and can be repeated. Running it again changes nothing. A
-config file that is a symlink, or not plain JSON, is left alone and reported. The added entries
+config file that is a symlink, or not plain JSON, is left alone and reported (an empty one is
+filled); when that leaves no agent connected, `setup` exits 1. The added entries
 start the server with `uvx`, or `pipx` without it, or this Python when the `mcp` extra is installed
 (`pip install "repo2graph[mcp]"`). `uvx` and `pipx` are pinned to the running version
 (`repo2graph[mcp]==X.Y.Z`), so the server an agent starts is the one `setup` ran; an editable,
@@ -134,7 +135,7 @@ repo2graph build /path/to/project -o .r2g --git-history 200
 | `--limit-policy` | `warn` | What a reached limit does. `warn` (default) says so on stderr once per limit; `truncate` cuts quietly; `fail` aborts immediately with `GraphLimitExceeded`. With no policy given, `--max-nodes` alone fails rather than warns. All record the cut under `limits_hit` in `stats.json` and mark the index as incomplete in `manifest.json`. |
 | `--jobs` | `0` (auto) | Parallel workers. Auto means one per core, up to 8. |
 | `--viz-nodes` | `300` | Node cap in `graph.html`'s detail view. `0` draws an empty graph; `all` draws every node, up to the page's 12 MB limit. Above the cap the page opens on a directory summary of every node (see `map`). |
-| `--no-chunks` | off | Skip the retrieval chunks entirely. |
+| `--no-chunks` | off | Graph only: write an empty chunk set, so `query` and `rag` find no code text. |
 | `--max-call-candidates` | `5` | When a call's name matches several symbols and none can be picked by scope, it fans out to at most this many `CALLS` edges, each at confidence 1/n (n = the edges kept); further candidates get no edge. Minimum 1. Recorded as `max_call_candidates` in `manifest.json`. |
 | `--max-file-mb` | `1.5` | Files larger than this are skipped (or chunked). Minimum is 0.1 MB. |
 | `--include-vendor` | off | Index files inside `vendor/` directories (skipped by default). |
@@ -150,7 +151,7 @@ repo2graph build /path/to/project -o .r2g --git-history 200
 | `--secret-keyword` | none | Custom substring keyword for secret file matching (repeatable). |
 | `--secret-dir` | none | Custom directory name for secret directory matching (repeatable). |
 | `--allow-symlink-out` | off | Allow `-o` to point through a symbolic link. Off by default to prevent accidental writes outside the repo tree. |
-| `--force` | off | Allow replacing an existing directory that was not created by repo2graph, or an index built from a different source tree. The directory is replaced whole: every file in it is deleted, not only repo2graph's. Without this flag, build refuses to write into any non-empty directory that does not contain a recognised index, and refuses `-o` pointing at another project's index (its recorded source root still exists and is not this one). |
+| `--force` | off | Allow replacing an existing directory that was not created by repo2graph, or an index built from a different source tree. The directory is replaced whole: every file in it is deleted, not only repo2graph's. Without this flag, build refuses to write into any non-empty directory that does not contain a recognised index, and refuses `-o` pointing at another project's index (its recorded source root still exists and is not this one). A `.git` directory, or anything inside one (a linked worktree's `.git/worktrees/<name>` too), is refused even with `--force`. |
 | `--lock-timeout` | `60` | Seconds to wait for the per-output-directory build lock before failing. Increase this when several CI jobs share the same network-mounted output path. A lock file that cannot be created at all fails immediately instead of waiting out the timeout — a read-only mount, a full disk or a missing parent directory does not clear by itself. The exception is Windows, where a permission error is also what a transient sharing violation raises while OneDrive, an antivirus scanner or the search indexer holds a new index's files open; there it keeps retrying for the full timeout and reports the permission error only once that is spent. |
 | `--debug` | off | Enable debug mode: re-raise unexpected internal errors instead of swallowing them (also controlled via `REPO2GRAPH_DEBUG=1`). |
 
@@ -195,8 +196,9 @@ default `--limit-policy warn`, every cut is recorded in `stats.json`.
 Every build writes `agent/parse.cache.json`: each file's sha256 alongside the
 symbols and imports parsed out of it. With `--incremental`, the next build into
 the same `--out` re-reads every file but only *re-parses* the ones whose hash or
-language changed. When nothing changed at all, it keeps the index as it is and reports
-`"unchanged": true`.
+language changed. The first incremental build after a full one rewrites the index (it has to record
+what it saw). A later incremental build with nothing changed keeps the index as it is
+and reports `"unchanged": true`.
 
 The result is byte-for-byte identical to a full rebuild, and that is a property
 of the design rather than a hope. A file's symbol table depends on its own bytes
@@ -593,7 +595,7 @@ is the whole configuration surface.
 | `REPO2GRAPH_CACHE_DIR` | alongside the index | Moves the SQLite query cache out of the index directory. Set it when the index lives on a read-only or network volume. The path must be a usable directory — a file standing where a directory must go is a hard error naming the variable, not a silent fallback. |
 | `NEO4J_USER` / `NEO4J_PASSWORD` | `neo4j` / unset | Credentials for `build --neo4j-uri`. |
 | `REPO2GRAPH_MCP_AUTH_TOKEN` | unset | Bearer token for the MCP SSE transport, equivalent to `--auth-token`. See [docs/mcp.md](mcp.md). |
-| `REPO2GRAPH_ALLOW_INSECURE_OLLAMA` | unset | **A security control, not a convenience.** `1` disables the SSRF guard on `OLLAMA_HOST`, allowing `rag --answer` to post your code pack to a loopback, link-local, private-range or otherwise blocked address. Set it only when such a host is genuinely your own Ollama server. Leaving it unset is what keeps a crafted `OLLAMA_HOST` from turning `--answer` into a request against your internal network. |
+| `REPO2GRAPH_ALLOW_INSECURE_OLLAMA` | unset | **A security control, not a convenience.** The guard on `OLLAMA_HOST` refuses cloud instance-metadata, link-local, multicast, unspecified and reserved addresses; loopback and private-range (LAN) hosts are allowed without it. `1` lifts the refusal, allowing `rag --answer` to post your code pack to one of those blocked addresses. Set it only when such a host is genuinely your own Ollama server. Leaving it unset is what keeps a crafted `OLLAMA_HOST` from turning `--answer` into a request against your internal network. |
 | `OLLAMA_HOST` | unset | Where `rag --answer --provider ollama` sends the pack; it is that provider's required credential slot, so there is no default. Must be an `http(s)` URL or `host:port` (a schemeless `127.0.0.1:11434` is accepted and gets `http://`). Plain HTTP to a non-loopback host warns: the code and the answer cross the network unencrypted. |
 | `GITHUB_SERVER_URL` | `https://github.com` | The GitHub host `repo2graph github` and GitHub-spec targets clone from, for GitHub Enterprise. Also scopes which host the token header is attached to, so a token is not sent to github.com when you are pointed at an Enterprise server. |
 | `GITHUB_TOKEN` / `GH_TOKEN` | unset | Credentials for cloning a private repository. Passed to git through `GIT_CONFIG_*` for the configured server only, never written to disk. |
@@ -783,6 +785,9 @@ speed-up, not a correctness boundary.
 Besides the hop limit, `truncated` is set (with a reason in `incomplete_reason`,
 reasons joined by `; `) when:
 
+- **The index is older than the working tree** (`--base-commit`): changed lines are matched to
+  the index's symbols, so an added function lies outside every one of them. A warning on stderr
+  names the refresh command; build the index on the code under test first.
 - **No diff source was given** — no `--base-commit` and no `FROM`/`TO` pair. An
   empty list then means "nothing was compared", not "no test is affected".
 - **A changed file is not indexed code** — a doc, data or config file (also one
@@ -942,8 +947,7 @@ Inspects the runtime environment and, if one is present, the index's artifacts.
   failures only as "server failed to start" or an empty tool list, so this is the
   one place they are legible. A missing SDK is a warning, not a failure: the CLI
   and the Action never import it. It does **not** read your client's
-  configuration files; those belong to other tools and `doctor --json` is meant
-  to be safe to paste into a bug report.
+  configuration files; those belong to other tools.
 - **Permissions**: verifies the target directory can be created and written to,
   cleaning up anything it had to create to find out.
 
@@ -959,8 +963,10 @@ owns that answer, so the two cannot drift into disagreeing. See
 
 Pass `--json` for machine-readable output suitable for CI or automation.
 Exits `0` when every check passes or only warns, `1` when a check fails
-outright — so `repo2graph doctor . --json` is safe to attach to a bug report
-and safe to gate a pipeline on.
+outright, so it is safe to gate a pipeline on. Its output holds absolute
+paths (your user name among them): for a public issue, attach
+[`bug-report`](#bug-report--a-bundle-that-is-safe-to-paste-into-a-public-issue)
+instead, which strips them.
 
 ## `explain-path` — explain file inclusion or exclusion
 

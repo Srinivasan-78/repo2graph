@@ -185,10 +185,14 @@ def diff_graphs(
             e = {**e, "src": alias.get(src, src), "dst": alias.get(dst, dst)}
         return e
 
-    old_e = {_edge_key(e): e for e in map(moved, old_edges)}
+    old_as_new = [(moved(e), e) for e in old_edges]
+    old_e = {_edge_key(m): m for m, _ in old_as_new}
     new_e = {_edge_key(e): e for e in new_edges}
     added_edges = [e for k, e in new_e.items() if k not in old_e]
-    removed_edges = [e for k, e in old_e.items() if k not in new_e]
+    # Reported under the ids it had: a removed edge lives only in the old graph.
+    removed_edges = list(
+        {_edge_key(m): e for m, e in old_as_new if _edge_key(m) not in new_e}.values()
+    )
     conf_changed = [
         {"edge": e, "was": old_e[k].get("confidence"), "now": e.get("confidence")}
         for k, e in new_e.items()
@@ -472,6 +476,52 @@ def _removed_defs(hunk: list[str], old_start: int) -> tuple[set[tuple[str, int]]
     return {g for g in gone if g[0] not in back}, whole
 
 
+def _code_runs(hunk: list[str], new_start: int) -> list[tuple[int, int]]:
+    """The new-side spans of a hunk's added non-blank lines, blank runs cut out; none when
+    the hunk removes lines (its span then marks the gap) or adds only blank lines."""
+    if any(ln[:1] == "-" for ln in hunk):
+        return []
+    runs: list[tuple[int, int]] = []
+    line = new_start
+    for ln in hunk:
+        if ln[:1] != "+":
+            continue
+        if ln[1:].strip():
+            if runs and runs[-1][1] == line - 1:
+                runs[-1] = (runs[-1][0], line)
+            else:
+                runs.append((line, line))
+        line += 1
+    return runs
+
+
+def _close_hunk(
+    spans: DiffSpans,
+    current: list[tuple[int, int]],
+    path: str,
+    hunk: list[str],
+    old_start: int,
+    new_start: int,
+) -> bool:
+    """Settle the last span from its hunk's lines; True when the hunk changed no code."""
+    body = [ln for ln in hunk if ln[:1] != " "]  # the changed lines
+    if not body:
+        return False
+    # A blank-line or comment-only hunk changes no symbol; at module level it
+    # used to mark every symbol of the file modified.
+    if _inert(path, body, hunk):
+        current.pop()
+        return True
+    if _note_removed_defs(spans, current, path, hunk, old_start):
+        return True
+    lo, hi = current[-1]
+    if hi - lo + 1 == sum(ln[:1] == "+" for ln in hunk) and (runs := _code_runs(hunk, new_start)):
+        # Blank lines around an added function lie outside every symbol and
+        # read as module code, which marked the file's every symbol modified.
+        current[-1:] = runs
+    return False
+
+
 def _note_removed_defs(
     spans: DiffSpans, current: list[tuple[int, int]], path: str, hunk: list[str], old_start: int
 ) -> bool:
@@ -501,20 +551,11 @@ def parse_git_diff_ranges(diff_text: str) -> DiffSpans:
     live: set[str] = set()
     hunk: list[str] = []  # the open hunk's lines, context too, to count old line numbers
     old_start = [0]
+    new_start = [0]
     quiet: set[str] = set()  # paths with a hunk that changed no code
 
     def end_hunk() -> None:
-        body = [ln for ln in hunk if ln[:1] != " "]  # the changed lines
-        # A blank-line or comment-only hunk changes no symbol; at module level it
-        # used to mark every symbol of the file modified.
-        if current and body and _inert(current_path, body, hunk):
-            current.pop()
-            quiet.add(current_path)
-        elif (
-            current
-            and body
-            and _note_removed_defs(spans, current, current_path, hunk, old_start[0])
-        ):
+        if current and _close_hunk(spans, current, current_path, hunk, old_start[0], new_start[0]):
             quiet.add(current_path)
         hunk.clear()
 
@@ -557,7 +598,7 @@ def parse_git_diff_ranges(diff_text: str) -> DiffSpans:
             m = _HUNK_RE.match(line)
             if m and current is not None:
                 old_start[0] = int(m.group(1))
-                start = int(m.group(3))
+                start = new_start[0] = int(m.group(3))
                 count = int(m.group(4)) if m.group(4) is not None else 1
                 if count == 0 and start > 0:
                     # A pure deletion: `start` is the line before the gap, so the
@@ -585,6 +626,10 @@ def get_git_diff_spans(base_commit: str, repo_path: str | Path = ".") -> DiffSpa
     if base_commit.startswith("-"):
         raise ValueError(f"failed to run git diff against '{base_commit}': not a revision")
     env = _no_repo_filters(repo_path)
+    if env is None and not Path(repo_path).is_dir():
+        raise ValueError(
+            f"failed to run git diff against '{base_commit}': {repo_path} is not a directory"
+        )
     if env is None:
         raise ValueError(
             f"failed to run git diff against '{base_commit}': unreadable git config, "
@@ -620,7 +665,10 @@ def get_git_diff_spans(base_commit: str, repo_path: str | Path = ".") -> DiffSpa
         raise ValueError(f"failed to run git diff against '{base_commit}': {exc}") from exc
     if proc.returncode != 0:
         failed = subprocess.CalledProcessError(proc.returncode, proc.args, proc.stdout, proc.stderr)
-        raise ValueError(f"failed to run git diff against '{base_commit}': {failed}") from failed
+        why = proc.stderr.decode("utf8", "replace").strip().splitlines()
+        raise ValueError(
+            f"failed to run git diff against '{base_commit}': {why[0] if why else failed}"
+        ) from failed
     spans = parse_git_diff_ranges(proc.stdout.decode("utf8", "surrogateescape"))
     try:
         shown = subprocess.run(

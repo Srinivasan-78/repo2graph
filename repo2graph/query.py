@@ -102,9 +102,11 @@ def _redact_served(text: str) -> str | None:
     return _redact_once(text)
 
 
-TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]+")
+# Unicode-aware (`[^\W\d]` is a letter or `_`): `数据处理`, `café_ouvert` are identifiers too.
+TOKEN_RE = re.compile(r"[^\W\d]\w+")
 # IDENT_RE permits single-character identifiers (e.g. generic type params).
-IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+IDENT_RE = re.compile(r"[^\W\d]\w*")
+_QUALIFIED_RE = re.compile(r"(?<!\w)[A-Za-z_]\w*(?:(?:\.|::)[A-Za-z_]\w*)+")
 # An HTTP route named in a question ("GET /users/{uid}"), matched against the
 # `route:<METHOD> <path>` nodes `--framework-edges` writes (derived.py).
 _ROUTE_RE = re.compile(r"(?:\b([A-Za-z]+)\s+)?(/[^\s?#'\"`]*)")
@@ -1376,6 +1378,12 @@ class Index:
         tests_ok = asks_about_tests(query)
         for i in code | self._chunks_named(plain, acc):
             if i in code or tests_ok or not is_test_path(self.chunks[i].get("path") or ""):
+                acc[i] *= IDENT_BOOST
+        # `Index.pack_context` names one definition, not every `pack_context`: boost it again.
+        quals = {q.replace("::", ".").lower() for q in _QUALIFIED_RE.findall(query)}
+        for i in self._chunks_named({q.rpartition(".")[2] for q in quals}, acc):
+            own = (self.chunks[i].get("qualname") or "").replace("::", ".").lower()
+            if any(own == q or own.endswith("." + q) for q in quals):
                 acc[i] *= IDENT_BOOST
 
     def _chunks_named(self, names: set[str], acc: dict[int, float]) -> set[int]:
@@ -2832,6 +2840,17 @@ def _excerpt_record(chunk: Record, full: str, short: str) -> Record:
     return rec
 
 
+# A line start for any client: every break `str.splitlines` or a JS `^`/m regex honours.
+_BREAKS = "\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029"
+_CITE_LINE_RE = re.compile(f"(^|[{_BREAKS}])([^\\S{_BREAKS}]*### \\[cite:)")
+
+
+def disarm_cites(text: str) -> str:
+    """Prefix a backslash to lines of `text` that start like a cite header, so no
+    client takes one for a real header."""
+    return _CITE_LINE_RE.sub(r"\1\\\2", text)
+
+
 def _cite_block(chunk: Record, text: str) -> str:
     """Format markdown citation block header and disarm nested citations."""
     qual = chunk.get("qualname") or chunk.get("name") or ""
@@ -2855,9 +2874,7 @@ def _cite_block(chunk: Record, text: str) -> str:
         # "DEFINES in of X" reads as "DEFINES X": the neighbour defines (calls) X.
         f"({(chunk.get('why') or '').replace(' in of ', ' ', 1)})"
     )
-    disarmed = "\n".join(
-        "\\" + ln if ln.lstrip().startswith("### [cite:") else ln for ln in text.split("\n")
-    )
+    disarmed = disarm_cites(text)
     return f"{head}\n{disarmed}\n\n" if disarmed else f"{head}\n\n"
 
 

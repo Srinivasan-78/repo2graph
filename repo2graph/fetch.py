@@ -377,7 +377,7 @@ def index_github(
         g.name = f"{owner}/{repo}"
         # The clone is deleted below, so record the remote for index-status.
         g.source_remote = f"github:{owner}/{repo}@{sha}"
-        chunks = None if no_chunks else iter_chunks(g, max_chunks=max_chunks)
+        chunks = iter(()) if no_chunks else iter_chunks(g, max_chunks=max_chunks)
         outdir = target
         # Same cleaning as cli.parse_formats: tolerate "jsonl, html".
         fmts = {f.strip() for f in formats.split(",") if f.strip()}

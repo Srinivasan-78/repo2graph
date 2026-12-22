@@ -89,6 +89,8 @@ SCOPED_CALL_KINDS = frozenset(
         "imported_symbol",
         # imports.py: the module member resolves to one target.
         "module_member",
+        # `Response.success()`, `Walker::new()`: the call names the type.
+        "static_type",
     }
 )
 

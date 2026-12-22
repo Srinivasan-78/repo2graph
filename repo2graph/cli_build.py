@@ -258,7 +258,7 @@ def cmd_build(args: argparse.Namespace) -> int:
             g.stats["parse_cache_invalidated"] = cache_invalidated  # type: ignore[assignment]
         built = time.monotonic()
         chunks = (
-            None
+            iter(())  # an empty chunk set, not none: query, rag and doctor read a graph-only index
             if args.no_chunks
             else _counting_text(
                 iter_chunks(g, max_chunks=getattr(args, "max_chunks", 0)), chunk_chars, chunk_list
@@ -562,29 +562,32 @@ def cmd_github(args: argparse.Namespace) -> int:
     outdir = _validated_outdir(args)
     config = _build_config(args)
     with _build_lock(outdir, args):
-        meta = index_github(
-            args.repo,
-            outdir,
-            ref=args.ref,
-            depth=args.depth,
-            git_history=args.git_history,
-            git_authors=args.git_authors,
-            formats=args.formats,
-            include=args.include,
-            exclude=exclude_globs,
-            max_files=args.max_files,
-            keep_clone=args.keep_clone,
-            token=args.token,
-            viz_nodes=args.viz_nodes,
-            jobs=args.jobs,
-            config=config,
-            max_call_candidates=args.max_call_candidates,
-            no_chunks=args.no_chunks,
-            force=getattr(args, "force", False),
-            allow_symlink=getattr(args, "allow_symlink_out", False),
-            max_chunks=getattr(args, "max_chunks", 0),
-            **_limit_kwargs(args),
-        )
+        try:
+            meta = index_github(
+                args.repo,
+                outdir,
+                ref=args.ref,
+                depth=args.depth,
+                git_history=args.git_history,
+                git_authors=args.git_authors,
+                formats=args.formats,
+                include=args.include,
+                exclude=exclude_globs,
+                max_files=args.max_files,
+                keep_clone=args.keep_clone,
+                token=args.token,
+                viz_nodes=args.viz_nodes,
+                jobs=args.jobs,
+                config=config,
+                max_call_candidates=args.max_call_candidates,
+                no_chunks=args.no_chunks,
+                force=getattr(args, "force", False),
+                allow_symlink=getattr(args, "allow_symlink_out", False),
+                max_chunks=getattr(args, "max_chunks", 0),
+                **_limit_kwargs(args),
+            )
+        except RuntimeError as exc:  # a failed clone: a message, not a traceback
+            raise SystemExit(f"error: {exc}") from None
     _emit(json.dumps(meta, indent=2))
     _save_query_cache(outdir)
     return 0
@@ -647,12 +650,12 @@ def _add_mcp_server(file: Path, key: str, folder: str, launcher: tuple[str, list
     config: Any = {}
     if file.exists():
         try:
-            config = json.loads(file.read_text(encoding="utf-8-sig"))
+            config = json.loads(file.read_text(encoding="utf-8-sig").strip() or "{}")
         except (OSError, ValueError, RecursionError):
             return "skipped: not plain JSON, so add repo2graph to it by hand"
     servers = config.setdefault(key, {}) if isinstance(config, dict) else None
     if not isinstance(servers, dict):
-        return "skipped: not plain JSON, so add repo2graph to it by hand"
+        return f"skipped: not a JSON object with a {key!r} object, so add repo2graph to it by hand"
     if "repo2graph" in servers:
         return "already has repo2graph"
     servers["repo2graph"] = {
@@ -687,9 +690,12 @@ def cmd_setup(args: argparse.Namespace) -> int:
         if name == "claude" or (root / file).parent.is_dir()
     ]
     # Before the build: a file added after it would make the new index stale.
+    connected = False
     for name in clients:
         file, key, folder = SETUP_CLIENTS[name]
-        _emit(f"{name:7} {file}: {_add_mcp_server(root / file, key, folder, launcher)}")
+        result = _add_mcp_server(root / file, key, folder, launcher)
+        connected |= not result.startswith("skipped")
+        _emit(f"{name:7} {file}: {result}")
     out = root / ".r2g"
     verdict = "built"
     if artifact_path(out, "manifest.json").is_file():
@@ -712,5 +718,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
         if not done:
             verdict = "left alone: another build replaced it meanwhile"
     _emit(f"index   {out}: {verdict}")
+    if not connected:
+        _emit("\nNo agent was connected: add repo2graph to the files skipped above by hand.")
+        return 1
     _emit("\nRestart your agent, then ask it about this code.")
     return 0

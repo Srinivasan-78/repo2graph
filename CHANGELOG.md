@@ -52,6 +52,79 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- `query`, `rag` and MCP search find non-ASCII identifiers and paths (`数据处理`, `café_ouvert`): the search tokenizer was ASCII-only, so they returned nothing.
+- `rag --edge-type` is case-insensitive and rejects an unknown type; before, `calls` or a typo silently turned graph expansion off.
+- `diff --base-commit` with a bad ref shows git's reason (`unknown revision`), and a missing `-r` directory says so, rather than a git argv dump or a misleading git-version hint.
+- Graph `diff` reports a removed edge under the ids it had in the old graph; after a file move it showed the new file as the source of an edge from the old one.
+- `fn.call()`, `fn.apply()` and `el.addEventListener()` on a receiver of unknown type are low-confidence guesses at a same-named repo function, not 1.0 calls; and `map.get(k)` keeps an imported `get` at 1.0 only when the file imports that name, not merely its module.
+- `diff --base-commit --affected-tests` with an index older than the working tree sets `truncated` (reason: the index is older than the working tree), so the documented CI recipe runs the full suite instead of a selection that may miss tests. `resolution_kind` values are now documented in docs/architecture.md, and `static_type` counts as a scoped call.
+- A member call on a receiver declared or built with a type (`Helper _helper;`, `pet: Pet`, `const s = new ParseStatus()`) is no guess when that type holds the method.
+- Rust `io::Error::new()` after `use std::io` is std's, and `Config::default()` beside its own `struct Config` binds to that one, not a namesake elsewhere.
+- In JS and TS, `z.string()` on a receiver that names no home for it is a low-confidence guess at a neighbouring class's `string`, not a confident call, as in Java, Kotlin and C#.
+- `app.before_request()` stays a confident `unique_global_name` call when the name's other definitions are nested functions, which no attribute call reaches.
+- A Java or Kotlin static import of a repo method binds its bare calls again, and a class's own same-named method wins over an external static import.
+- C# treats only well-known .NET types (`Task`, `Math`, `Path`, ...) as external call receivers, so an inherited `Context` property's calls bind again.
+- A Rust path call is external only through `std::`/`core::`/`alloc::` or a std type the repo never defines; a `use ... as` alias falls back to name resolution.
+- `Child.parentStatic()` falls back to name resolution when one of `Child`'s bases is not the repo's.
+- Rust `File::open()` and `HashSet::new()` no longer bind to a same-named method of the caller's own type: a path call names its type, and one the repo never defines is std's or a crate's.
+- A Go member call `r.Context()` never binds to a `Context` struct.
+- `diff --base-commit` warns when the index is older than the working tree: changed lines are matched to the index's symbols, so a stale one flags the wrong ones.
+- Java, Kotlin and C# `Type.method()` calls bind only that type's methods, never a same-named method of the calling class or directory (`Response.success()` no longer lands on the test's own `success()`); a type with no such method, or a library type like `Task`, is an external call.
+- A Java or Kotlin call of a name static-imported from a package outside the repository (`assertThat` from Truth) is an external call, not a repo method of the same name.
+- A Java, Kotlin or C# `x.m()` on a receiver that names no home for `m` now guesses at a same-directory method of another class at low confidence, not 1.0. A same-class or same-file match is still taken at 1.0.
+- A class never gets an INHERITS edge to itself (`class HttpException extends retrofit2.HttpException`, `PredicateBuilder : PredicateBuilder<object>`).
+- A build no longer hangs for minutes on a minified JS file: every symbol on its one long line had that line as its body, and the secret scan reran on it per symbol.
+- `diff --base-commit` and `--pr-mode` no longer mark every symbol of a file modified when a function is added with blank lines around it: blank added lines are module-level lines of no symbol.
+- A bare Python call of a name the file never imports no longer resolves as `imported_symbol` at confidence 1.0 because another name came from the same module.
+- `x.f()` on a receiver that names no home no longer binds to a top-level Python, Go or Rust function.
+- `-o` refuses any `.git` directory, not only the indexed repository's own: a linked worktree's gitdir lives in the main checkout's `.git/worktrees/`.
+
+- A Python call through an imported external module (`dataclasses.asdict`,
+  `datetime(...).isoformat()`) or an external dotted base class (`urllib.request.Request`)
+  no longer binds to a same-named repo function or class at confidence 1.0.
+- `unique_global_name` is reported only for a name with one definition in the repository; one
+  survivor of several is `ambiguous_global_name`, and on an unrelated receiver a low-confidence
+  guess (axios `session.request()` had `candidate_count` 51 and "unique").
+- A bare JS/TS package import (`from 'react'`) no longer binds to a same-named repo file
+  (`src/react.ts`, which then imported itself); a tsconfig/jsconfig `baseUrl` now resolves
+  `components/App` under it, as TypeScript does. No file imports itself in any language.
+- JavaScript/TypeScript functions wrapped in `as`, `satisfies`, `!`, or a module-level
+  `memo(...)`/`forwardRef(...)`-style call are symbols: zustand's `create` and `createStore`
+  were missing, so 204 calls to them read as external.
+- A directory named `env` is indexed: it was skipped by name as a virtualenv, which dropped
+  axios's `lib/env/`. A virtualenv of any name is still skipped, by its `pyvenv.cfg`.
+- JavaScript/TypeScript `obj.prop = function ...` / `= (...) => ...` definitions (CommonJS
+  `res.send = function send()`, `exports.x = ...`, `Foo.prototype.bar = ...`) are symbols, so
+  the calls inside them have a caller: Express's `lib/` went from 129 to 234 symbols.
+- A Go import resolved through `go.mod` links every non-test file of the imported package
+  (up to 100), not the alphabetically first one: "who imports `command.go`" in cobra answered nobody.
+- A secret in a template literal under a quoted key (`` { 'secret': `...` } ``) is redacted, as the
+  same value in `'...'` or `"..."` already was.
+- Secret redaction is about 2.7x faster on source files and 2x on chunks, with byte-identical
+  output: a rule that cannot span lines scans only the lines holding its literals, and
+  bounded multi-line rules only the lines around them.
+- `build -o <repo>/.git` is refused even with `--force`: it replaced the repository's history.
+- `build --no-chunks` writes an empty chunk set, so `query`, `rag` and `doctor` read the
+  graph-only index instead of failing on a missing `chunks.jsonl`.
+- `setup` fills an empty `.mcp.json`, and exits 1 without "Restart your agent" when no
+  agent could be connected.
+- Calls of common Ruby, Rust, Fetch-API and JVM-iterator methods (`respond_to?`, `fetch`,
+  `as_ref`, `unwrap`, `clone`, `text`, `next`, Go's `Error`/`String`/`Execute`, ...) on a receiver of unknown type are marked
+  `untyped_receiver` at low confidence, as `get` and `append` already were. They bound to a
+  same-named repo function at confidence 1.0: production `Option::as_ref` to a test helper.
+- A question naming `Class.method` (or `Type::fn`) ranks that definition above same-named
+  methods of other classes, test fakes among them.
+- C/C++ `struct T *x;`, `enum E f()` and `struct S;` no longer create struct/enum symbols:
+  only a definition with a body does.
+- `repo2graph github` with a wrong repository or `--ref` prints the clone error, not a traceback.
+- `explain` and `map` on a missing or corrupt index name the problem, as `query` and `rag` do,
+  instead of a traceback.
+- `build --formats ''` is refused: it published an index with no artifacts over a good one.
+- `repo_read` past the end of a file cited one line more than the file has.
+- A source line starting like a `[cite: ...]` header after `\r`, U+2028 or another line break
+  other than `\n` is disarmed in `rag` packs and `repo_read`, as one after `\n` already was.
+- `docs/cli.md` no longer calls `doctor --json` safe to paste in a public issue: it holds
+  absolute paths. `bug-report` is the bundle for that.
 - Secret redaction slowed builds badly: on sqlalchemy it took more than half the build time.
   A rule now skips any text that lacks every literal its matches must contain. The literals
   are read from the rule's own regex, so no match can be missed. Keyword-line scanning is

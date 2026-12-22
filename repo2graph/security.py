@@ -11,7 +11,10 @@ from __future__ import annotations
 
 import hashlib
 import re
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterable
+from itertools import accumulate
+from re import _constants as _sre_constants  # type: ignore[attr-defined]
 from re import _parser as _sre_parse  # type: ignore[attr-defined]
 from typing import Any
 
@@ -424,6 +427,7 @@ _PATTERN_NEEDLES: dict[str, tuple[str, ...]] = {
     "jwt": ("eyJ",),
     "basic_auth_url": ("://",),
 }
+_ALL_PATTERN_NEEDLES = frozenset(n for needles in _PATTERN_NEEDLES.values() for n in needles)
 
 # Docker registry logins: `"auth": "<base64 user:password>"`. Too common a key
 # for the secret-word rules, so only this exact JSON shape matches.
@@ -1002,7 +1006,7 @@ JSON_SECRET_RE = re.compile(
     r"(?:pass(?:word|wd|phrase)|(?:(?<![A-Za-z])pass|(?:smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)pass|(?-i:(?<=[a-z0-9])Pass))(?![A-Za-z])|pwd|(?<![A-Za-z])pw(?![A-Za-z0-9_])|secret"
     r"|token|api[-_. ]?key|(?:private|signing|encryption|master|client|fernet|secret)[-_ ]?key|access[-_. ]?key"
     r"|dockerconfigjson|(?<![A-Za-z])(?:salt|pepper|psk)(?![a-z]))"
-    r"(?P<suffix>[A-Za-z0-9_.-]{0,40})(?(kq)(?P=kq))\s*:\s*(?:(?(kq)[rRuUfF]{1,2}|(?!))(?=[\"']))?(?P<vq>[\"'])"
+    r"(?P<suffix>[A-Za-z0-9_.-]{0,40})(?(kq)(?P=kq))\s*:\s*(?:(?(kq)[rRuUfF]{1,2}|(?!))(?=[\"']))?(?P<vq>[\"'`])"
     r"(?P<value>(?:(?!(?P=vq))[^\\\s]|\\[^\r\n]){8,1024})(?P=vq)"
 )
 
@@ -1283,14 +1287,9 @@ def _keyword_windows(
     separator and again before the opening quote.
     """
     windows: list[tuple[int, int, int]] = []
-    pos = 0
-    while (m := hint.search(text, pos)) is not None:
-        start = text.rfind("\n", 0, m.start()) + 1
-        end = text.find("\n", m.end())
-        end = len(text) if end < 0 else end
+    for start, end in _hint_lines(text, hint):
         if _PEM_ARMOR_LINE_RE.fullmatch(text, start, end):
-            pos = end + 1  # `-----BEGIN PRIVATE KEY-----` alone assigns nothing
-            continue
+            continue  # `-----BEGIN PRIVATE KEY-----` alone assigns nothing
         scan_end = end
         for _ in range(2):
             nxt = _NONBLANK_LINE_RE.match(text, scan_end)
@@ -1298,8 +1297,61 @@ def _keyword_windows(
                 break
             scan_end = nxt.end()
         windows.append((start, end, scan_end))
-        pos = end + 1
     return windows
+
+
+_HINT_WORDS: dict[re.Pattern[str], tuple[str, ...]] = {}
+
+
+def _plain_words(hint: re.Pattern[str]) -> tuple[str, ...]:
+    """The lowered words of a case-blind `a|b|c` hint of plain ASCII words; () for any
+    other pattern, which `_hint_lines` then searches for."""
+    items = _sre_parse.parse(hint.pattern, hint.flags)
+    if not hint.flags & re.IGNORECASE or len(items) != 1 or items[0][0] is not _sre_parse.BRANCH:
+        return ()
+    words = []
+    for arm in items[0][1][1]:
+        if not arm or any(op is not _sre_parse.LITERAL or av > 127 for op, av in arm):
+            return ()
+        words.append("".join(chr(av) for _, av in arm).lower())
+    return tuple(words)
+
+
+def _hint_lines(text: str, hint: re.Pattern[str]) -> Iterable[tuple[int, int]]:
+    """(start, end) of each line of `text` that `hint` matches in, in text order."""
+    words = _HINT_WORDS.get(hint)
+    if words is None:
+        words = _HINT_WORDS[hint] = _plain_words(hint)
+    if not words or not text.isascii():
+        pos = 0
+        while (m := hint.search(text, pos)) is not None:
+            start = text.rfind("\n", 0, m.start()) + 1
+            end = text.find("\n", m.end())
+            end = len(text) if end < 0 else end
+            yield start, end
+            pos = end + 1
+        return
+    lowered = text.lower()
+    starts: set[int] = set()
+    for word in words:
+        at = lowered.find(word)
+        while at >= 0:
+            starts.add(lowered.rfind("\n", 0, at) + 1)
+            nl = lowered.find("\n", at)
+            if nl < 0:
+                break
+            at = lowered.find(word, nl + 1)
+    for start in sorted(starts):
+        end = text.find("\n", start)
+        yield start, len(text) if end < 0 else end
+
+
+#: Per rule, groups of characters: every match holds one of each group (a `[:=]`, a quote).
+_REGION_NEEDS: dict[re.Pattern[str], tuple[tuple[str, ...], ...]] = {
+    ASSIGNMENT_RE: ((":", "="), ('"', "'", "`")),
+    JSON_SECRET_RE: ((":",), ('"', "'", "`")),
+    UNQUOTED_SECRET_RE: ((":", "="),),
+}
 
 
 def _keyword_matches(
@@ -1315,7 +1367,14 @@ def _keyword_matches(
             runs[-1] = (runs[-1][0], w[1], w[2])
         else:
             runs.append(w)
+    if _is_local(pattern):  # no match leaves its line: the lines after a run hold none to find
+        for start, end, _ in runs:
+            out.extend(_scan_run(pattern, text, start, end))
+        return out
+    needs = _REGION_NEEDS.get(pattern, ())
     for start, end, scan_end in runs:
+        if not all(any(text.find(c, start, scan_end) >= 0 for c in group) for group in needs):
+            continue
         for m in pattern.finditer(text, start, scan_end):
             if m.start() >= end:
                 break
@@ -1323,6 +1382,112 @@ def _keyword_matches(
                 seen.add(m.span())
                 out.append(m)
     return out
+
+
+_NEWLINE_CATEGORIES = frozenset(
+    getattr(_sre_constants, name)
+    for name in (
+        "CATEGORY_SPACE",
+        "CATEGORY_UNI_SPACE",
+        "CATEGORY_NOT_WORD",
+        "CATEGORY_UNI_NOT_WORD",
+        "CATEGORY_LOC_NOT_WORD",
+        "CATEGORY_NOT_DIGIT",
+        "CATEGORY_UNI_NOT_DIGIT",
+        "CATEGORY_LINEBREAK",
+        "CATEGORY_UNI_LINEBREAK",
+    )
+)
+
+
+def _set_takes_newline(items: Any) -> bool:
+    """True when the character set `items` (a parsed `[...]`) can match a line feed."""
+    negated = hit = False
+    for op, av in items:
+        if op is _sre_parse.NEGATE:
+            negated = True
+        elif op is _sre_parse.LITERAL:
+            hit = hit or av == 10
+        elif op is _sre_parse.RANGE:
+            hit = hit or av[0] <= 10 <= av[1]
+        elif op is _sre_parse.CATEGORY:
+            hit = hit or av in _NEWLINE_CATEGORIES
+        else:
+            return True  # unknown: assume it can
+    return hit != negated
+
+
+def _takes_newline(op: Any, av: Any) -> bool:
+    """True when the one-character element (`op`, `av`) can match a line feed."""
+    if op is _sre_parse.LITERAL:
+        return bool(av == 10)
+    if op is _sre_parse.NOT_LITERAL:
+        return bool(av != 10)
+    if op is _sre_parse.IN:
+        return _set_takes_newline(av)
+    return bool(av in _NEWLINE_CATEGORIES)  # CATEGORY
+
+
+_UNBOUNDED = 10**6
+
+
+def _newline_reach(items: Any, groups: dict[int, int]) -> int:
+    """The most line feeds a match of `items` (with the lookaheads it runs) can take in;
+    `_UNBOUNDED` when it has no bound. `groups`: that count for each group seen so far."""
+    total = 0
+    for op, av in items:
+        if op in (_sre_parse.LITERAL, _sre_parse.NOT_LITERAL, _sre_parse.IN, _sre_parse.CATEGORY):
+            total += int(_takes_newline(op, av))
+        elif op in (_sre_parse.AT, _sre_parse.ANY):
+            continue
+        elif op in _REPEATS:
+            inner = _newline_reach(av[2], groups)
+            total += (_UNBOUNDED if av[1] == _sre_constants.MAXREPEAT else av[1]) * inner
+        elif op is _sre_parse.SUBPATTERN:
+            if av[1] & re.DOTALL:
+                return _UNBOUNDED
+            groups[av[0]] = inner = _newline_reach(av[-1], groups)
+            total += inner
+        elif op is _sre_parse.ATOMIC_GROUP:
+            total += _newline_reach(av, groups)
+        elif op is _sre_parse.BRANCH:
+            total += max(_newline_reach(b, groups) for b in av[1])
+        elif op is _sre_parse.GROUPREF_EXISTS:
+            total += max(_newline_reach(av[1], groups), _newline_reach(av[2] or [], groups))
+        elif op is _sre_parse.GROUPREF:
+            total += groups.get(av, _UNBOUNDED)
+        elif op in (_sre_parse.ASSERT, _sre_parse.ASSERT_NOT):
+            if av[0] > 0 and av[1].getwidth()[1] > 2:  # a lookahead that reads on
+                inner = _newline_reach(av[1], groups)
+                if op is _sre_parse.ASSERT_NOT and inner >= _UNBOUNDED:
+                    groups[-1] = 1  # cut short, it can only let more matches through
+                else:
+                    total += inner
+        else:
+            return _UNBOUNDED
+        if total >= _UNBOUNDED:
+            return _UNBOUNDED
+    return total
+
+
+_LOCAL: dict[re.Pattern[str], bool] = {}
+
+
+def _is_local(rx: re.Pattern[str]) -> bool:
+    """True when no match of `rx` holds a line feed, so scanning only the lines a match can
+    start on finds every match the whole text holds, in the same order."""
+    local = _LOCAL.get(rx)
+    if local is None:
+        groups: dict[int, int] = {}
+        reach = _newline_reach(_sre_parse.parse(rx.pattern, rx.flags), groups)
+        local = _LOCAL[rx] = not rx.flags & re.DOTALL and reach == 0 and -1 not in groups
+    return local
+
+
+def _scan_run(rx: re.Pattern[str], text: str, start: int, end: int) -> Iterable[re.Match[str]]:
+    """`rx`'s matches in the lines `text[start:end]` (a local rule). Two characters past
+    the end, so `$` and a lookahead see what a scan of the whole text sees."""
+    return (m for m in rx.finditer(text, start, min(len(text), end + 2)) if m.start() <= end)
 
 
 def _json_secret_spans(
@@ -1601,12 +1766,13 @@ def _loose_spans(text: str, windows: list[tuple[int, int, int]]) -> list[tuple[s
                 continue
         if _loose_value_ok(m.group("value")):
             out.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
-    for m in _LOOSE_REVERSE_RE.finditer(text):  # R `"X" -> api_token`
-        if _loose_value_ok(m.group("value")):
+    folded = _fold(text)
+    for m in _LOOSE_REVERSE_RE.finditer(text) if _may_match(_LOOSE_REVERSE_RE, folded) else ():
+        if _loose_value_ok(m.group("value")):  # R `"X" -> api_token`
             out.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
     if '"kty"' in text:
         out += [("private_key", *m.span("value")) for m in _JWK_SECRET_RE.finditer(text)]
-    for m in _WALLET_KEY_RE.finditer(text):
+    for m in _WALLET_KEY_RE.finditer(text) if _may_match(_WALLET_KEY_RE, folded) else ():
         group = next(g for g in ("value", "age", "ora", "hap", "psv") if m.group(g) is not None)
         kind = {"value": "private_key", "age": "private_key", "ora": "DATABASE_PASSWORD"}
         out.append((kind.get(group, "CREDENTIAL_ASSIGNMENT"), *m.span(group)))
@@ -1615,11 +1781,25 @@ def _loose_spans(text: str, windows: list[tuple[int, int, int]]) -> list[tuple[s
 
 #: The non-ASCII letters `(?i)` matches as ASCII ones: U+0130/U+0131 as `i`, U+017F as `s`.
 _FOLD_TABLE = str.maketrans({"\u0130": "i", "\u0131": "i", "\u017f": "s"})
+_FOLD_TABLE_CHARS = "\u0130\u0131\u017f"
+
+
+_FOLDED: tuple[str, str] = ("", "")
 
 
 def _fold(text: str) -> str:
     """`text` lowered so a rule's literal, lowered alike, is in it whenever the rule matches."""
-    return text.lower() if text.isascii() else text.translate(_FOLD_TABLE).lower()
+    global _FOLDED
+    last = _FOLDED  # one scan folds the same text for each rule set: once
+    if last[0] is text:
+        return last[1]
+    if not text.isascii() and any(c in text for c in _FOLD_TABLE_CHARS):
+        text_ = text.translate(_FOLD_TABLE)
+    else:
+        text_ = text
+    folded = text_.lower()
+    _FOLDED = (text, folded)
+    return folded
 
 
 def _seq_literals(items: Any) -> set[str] | None:
@@ -1674,6 +1854,101 @@ def _may_match(rx: re.Pattern[str], folded: str) -> bool:
     return needles is None or any(n in folded for n in needles)
 
 
+def _live_rules(folded: str) -> set[re.Pattern[str]]:
+    """The rules in `_NEEDLES` that can match the text `folded` came from: those with no
+    needle, or one needle in it. One test per distinct needle, not per rule."""
+    return set(_NO_NEEDLE_RULES).union(
+        *[rules for needle, rules in _NEEDLE_RULES if needle in folded]
+    )
+
+
+def _needle_runs(folded: str, needles: tuple[str, ...], only: set[int] | None) -> list[list[int]]:
+    """[start, end] of each run of consecutive lines holding a needle, in text order.
+    `only`: the line starts a run may be made of (None: any)."""
+    starts: set[int] = set()
+    for n in needles:
+        pos = folded.find(n)
+        while pos >= 0:
+            starts.add(folded.rfind("\n", 0, pos) + 1)
+            nl = folded.find("\n", pos)
+            if nl < 0:
+                break
+            pos = folded.find(n, nl + 1)
+    runs: list[list[int]] = []
+    for ls in sorted(starts):
+        if only is not None and ls not in only:
+            continue
+        le = folded.find("\n", ls)
+        le = len(folded) if le < 0 else le
+        if runs and runs[-1][1] + 1 == ls:
+            runs[-1][1] = le
+        else:
+            runs.append([ls, le])
+    return runs
+
+
+_LINES: tuple[str, list[int]] = ("", [])
+
+
+def _line_starts(text: str) -> list[int]:
+    """The offset of each line of `text`; one scan asks it of the same text for each rule."""
+    global _LINES
+    last = _LINES
+    if last[0] is text:
+        return last[1]
+    starts = [0]
+    starts.extend(n + i for i, n in enumerate(accumulate(map(len, text.split("\n"))), 1))
+    _LINES = (text, starts)
+    return starts
+
+
+def _padded_runs(text: str, runs: list[list[int]], pad: int) -> list[list[int]]:
+    """`runs` (line runs) grown by `pad` lines each side, overlaps joined."""
+    starts = _line_starts(text)
+    out: list[list[int]] = []
+    for ls, le in runs:
+        first = bisect_right(starts, ls) - 1
+        last = bisect_right(starts, le) - 1  # `le` is a line feed or the end: the line it ends
+        lo = starts[max(0, first - pad)]
+        top = min(len(starts) - 1, last + pad)
+        hi = starts[top + 1] - 1 if top + 1 < len(starts) else len(text)
+        if out and lo <= out[-1][1] + 1:
+            out[-1][1] = max(out[-1][1], hi)
+        else:
+            out.append([lo, hi])
+    return out
+
+
+def _rule_matches(
+    rx: re.Pattern[str],
+    text: str,
+    folded: str,
+    windows: list[tuple[int, int, int]],
+    kw_starts: set[int],
+) -> Iterable[re.Match[str]]:
+    """`rx`'s matches in `text` (keyword rules: those on keyword lines), skipping every
+    line a line-local rule cannot match on: it lacks all of the rule's needles."""
+    needles = _NEEDLES.get(rx)
+    keyword = rx in _CLI_KEYWORD_RULES
+    if rx in _NEEDLE_LOCAL_RULES and len(folded) == len(text):  # `lower()` kept every offset
+        # A match of such a rule never leaves its line, so a scan of the lines holding a
+        # needle (and a keyword, for the keyword rules) finds the same matches in order.
+        out: list[re.Match[str]] = []
+        for start, end in _needle_runs(folded, needles or (), kw_starts if keyword else None):
+            out.extend(_scan_run(rx, text, start, end))
+        return out
+    plan = _REGION_RULES.get(rx)
+    if plan is not None and len(folded) == len(text):
+        pad, cut_short = plan
+        # A match takes in at most `pad` line feeds and holds a needle: it lies within
+        # `pad` lines of a line holding one, and a scan of those lines finds it.
+        out = []
+        for start, end in _padded_runs(text, _needle_runs(folded, needles or (), None), pad):
+            out.extend(_scan_run(rx, text, start, end))
+        return rx.finditer(text) if out and cut_short else out
+    return _keyword_matches(rx, text, windows) if keyword else rx.finditer(text)
+
+
 def _header_and_env_spans(
     text: str, windows: list[tuple[int, int, int]]
 ) -> list[tuple[str, int, int]]:
@@ -1681,39 +1956,61 @@ def _header_and_env_spans(
     `windows`: the `_LOOSE_HINT_RE` keyword lines of `text`."""
     out: list[tuple[str, int, int]] = []
     folded = _fold(text)
-    for m in AUTH_HEADER_RE.finditer(text) if _may_match(AUTH_HEADER_RE, folded) else ():
+    kw_starts = {w[0] for w in windows}
+    live = _live_rules(folded)
+    for m in (
+        _rule_matches(AUTH_HEADER_RE, text, folded, windows, kw_starts)
+        if AUTH_HEADER_RE in live
+        else ()
+    ):
         if _has_digit_and_letter(m.group("value")):  # "Bearer authentication" is prose
             out.append(("AUTHORIZATION_HEADER", *m.span("value")))
-    for m in ENV_DEFAULT_RE.finditer(text) if _may_match(ENV_DEFAULT_RE, folded) else ():
+    for m in (
+        _rule_matches(ENV_DEFAULT_RE, text, folded, windows, kw_starts)
+        if ENV_DEFAULT_RE in live
+        else ()
+    ):
         group = "value" if m.group("value") is not None else "value2"
         name = m.group("name") or m.group("name2") or ""
         if _KEYWORD_HINT_RE.search(name) and _json_secret_value_ok(m.group(group)):
             out.append(("CREDENTIAL_ASSIGNMENT", *m.span(group)))
-    for m in NAME_VALUE_RE.finditer(text) if _may_match(NAME_VALUE_RE, folded) else ():
+    for m in (
+        _rule_matches(NAME_VALUE_RE, text, folded, windows, kw_starts)
+        if NAME_VALUE_RE in live
+        else ()
+    ):
         name = m.group("name").rpartition("/")[2]  # SSM `/prod/db/password`: the last segment
         if _KEYWORD_HINT_RE.search(name) and _json_secret_value_ok(m.group("value")):
             out.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
-    for m in WRAPPED_VALUE_RE.finditer(text) if _may_match(WRAPPED_VALUE_RE, folded) else ():
+    for m in (
+        _rule_matches(WRAPPED_VALUE_RE, text, folded, windows, kw_starts)
+        if WRAPPED_VALUE_RE in live
+        else ()
+    ):
         group = "value" if m.group("value") is not None else "value2"
         if _json_secret_value_ok(m.group(group)):
             out.append(("CREDENTIAL_ASSIGNMENT", *m.span(group)))
-    for m in DOCKER_ENV_RE.finditer(text) if _may_match(DOCKER_ENV_RE, folded) else ():
+    for m in (
+        _rule_matches(DOCKER_ENV_RE, text, folded, windows, kw_starts)
+        if DOCKER_ENV_RE in live
+        else ()
+    ):
         name = m.group("name")
         if _NAMES_NOT_A_SECRET_RE.search(name):
             continue
         if _KEYWORD_HINT_RE.search(name) and _cli_value_ok(m.group("value")):
             out.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
-    for m in VENDOR_KEY_RE.finditer(text) if _may_match(VENDOR_KEY_RE, folded) else ():
+    for m in (
+        _rule_matches(VENDOR_KEY_RE, text, folded, windows, kw_starts)
+        if VENDOR_KEY_RE in live
+        else ()
+    ):
         if _key_shaped(m.group("value")) and not _CAMEL_LABEL_RE.fullmatch(m.group("value")):
             out.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
     for rx in CLI_SECRET_RES:
-        if not _may_match(rx, folded):
+        if rx not in live:
             continue
-        if rx in _CLI_KEYWORD_RULES:  # from keyword lines only, as the assignment rules run
-            matches: Iterable[re.Match[str]] = _keyword_matches(rx, text, windows)
-        else:
-            matches = rx.finditer(text)
-        for m in matches:
+        for m in _rule_matches(rx, text, folded, windows, kw_starts):
             name = m.groupdict().get("name")
             if name and _CLI_NAME_NOT_SECRET_RE.search(name):
                 continue  # `variable "secret_name"`, `${OAUTH_TOKEN_URI:...}`, `'password_reset' =>`
@@ -1794,9 +2091,39 @@ _NEEDLES: dict[re.Pattern[str], tuple[str, ...] | None] = {
         WRAPPED_VALUE_RE,
         DOCKER_ENV_RE,
         VENDOR_KEY_RE,
+        DOCKER_AUTH_RE,
+        DB_URL_RE,
+        _WALLET_KEY_RE,
+        _LOOSE_REVERSE_RE,
+        _LIST_HINT_RE,
+        _LIST_GATE_RE,
     )
 }
 
+
+#: The other rules with a needle, by the line feeds a match of theirs can take in (few), and
+#: whether a negative lookahead reads on without bound: a scan cut short may then find extra
+#: matches, so a rule that finds any is run over the whole text.
+_REGION_RULES: dict[re.Pattern[str], tuple[int, bool]] = {}
+for _rx, _needles in _NEEDLES.items():
+    _seen: dict[int, int] = {}
+    _reach = _newline_reach(_sre_parse.parse(_rx.pattern, _rx.flags), _seen)
+    if _needles and not _is_local(_rx) and not _rx.flags & re.DOTALL and _reach <= 100:
+        if _reach > 0 or -1 in _seen:
+            _REGION_RULES[_rx] = (_reach, -1 in _seen)
+_NO_NEEDLE_RULES = frozenset(rx for rx, needles in _NEEDLES.items() if not needles)
+_RULES_BY_NEEDLE: dict[str, list[re.Pattern[str]]] = {}
+for _rx, _needles in _NEEDLES.items():
+    for _n in _needles or ():
+        _RULES_BY_NEEDLE.setdefault(_n, []).append(_rx)
+_NEEDLE_RULES = tuple(_RULES_BY_NEEDLE.items())
+
+#: The rules whose matches never leave their line, with a needle that holds no line break.
+_NEEDLE_LOCAL_RULES = frozenset(
+    rx
+    for rx, needles in _NEEDLES.items()
+    if needles and not any("\n" in n for n in needles) and _is_local(rx)
+)
 
 #: A secret word's name ending in one of these names a property of the credential.
 _CLI_NAME_NOT_SECRET_RE = re.compile(
@@ -1835,19 +2162,26 @@ def _list_matches(text: str, line: int, gate_end: int) -> list[re.Match[str]]:
     """The list-rule matches starting on the line at `line`."""
     line_end = text.find("\n", line)
     line_end = len(text) if line_end < 0 else line_end
-    return [
-        m
-        for rx in (_SECRET_LIST_RE, _SECRET_YAML_LIST_RE)
-        for m in rx.finditer(text, line, min(len(text), max(gate_end, line_end) + 16000))
-        if m.start() <= line_end
-    ]
+    end = min(len(text), max(gate_end, line_end) + 16000)
+    out: list[re.Match[str]] = []
+    for rx in (_SECRET_LIST_RE, _SECRET_YAML_LIST_RE):
+        # what `rx.finditer(text, line, end)` yields from this line, without the scan on past it
+        pos = line
+        while pos <= line_end:
+            m = rx.match(text, pos, end)
+            if m is None:
+                pos += 1
+            else:
+                out.append(m)
+                pos = m.end() if m.end() > pos else pos + 1
+    return out
 
 
 def _secret_list_spans(text: str) -> list[tuple[str, int, int]]:
     """Each credential in a list under a plural secret name (`ALLOWED_API_KEYS = [...]`)."""
     out: list[tuple[str, int, int]] = []
     seen: set[int] = set()
-    for hit in _LIST_GATE_RE.finditer(text):
+    for hit in _rule_matches(_LIST_GATE_RE, text, _fold(text), [], set()):
         # Both rules start on the gate's line; their bodies stay within 16000 characters.
         line = text.rfind("\n", 0, hit.start()) + 1
         if line in seen:
@@ -2046,11 +2380,11 @@ def _doc_secret_spans(text: str, windows: list[tuple[int, int, int]]) -> list[tu
         offsets.append(pos)
         pos += len(ln) + 1
     i = 0
-    while i < len(lines):
-        head = lines[i].rstrip("\r")
-        i += 1
-        if not _KEYWORD_HINT_RE.search(head):
-            continue
+    for w_start in (w[0] for w in windows):  # the lines `_KEYWORD_HINT_RE` matches in
+        if (n := bisect_left(offsets, w_start)) < i:
+            continue  # a row of the table above
+        head = lines[n].rstrip("\r")
+        i = n + 1
         sep = next((c for c in ("|", "\t", ",") if head.count(c) >= (2 if c == "|" else 1)), "")
         cells = _cells(head, sep) if sep else []
         if sep in ",\t" and not all(
@@ -2095,11 +2429,12 @@ def scan_content_secrets(text: str, *, _unescaped: bool = False) -> list[tuple[s
 
     findings: list[tuple[str, int, int]] = []
 
+    present = {n for n in _ALL_PATTERN_NEEDLES if n in text}  # one test per distinct needle
     for stype, pattern in CONTENT_SECRET_PATTERNS:
         if stype in PAIRED_TYPES:
             continue  # spans come from the dedicated pass below
         needles = _PATTERN_NEEDLES.get(stype)
-        if needles and not any(n in text for n in needles):
+        if needles and present.isdisjoint(needles):
             continue
         for m in pattern.finditer(text):
             findings.append(
@@ -2109,15 +2444,16 @@ def scan_content_secrets(text: str, *, _unescaped: bool = False) -> list[tuple[s
     findings.extend(("private_key", start, end) for start, end in _pem_spans(text))
     findings.extend(("ansible_vault_blob", start, end) for start, end in _ansible_vault_spans(text))
 
-    for m in DOCKER_AUTH_RE.finditer(text):
+    folded = _fold(text)
+    for m in DOCKER_AUTH_RE.finditer(text) if _may_match(DOCKER_AUTH_RE, folded) else ():
         findings.append(("docker_registry_auth", m.start("value"), m.end("value")))
     findings.extend(("k8s_secret_data", start, end) for start, end in _k8s_secret_spans(text))
 
-    for m in DB_URL_RE.finditer(text):
+    for m in DB_URL_RE.finditer(text) if _may_match(DB_URL_RE, folded) else ():
         findings.append(("DATABASE_PASSWORD", m.start(2), m.end(2)))
     loose_windows = _keyword_windows(text, _LOOSE_HINT_RE)
     findings.extend(_header_and_env_spans(text, loose_windows))
-    if _LIST_HINT_RE.search(text):
+    if _may_match(_LIST_HINT_RE, folded):
         findings.extend(_secret_list_spans(text))
     windows = _keyword_windows(text)
     findings.extend(_doc_secret_spans(text, windows))

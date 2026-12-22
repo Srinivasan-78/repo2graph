@@ -89,7 +89,7 @@ A symbol node's id is `sym:<path>::<qualname>`. When two definitions in one file
 | `TESTS` | test symbol -> non-test symbol it reaches through at most 2 `CALLS` hops |
 
 `TESTS` means **tests that reach this symbol via calls**, not tests that assert on it: nothing
-reads an assertion. A test symbol is any symbol defined in a file `testpaths.is_test_path`
+reads an assertion. A test symbol is any symbol defined in a file `edgemeta.is_test_path`
 claims (`tests/`, `test/`, `__tests__/`, `spec/`, `test_*.py`, `*_test.py`, `*_test.go`,
 `*.test.ts`, `*.spec.ts`, `*Test.java`, `*_spec.rb`, ...), helpers and fixtures included.
 `derived.add_tests_edges` walks `CALLS` out of each one up to `TESTS_MAX_HOPS` (2), through test
@@ -270,12 +270,22 @@ moved off its recorded line; regenerate it with the code.
 
 Every edge goes through `Graph.add_edge()`, which normalises three fields:
 
-- **`method`** — how the edge was derived (for example `same_file`, `import_resolved`,
-  `receiver_typed`, `name_only`, or `call-graph` for `TESTS`, which is derived from `CALLS`
-  edges rather than read from source). It records the evidence class, not a quality score.
+- **`method`** — how the edge was derived (one of `tree-sitter/<lang>`, `name-resolver`,
+  `reference-resolver`, `framework-resolver`, `filesystem`, `git-log`, `scip`, or `call-graph` for
+  `TESTS`, which is derived from `CALLS` edges rather than read from source; the finer
+  `resolution_kind` such as `same_file` is a separate field). It records the evidence class, not a quality score.
 - **`confidence`** — a float on `CALLS` edges (and `TESTS`, which inherits it), reflecting how
   much the resolution narrowed the candidate set. It deliberately does **not** encode "how likely is this call at runtime": a
   dynamically dispatched call that resolved to exactly one candidate scores high.
+- **`resolution_kind`** — on `CALLS` edges, which rule picked the target, tightest first:
+  `scip` (an exact SCIP occurrence), `self_recursive`, `same_class`, `base_class` (an inherited
+  method), `static_type` (the call names the type: `Response.success()`, `Walker::new()`),
+  `same_file`, `import_alias`, `imported_symbol`, `module_member` (`mod.f()` through an import),
+  `same_module` (same directory), `unique_global_name` (the only definition of the name in the
+  repo) and `ambiguous_global_name` (one of several). `CALLS_EXTERNAL` edges carry
+  `external_receiver` or `unresolved_external`. Name-only matches on a receiver that names no
+  home for the target (`x.get()`, `client.newBuilder()`) also carry `untyped_receiver: true` and
+  a confidence of 0.2 split across candidates.
 - **`evidence`** — the source line the reader is shown. Structural edges (`CONTAINS`) and
   historical ones (`CO_CHANGE`) legitimately carry `evidence: null`; never synthesise a line for a
   relation that has no syntactic site.
@@ -485,15 +495,15 @@ language has been exercised against real code".
 | **tsx** | Tier 1 | **94 (A)** | 95 (A) | 100 (A) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 1 funcs |
 | **typescript** | Tier 1 | **94 (A)** | 95 (A) | 100 (A) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 5 funcs |
 | **javascript** | Tier 1 | **90 (A-)** | 95 (A) | 80 (B) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 7 funcs |
-| **python** | Tier 1 | **85 (B+)** | 95 (A) | 55 (D) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 21 funcs |
-| **java** | Tier 2 | **73 (B-)** | 90 (A-) | 65 (C+) | 75 (B-) | 80 (B) | 92 (A-) | 20 (F) | 8 funcs |
-| **go** | Tier 2 | **72 (B-)** | 95 (A) | 65 (C+) | 55 (D) | 100 (A) | 86 (B+) | 0 (F) | 13 funcs |
+| **python** | Tier 1 | **85 (B+)** | 95 (A) | 55 (D) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 23 funcs |
+| **java** | Tier 2 | **73 (B-)** | 90 (A-) | 65 (C+) | 75 (B-) | 80 (B) | 92 (A-) | 20 (F) | 12 funcs |
+| **go** | Tier 2 | **72 (B-)** | 95 (A) | 65 (C+) | 55 (D) | 100 (A) | 86 (B+) | 0 (F) | 17 funcs |
 | **kotlin** | Tier 2 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 10 funcs |
 | **php** | Tier 3 | **78 (B)** | 90 (A-) | 85 (B+) | 80 (B) | 90 (A-) | 94 (A) | 0 (F) | 8 funcs |
-| **csharp** | Tier 3 | **70 (B-)** | 90 (A-) | 60 (C) | 65 (C+) | 90 (A-) | 90 (A-) | 0 (F) | 6 funcs |
-| **rust** | Tier 3 | **70 (B-)** | 90 (A-) | 75 (B-) | 55 (D) | 100 (A) | 56 (D) | 0 (F) | 13 funcs |
+| **csharp** | Tier 3 | **70 (B-)** | 90 (A-) | 60 (C) | 65 (C+) | 90 (A-) | 90 (A-) | 0 (F) | 8 funcs |
+| **rust** | Tier 3 | **70 (B-)** | 90 (A-) | 75 (B-) | 55 (D) | 100 (A) | 56 (D) | 0 (F) | 17 funcs |
 | **ruby** | Tier 3 | **68 (C+)** | 90 (A-) | 45 (F) | 80 (B) | 80 (B) | 94 (A) | 0 (F) | 3 funcs |
-| **c** | Tier 3 | **60 (C)** | 75 (B-) | 60 (C) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 1 funcs |
+| **c** | Tier 3 | **60 (C)** | 75 (B-) | 60 (C) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 2 funcs |
 | **cpp** | Tier 3 | **60 (C)** | 75 (B-) | 60 (C) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 16 funcs |
 | **scala** | Tier 4 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 0 funcs |
 | **swift** | Tier 4 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 4 funcs |
@@ -532,7 +542,7 @@ at 20 and Go at 0. See *Framework edges* above for what each edge does and does 
 since the edge table in §2 above was written (`derived.add_tests_edges`), but the generator
 asserted "TESTS edge type not yet implemented" and gave every language 30 or 50, costing all
 nineteen 10% of their weighted total for a feature that was already there. The dimension now
-scores the two things the edge actually depends on: whether `testpaths.is_test_path` recognises
+scores the two things the edge actually depends on: whether `edgemeta.is_test_path` recognises
 the language's test files — directory conventions count for everything, filename suffixes are
 read back out of the suffix tables — and the language's own `Calls` score, because a `TESTS` edge
 is derived by walking `CALLS` and cannot exist where calls do not resolve. That is why Go and

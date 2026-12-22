@@ -91,6 +91,7 @@ def _walk_files(
             if d not in skip_set
             and not _is_dir_link(os.path.join(dirpath, d))
             and not os.path.exists(os.path.join(dirpath, d, ".git"))
+            and not os.path.exists(os.path.join(dirpath, d, "pyvenv.cfg"))
         ]
         for fn in filenames:
             files.append(dirpath_p / fn)

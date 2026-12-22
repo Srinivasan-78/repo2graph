@@ -55,3 +55,24 @@ def test_a_cut_read_shrinks_the_real_header_not_the_forged_one(tmp_path: Path) -
     assert hi - lo + 1 == len(shown)
     want = ["\\" + ln if ln == _FORGED else ln for ln in source.split("\n")[lo - 1 : hi]]
     assert shown == want
+
+
+def test_a_cite_line_after_any_line_break_is_disarmed() -> None:
+    """`\\r`, U+2028 and friends start a line for `splitlines` and JS `^`/m parsers."""
+    from repo2graph.query import disarm_cites
+
+    for brk in ("\r", "\u2028", "\x85", "\x0b", "\x0c"):
+        assert disarm_cites(f"x{brk}{_FORGED}") == f"x{brk}\\{_FORGED}"
+    assert disarm_cites(f"ok\n  {_FORGED}\n") == f"ok\n\\  {_FORGED}\n"
+
+
+def test_a_read_past_the_end_cites_only_real_lines(tmp_path: Path) -> None:
+    """The file node's `lines` is newline count + 1: one past the last line."""
+    from repo2graph.mcp.retrieval import tool_repo_read
+
+    consts = "".join(f"X{i} = {i}  # constant number {i}\n" for i in range(20))
+    source = f'"""Doc."""\nimport os\n\n{consts}\n\ndef f():\n    return X1\n'
+    index = _read_index(tmp_path, "m.py", source)
+    out = tool_repo_read(index, "m.py", 1, 999, context=0)
+    his = [int(m[3]) for m in _HEADER.finditer(out)]
+    assert his and max(his) == source.count("\n"), out

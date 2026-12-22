@@ -149,8 +149,8 @@ def path_index(file_index: Iterable[str]) -> dict[str, Any]:
     return {"by_name": by_name, "by_dir": by_dir}
 
 
-def _go_dir_by_tail(ctx: dict[str, Any]) -> dict[str, list[str]]:
-    """Last directory name -> the first .go file under it, directories in sorted order.
+def _go_dir_by_tail(ctx: dict[str, Any]) -> dict[str, str]:
+    """Last directory name -> the first directory holding .go files, in sorted order.
 
     Built once per `ctx` rather than once per import: without go.mod, every Go
     import used to sort and walk all directories (#456 P2).
@@ -159,9 +159,8 @@ def _go_dir_by_tail(ctx: dict[str, Any]) -> dict[str, list[str]]:
     if table is None:
         table = {}
         for d, paths in sorted(ctx["by_dir"].items()):
-            first = next((p for p in paths if p.endswith(".go")), None)
-            if first is not None:
-                table.setdefault(d.split("/")[-1], [first])
+            if any(p.endswith(".go") for p in paths):
+                table.setdefault(d.split("/")[-1], d)
         ctx["go_dir_by_tail"] = table
     return table
 
@@ -357,6 +356,8 @@ def _tsconfig_paths(root: Path, rel_dir: str = "") -> list[tuple[str, str, bool,
             paths, paths_dir, base = _ts_paths_chain(root, cfg)
             if paths is not None:
                 table += _ts_table(paths, base or paths_dir or rel_dir or ".")
+            if base is not None:  # `baseUrl` alone resolves `components/App` under it (CRA)
+                table.append(("", "", True, [posixpath.join(base, "*")]))
         if table:
             # Longest prefix first, as TypeScript picks the most specific pattern.
             return sorted(table, key=lambda row: -len(row[0]))
@@ -385,7 +386,7 @@ def _js_cands(
         aliased = (own and js_alias_paths(target, {"js_paths": own})) or js_alias_paths(target, ctx)
         if aliased:
             return [c for a in aliased for c in _js_stem_cands(a, lang)]
-        return [f"src/{target}.ts", f"src/{target}.js"]
+        return []  # a bare specifier is a package, never a same-stem repo file
     return _js_stem_cands(_relative_base(src_dir, target), lang)
 
 
@@ -402,14 +403,28 @@ def _js_stem_cands(base: str, lang: str) -> list[str]:
     return [*cands, base]
 
 
-def _go_cands(target: str, ctx: dict[str, Any]) -> list[str]:
+#: A Go import names a package (a directory); this bounds the files linked per import.
+GO_PACKAGE_MAX_FILES = 100
+
+
+def go_package_files(target: str, ctx: dict[str, Any]) -> list[str]:
+    """The non-test .go files of the package an import path names (first N, sorted)."""
     module = ctx.get("go_module")
     if not module:
-        return _go_dir_by_tail(ctx).get(target.split("/")[-1], [])[:1]
+        # Without go.mod the directory is a guess by last segment (`"log"` may be the
+        # stdlib): one file, as before, not a fan-out over a namesake directory.
+        d = _go_dir_by_tail(ctx).get(target.split("/")[-1])
+        return [p for p in ctx["by_dir"].get(d, []) if p.endswith(".go")][:1] if d else []
     if target != module and not target.startswith(module + "/"):
         return []  # outside the known module path: a third-party package
     files = ctx["by_dir"].get(target[len(module) :].strip("/"), [])
-    return [p for p in files if p.endswith(".go") and not p.endswith("_test.go")][:1]
+    return [p for p in files if p.endswith(".go") and not p.endswith("_test.go")][
+        :GO_PACKAGE_MAX_FILES
+    ]
+
+
+def _go_cands(target: str, ctx: dict[str, Any]) -> list[str]:
+    return go_package_files(target, ctx)[:1]
 
 
 def _hcl_cands(target: str, src_dir: Path, ctx: dict[str, Any]) -> list[str]:

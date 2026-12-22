@@ -282,20 +282,22 @@ def _same_secret_filters(out: Path, args: argparse.Namespace) -> bool:
     return want == have
 
 
-def _warn_if_stale(out: Path) -> None:
+def _warn_if_stale(out: Path) -> bool:
     """Warn when the source `out` was built from has changed: its cites may point at moved lines."""
     from .export import AGENT_DIR, LOCAL_FILE
     from .status import _read_json, indexed_files_changed
 
     root = _read_json(out / LOCAL_FILE).get("source_root")
     if not isinstance(root, str) or not Path(root).is_dir():
-        return  # an index without its source here (CI artifact, another machine)
+        return False  # an index without its source here (CI artifact, another machine)
     if changed := indexed_files_changed(Path(root), out / AGENT_DIR):
         diagnostic(
             f"warning: {out} is stale ({len(changed)} indexed file(s) changed, e.g. {changed[0]}): "
             "its line numbers may be off; "
             f"refresh it with `repo2graph build {root} -o {out} --incremental` and your usual flags"
         )
+        return True
+    return False
 
 
 def _query_index_dir(target: str) -> Path:
@@ -769,7 +771,10 @@ def cmd_map(args: argparse.Namespace) -> int | None:
     _require_index(out, "nodes.jsonl")
     _require_index(out, "edges.jsonl")
     html = make_path(out, "graph.html")
-    data = write_html(LoadedGraph(out), html, args.viz_nodes)
+    try:
+        data = write_html(LoadedGraph(out), html, args.viz_nodes)
+    except (KeyError, ValueError) as exc:
+        raise SystemExit(f"error: corrupt index at {out}: {exc}") from None
     register_written(out, [artifact_rel("graph.html")])
     _emit(
         json.dumps(
@@ -896,6 +901,9 @@ def cmd_diff(args: argparse.Namespace) -> int | None:
 
         _require_index(index_dir, "nodes.jsonl")
         _require_index(index_dir, "edges.jsonl")
+        # Changed lines are matched to the index's symbols: an index older than the
+        # edits puts an added function outside every symbol, flagging the whole file.
+        stale = _warn_if_stale(index_dir)
 
         old_idx = (
             Path(args.from_dir)
@@ -917,6 +925,16 @@ def cmd_diff(args: argparse.Namespace) -> int | None:
             )
         except ValueError as exc:
             raise SystemExit(f"error: {exc}") from None
+        if stale:  # a selection from an outdated index may miss tests: CI runs everything
+            pr_result["truncated"] = True
+            pr_result["incomplete_reason"] = "; ".join(
+                r
+                for r in (
+                    pr_result.get("incomplete_reason"),
+                    "the index is older than the working tree",
+                )
+                if r
+            )
 
         if getattr(args, "github_step_summary", False):
             summary_md = render_pr_summary_markdown(pr_result)
@@ -1135,6 +1153,15 @@ def cmd_completion(args: argparse.Namespace) -> int:
 
 def cmd_explain(args: argparse.Namespace) -> int:
     """Explain edges, nodes, or retrieval results."""
+    outdir = Path(getattr(args, "out", ".r2g"))
+    _require_index(outdir, "nodes.jsonl")
+    try:
+        return _explain(args, outdir)
+    except (KeyError, ValueError, FileNotFoundError) as exc:
+        raise SystemExit(f"error: corrupt index at {outdir}: {exc}") from None
+
+
+def _explain(args: argparse.Namespace, outdir: Path) -> int:
     from .explain import (
         explain_edge,
         explain_node,
@@ -1144,7 +1171,6 @@ def cmd_explain(args: argparse.Namespace) -> int:
         format_explain_retrieval,
     )
 
-    outdir = Path(getattr(args, "out", ".r2g"))
     subcmd = getattr(args, "explain_cmd", None)
     is_json = getattr(args, "json", False)
 

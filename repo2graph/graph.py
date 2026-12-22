@@ -48,6 +48,7 @@ from .events import diagnostic
 from .imports import (
     ReceiverResolver,
     Verdict,
+    go_package_files,
     import_targets,
     js_condition_targets,
     package_manifests,
@@ -141,8 +142,9 @@ UNTYPED_RECEIVER_BUILTIN_METHODS = frozenset(
         "execute", "executemany", "fetchone", "fetchall", "commit", "rollback",
         "cursor", "connect", "bind", "listen", "accept", "parse_args",
         "add_argument", "debug", "info", "warning", "error", "exception", "log",
-        # promises / objects
-        "then", "catch", "finally", "equals", "hashCode",
+        # promises / objects / functions / DOM events
+        "then", "catch", "finally", "equals", "hashCode", "call", "apply",
+        "addEventListener", "removeEventListener", "dispatchEvent",
         # JVM / Kotlin / Swift collections and strings
         "addAll", "removeAll", "containsAll", "removeAt", "removeLast",
         "removeFirst", "lastIndexOf", "substring", "charAt", "flatMap",
@@ -159,6 +161,17 @@ UNTYPED_RECEIVER_BUILTIN_METHODS = frozenset(
         "ToUpper", "Substring", "Format", "Wait", "ContinueWith",
         "ConfigureAwait", "GetAwaiter", "Read", "Write", "Close", "Flush",
         "Start", "Stop",
+        # Ruby Hash/Enumerable/Object
+        "respond_to?", "fetch", "merge", "merge!", "key?", "include?", "empty?",
+        "each", "to_s", "to_h", "to_a", "dup",
+        # Fetch API Response, JVM iterators
+        "clone", "text", "json", "blob", "arrayBuffer", "iterator", "next", "hasNext",
+        # Rust Option/Result/iterators/strings
+        "as_ref", "as_mut", "unwrap", "expect", "unwrap_or", "map_err", "ok",
+        "is_some", "is_none", "iter", "iter_mut", "into_iter", "to_string",
+        "to_owned", "len", "is_empty",
+        # Go: `error`, `fmt.Stringer`, `sort.Interface`, `text/template`
+        "Error", "String", "Unwrap", "Len", "Less", "Swap", "Execute", "ExecuteTemplate",
     }
 )  # fmt: skip
 UNTYPED_RECEIVER_CONFIDENCE = 0.2
@@ -189,6 +202,22 @@ BUILTIN_FREE_FUNCTIONS = frozenset(
 )  # fmt: skip
 
 # Tiers that reached the candidate through the calling file's own imports.
+#: Static .NET types a C# call names (`Task.FromResult()`), never a repo method's home.
+_CSHARP_BCL_TYPES = frozenset(
+    "Task ValueTask Math Console String Guid DateTime DateTimeOffset TimeSpan Enumerable Array"
+    " Convert Path File Directory Environment Interlocked Volatile Debug Trace Activator Encoding"
+    " Regex Thread Monitor Buffer BitConverter Uri Stopwatch GC Marshal Nullable Tuple"
+    " ValueTuple Enum Object Int32 Int64 Double Decimal Boolean Char Delegate Expression"
+    " ArgumentNullException ArgumentException ObjectDisposedException ImmutableArray Random"
+    " TimeProvider Activity CancellationTokenSource".split()
+)
+#: Rust std types a `Type::f()` path names when the repo defines none of that name.
+_RUST_STD_TYPES = frozenset(
+    "File Path PathBuf HashMap HashSet BTreeMap BTreeSet Vec VecDeque BinaryHeap String Box Rc"
+    " Arc Mutex RwLock Cell RefCell OnceCell Command Duration Instant SystemTime Option Result"
+    " Cow OsString OsStr Ordering Wrapping NonNull PhantomData Weak Condvar Barrier".split()
+)
+_GO_TYPE_KINDS = frozenset({"class", "struct", "interface", "type"})
 IMPORT_RESOLUTION_KINDS = ("import_alias", "imported_symbol")
 # File stems that stand for their directory (`pkg/__init__.py` is `pkg`).
 PACKAGE_STEMS = frozenset({"__init__", "index", "mod", "lib"})
@@ -217,6 +246,13 @@ def _external_names(
             if spec not in own and not any(spec.startswith(f"{n}/") for n in own):
                 external_specs[e["src"].split(":", 1)[1]].add(spec)
     names: dict[str, set[str]] = defaultdict(set)
+    # (owner class, name) of every Java/Kotlin symbol: a static import of one is the repo's.
+    jvm_defs = {
+        (s.qualname.rpartition(".")[0].rpartition(".")[2], s.name)
+        for pf in parsed.values()
+        if pf.lang in ("java", "kotlin")
+        for s in pf.symbols
+    }
     for rel, pf in parsed.items():
         if pf.lang == "go":
             # `encoding/json` binds `json`; `gopkg.in/yaml.v3` `yaml`; `.../cobra/v2` `cobra`;
@@ -232,6 +268,19 @@ def _external_names(
                     parts[-2] if len(parts) > 1 and _GO_MAJOR_RE.fullmatch(parts[-1]) else parts[-1]
                 )
                 names[rel].add(leaf.split(".", 1)[0])
+        if pf.lang == "python":
+            names[rel] |= _python_external_names(pf, external_specs.get(rel, ()))
+        if pf.lang in ("java", "kotlin"):
+            # `import static com.google.common.truth.Truth.assertThat;` binds `assertThat`.
+            for imp in getattr(pf, "import_details", []):
+                if (
+                    imp.name
+                    and imp.name != "*"
+                    and f"{imp.module}.{imp.name}" in external_specs.get(rel, ())
+                    and (imp.module.rpartition(".")[2], imp.name) not in jvm_defs
+                    and ("", imp.name) not in jvm_defs  # a Kotlin top-level function
+                ):
+                    names[rel].add(imp.alias or imp.name)
         if pf.lang not in ("javascript", "typescript", "tsx"):
             continue
         for imp in getattr(pf, "import_details", []):
@@ -239,6 +288,22 @@ def _external_names(
             if bound and imp.module in external_specs.get(rel, ()):
                 names[rel].add(bound)
     return names
+
+
+def _python_external_names(pf: Any, external_specs: Iterable[str]) -> set[str]:
+    """The names a Python file's imports of modules outside the repository bind
+    (`import urllib.request` binds `urllib`), less any it also binds, or defines, itself."""
+    specs = set(external_specs)
+    ext: set[str] = set()
+    internal = {s_.name for s_ in pf.symbols}
+    for imp in getattr(pf, "import_details", []):
+        if not imp.module or imp.module.startswith(".") or not imp.name:
+            continue
+        whole = imp.name == imp.module  # `import a.b`, not `from a import b`
+        bound = imp.alias or (imp.name.split(".")[0] if whole else imp.name)
+        is_ext = imp.module in specs or f"{imp.module}.{imp.name}" in specs
+        (ext if is_ext and imp.name != "*" else internal).add(bound)
+    return ext - internal
 
 
 _RUST_USE_HEAD_RE = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?use\s+(?:::)?(\w+)")
@@ -284,15 +349,15 @@ def _jvm_package(path: str) -> str:
 
 
 class _AllExcept:
-    """A container holding every symbol id but one (or, given None, every one)."""
+    """A container holding every symbol id but the excluded ones."""
 
     __slots__ = ("excluded",)
 
-    def __init__(self, excluded: str | None) -> None:
+    def __init__(self, excluded: set[str]) -> None:
         self.excluded = excluded
 
     def __contains__(self, item: object) -> bool:
-        return item != self.excluded
+        return item not in self.excluded
 
 
 class _FreeNames:
@@ -1552,9 +1617,17 @@ def _add_imports(
         )
         for target in import_targets(raw_imp, lang):
             resolved = resolve_import(target, rel, lang, file_index, ctx)
+            if resolved == rel:
+                continue  # a file never imports itself
             # A conditional export loads one of several files: each is a dependency.
-            for alt in js_condition_targets(target, lang, file_index, ctx) if resolved else ():
-                if alt != resolved:
+            # A Go import names a package: every file of it is imported, not one.
+            alts = (
+                go_package_files(target, ctx)
+                if lang == "go"
+                else js_condition_targets(target, lang, file_index, ctx)
+            )
+            for alt in alts if resolved else ():
+                if alt != resolved and alt != rel:
                     g.add_edge(
                         fid,
                         f"file:{alt}",
@@ -1565,7 +1638,8 @@ def _add_imports(
                         evidence=imp_evidence,
                         **forwards,
                         # Calls bind to one condition's file; the walk must not stop here.
-                        alternate=True,
+                        # A Go package's files are each plainly imported: no `alternate`.
+                        **({} if lang == "go" else {"alternate": True}),
                     )
             if resolved:
                 g.add_edge(
@@ -1723,6 +1797,7 @@ class _CallResolver:
     ):
         self.g, self.parsed, self.max_call_candidates = g, parsed, max_call_candidates
         self._declared_types: dict[tuple[str, str], str | None] = {}  # (file, receiver) -> type
+        self._head_types: dict[tuple[str, str], set[str]] = {}  # (file, receiver) -> its types
         self.imported_files: dict[str, set[str]] = defaultdict(set)
         for e in g.edges:
             if (
@@ -1868,7 +1943,11 @@ class _CallResolver:
         clean_base = (
             base.split("[")[0].split("<")[0].split("::")[-1].split("\\")[-1].split(".")[-1].strip()
         )
-        base_cands = self.by_name.get(clean_base, [])
+        base_cands = [c for c in self.by_name.get(clean_base, []) if c != exclude_sid]
+        # `urllib.request.Request` names the package's class, never a repo `Request`.
+        head, dot, _ = base.partition(".")
+        if dot and head in self.external_names.get(rel, ()):
+            return [], base_cands
         if scope and (pf := self.parsed.get(rel)) is not None and pf.lang == "python":
             text = base.split("[", 1)[0].strip()
             if text and all(part.isidentifier() for part in text.split(".")):
@@ -1988,7 +2067,14 @@ class _CallResolver:
         self, rel: str, callee: str, sites: Iterable[Record], free_only: bool
     ) -> bool:
         """A bare call of an externally imported name, or every receiver outside the repository."""
-        if free_only and callee in self.external_names.get(rel, ()):
+        # JVM calls are never `free_only`, but a bare one of a static-imported name is free too.
+        bare = free_only or (
+            self.parsed[rel].lang in ("java", "kotlin")
+            and bool(sites)
+            and all(cd.get("receiver") == "none" for cd in sites)
+            and not self.by_name_path.get((callee, rel))  # an own method shadows the import
+        )
+        if bare and callee in self.external_names.get(rel, ()):
             return True
         return bool(sites) and all(self._outside_receiver(rel, cd) for cd in sites)
 
@@ -2005,7 +2091,8 @@ class _CallResolver:
             return True
         head = cd.get("receiver_head", "")
         if re.fullmatch(r"[A-Z][a-z]\w*", root) and (
-            lang in ("java", "kotlin") or (lang == "csharp" and head.startswith("new "))
+            lang in ("java", "kotlin")
+            or (lang == "csharp" and (head.startswith("new ") or root in _CSHARP_BCL_TYPES))
         ):
             return True  # `List.of(...)`, `new List<int>().Add(1)`: a type the repo never defines
         return lang in (
@@ -2013,7 +2100,135 @@ class _CallResolver:
             "typescript",
             "tsx",
             "go",
+            "python",
         ) and root in self.external_names.get(rel, ())
+
+    def _jvm_neighbour_guess(
+        self, rel: str, cands: list[str], sites: Iterable[Record], attr_only: bool
+    ) -> bool:
+        """A Java/Kotlin/C#/JS/TS `x.m()` whose receiver names no home for any same-directory
+        method `m` only guesses at it."""
+        return (
+            attr_only
+            and self.parsed[rel].lang
+            in ("java", "kotlin", "csharp", "javascript", "typescript", "tsx")
+            and all("." in self.g.nodes[c].get("qualname", "") for c in cands)
+            and not any(
+                self.names_home(rel, cd, c)
+                or self._declared_names(rel, str(cd.get("receiver_head") or ""))
+                & self._cand_home(c)
+                for cd in sites
+                for c in cands
+            )
+        )
+
+    def _declared_names(self, rel: str, head: str) -> set[str]:
+        """Types `head` is declared or built with in `rel`: `Helper _helper;`, `pet: Pet`,
+        `var s = new ParseStatus()`. Scope is not tracked: every declaration in the file."""
+        key = (rel, head)
+        if key not in self._head_types:
+            types: set[str] = set()
+            if head.isidentifier():
+                text = _safe_read_bytes(Path(self.g.root) / rel).decode("utf-8", "replace")
+                h = re.escape(head)
+                for a, b, c in re.findall(
+                    rf"\b([A-Z]\w*)[ \t]*(?:<[^;(){{}}=\n]*>)?[ \t]+{h}[ \t]*[=;,)]"
+                    rf"|\b{h}[ \t]*:[ \t]*([A-Z]\w*)|\b{h}[ \t]*=[ \t]*new[ \t]+([A-Z]\w*)",
+                    text,
+                ):
+                    types.add(a or b or c)
+            self._head_types[key] = types
+        return self._head_types[key]
+
+    def _named_target(
+        self, rel: str, callee: str, sites: Sequence[Record], free_only: bool, all_cands: list[str]
+    ) -> tuple[list[str], str, int, bool] | None:
+        """The verdict when the call's own text settles it: external, or a named type's members."""
+        if self._stays_external(rel, callee, sites, free_only):
+            return [], "", 0, False
+        typed = self._type_qualified(rel, callee, sites, all_cands)
+        return None if typed is None else (typed, "static_type", 0, False)
+
+    def _type_qualified(
+        self, rel: str, callee: str, sites: Sequence[Record], all_cands: list[str]
+    ) -> list[str] | None:
+        """`Response.success()` in Java/Kotlin/C# names its type: only that type's members
+        qualify, never a same-named method of the caller's class or directory. None when the
+        call is not of that form; an empty list (external) when the type has no such member."""
+        if self.parsed[rel].lang == "rust":
+            return self._rust_type_path(rel, sites, all_cands)
+        if self.parsed[rel].lang not in ("java", "kotlin", "csharp") or not sites:
+            return None
+        heads = {str(cd.get("receiver_head") or "") for cd in sites}
+        if len(heads) != 1 or not all(cd.get("receiver") == "other" for cd in sites):
+            return None
+        head = heads.pop()
+        if not re.fullmatch(r"[A-Z]\w*", head) or head not in self.by_name:
+            return None
+        if own := [c for c in all_cands if head in self._cand_home(c)]:
+            return own
+        # `Child.parentStatic()`: a member `Child` inherits from a repo base.
+        types = [
+            cid
+            for cid in self.by_name[head]
+            if self.g.nodes[cid].get("kind") in ("class", "interface", "object", "struct")
+        ]
+        if inherited := [
+            m for cid in types for m in self._base_methods_with_uncertainty(cid, callee)[0]
+        ]:
+            return inherited
+        # External only when every base is the repo's: an unresolved one may hold it.
+        for cid in types:
+            crel, bases = self.class_bases.get(cid, ("", []))
+            if any(not self.match_bases(crel, b, exclude_sid=cid)[0] for b in bases):
+                return None
+        return []
+
+    def _go_types_on_attr(self, rel: str, cands: list[str], sites: Sequence[Record]) -> set[str]:
+        """Go types a member call names no home for: `r.Context()` never calls a `Context`."""
+        if self.parsed[rel].lang != "go":
+            return set()
+        return {
+            c
+            for c in cands
+            if self.g.nodes[c].get("kind") in _GO_TYPE_KINDS and self._free_on_attr(rel, c, sites)
+        }
+
+    def _rust_std_module(self, rel: str, head: str) -> bool:
+        """`io::Error` after `use std::io;` (or `use std::{fs, io}`): a std module's type."""
+        first, sep, _ = head.partition("::")
+        return bool(sep) and any(
+            re.match(
+                rf"\s*(?:pub(?:\([^)]*\))?\s+)?use\s+(?:std|core|alloc)::[\w:{{}}, ]*\b{re.escape(first)}\b",
+                raw,
+            )
+            for raw in self.parsed[rel].imports
+        )
+
+    def _rust_type_path(
+        self, rel: str, sites: Sequence[Record], all_cands: list[str]
+    ) -> list[str] | None:
+        """`File::open()`, `Walker::new()`: each site names a type, so only that type's members
+        qualify; a std path or std type the repo never defines (`HashSet::new`) is external.
+        None (the name tiers decide) when a site names no type (`crate::util::f()`,
+        `Self::new()`), an alias, a crate's type, or a repo type lacking it."""
+        heads = {str(cd.get("receiver_head") or "") for cd in sites}
+        types = {h.rpartition("::")[2] for h in heads}
+        if (
+            not sites
+            or not all(cd.get("receiver_static") and cd.get("receiver") == "other" for cd in sites)
+            or not all(re.fullmatch(r"[A-Z]\w*", t) and t != "Self" for t in types)
+        ):
+            return None
+        if all(
+            h.startswith(("std::", "core::", "alloc::")) or self._rust_std_module(rel, h)
+            for h in heads
+        ):
+            return []
+        if own := [c for c in all_cands if self._cand_home(c) & types]:
+            # `Config::default()` beside its own `struct Config`: that one, not a namesake.
+            return [c for c in own if self.g.nodes[c].get("path") == rel] or own
+        return [] if types <= _RUST_STD_TYPES - self.by_name.keys() else None
 
     def names_home(self, rel: str, cd: Record, cand: str) -> bool:
         """Whether a call's receiver visibly names where `cand` lives.
@@ -2317,8 +2532,9 @@ class _CallResolver:
         # Without receiver details only a top-level function may recurse.
         recurse_ok = callee in facts.may_recurse if callee in facts.details else not sym.parent
         # The caller is a candidate only when one of its calls can be a self-call.
-        pool: Container[str] = _AllExcept(None if recurse_ok else sid)
         sites = facts.details.get(callee, ())
+        excluded = self._go_types_on_attr(rel, all_cands, sites)
+        pool: Container[str] = _AllExcept(excluded if recurse_ok else {sid, *excluded})
         # Bare, and not through a local alias, so never one of a type's methods.
         free_only = self.parsed[rel].lang in BINDING_LANGS and bool(sites)
         free_only = free_only and all(
@@ -2326,8 +2542,8 @@ class _CallResolver:
         )
         if free_only:
             pool = _FreeNames(pool, self.methods)
-        if self._stays_external(rel, callee, sites, free_only):
-            return [], "", 0, False
+        if (early := self._named_target(rel, callee, sites, free_only, all_cands)) is not None:
+            return early
         scope_id = self.scope_of(rel, sym.parent)
         scope_members = self.members.get(scope_id, {}).get(callee, []) if scope_id else []
         if callee in facts.super_calls and callee not in facts.self_calls:
@@ -2382,9 +2598,11 @@ class _CallResolver:
             return tier2, "same_file", 1, False
         # A call through a local binding (a parameter shadowing the import) is
         # not a call of the import, so the imported file's symbols are no tier.
+        # Nor is a Python name no import binds: it falls to the name-only tiers.
         tier3, how = (
             ([], "")
-            if sites and all(cd.get("local") for cd in sites)
+            if (sites and all(cd.get("local") for cd in sites))
+            or self._unbound_python_name(rel, callee, sites)
             else self.tier3_imported(rel, callee, pool)
         )
         if tier3 and sites and all(cd.get("receiver") == "other" for cd in sites):
@@ -2405,19 +2623,74 @@ class _CallResolver:
         if tier4 := [
             c
             for c in self._drop_nested(self.by_name_dir.get((callee, rel_dir), []), attr_only)
-            if c in pool and not self._sealed_in_module(rel, c)
+            if c in pool
+            and not self._sealed_in_module(rel, c)
+            and not self._free_on_attr(rel, c, sites)
         ]:
-            return tier4, "same_module", 3, False
+            # `client.newBuilder()` is no call of a neighbouring class's `newBuilder`.
+            return tier4, "same_module", 3, self._jvm_neighbour_guess(rel, tier4, sites, attr_only)
         globals_ = [
             c
             for c in self._drop_nested(all_cands, attr_only)
-            if c in pool and not self._sealed_in_module(rel, c)
+            if c in pool
+            and not self._sealed_in_module(rel, c)
+            and not self._free_on_attr(rel, c, sites)
         ]
         if len(globals_) == 1:
-            return globals_, "unique_global_name", 4, False
+            return self._lone_global(rel, globals_, all_cands, sites, attr_only)
         if len(globals_) > 1:
             return self._jvm_visible(rel, globals_), "ambiguous_global_name", 5, False
         return [], "", 0, False
+
+    def _unbound_python_name(self, rel: str, callee: str, sites: Sequence[Record]) -> bool:
+        """A bare Python call of a name no import binds: importing `other_b` from `b`
+        does not make `b.dup` callable as `dup()`. A star import may bind anything."""
+        pf = self.parsed[rel]
+        return (
+            pf.lang == "python"
+            and bool(sites)
+            and all(cd.get("receiver") == "none" for cd in sites)
+            and callee not in self.import_bound.get(rel, {})
+            and not any(imp.name == "*" for imp in getattr(pf, "import_details", []))
+        )
+
+    def _free_on_attr(self, rel: str, cand: str, sites: Iterable[Record]) -> bool:
+        """`x.solo()` on a receiver that names no home for it never calls a top-level function
+        in Python, Go or Rust (Kotlin extension functions and JS object properties can be);
+        `rs::solo()` and an imported `mod.solo()` name one."""
+        node = self.g.nodes[cand]
+        return (
+            self.parsed[rel].lang in ("python", "go", "rust")
+            and (
+                node.get("kind") == "function"
+                # Go has no constructors: `r.Context()` is never a call of a `Context` struct.
+                or (self.parsed[rel].lang == "go" and node.get("kind") in _GO_TYPE_KINDS)
+            )
+            and "." not in node.get("qualname", "")
+            and bool(sites)
+            and all(
+                cd.get("receiver") == "other" and not self.names_home(rel, cd, cand) for cd in sites
+            )
+        )
+
+    def _lone_global(
+        self,
+        rel: str,
+        globals_: list[str],
+        all_cands: list[str],
+        sites: Iterable[Record],
+        attr_only: bool,
+    ) -> tuple[list[str], str, int, bool]:
+        """One name-only match: unique when the name has one definition. One survivor of several
+        is not unique, and a call on a receiver that names no home for it is a guess among them
+        (`session.request()`). Nested functions are no definitions an attribute call can reach:
+        `app.before_request()` with tests' local `def before_request()` stays unique."""
+        if len(self._drop_nested(all_cands, attr_only)) == 1:
+            # `factory.init(null)` on a javax type is no call of the repo's lone `CipherSuite.init`.
+            guess = self._jvm_neighbour_guess(rel, globals_, sites, attr_only)
+            return globals_, "unique_global_name", 4, guess
+        guess = attr_only and not any(self.names_home(rel, cd, globals_[0]) for cd in sites)
+        return globals_, "ambiguous_global_name", 5, guess
 
     @cached_property
     def _jvm_bases(self) -> set[str]:
@@ -2511,10 +2784,16 @@ class _CallResolver:
         # its type. An imported top-level function is never called on a `dict`.
         untyped = False
         if res_kind != "self_recursive" and callee in UNTYPED_RECEIVER_BUILTIN_METHODS:
-            is_imported_free = res_kind in IMPORT_RESOLUTION_KINDS and all(
-                self.g.nodes[c].get("kind") == "function"
-                and "." not in self.g.nodes[c].get("qualname", "")
-                for c in chosen
+            # Only a name the file imports: `context_map.get(k)` in a file importing `runtime`
+            # for other names is a builtin `get`, not `runtime.get`.
+            is_imported_free = (
+                res_kind in IMPORT_RESOLUTION_KINDS
+                and callee in self.import_bound.get(rel, {})
+                and all(
+                    self.g.nodes[c].get("kind") == "function"
+                    and "." not in self.g.nodes[c].get("qualname", "")
+                    for c in chosen
+                )
             )
             if not is_imported_free:
                 seen_recv: dict[tuple[bool, str], bool] = {}
@@ -2654,6 +2933,7 @@ class _CallResolver:
             if scip is not None and scip.base(rel, sid, sym, base, subtype, raw_base):
                 continue
             matched_base, base_cands = self.match_bases(rel, base, sym.parent, exclude_sid=sid)
+            matched_base = [c for c in matched_base if c != sid]  # a class never inherits itself
             if not matched_base:
                 self.g.stats["unresolved_bases"] += 1
                 continue
