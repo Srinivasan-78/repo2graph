@@ -298,6 +298,10 @@ LANG_CFG: dict[str, LangConfig] = {
             "method_declaration": "method",
             "type_spec": "type",
             "type_alias": "type",
+            # Interface methods (`method_spec` in older grammars) and `var F = func(){}`.
+            "method_elem": "method_signature",
+            "method_spec": "method_signature",
+            "var_spec": "maybe_function",
         },
         # `type_conversion_expression`: how `util.Generic[int](x)` parses.
         "call_types": {"call_expression", "type_conversion_expression"},
@@ -312,6 +316,10 @@ LANG_CFG: dict[str, LangConfig] = {
             "trait_item": "trait",
             "impl_item": "impl",
             "mod_item": "module",
+            "type_item": "type",
+            "union_item": "struct",
+            "macro_definition": "macro",
+            "function_signature_item": "method_signature",
         },
         "call_types": {"call_expression", "macro_invocation"},
         "import_types": {"use_declaration"},
@@ -349,6 +357,7 @@ LANG_CFG: dict[str, LangConfig] = {
             "struct_specifier": "struct",
             "union_specifier": "struct",
             "enum_specifier": "enum",
+            "preproc_function_def": "function",  # `#define F(x) ...`
         },
         "call_types": {"call_expression"},
         "import_types": {"preproc_include"},
@@ -430,6 +439,8 @@ LANG_CFG: dict[str, LangConfig] = {
             "function_declaration": "function",  # abstract `def abs: Int`
             "enum_definition": "enum",
             "package_object": "object",
+            "type_definition": "type",
+            "given_definition": "object",
         },
         "call_types": {"call_expression"},
         "import_types": {"import_declaration"},
@@ -485,6 +496,7 @@ LANG_CFG["typescript"]["kind_map"] = dict(
     abstract_class_declaration="class",
     internal_module="namespace",
     abstract_method_signature="method",
+    method_signature="method_signature",
     # TypeScript's grammar names the class-field node differently from
     # JavaScript's `field_definition`, so inheriting the map is not enough.
     public_field_definition="maybe_function",
@@ -825,6 +837,15 @@ _FIXED_NAMES = {
 }
 
 
+def _declared_name(src: bytes, node: Node, n: Node, lang: str) -> str:
+    """The text of `node`'s `name` field `n`, as its members qualify it."""
+    if n.type == "nested_namespace_specifier":  # C++ `a::b`
+        return ".".join(_text(src, c) for c in n.named_children)
+    if lang == "swift" and node.type == "class_declaration":
+        return _text(src, n).split("<")[0].strip()  # `extension Array<Int>` is `Array`
+    return _text(src, n).strip()
+
+
 def _name_of(src: bytes, node: Node, lang: str) -> str | None:
     if lang == "lua" and node.type == "assignment_statement":
         # shortcut: single assignment only; `a, b = f, g` is skipped.
@@ -854,7 +875,9 @@ def _name_of(src: bytes, node: Node, lang: str) -> str | None:
         node = node.parent
     n = node.child_by_field_name("name")
     if n is not None:
-        return _text(src, n).strip()
+        return _declared_name(src, node, n, lang)
+    if node.type == "given_definition":
+        return None  # anonymous: the fallback below would name it after its value
     if lang == "kotlin" and node.type == "function_declaration":
         # No `name` field; the generic fallback below misses `simple_identifier`.
         for c in node.children:
@@ -863,7 +886,8 @@ def _name_of(src: bytes, node: Node, lang: str) -> str | None:
         return None
     if lang == "rust" and node.type == "impl_item":
         t = node.child_by_field_name("type")
-        return _text(src, t) if t is not None else None
+        # `impl<T> W<T>` is `W`.
+        return _text(src, _generic_callee(t)) if t is not None else None
     # C-family: dig through declarators for the identifier
     if node.child_by_field_name("declarator") is not None:
         decl = _c_declared(node)
@@ -2281,6 +2305,8 @@ def _record_call(
     if redact and any(q in head for q in "\"'`"):
         # A chained call's receiver holds its arguments: `client(key="...").list()`.
         detail["receiver_head"] = redact_content(head)[0]
+    if node.type == "macro_invocation":
+        detail["macro"] = True  # `m!()` may name a `macro_rules!`; `m()` never does
     owner.call_details.append(detail)
     binds.call(owner, detail, node)
     if node.type == "macro_invocation":
@@ -2383,8 +2409,18 @@ def _unwrap_function(node: Node | None, allow_call: bool = False, depth: int = 3
 
 #: Symbol kinds whose member functions are methods (Python, C++, Rust `impl`, Kotlin, ...).
 _METHOD_OWNERS = frozenset(
-    {"class", "struct", "interface", "trait", "impl", "object", "protocol", "enum"}
+    {"class", "struct", "interface", "trait", "impl", "object", "protocol", "enum", "extension"}
 )
+
+
+#: The only place each grammar's signature node is a member of an interface or
+#: trait (not an `extern` block or an object type literal): (parent, grandparent).
+_SIGNATURE_HOMES = {
+    "go": ("interface_type", "type_spec"),
+    "rust": ("declaration_list", "trait_item"),
+    "typescript": ("interface_body", "interface_declaration"),
+    "tsx": ("interface_body", "interface_declaration"),
+}
 
 
 _C_SPECIFIERS = frozenset(
@@ -2404,6 +2440,10 @@ def _resolve_kind(
     """Settle a provisional `maybe_*` / `hcl` kind into a real kind (or None) and name."""
     if node.type in _C_SPECIFIERS and node.child_by_field_name("body") is None:
         return None, name  # `struct T *x;`, `enum E f(void)`: a use of the type, not its definition
+    if kind == "method_signature" or (lang == "go" and kind == "maybe_function"):
+        return _declaration_kind(node, lang, kind, owner), name
+    if node.type == "preproc_function_def":
+        return kind, name  # a macro is never a method, wherever it is written
     if kind == "maybe_function":
         if lang == "lua":
             value = node.child_by_field_name("value")
@@ -2441,7 +2481,27 @@ def _resolve_kind(
     if lang == "kotlin" and node.type == "class_declaration":
         if any(c.type == "interface" for c in node.children):
             return "interface", name
+    if lang == "swift" and node.type == "class_declaration":
+        if any(c.type == "extension" for c in node.children):
+            return "extension", name  # adds members to a type; declares none
     return (_function_kind(owner) if kind == "function" else kind), name
+
+
+def _declaration_kind(node: Node, lang: str, kind: str, owner: Symbol | None) -> str | None:
+    """A member signature of an interface/trait, or a Go `var F = func(){}`; else None."""
+    if kind == "method_signature":
+        up = node.parent
+        home = (up.type, up.parent.type if up.parent else "") if up is not None else None
+        return kind if home == _SIGNATURE_HOMES.get(lang) else None
+    # shortcut: package-level, one name and one value; `var a, b = f, g` is skipped.
+    value = node.child_by_field_name("value")
+    is_function = (
+        owner is None
+        and len(node.children_by_field_name("name")) == 1
+        and value is not None
+        and [c.type for c in value.named_children] == ["func_literal"]
+    )
+    return "function" if is_function else None
 
 
 def _is_bound_object(obj: Node | None) -> bool:
@@ -2569,6 +2629,11 @@ def _new_symbol(
     sym_scope = (*scope, clean_identifier(recv_type)) if recv_type else scope
     qualname = clean_identifier(".".join((*sym_scope, name)), MAX_QUALNAME_CHARS)
     start_line = node.start_point[0] + 1
+    # An extension never takes the plain key: that id belongs to the type it extends.
+    taken = used_keys | {qualname} if kind == "extension" else used_keys
+    key = disambiguate_key(qualname, start_line, taken)
+    if kind == "extension":
+        used_keys.add(key)
     sym = Symbol(
         name=name,
         qualname=qualname,
@@ -2576,7 +2641,7 @@ def _new_symbol(
         start_line=start_line,
         end_line=node.end_point[0] + 1,
         parent=".".join(sym_scope) or None,
-        key=disambiguate_key(qualname, start_line, used_keys),
+        key=key,
         parent_key=(owner.key if owner is not None and owner.key and not recv_type else ""),
         signature=_signature(src, node, redact),
         docstring=_docstring(src, node, lang, redact),
@@ -2783,7 +2848,7 @@ class ChunkedParsedFile(ParsedFile):
 # Bump whenever extraction output or a cache entry's shape changes: an older
 # cache is ignored wholesale, never half-read, so an incremental build can never
 # differ from a full one. The per-version history is in git.
-PARSE_CACHE_FORMAT = 26  # 26: route paths redacted, more secret rules; 25: review round 2 extraction (C/C++ operators, includes, typedefs; C# ctors, enums, members; PHP traits, enums, grouped use, include; Ruby mixins; Bash source; Swift init, protocols, modules; Java/Kotlin/Scala imports, annotations, Scala defs, Lua assigned functions); 24: 23's restriction undone (it dropped `got.extend` and zod's `inst._zod.parse`); 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
+PARSE_CACHE_FORMAT = 27  # 27: review round 3 (Swift extension kind; Rust generic impl names, type/union/macro_rules; C macros, `a::b` namespaces; Go/TS/Rust method signatures; Go func vars; Scala type/given); 26: route paths redacted, more secret rules; 25: review round 2 extraction (C/C++ operators, includes, typedefs; C# ctors, enums, members; PHP traits, enums, grouped use, include; Ruby mixins; Bash source; Swift init, protocols, modules; Java/Kotlin/Scala imports, annotations, Scala defs, Lua assigned functions); 24: 23's restriction undone (it dropped `got.extend` and zod's `inst._zod.parse`); 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
 
 
 def cache_entry(

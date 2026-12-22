@@ -655,6 +655,8 @@ class ScipResolver:
             elif name:
                 refs.setdefault(line, []).append((col, key, name))
         for sym in pf.symbols:
+            if sym.kind == "method_signature":
+                continue  # never a call target; unmapped, the heuristics decide
             found = {k for k, name, _kind in defs.get(sym.start_line, ()) if name == sym.name}
             if len(found) == 1:
                 owners.setdefault(found.pop(), set()).add(f"sym:{rel}::{symbol_key(sym)}")

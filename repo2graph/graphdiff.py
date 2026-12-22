@@ -1549,7 +1549,7 @@ _CONTENT_COLLECTED_EXTS = frozenset(
 
 
 _CALLER_EDGES = frozenset({"CALLS", "REFERENCES", "READS", "TESTS", "INJECTS"})
-_CLASS_KINDS = frozenset({"class", "struct", "object", "interface", "trait"})
+_CLASS_KINDS = frozenset({"class", "struct", "object", "interface", "trait", "extension"})
 #: Decorators that register a handler for a framework to call: `@bp.route`, `@app.get`,
 #: `@celery.task`, `@receiver(post_save)`, `@app.on_event`.
 _REGISTERING_RE = re.compile(

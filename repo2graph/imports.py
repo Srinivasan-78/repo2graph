@@ -65,7 +65,7 @@ _IMPORT_RE = {
 _RUST_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
 
 
-def _rust_use_paths(tree: str, prefix: str = "") -> list[str]:
+def _rust_use_paths(tree: str, prefix: str = "", level: int = 0) -> list[str]:
     """Every full path of a `use` tree: `a::{b, c::{self, d as e}}` -> `a::b`, `a::c`, `a::c::d`."""
     head, brace, rest = tree.partition("{")
     if not brace:
@@ -85,8 +85,8 @@ def _rust_use_paths(tree: str, prefix: str = "") -> list[str]:
             if item == "self":
                 out.append(prefix.rstrip(":"))
             # shortcut: 16 nested groups; no real `use` comes near it.
-            elif item and prefix.count("::") < 16:
-                out += _rust_use_paths(item, prefix)
+            elif item and level < 16:
+                out += _rust_use_paths(item, prefix, level + 1)
     return out
 
 
