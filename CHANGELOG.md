@@ -56,7 +56,7 @@ makes keeping it current a release-blocking step rather than a good intention.
   the calls inside them have a caller: Express's `lib/` went from 129 to 234 symbols.
 - A Go import links every non-test file of the imported package (up to 100), not the
   alphabetically first one: "who imports `command.go`" in cobra answered nobody.
-- A secret in a template literal under a quoted key (`{ 'secret': \`...\` }`) is redacted, as the
+- A secret in a template literal under a quoted key (`` { 'secret': `...` } ``) is redacted, as the
   same value in `'...'` or `"..."` already was.
 - Secret redaction is about 2.7x faster on source files and 2x on chunks, with byte-identical
   output: a rule that cannot span lines scans only the lines holding its literals, and
