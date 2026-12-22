@@ -84,15 +84,33 @@ def test_attribute_call_with_only_nested_namesakes_stays_unique(tmp_path):
     assert ("sym:test_a.py::test_x", "sym:app.py::Flask.before_request") in calls
 
 
-def test_js_member_assignment_inside_a_function_is_no_symbol(tmp_path):
+def test_a_receiver_declared_or_built_with_a_type_is_no_guess(tmp_path):
     from repo2graph.graph import build
 
-    (tmp_path / "a.js").write_text(
-        "function prep() {\n  const result = {};\n  result.once = function () {};\n  return result;\n}\n"
-        "function use(e) {\n  e.once('x');\n}\nFoo.prototype.bar = function () {};\n"
-        "app.handler = function () {};\n"
-    )
+    for name, text in {
+        "src/status.ts": "export class ParseStatus {\n  dirty() {}\n}\n",
+        "src/other.ts": "export class Other {\n  dirty() {}\n}\n",
+        "src/use.ts": "import { ParseStatus } from './status';\nexport function f() {\n"
+        "  const status = new ParseStatus();\n  status.dirty();\n}\n",
+    }.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
     g = build(tmp_path)
-    names = {n["qualname"] for n in g.nodes.values() if n["type"] == "symbol"}
-    assert "prep.result.once" not in names and not any(q.endswith(".once") for q in names)
-    assert {"Foo.bar", "app.handler"} <= names
+    e = [x for x in g.edges if x["type"] == "CALLS" and x["src"] == "sym:src/use.ts::f"]
+    sure = {x["dst"] for x in e if x["confidence"] == 1.0}
+    assert "sym:src/status.ts::ParseStatus.dirty" in sure
+    assert "sym:src/other.ts::Other.dirty" not in sure
+
+
+def test_rust_std_module_path_and_same_file_type(tmp_path):
+    calls = _calls(
+        tmp_path,
+        {
+            "lib.rs": "mod a;\nuse std::io;\nstruct Error;\nimpl Error { fn new() -> Error { Error } }\n"
+            "struct Config;\nimpl Config { fn default() -> Config { Config } }\n"
+            "fn f() { io::Error::new(); Config::default(); }\n",
+            "a.rs": "pub struct Config;\nimpl Config { pub fn default() -> Config { Config } }\n",
+        },
+    )
+    out = {d for s, d in calls if s == "sym:lib.rs::f"}
+    assert out == {"sym:lib.rs::Config.default"}

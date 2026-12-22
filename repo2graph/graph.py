@@ -207,7 +207,8 @@ _CSHARP_BCL_TYPES = frozenset(
     " Convert Path File Directory Environment Interlocked Volatile Debug Trace Activator Encoding"
     " Regex Thread Monitor Buffer BitConverter Uri Stopwatch GC Marshal Nullable Tuple"
     " ValueTuple Enum Object Int32 Int64 Double Decimal Boolean Char Delegate Expression"
-    " ArgumentNullException ArgumentException ObjectDisposedException ImmutableArray".split()
+    " ArgumentNullException ArgumentException ObjectDisposedException ImmutableArray Random"
+    " TimeProvider Activity CancellationTokenSource".split()
 )
 #: Rust std types a `Type::f()` path names when the repo defines none of that name.
 _RUST_STD_TYPES = frozenset(
@@ -1795,6 +1796,7 @@ class _CallResolver:
     ):
         self.g, self.parsed, self.max_call_candidates = g, parsed, max_call_candidates
         self._declared_types: dict[tuple[str, str], str | None] = {}  # (file, receiver) -> type
+        self._head_types: dict[tuple[str, str], set[str]] = {}  # (file, receiver) -> its types
         self.imported_files: dict[str, set[str]] = defaultdict(set)
         for e in g.edges:
             if (
@@ -2110,8 +2112,32 @@ class _CallResolver:
             and self.parsed[rel].lang
             in ("java", "kotlin", "csharp", "javascript", "typescript", "tsx")
             and all("." in self.g.nodes[c].get("qualname", "") for c in cands)
-            and not any(self.names_home(rel, cd, c) for cd in sites for c in cands)
+            and not any(
+                self.names_home(rel, cd, c)
+                or self._declared_names(rel, str(cd.get("receiver_head") or ""))
+                & self._cand_home(c)
+                for cd in sites
+                for c in cands
+            )
         )
+
+    def _declared_names(self, rel: str, head: str) -> set[str]:
+        """Types `head` is declared or built with in `rel`: `Helper _helper;`, `pet: Pet`,
+        `var s = new ParseStatus()`. Scope is not tracked: every declaration in the file."""
+        key = (rel, head)
+        if key not in self._head_types:
+            types: set[str] = set()
+            if head.isidentifier():
+                text = _safe_read_bytes(Path(self.g.root) / rel).decode("utf-8", "replace")
+                h = re.escape(head)
+                for a, b, c in re.findall(
+                    rf"\b([A-Z]\w*)[ \t]*(?:<[^;(){{}}=\n]*>)?[ \t]+{h}[ \t]*[=;,)]"
+                    rf"|\b{h}[ \t]*:[ \t]*([A-Z]\w*)|\b{h}[ \t]*=[ \t]*new[ \t]+([A-Z]\w*)",
+                    text,
+                ):
+                    types.add(a or b or c)
+            self._head_types[key] = types
+        return self._head_types[key]
 
     def _named_target(
         self, rel: str, callee: str, sites: Sequence[Record], free_only: bool, all_cands: list[str]
@@ -2129,7 +2155,7 @@ class _CallResolver:
         qualify, never a same-named method of the caller's class or directory. None when the
         call is not of that form; an empty list (external) when the type has no such member."""
         if self.parsed[rel].lang == "rust":
-            return self._rust_type_path(sites, all_cands)
+            return self._rust_type_path(rel, sites, all_cands)
         if self.parsed[rel].lang not in ("java", "kotlin", "csharp") or not sites:
             return None
         heads = {str(cd.get("receiver_head") or "") for cd in sites}
@@ -2167,7 +2193,20 @@ class _CallResolver:
             if self.g.nodes[c].get("kind") in _GO_TYPE_KINDS and self._free_on_attr(rel, c, sites)
         }
 
-    def _rust_type_path(self, sites: Sequence[Record], all_cands: list[str]) -> list[str] | None:
+    def _rust_std_module(self, rel: str, head: str) -> bool:
+        """`io::Error` after `use std::io;` (or `use std::{fs, io}`): a std module's type."""
+        first, sep, _ = head.partition("::")
+        return bool(sep) and any(
+            re.match(
+                rf"\s*(?:pub(?:\([^)]*\))?\s+)?use\s+(?:std|core|alloc)::[\w:{{}}, ]*\b{re.escape(first)}\b",
+                raw,
+            )
+            for raw in self.parsed[rel].imports
+        )
+
+    def _rust_type_path(
+        self, rel: str, sites: Sequence[Record], all_cands: list[str]
+    ) -> list[str] | None:
         """`File::open()`, `Walker::new()`: each site names a type, so only that type's members
         qualify; a std path or std type the repo never defines (`HashSet::new`) is external.
         None (the name tiers decide) when a site names no type (`crate::util::f()`,
@@ -2180,10 +2219,14 @@ class _CallResolver:
             or not all(re.fullmatch(r"[A-Z]\w*", t) and t != "Self" for t in types)
         ):
             return None
-        if all(h.startswith(("std::", "core::", "alloc::")) for h in heads):
+        if all(
+            h.startswith(("std::", "core::", "alloc::")) or self._rust_std_module(rel, h)
+            for h in heads
+        ):
             return []
         if own := [c for c in all_cands if self._cand_home(c) & types]:
-            return own
+            # `Config::default()` beside its own `struct Config`: that one, not a namesake.
+            return [c for c in own if self.g.nodes[c].get("path") == rel] or own
         return [] if types <= _RUST_STD_TYPES - self.by_name.keys() else None
 
     def names_home(self, rel: str, cd: Record, cand: str) -> bool:

@@ -51,9 +51,10 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- A member call on a receiver declared or built with a type (`Helper _helper;`, `pet: Pet`, `const s = new ParseStatus()`) is no guess when that type holds the method.
+- Rust `io::Error::new()` after `use std::io` is std's, and `Config::default()` beside its own `struct Config` binds to that one, not a namesake elsewhere.
 - In JS and TS, `z.string()` on a receiver that names no home for it is a low-confidence guess at a neighbouring class's `string`, not a confident call, as in Java, Kotlin and C#.
 - `app.before_request()` stays a confident `unique_global_name` call when the name's other definitions are nested functions, which no attribute call reaches.
-- A JS `obj.prop = function` inside a function body is no symbol (parse cache 23): `result.once = ...` in one method took every `x.once()` call in the repo. Top-level and `.prototype` assignments still are.
 - A Java or Kotlin static import of a repo method binds its bare calls again, and a class's own same-named method wins over an external static import.
 - C# treats only well-known .NET types (`Task`, `Math`, `Path`, ...) as external call receivers, so an inherited `Context` property's calls bind again.
 - A Rust path call is external only through `std::`/`core::`/`alloc::` or a std type the repo never defines; a `use ... as` alias falls back to name resolution.
