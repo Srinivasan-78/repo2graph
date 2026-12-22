@@ -41,7 +41,7 @@ _IMPORT_RE = {
     ),
     "js": re.compile(r"""['"]([^'"]+)['"]"""),
     "go": re.compile(r"""['"]([^'"]+)['"]"""),
-    "rust": re.compile(r"use\s+([\w:]+)"),
+    "rust": re.compile(r"\buse\s+([^;]+)"),
     "java": JAVA_IMPORT_RE,
     "c": re.compile(r"""[<"]([^>"]+)[>"]"""),
     # C# `using System.Text;` / `using static System.Math;` / `using J = A.B.C;`
@@ -59,6 +59,34 @@ _IMPORT_RE = {
     # Terraform `source = "./modules/vpc"` inside a `module` block
     "hcl": re.compile(r'source\s*=\s*"([^"]+)"'),
 }
+
+
+_RUST_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
+
+
+def _rust_use_paths(tree: str, prefix: str = "") -> list[str]:
+    """Every full path of a `use` tree: `a::{b, c::{self, d as e}}` -> `a::b`, `a::c`, `a::c::d`."""
+    head, brace, rest = tree.partition("{")
+    if not brace:
+        path = re.split(r"\s+as\s", tree)[0]
+        path = prefix + "".join(path.split()).removesuffix("*").strip(":")
+        path = path.removesuffix("::self").rstrip(":")
+        return [path] if path else []
+    prefix += "".join(head.split()).lstrip(":")
+    inner = rest.rpartition("}")[0]
+    out: list[str] = []
+    depth = start = 0
+    for i, ch in enumerate(inner + ","):
+        depth += (ch == "{") - (ch == "}")
+        if ch == "," and depth == 0:
+            item = inner[start:i].strip()
+            start = i + 1
+            if item == "self":
+                out.append(prefix.rstrip(":"))
+            # shortcut: 16 nested groups; no real `use` comes near it.
+            elif item and prefix.count("::") < 16:
+                out += _rust_use_paths(item, prefix)
+    return out
 
 
 def import_targets(raw: str, lang: str) -> list[str]:
@@ -105,6 +133,9 @@ def import_targets(raw: str, lang: str) -> list[str]:
         if not m:
             return []
         return [m.group(1)]
+    if lang == "rust":
+        m = _IMPORT_RE["rust"].search(_RUST_COMMENT_RE.sub(" ", raw))
+        return list(dict.fromkeys(_rust_use_paths(m.group(1))))[:64] if m else []
     # Kotlin/Scala import with `import a.b.C`, like Java; C# uses
     # `using`, PHP uses `use A\B` — both need their own pattern, not Java's.
     key = {
@@ -127,10 +158,7 @@ def import_targets(raw: str, lang: str) -> list[str]:
         m = _JS_EXPORT_RE.match(code)
         q = rx.search(code, m.end("src")) if m is not None and m["src"] else None
         return [q.group(1)] if q else []
-    targets = [m.group(1) for m in rx.finditer(raw)][:4]
-    if lang == "rust":
-        targets = [t.rstrip(":") for t in targets]
-    return targets
+    return [m.group(1) for m in rx.finditer(raw)][:4]
 
 
 def path_index(file_index: Iterable[str]) -> dict[str, Any]:
@@ -448,16 +476,54 @@ def _rust_under(base_dir: Path, parts: list[str]) -> list[str]:
     return cands
 
 
-def _rust_cands(target: str, src_dir: Path, ctx: dict[str, Any]) -> list[str]:
+def rust_outside_inline_mods(target: str, depth: int) -> str:
+    """`super::x` written inside `depth` inline `mod {}` blocks, as seen from the file:
+    each block absorbs one `super` (`mod tests { use super::*; }` is this file)."""
+    parts = target.split("::")
+    if not depth or parts[0] != "super":
+        return target
+    while depth and parts and parts[0] == "super":
+        parts, depth = parts[1:], depth - 1
+    if parts[:1] != ["super"]:
+        parts = ["self", *parts]
+    return "::".join(parts)
+
+
+def _rust_module_dir(from_path: str) -> Path:
+    """The folder a file's child modules live in: `a/b.rs` -> `a/b`, `a/mod.rs` -> `a`."""
+    p = Path(from_path)
+    crate_root = p.parent.name == "bin" or (
+        p.parent.name in ("tests", "examples", "benches") and "src" not in p.parts
+    )
+    if crate_root or p.name in ("mod.rs", "lib.rs", "main.rs"):
+        return p.parent
+    return p.parent / p.stem
+
+
+def _rust_relative(parts: list[str], from_path: str) -> list[str]:
+    """`self::` / `super::`, resolved from the importing module."""
+    base = _rust_module_dir(from_path)
+    at_self = parts[0] == "self"
+    if at_self:
+        parts = parts[1:]
+    while parts and parts[0] == "super":
+        base, parts, at_self = base.parent, parts[1:], False
+    cands = _rust_under(base, parts) if parts else []
+    if len(parts) <= 1:  # an item of `base` itself, or `base` named whole
+        if at_self:
+            cands.append(from_path)
+        else:
+            cands += _rust_stem(base.as_posix())
+            cands += [(base / "lib.rs").as_posix(), (base / "main.rs").as_posix()]
+    return cands
+
+
+def _rust_cands(target: str, from_path: str, ctx: dict[str, Any]) -> list[str]:
     parts = target.rstrip(":").split("::")
     crate_name = ctx.get("rust_crate")
-    if parts[0] == "self":
-        return _rust_under(src_dir, parts[1:]) if parts[1:] else []
-    if parts[0] == "super":
-        base_dir = src_dir
-        while parts and parts[0] == "super":
-            base_dir, parts = base_dir.parent, parts[1:]
-        return _rust_under(base_dir, parts) if parts else _rust_stem(base_dir.as_posix())
+    src_dir = Path(from_path).parent
+    if parts[0] in ("self", "super"):
+        return _rust_relative(parts, from_path)
     crates: dict[str, str] = ctx.get("rust_crates") or {}
     here = src_dir.as_posix()
     own = max(
@@ -584,7 +650,7 @@ def resolve_import(
         named = ctx["by_name"].get(rel.split("/")[-1], [])
         cands = [rel, *[p for p in named if p.endswith(rel)][:1]]
     elif lang == "rust":
-        cands = _rust_cands(target, src_dir, ctx)
+        cands = _rust_cands(target, from_path, ctx)
     elif lang == "csharp":
         cands = _csharp_cands(target, ctx)
     elif lang == "php":

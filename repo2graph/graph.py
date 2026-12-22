@@ -55,6 +55,7 @@ from .imports import (
     path_index,
     repo_context,
     resolve_import,
+    rust_outside_inline_mods,
 )
 from .parse import (  # noqa: F401
     CONFIG_EXT,
@@ -1615,8 +1616,14 @@ def _add_imports(
             or (lang == "rust" and re.match(r"pub(?:\([^)]*\))?\s+use\b", raw_imp.lstrip()))
             else {}
         )
+        inline_mods = 0
+        if lang == "rust" and imp_line is not None:
+            inline_mods = sum(
+                s.kind == "module" and s.start_line <= imp_line <= s.end_line for s in pf.symbols
+            )
         for target in import_targets(raw_imp, lang):
-            resolved = resolve_import(target, rel, lang, file_index, ctx)
+            path = rust_outside_inline_mods(target, inline_mods)
+            resolved = resolve_import(path, rel, lang, file_index, ctx)
             if resolved == rel:
                 continue  # a file never imports itself
             # A conditional export loads one of several files: each is a dependency.
@@ -1883,10 +1890,11 @@ class _CallResolver:
             g, parsed, file_index, ctx, self.members, self.match_bases
         )
         # Members of a type: what a bare call can never name in BINDING_LANGS.
+        # A TS `namespace`'s functions are not: its own code calls them bare.
         self.methods = {
             m
             for scope, named in self.members.items()
-            if g.nodes.get(scope, {}).get("kind") not in ("function", "method")
+            if g.nodes.get(scope, {}).get("kind") not in ("function", "method", "namespace")
             for ids in named.values()
             for m in ids
         }
