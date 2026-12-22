@@ -803,6 +803,9 @@ deleted definitions carry their own reasons too):
 - **Two indexes are compared and either lacks `index.state.json`.** With
   `FROM`/`TO`, a body-only edit (`x + 1` to `x + 2`) changes no node or edge;
   it is found by comparing the per-file sha256 each build records there.
+- **A build left files out.** With `FROM`/`TO`, neither index hashed a skipped file (binary,
+  vendor, secret, dotfile, over the size limit, or cut by `--include`/`--exclude`), so an edit
+  to one cannot be seen. In both modes, test files cut by those filters are reported.
 
 A change outside every symbol (a constant, an import) is a change to the whole
 module: every symbol in the file is treated as changed, and so is every symbol of

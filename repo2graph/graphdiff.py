@@ -842,7 +842,44 @@ def _index_pair_spans(index: Any, old_index_dir: str | Path) -> DiffSpans:
             touched.add(nid[4:].split("::")[0])
     out.update({f.replace("\\", "/"): [] for f in touched})
     out.deleted = deleted
+    out.incomplete += _unhashed_reasons(old_index_dir, index.dir)
     return out
+
+
+#: stats.json counts of files a build saw and did not hash. Not `.gitignore`d ones:
+#: a base-commit diff never lists those either.
+_UNHASHED_STATS = tuple(
+    f"skipped_{k}"
+    for k in ("binary", "vendor", "vendor_dir", "secret", "too_large", "lfs", "dotfile")
+)
+
+
+def _build_filters(index_dir: str | Path) -> tuple[list[str], list[str], list[str]]:
+    """(include globs, exclude globs, extra excluded directory names) a build ran with."""
+    f = _read_json(index_dir, "index.state.json").get("filters")
+    f = f if isinstance(f, dict) else {}
+    include, exclude, dirs = (
+        [str(x) for x in f.get(k) or ()] for k in ("include", "exclude", "extra_exclude_dirs")
+    )
+    return include, exclude, dirs
+
+
+def _unhashed_reasons(*index_dirs: str | Path) -> list[str]:
+    """Why comparing two builds cannot see every edit: neither hashed what it skipped."""
+    skipped: set[str] = set()
+    filtered = False
+    for d in index_dirs:
+        stats = _read_json(d, "stats.json")
+        skipped |= {k for k in _UNHASHED_STATS if stats.get(k)}
+        filtered = filtered or any(_build_filters(d))
+    if filtered:
+        skipped.add("include/exclude filters")
+    if not skipped:
+        return []
+    return [
+        f"a build left files out ({', '.join(sorted(skipped))}), and two indexes cannot "
+        "show whether those changed; use --base-commit or run the full suite"
+    ]
 
 
 def _drop_index_output(
@@ -2431,12 +2468,40 @@ def _runner_collects(path: str) -> bool:
             return True
         if ext in _C_FAMILY_EXTS and _C_TEST_STEM_RE.fullmatch(stem):
             return True  # gtest's colocated `util/coding_test.cc` (LevelDB, Abseil)
-        # .NET test projects: `Calc.Tests/`, `Calc.UnitTests/`, `CalcTests/`.
-        return ext == "cs" and any(f.endswith(("tests", ".test")) for f in folders)
+        # .NET test projects: `Calc.Tests/`, `Calc.UnitTests/`, `CalcTests/`, `UnitTest/`.
+        # Not a bare `test` suffix: that claims `Latest/` and `Contest/`.
+        suffixes = ("tests", ".test", "unittest", "integrationtest")
+        return ext == "cs" and any(f.endswith(suffixes) for f in folders)
     if base == "main.rs" and len(folders) >= 2 and folders[-2] == "tests":
         return True  # cargo `tests/integ/main.rs`
     lower = base.lower()
     return "spec" in folders and lower.endswith(("spec.js", "spec.mjs", "spec.cjs", "spec.ts"))
+
+
+_JUNIT_RE = re.compile(r"@(?:[\w.]+\.)?(?:Test|ParameterizedTest|RepeatedTest|TestFactory)\b")
+
+
+def _annotated_java_test(root: Any, path: str) -> bool:
+    return (
+        path.endswith(".java")
+        and "src/test/" in path
+        and _JUNIT_RE.search(_source(root, path) or "") is not None
+    )
+
+
+def _gradle_only(root: Any, path: str) -> bool:
+    """Whether the nearest build file above `path` is Gradle's, with no `pom.xml` beside it."""
+    base = Path(root or ".")
+    parts = path.split("/")[:-1]
+    while True:
+        folder = base.joinpath(*parts)
+        if (folder / "pom.xml").is_file():
+            return False
+        if (folder / "build.gradle").is_file() or (folder / "build.gradle.kts").is_file():
+            return True
+        if not parts:
+            return False
+        parts.pop()
 
 
 def _ava_collects(path: str) -> bool:
@@ -2502,6 +2567,8 @@ class _TestWalk:
             if e.get("capped_candidates") and e.get("type") == "CALLS":
                 self.capped_by_name[self._name(e.get("dst", ""))].append(e)
         self.tests: set[str] = set()
+        # Java tests under `src/test` that Surefire's default names leave out.
+        self.surefire_skipped: set[str] = set()
         # Files that define a function or class: one that defines none (a barrel, a config
         # module, Express wiring) can only pass on what it imports, so importers walk through it.
         self.has_symbols = {
@@ -2570,6 +2637,11 @@ class _TestWalk:
             or self._pytest_collects(path)
         ):
             self.tests.add(path)
+        elif _annotated_java_test(self.root, path):
+            if _gradle_only(self.root, path):
+                self.tests.add(path)  # `useJUnitPlatform()` runs any annotated class
+            else:
+                self.surefire_skipped.add(path)
         # else a helper under a test directory (`tests/_server.py`, `test/fixtures/x.ts`):
         # no runner collects it, and the walk still passes through it to its callers.
 
@@ -3071,6 +3143,179 @@ def _unread_test_reasons(
     return reasons
 
 
+#: A class or method Spring builds into its context.
+_SPRING_BEAN_RE = re.compile(
+    r"@(?:[\w.]+\.)?(?:Component|Service|Repository|Configuration|Controller|RestController"
+    r"|ControllerAdvice|RestControllerAdvice|Bean)\b"
+)
+#: A test that loads an application context: it runs beans it never names.
+_SPRING_TEST_RE = re.compile(
+    r"@(?:[\w.]+\.)?(?:SpringBootTest|ContextConfiguration|SpringJUnitConfig|SpringJUnitWebConfig"
+    r"|WebMvcTest|WebFluxTest|DataJpaTest|JdbcTest|JsonTest|RestClientTest)\b"
+)
+_SPRING_SHARED_RE = re.compile(r"\babstract\s+class\b|@interface\b|\bannotation\s+class\b")
+
+
+def _spring_context_tests(index: Any, walk: _TestWalk, spans: Any, root: Any) -> list[str]:
+    """Select the context tests when a changed or reached JVM file declares a bean."""
+    reached = {p.replace("\\", "/") for p in spans}
+    reached |= {walk._path_of(n) for n in walk.visited | walk.impacted}
+    if not any(
+        p.endswith((".java", ".kt"))
+        and "src/test/" not in p
+        and _SPRING_BEAN_RE.search(_source(root, p) or "")
+        for p in reached
+    ):
+        return []
+    shared = []
+    for f in {str(n.get("path") or "").replace("\\", "/") for n in index.nodes.values()}:
+        if not f.endswith((".java", ".kt")) or not walk._test_like(f):
+            continue
+        src = _source(root, f) or ""
+        if _SPRING_TEST_RE.search(src):
+            walk.record_test_path(f)
+            if _SPRING_SHARED_RE.search(src):
+                shared.append(f)
+    if not shared:
+        return []
+    return [
+        f"a changed Spring bean is loaded by the context declared in {', '.join(sorted(shared)[:5])}, "
+        "and the tests inheriting that base class or annotation may be missing"
+    ]
+
+
+def _repo_files(root: Any) -> list[str]:
+    """Every file of the checkout, indexed or not."""
+    from .discovery import _git_files, _walk_files
+    from .parse import DEFAULT_SKIP_DIRS
+
+    base = Path(root or ".").resolve()
+    files = _git_files(base)
+    if files is None:
+        files = _walk_files(base, skip_dirs=set(DEFAULT_SKIP_DIRS))
+    return [p.relative_to(base).as_posix() for p in files if p.is_relative_to(base)]
+
+
+def _excluded_tests(index: Any, root: Any) -> list[str]:
+    """Test files the build's own filters kept out of the index."""
+    from .discovery import matches_any
+
+    include, exclude, dirs = _build_filters(index.dir)
+    if not (include or exclude or dirs):
+        return []
+    out = sorted(
+        f
+        for f in _repo_files(root)
+        if (is_test_path(f) or _runner_collects(f))
+        and (f.endswith(".bats") or _looks_like_code(f))
+        and (
+            (include and not matches_any(f, include))
+            or matches_any(f, exclude)
+            or set(f.split("/")[:-1]) & set(dirs)
+        )
+    )
+    if not out:
+        return []
+    return [
+        f"the index was built without {len(out)} test file(s) ({', '.join(out[:5])}), "
+        "so whether they exercise the change is unknown"
+    ]
+
+
+def _bats_tests(walk: _TestWalk, spans: Any, module_level: set[str], root: Any) -> list[str]:
+    """Select the bats tests naming a shell script whose top-level code changed: `run
+    ./deploy.sh` leaves no edge."""
+    scripts = [
+        p
+        for p in (k.replace("\\", "/") for k in spans)
+        if (p in module_level or p not in walk.has_symbols)
+        and (
+            p.endswith((".sh", ".bash"))
+            or re.match(r"#!.*\b(?:ba)?sh\b", _source(root, p) or "") is not None
+        )
+    ]
+    if not scripts:
+        return []
+    files = _repo_files(root)
+    bats = [f for f in files if f.endswith(".bats")]
+    if not bats:
+        return []
+    unsure = []
+    for script in scripts:
+        rx = re.compile(rf"(?<![\w.-]){re.escape(script.rpartition('/')[2])}(?![\w.-])")
+        named = [f for f in bats if rx.search(_source(root, f) or "")]
+        walk.tests.update(named)
+        # Another script running it is a path no name match in a bats file shows.
+        if not named or any(
+            f != script and f.endswith((".sh", ".bash")) and rx.search(_source(root, f) or "")
+            for f in files
+        ):
+            unsure.append(script)
+    if not unsure:
+        return []
+    return [
+        f"top-level shell code changed ({', '.join(unsure[:5])}) and the bats tests running "
+        "it, directly or through another script, cannot all be told apart"
+    ]
+
+
+_C_SOURCE_EXTS = (".c", ".cc", ".cpp", ".cxx")
+#: Lines that define nothing another file could read.
+_C_INERT_RE = re.compile(
+    r"\s*(?:$|//|/\*|\*|#|using\b|namespace\b|extern\s+\"C\"|[{}();]*\s*(?://.*)?$)"
+)
+
+
+def _c_global_reasons(index: Any, spans: Any, module_level: set[str], root: Any) -> list[str]:
+    """A C/C++ file-scope value changed: code reads it through a header, with no edge."""
+    changed = []
+    for rel, line_spans in spans.items():
+        path = rel.replace("\\", "/")
+        if path not in module_level or not path.endswith(_C_SOURCE_EXTS):
+            continue
+        inside = {
+            i
+            for n in index.nodes.values()
+            if n.get("type") == "symbol"
+            and n.get("kind") != "namespace"
+            and str(n.get("path") or "").replace("\\", "/") == path
+            for i in range(int(n.get("start_line") or 0), int(n.get("end_line") or -1) + 1)
+        }
+        for i, ln in enumerate((_source(root, path) or "").splitlines(), 1):
+            if i in inside or _C_INERT_RE.match(ln):
+                continue
+            if line_spans:
+                hit = any(a <= i <= b for a, b in line_spans)
+            else:  # a whole-file span: only a file that defines a value at all
+                hit = not ln[0].isspace() and "=" in ln
+            if hit:
+                changed.append(path)
+                break
+    if not changed:
+        return []
+    return [
+        f"file-scope code changed in {', '.join(sorted(changed)[:5])}; a global or constant "
+        "there is read through a header with no call edge, so its tests may be missing"
+    ]
+
+
+def _framework_reasons(
+    index: Any, walk: _TestWalk, spans: Any, module_level: set[str], root: Any
+) -> list[str]:
+    """Tests a framework or runner reaches with no edge: selected where they can be told."""
+    reasons = _spring_context_tests(index, walk, spans, root)
+    reasons += _bats_tests(walk, spans, module_level, root)
+    reasons += _c_global_reasons(index, spans, module_level, root)
+    reasons += _excluded_tests(index, root)
+    if walk.surefire_skipped:
+        shown = ", ".join(sorted(walk.surefire_skipped)[:5])
+        reasons.append(
+            f"{len(walk.surefire_skipped)} reached file(s) with @Test under src/test do not "
+            f"match Surefire's default names and were left out ({shown})"
+        )
+    return reasons
+
+
 def find_affected_tests(
     index_or_dir: Any,
     *,
@@ -3208,6 +3453,7 @@ def find_affected_tests(
     walk.tests.update(_rust_mod_users(index, walk))
 
     walk.tests.update(_doctest_modules(walk, spans))
+    reasons_early += _framework_reasons(index, walk, spans, module_level, root)
 
     blast_radius = len(walk.visited)
     risk_score = round(min(1.0, len(walk.impacted) * 0.08 + blast_radius * 0.02), 2)
