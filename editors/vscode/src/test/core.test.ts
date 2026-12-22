@@ -5,6 +5,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { spawnEnv } from "../core/cli";
 import { EDGE_TYPES, EXT_LANG, LANGUAGES, NODE_TYPES } from "../core/generated";
 import { groupSections, type NeighbourRow, SECTION_LABELS, SymbolNavigator } from "../core/neighbourhood";
 import { graphUrl, languageOf, repoRelative, resolveAgainst, revealPage, serverExecutable } from "../core/paths";
@@ -294,4 +295,10 @@ test("no index renders an actionable prompt, not an empty panel", () => {
   const { html } = renderBody({ kind: "noIndex", indexDir: "/w/.r2g", building: false });
   assert.match(html, /No repo2graph index yet/);
   assert.match(html, /data-cmd="build"[^>]*>Build index</);
+});
+
+test("spawned commands are never looked up in the workspace before PATH", () => {
+  assert.equal(spawnEnv({ PATH: "x" }).NoDefaultCurrentDirectoryInExePath, "1");
+  assert.equal(spawnEnv({ PATH: "x" }).PATH, "x");
+  assert.equal(spawnEnv(undefined).NoDefaultCurrentDirectoryInExePath, "1");
 });

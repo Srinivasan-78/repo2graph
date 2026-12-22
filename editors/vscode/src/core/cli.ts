@@ -16,12 +16,20 @@ export interface RunOptions {
   timeoutMs?: number;
 }
 
+/**
+ * The child's environment. On Windows a bare command name is otherwise looked up in the
+ * cwd (the workspace) before PATH, so a `repo2graph.exe` checked into a repo would run.
+ */
+export function spawnEnv(env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
+  return { ...(env ?? process.env), NoDefaultCurrentDirectoryInExePath: "1" };
+}
+
 /** Run `command args`, never through a shell, and resolve with its output. */
 export function run(command: string, args: readonly string[], options: RunOptions = {}): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     const proc = spawn(command, [...args], {
       cwd: options.cwd,
-      env: options.env,
+      env: spawnEnv(options.env),
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });

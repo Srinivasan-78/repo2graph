@@ -387,10 +387,25 @@ def _edge_record(
 ) -> dict[str, Any] | None:
     """The `etype` edge between `src` and `dst`, as `src`'s adjacency holds it; with
     `direction`, only that way round (`send` calls `_auth`, and a guess calls `send`)."""
-    for other, other_type, way, record in index.store.neighbours(src):
-        if other == dst and other_type == etype and direction in (None, way):
+    edges = _ADJACENCY.setdefault(index, {})
+    if src not in edges:
+        if len(edges) >= 64:  # one request renders rows of a few sources; keep the memo small
+            edges.clear()
+        by_pair: dict[tuple[str, str], list[tuple[str, dict[str, Any]]]] = {}
+        for other, other_type, way, record in index.store.neighbours(src):
+            by_pair.setdefault((other, other_type), []).append((way, record))
+        edges[src] = by_pair
+    for way, record in edges[src].get((dst, etype), ()):
+        if direction in (None, way):
             return record
     return None
+
+
+# index -> {src: {(dst, type): [(direction, edge)]}}: a hub's adjacency is scanned once,
+# not once per rendered row. Keyed by object: a rebuild opens a new Index.
+_ADJACENCY: weakref.WeakKeyDictionary[
+    Index, dict[str, dict[tuple[str, str], list[tuple[str, dict[str, Any]]]]]
+] = weakref.WeakKeyDictionary()
 
 
 def _node_fields(index: Index, node_id: str) -> dict[str, Any]:
