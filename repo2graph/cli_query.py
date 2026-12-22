@@ -330,6 +330,7 @@ def _rag_index_dir(args: argparse.Namespace) -> Path:
         return out
     tpath = Path(target)
     if artifact_path(tpath, "manifest.json").exists():
+        _warn_if_stale(tpath)
         return tpath  # already an index: use it as it is, do not rebuild
     if tpath.is_dir():
         from .cli_build import auto_build
@@ -378,6 +379,8 @@ def _federated(args: argparse.Namespace) -> list[tuple[str, Index]] | None:
         raise SystemExit("error: give either a target or --index, not both")
     from .explain import open_indexes
 
+    for d in dirs:
+        _warn_if_stale(Path(d))
     return open_indexes(dirs)
 
 
@@ -423,6 +426,8 @@ def cmd_rag(args: argparse.Namespace) -> int:
                 extra_secret_dirs=getattr(args, "extra_secret_dirs", None) or None,
                 rerank=_resolve_reranker(args),
                 order="relevance" if getattr(args, "answer", False) else "reading",
+                expansion=getattr(args, "expansion", None),
+                edge_types=getattr(args, "edge_types", None) or None,
             ),
         )
 
