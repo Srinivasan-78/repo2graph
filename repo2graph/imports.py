@@ -739,7 +739,9 @@ def _js_alias_tables(
     deepest first, its own tsconfig paths and `package.json` `imports`, which `_js_cands`
     asks before the repo-wide table."""
     by_dir: dict[str, list[tuple[str, str, bool, list[str]]]] = {}
-    for d in {posixpath.dirname(f) for f in files if posixpath.basename(f) in _TS_CONFIGS} - {""}:
+    for d in sorted(
+        {posixpath.dirname(f) for f in files if posixpath.basename(f) in _TS_CONFIGS} - {""}
+    ):
         if "node_modules" not in d.split("/") and (rows := _tsconfig_paths(root, d)):
             by_dir[d] = rows
     nested = [row for rows in by_dir.values() for row in rows]
@@ -778,7 +780,9 @@ def repo_context(root: Path, files: Iterable[str] = ("package.json",)) -> dict[s
                     break
     # tsconfig aliases first: an exact key returns on the first match.
     alternates: dict[str, list[str]] = {}
-    files = list(files)
+    files = sorted(
+        files
+    )  # a set arrives in hash order; duplicate crate/alias winners must not depend on it
     # Every crate of a Cargo workspace, `my_core` -> `crates/my-core`, for `use my_core::x`.
     crates = {}
     for f in files:
