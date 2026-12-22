@@ -934,3 +934,13 @@ def test_conftest_exact_path_matching_does_not_collide_nested_conftests(tmp_path
     assert res["truncated"] is False, res["incomplete_reason"]
     assert res["incomplete_reason"] == ""
     assert "nested_fix" not in res["incomplete_reason"]
+
+
+def test_a_removed_edge_keeps_its_old_ids_after_a_file_move(indexes, capsys):
+    old, new = indexes
+    main(["diff", str(old), str(new), "--format", "json"])
+    d = json.loads(capsys.readouterr().out)
+    removed = {(e["src"], e["dst"]) for e in d["removed_edges"] if e["type"] == "DEFINES"}
+    # tweak's body changed, so its DEFINES edge is removed, from the file it lived in.
+    assert ("file:pkg/util.py", "sym:pkg/util.py::tweak") in removed
+    assert not any(s == "file:pkg/helpers.py" and "util.py" in t for s, t in removed)

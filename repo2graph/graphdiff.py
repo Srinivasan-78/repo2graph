@@ -185,10 +185,14 @@ def diff_graphs(
             e = {**e, "src": alias.get(src, src), "dst": alias.get(dst, dst)}
         return e
 
-    old_e = {_edge_key(e): e for e in map(moved, old_edges)}
+    old_as_new = [(moved(e), e) for e in old_edges]
+    old_e = {_edge_key(m): m for m, _ in old_as_new}
     new_e = {_edge_key(e): e for e in new_edges}
     added_edges = [e for k, e in new_e.items() if k not in old_e]
-    removed_edges = [e for k, e in old_e.items() if k not in new_e]
+    # Reported under the ids it had: a removed edge lives only in the old graph.
+    removed_edges = list(
+        {_edge_key(m): e for m, e in old_as_new if _edge_key(m) not in new_e}.values()
+    )
     conf_changed = [
         {"edge": e, "was": old_e[k].get("confidence"), "now": e.get("confidence")}
         for k, e in new_e.items()

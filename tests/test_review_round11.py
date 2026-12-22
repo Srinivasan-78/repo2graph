@@ -19,7 +19,12 @@ def test_non_ascii_identifiers_tokenize_whole():
 def test_rag_edge_type_choices_cover_every_edge_type():
     from repo2graph.viz import EDGE_TYPES, FRAMEWORK_EDGE_TYPES, REFERENCE_EDGE_TYPES
 
-    assert set(RAG_EDGE_TYPES) == {*EDGE_TYPES, *REFERENCE_EDGE_TYPES, *FRAMEWORK_EDGE_TYPES, "USES_FIXTURE"}
+    assert set(RAG_EDGE_TYPES) == {
+        *EDGE_TYPES,
+        *REFERENCE_EDGE_TYPES,
+        *FRAMEWORK_EDGE_TYPES,
+        "USES_FIXTURE",
+    }
 
 
 def test_rag_edge_type_is_case_insensitive_and_rejects_unknown(capsys):
@@ -31,7 +36,7 @@ def test_rag_edge_type_is_case_insensitive_and_rejects_unknown(capsys):
 
 def test_diff_bad_ref_reports_gits_reason(tmp_path):
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    with pytest.raises(ValueError, match="unknown revision|bad revision|ambiguous argument"):
+    with pytest.raises(ValueError, match=r"unknown revision|bad revision|ambiguous argument"):
         get_git_diff_spans("nosuchref", tmp_path)
     with pytest.raises(ValueError, match="is not a directory"):
         get_git_diff_spans("HEAD", tmp_path / "missing")
