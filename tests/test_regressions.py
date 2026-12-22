@@ -1581,3 +1581,14 @@ def test_empty_formats_is_refused(tmp_path: Path) -> None:
     """`--formats ''` published an artifact-less index over a good one."""
     with pytest.raises(SystemExit, match="--formats is empty"):
         main(["build", str(tmp_path), "-o", str(tmp_path / "out"), "--formats", ""])
+
+
+def test_a_no_chunks_index_is_a_readable_graph_only_index(tmp_path: Path) -> None:
+    """`--no-chunks` wrote no chunks.jsonl, so query failed and doctor called it corrupt."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "m.py").write_text("def f():\n    return 1\n", encoding="utf8")
+    out = tmp_path / "out"
+    main(["build", str(repo), "-o", str(out), "--no-chunks"])
+    assert (out / "agent" / "chunks.jsonl").read_text(encoding="utf8") == ""
+    assert main(["query", "-o", str(out), "f"]) in (0, None)

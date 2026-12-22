@@ -895,7 +895,7 @@ def test_chunk_neighbours_carry_structured_edge_info(tmp_path):
 def test_no_chunks_flag(tmp_path, sample_repo):
     out = tmp_path / "idx"
     main(["build", str(sample_repo), "-o", str(out), "--formats", "jsonl", "--no-chunks"])
-    assert not (artifact_path(out, "chunks.jsonl")).exists()
+    assert (artifact_path(out, "chunks.jsonl")).read_text(encoding="utf8") == ""  # graph only
 
 
 def test_cypher_output_is_quoted(tmp_path, sample_repo):
@@ -2998,7 +2998,7 @@ def test_index_github_options(tmp_path, monkeypatch):
     assert "sym:vendor/v.py::vend" in ids2
     manifest2 = json.loads(artifact_path(out2, "manifest.json").read_text(encoding="utf8"))
     assert "chunks" not in manifest2.get("counts", {})
-    assert not artifact_path(out2, "chunks.jsonl").exists()
+    assert artifact_path(out2, "chunks.jsonl").read_text(encoding="utf8") == ""
 
 
 def test_graph_max_nodes_limit(tmp_path):

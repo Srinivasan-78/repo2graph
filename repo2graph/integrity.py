@@ -123,6 +123,8 @@ def validate_outdir(
                 f"Refusing to use {target} as output directory: it contains the repository root "
                 f"being indexed ({r_root}), which the build would delete."
             )
+        if target.is_relative_to(r_root / ".git"):  # not even with --force: no undo for this
+            raise ValueError(f"Refusing to use the repository's .git as output directory: {target}")
 
     if target.exists() and not target.is_dir():
         raise ValueError(f"Output path exists and is not a directory: {target}")

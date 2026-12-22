@@ -51,6 +51,14 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- Secret redaction is about 2.7x faster on source files and 2x on chunks, with byte-identical
+  output: a rule that cannot span lines scans only the lines holding its literals, and
+  bounded multi-line rules only the lines around them.
+- `build -o <repo>/.git` is refused even with `--force`: it replaced the repository's history.
+- `build --no-chunks` writes an empty chunk set, so `query`, `rag` and `doctor` read the
+  graph-only index instead of failing on a missing `chunks.jsonl`.
+- `setup` fills an empty `.mcp.json`, and exits 1 without "Restart your agent" when no
+  agent could be connected.
 - Calls of common Ruby, Rust, Fetch-API and JVM-iterator methods (`respond_to?`, `fetch`,
   `as_ref`, `unwrap`, `clone`, `text`, `next`, ...) on a receiver of unknown type are marked
   `untyped_receiver` at low confidence, as `get` and `append` already were. They bound to a

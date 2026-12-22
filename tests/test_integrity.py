@@ -78,6 +78,15 @@ class TestValidateOutdir:
         with pytest.raises(ValueError, match="Refusing to use repository root"):
             validate_outdir(repo, repo_root=repo)
 
+    def test_rejects_the_git_dir_even_with_force(self, tmp_path):
+        from repo2graph.integrity import validate_outdir
+
+        repo = tmp_path / "repo"
+        (repo / ".git" / "objects").mkdir(parents=True)
+        for out in (repo / ".git", repo / ".git" / "objects"):
+            with pytest.raises(ValueError, match=r"\.git"):
+                validate_outdir(out, repo_root=repo, force=True)
+
     def test_rejects_existing_file(self, tmp_path):
         from repo2graph.integrity import validate_outdir
 

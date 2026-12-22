@@ -284,9 +284,17 @@ def test_setup_keeps_what_a_config_file_already_holds(project):
 @pytest.mark.parametrize("text", ["{ // a comment\n}", "[]", '{"mcpServers": []}', "[" * 5000])
 def test_setup_leaves_a_config_it_cannot_read_alone(project, text, capsys):
     (project / ".mcp.json").write_text(text)
-    assert cli.main(["setup", str(project)]) == 0
+    assert cli.main(["setup", str(project)]) == 1  # no agent connected: not a success
     assert (project / ".mcp.json").read_text() == text
-    assert "by hand" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "by hand" in out and "Restart your agent" not in out
+
+
+@pytest.mark.parametrize("text", ["", " \n"])
+def test_setup_fills_an_empty_config(project, text):
+    (project / ".mcp.json").write_text(text)
+    assert cli.main(["setup", str(project)]) == 0
+    assert "repo2graph" in json.loads((project / ".mcp.json").read_text())["mcpServers"]
 
 
 def test_setup_does_not_write_through_a_link(project, tmp_path):

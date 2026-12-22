@@ -91,7 +91,8 @@ agents' own config files, keeping whatever else is in them:
 | VS Code | `.vscode/mcp.json` | when the project has a `.vscode` folder |
 
 `--client` picks clients explicitly and can be repeated. Running it again changes nothing. A
-config file that is a symlink, or not plain JSON, is left alone and reported. The added entries
+config file that is a symlink, or not plain JSON, is left alone and reported (an empty one is
+filled); when that leaves no agent connected, `setup` exits 1. The added entries
 start the server with `uvx`, or `pipx` without it, or this Python when the `mcp` extra is installed
 (`pip install "repo2graph[mcp]"`). `uvx` and `pipx` are pinned to the running version
 (`repo2graph[mcp]==X.Y.Z`), so the server an agent starts is the one `setup` ran; an editable,
@@ -134,7 +135,7 @@ repo2graph build /path/to/project -o .r2g --git-history 200
 | `--limit-policy` | `warn` | What a reached limit does. `warn` (default) says so on stderr once per limit; `truncate` cuts quietly; `fail` aborts immediately with `GraphLimitExceeded`. With no policy given, `--max-nodes` alone fails rather than warns. All record the cut under `limits_hit` in `stats.json` and mark the index as incomplete in `manifest.json`. |
 | `--jobs` | `0` (auto) | Parallel workers. Auto means one per core, up to 8. |
 | `--viz-nodes` | `300` | Node cap in `graph.html`'s detail view. `0` draws an empty graph; `all` draws every node, up to the page's 12 MB limit. Above the cap the page opens on a directory summary of every node (see `map`). |
-| `--no-chunks` | off | Skip the retrieval chunks entirely. |
+| `--no-chunks` | off | Graph only: write an empty chunk set, so `query` and `rag` find no code text. |
 | `--max-call-candidates` | `5` | When a call's name matches several symbols and none can be picked by scope, it fans out to at most this many `CALLS` edges, each at confidence 1/n (n = the edges kept); further candidates get no edge. Minimum 1. Recorded as `max_call_candidates` in `manifest.json`. |
 | `--max-file-mb` | `1.5` | Files larger than this are skipped (or chunked). Minimum is 0.1 MB. |
 | `--include-vendor` | off | Index files inside `vendor/` directories (skipped by default). |
