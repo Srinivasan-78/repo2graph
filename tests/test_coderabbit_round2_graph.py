@@ -264,3 +264,16 @@ def test_rust_option_as_ref_is_not_a_call_of_a_repo_as_ref(tmp_path):
     )
     edges = _edges_from(build(tmp_path), "sym:walk.rs::W.go")
     assert edges and all(e.get("untyped_receiver") for e in edges.values()), edges
+
+
+def test_go_error_on_an_error_value_is_not_a_repo_error_method(tmp_path):
+    """`err.Error()` on a plain `error` bound to the repo's one `Error` method at 1.0."""
+    (tmp_path / "errs.go").write_text(
+        'package p\n\ntype flagErr struct{}\n\nfunc (e *flagErr) Error() string { return "" }\n',
+        encoding="utf8",
+    )
+    (tmp_path / "cmd.go").write_text(
+        "package p\n\nfunc run(err error) string {\n\treturn err.Error()\n}\n", encoding="utf8"
+    )
+    edges = _edges_from(build(tmp_path), "sym:cmd.go::run")
+    assert edges and all(e.get("untyped_receiver") for e in edges.values()), edges

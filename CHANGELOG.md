@@ -60,7 +60,7 @@ makes keeping it current a release-blocking step rather than a good intention.
 - `setup` fills an empty `.mcp.json`, and exits 1 without "Restart your agent" when no
   agent could be connected.
 - Calls of common Ruby, Rust, Fetch-API and JVM-iterator methods (`respond_to?`, `fetch`,
-  `as_ref`, `unwrap`, `clone`, `text`, `next`, ...) on a receiver of unknown type are marked
+  `as_ref`, `unwrap`, `clone`, `text`, `next`, Go's `Error`/`String`/`Execute`, ...) on a receiver of unknown type are marked
   `untyped_receiver` at low confidence, as `get` and `append` already were. They bound to a
   same-named repo function at confidence 1.0: production `Option::as_ref` to a test helper.
 - A question naming `Class.method` (or `Type::fn`) ranks that definition above same-named

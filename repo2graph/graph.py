@@ -168,6 +168,8 @@ UNTYPED_RECEIVER_BUILTIN_METHODS = frozenset(
         "as_ref", "as_mut", "unwrap", "expect", "unwrap_or", "map_err", "ok",
         "is_some", "is_none", "iter", "iter_mut", "into_iter", "to_string",
         "to_owned", "len", "is_empty",
+        # Go: `error`, `fmt.Stringer`, `sort.Interface`, `text/template`
+        "Error", "String", "Unwrap", "Len", "Less", "Swap", "Execute", "ExecuteTemplate",
     }
 )  # fmt: skip
 UNTYPED_RECEIVER_CONFIDENCE = 0.2

@@ -487,7 +487,7 @@ language has been exercised against real code".
 | **javascript** | Tier 1 | **90 (A-)** | 95 (A) | 80 (B) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 7 funcs |
 | **python** | Tier 1 | **85 (B+)** | 95 (A) | 55 (D) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 21 funcs |
 | **java** | Tier 2 | **73 (B-)** | 90 (A-) | 65 (C+) | 75 (B-) | 80 (B) | 92 (A-) | 20 (F) | 8 funcs |
-| **go** | Tier 2 | **72 (B-)** | 95 (A) | 65 (C+) | 55 (D) | 100 (A) | 86 (B+) | 0 (F) | 13 funcs |
+| **go** | Tier 2 | **72 (B-)** | 95 (A) | 65 (C+) | 55 (D) | 100 (A) | 86 (B+) | 0 (F) | 14 funcs |
 | **kotlin** | Tier 2 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 10 funcs |
 | **php** | Tier 3 | **78 (B)** | 90 (A-) | 85 (B+) | 80 (B) | 90 (A-) | 94 (A) | 0 (F) | 8 funcs |
 | **csharp** | Tier 3 | **70 (B-)** | 90 (A-) | 60 (C) | 65 (C+) | 90 (A-) | 90 (A-) | 0 (F) | 6 funcs |
