@@ -1634,3 +1634,30 @@ def test_minified_line_is_redacted_once_not_per_symbol(tmp_path, monkeypatch):
     chunks._redact.cache_clear()
     main(["build", str(tmp_path / "src"), "-o", str(tmp_path / "o"), "--force"])
     assert calls.count(line) == 1
+
+
+def test_rust_type_path_calls_bind_to_that_type_or_stay_external(tmp_path):
+    from repo2graph.graph import build
+
+    (tmp_path / "lib.rs").write_text(
+        "struct MmapChoice;\nimpl MmapChoice {\n    fn open(&self) {}\n"
+        '    fn go(&self) { File::open("x"); Walker::new(); }\n}\n'
+        "struct Walker;\nimpl Walker { fn new() -> Walker { Walker } }\n"
+        "struct State;\nimpl State { fn new() -> State { State } }\n"
+    )
+    g = build(tmp_path)
+    dsts = {
+        e["dst"] for e in g.edges if e["type"] == "CALLS" and e["src"].endswith("MmapChoice.go")
+    }
+    assert dsts == {"sym:lib.rs::Walker.new"}
+
+
+def test_go_member_call_never_binds_to_a_type(tmp_path):
+    from repo2graph.graph import build
+
+    (tmp_path / "go.mod").write_text("module ex\n\ngo 1.21\n")
+    (tmp_path / "a.go").write_text(
+        "package m\n\ntype Context struct{}\n\nfunc H(r *Req) {\n\tr.Context()\n}\n"
+    )
+    g = build(tmp_path)
+    assert not [e for e in g.edges if e["type"] == "CALLS" and e["dst"].endswith("::Context")]

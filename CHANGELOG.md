@@ -51,6 +51,9 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- Rust `File::open()` and `HashSet::new()` no longer bind to a same-named method of the caller's own type: a path call names its type, and one the repo never defines is std's or a crate's.
+- A Go member call `r.Context()` never binds to a `Context` struct.
+- `diff --base-commit` warns when the index is older than the working tree: changed lines are matched to the index's symbols, so a stale one flags the wrong ones.
 - Java, Kotlin and C# `Type.method()` calls bind only that type's methods, never a same-named method of the calling class or directory (`Response.success()` no longer lands on the test's own `success()`); a type with no such method, or a library type like `Task`, is an external call.
 - A Java or Kotlin call of a name static-imported from a package outside the repository (`assertThat` from Truth) is an external call, not a repo method of the same name.
 - A Java, Kotlin or C# `x.m()` on a receiver that names no home for `m` now guesses at a same-directory method at low confidence, not 1.0.

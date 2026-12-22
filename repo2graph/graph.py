@@ -201,6 +201,7 @@ BUILTIN_FREE_FUNCTIONS = frozenset(
 )  # fmt: skip
 
 # Tiers that reached the candidate through the calling file's own imports.
+_GO_TYPE_KINDS = frozenset({"class", "struct", "interface", "type"})
 IMPORT_RESOLUTION_KINDS = ("import_alias", "imported_symbol")
 # File stems that stand for their directory (`pkg/__init__.py` is `pkg`).
 PACKAGE_STEMS = frozenset({"__init__", "index", "mod", "lib"})
@@ -323,15 +324,15 @@ def _jvm_package(path: str) -> str:
 
 
 class _AllExcept:
-    """A container holding every symbol id but one (or, given None, every one)."""
+    """A container holding every symbol id but the excluded ones."""
 
     __slots__ = ("excluded",)
 
-    def __init__(self, excluded: str | None) -> None:
+    def __init__(self, excluded: set[str]) -> None:
         self.excluded = excluded
 
     def __contains__(self, item: object) -> bool:
-        return item != self.excluded
+        return item not in self.excluded
 
 
 class _FreeNames:
@@ -2113,6 +2114,8 @@ class _CallResolver:
         """`Response.success()` in Java/Kotlin/C# names its type: only that type's members
         qualify, never a same-named method of the caller's class or directory. None when the
         call is not of that form; an empty list (external) when the type has no such member."""
+        if self.parsed[rel].lang == "rust":
+            return self._rust_type_path(sites, all_cands)
         if self.parsed[rel].lang not in ("java", "kotlin", "csharp") or not sites:
             return None
         heads = {str(cd.get("receiver_head") or "") for cd in sites}
@@ -2130,6 +2133,30 @@ class _CallResolver:
             if self.g.nodes[cid].get("kind") in ("class", "interface", "object", "struct")
             for m in self._base_methods_with_uncertainty(cid, callee)[0]
         ]
+
+    def _go_types_on_attr(self, rel: str, cands: list[str], sites: Sequence[Record]) -> set[str]:
+        """Go types a member call names no home for: `r.Context()` never calls a `Context`."""
+        if self.parsed[rel].lang != "go":
+            return set()
+        return {
+            c
+            for c in cands
+            if self.g.nodes[c].get("kind") in _GO_TYPE_KINDS and self._free_on_attr(rel, c, sites)
+        }
+
+    def _rust_type_path(self, sites: Sequence[Record], all_cands: list[str]) -> list[str] | None:
+        """`File::open()`, `Walker::new()`: each site names a type, so only that type's members
+        qualify, and a type the repo never defines (`HashSet::new`) is std's or a crate's. None
+        when a site names no type (`crate::util::f()`, `Self::new()`) or a repo type lacks it."""
+        types = {str(cd.get("receiver_head") or "").rpartition("::")[2] for cd in sites}
+        if (
+            not sites
+            or not all(cd.get("receiver_static") and cd.get("receiver") == "other" for cd in sites)
+            or not all(re.fullmatch(r"[A-Z]\w*", t) and t != "Self" for t in types)
+        ):
+            return None
+        own = [c for c in all_cands if self._cand_home(c) & types]
+        return own if own or not types & self.by_name.keys() else None
 
     def names_home(self, rel: str, cd: Record, cand: str) -> bool:
         """Whether a call's receiver visibly names where `cand` lives.
@@ -2433,8 +2460,9 @@ class _CallResolver:
         # Without receiver details only a top-level function may recurse.
         recurse_ok = callee in facts.may_recurse if callee in facts.details else not sym.parent
         # The caller is a candidate only when one of its calls can be a self-call.
-        pool: Container[str] = _AllExcept(None if recurse_ok else sid)
         sites = facts.details.get(callee, ())
+        excluded = self._go_types_on_attr(rel, all_cands, sites)
+        pool: Container[str] = _AllExcept(excluded if recurse_ok else {sid, *excluded})
         # Bare, and not through a local alias, so never one of a type's methods.
         free_only = self.parsed[rel].lang in BINDING_LANGS and bool(sites)
         free_only = free_only and all(
@@ -2560,7 +2588,11 @@ class _CallResolver:
         node = self.g.nodes[cand]
         return (
             self.parsed[rel].lang in ("python", "go", "rust")
-            and node.get("kind") == "function"
+            and (
+                node.get("kind") == "function"
+                # Go has no constructors: `r.Context()` is never a call of a `Context` struct.
+                or (self.parsed[rel].lang == "go" and node.get("kind") in _GO_TYPE_KINDS)
+            )
             and "." not in node.get("qualname", "")
             and bool(sites)
             and all(

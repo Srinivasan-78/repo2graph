@@ -899,6 +899,9 @@ def cmd_diff(args: argparse.Namespace) -> int | None:
 
         _require_index(index_dir, "nodes.jsonl")
         _require_index(index_dir, "edges.jsonl")
+        # Changed lines are matched to the index's symbols: an index older than the
+        # edits puts an added function outside every symbol, flagging the whole file.
+        _warn_if_stale(index_dir)
 
         old_idx = (
             Path(args.from_dir)
