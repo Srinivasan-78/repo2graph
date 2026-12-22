@@ -782,6 +782,11 @@ def _js_declarator(b: Bindings, node: Node, owner: Symbol | None) -> None:
     )
     # A module-level function value is the definition a call resolves to, typed
     # (`const render: Render = () => 1`) or not.
+    if owner is None and not is_fn:
+        from .parse import _unwrap_function  # parse imports this module
+
+        # `const a = debounce(..)`, `forwardRef(..)`: a definition too, as parse.py has it.
+        is_fn = _unwrap_function(value, True) is not None
     hint = FREE if is_fn and owner is None else _ts_hint(b, node)
     if not hint and value is not None:
         hint = UNKNOWN if is_fn else b.value(value)

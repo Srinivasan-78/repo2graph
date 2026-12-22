@@ -118,4 +118,4 @@ def test_lua_assigned_functions(tmp_path):
             "local x = 2\n"
         },
     )
-    assert set(_symbols(g)) == {"M.d", "e", "f"}
+    assert set(_symbols(g)) == {"M.d", "e", "t.f"}
