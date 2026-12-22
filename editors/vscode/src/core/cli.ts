@@ -16,10 +16,11 @@ export interface RunOptions {
   timeoutMs?: number;
 }
 
-/**
- * The child's environment. On Windows a bare command name is otherwise looked up in the
- * cwd (the workspace) before PATH, so a `repo2graph.exe` checked into a repo would run.
- */
+// libuv decides the exe lookup from THIS process's env, not the child's: without this a
+// `repo2graph.exe` checked into the workspace (the spawn cwd) runs before PATH on Windows.
+process.env.NoDefaultCurrentDirectoryInExePath = "1";
+
+/** The child's environment; it carries the same flag on to anything the child spawns. */
 export function spawnEnv(env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
   return { ...(env ?? process.env), NoDefaultCurrentDirectoryInExePath: "1" };
 }

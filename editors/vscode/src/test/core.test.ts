@@ -301,4 +301,6 @@ test("spawned commands are never looked up in the workspace before PATH", () => 
   assert.equal(spawnEnv({ PATH: "x" }).NoDefaultCurrentDirectoryInExePath, "1");
   assert.equal(spawnEnv({ PATH: "x" }).PATH, "x");
   assert.equal(spawnEnv(undefined).NoDefaultCurrentDirectoryInExePath, "1");
+  // The lookup reads the extension host's own env, so loading cli.ts must set it there.
+  assert.equal(process.env.NoDefaultCurrentDirectoryInExePath, "1");
 });
