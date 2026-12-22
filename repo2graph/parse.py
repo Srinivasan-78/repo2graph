@@ -711,7 +711,7 @@ def _js_member_assignment(src: bytes, node: Node) -> tuple[str, str] | None:
     left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
     if left is None or left.type != "member_expression" or right is None:
         return None
-    if right.type not in _FUNCTION_VALUES:
+    if _unwrap_function(right) is None:
         return None
     obj, prop = left.child_by_field_name("object"), left.child_by_field_name("property")
     if obj is None or prop is None or prop.type != "property_identifier":
@@ -2040,6 +2040,38 @@ def _record_macro_calls(src: bytes, node: Node, owner: Symbol, redact: bool = Tr
 
 
 _FUNCTION_VALUES = ("arrow_function", "function", "function_expression")
+_VALUE_WRAPPERS = (
+    "parenthesized_expression",
+    "as_expression",
+    "satisfies_expression",
+    "non_null_expression",
+)
+
+
+def _unwrap_function(node: Node | None, allow_call: bool = False, depth: int = 3) -> Node | None:
+    """The function value under `(f) as T`, `f!`, and (if `allow_call`) `memo(f)`; else None."""
+    while node is not None and depth > 0:
+        if node.type in _FUNCTION_VALUES:
+            return node
+        depth -= 1
+        if node.type in _VALUE_WRAPPERS:
+            node = node.named_children[0] if node.named_children else None
+        elif allow_call and node.type == "call_expression":
+            fn, args = node.child_by_field_name("function"), node.child_by_field_name("arguments")
+            if fn is None or args is None or not args.named_children:
+                return None
+            if fn.type != "identifier" and not (
+                fn.type == "member_expression"
+                and all(
+                    c.type in ("identifier", "property_identifier", "member_expression")
+                    for c in fn.named_children
+                )
+            ):
+                return None
+            node = args.named_children[0]
+        else:
+            return None
+    return None
 
 
 #: Symbol kinds whose member functions are methods (Python, C++, Rust `impl`, Kotlin, ...).
@@ -2067,7 +2099,7 @@ def _resolve_kind(
         if node.type == "assignment_expression":
             return (_function_kind(owner), name) if name else (None, name)
         value = node.child_by_field_name("value")
-        if value is not None and value.type in _FUNCTION_VALUES:
+        if _unwrap_function(value, owner is None or owner.kind in _METHOD_OWNERS):
             return _function_kind(owner), name
         # An exported binding to a bare reference aliases an existing definition.
         if _exported_declarator_alias(src, node):
@@ -2394,7 +2426,7 @@ class ChunkedParsedFile(ParsedFile):
 # Bump whenever extraction output or a cache entry's shape changes: an older
 # cache is ignored wholesale, never half-read, so an incremental build can never
 # differ from a full one. The per-version history is in git.
-PARSE_CACHE_FORMAT = 21  # 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
+PARSE_CACHE_FORMAT = 22  # 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
 
 
 def cache_entry(

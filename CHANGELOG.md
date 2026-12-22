@@ -51,6 +51,9 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- JavaScript/TypeScript functions wrapped in `as`, `satisfies`, `!`, or a module-level
+  `memo(...)`/`forwardRef(...)`-style call are symbols: zustand's `create` and `createStore`
+  were missing, so 204 calls to them read as external.
 - A directory named `env` is indexed: it was skipped by name as a virtualenv, which dropped
   axios's `lib/env/`. A virtualenv of any name is still skipped, by its `pyvenv.cfg`.
 - JavaScript/TypeScript `obj.prop = function ...` / `= (...) => ...` definitions (CommonJS
