@@ -1448,31 +1448,36 @@ def _safe_import(raw: str, lang: str) -> str:
 _LITERAL_RE = re.compile(r"""(["'`])(?:\\.|(?!\1)[^\\])*(\1|$)""")
 
 
-def _scrub(value: Any) -> Any:
+# Rust: `'a` with no closing quote is a lifetime, not the start of a literal.
+_RUST_LITERAL_RE = re.compile(r"""(["`]|'(?![A-Za-z_]\w*(?![\w'])))(?:\\.|(?!\1)[^\\])*(\1|$)""")
+
+
+def _scrub(value: Any, literal: re.Pattern[str] = _LITERAL_RE) -> Any:
     """A source fragment bound for the graph or parse cache, its literals emptied.
 
     Cut from its context a literal has lost the key that marks it (`password = "X".encode()`
     leaves only `"X"`), and nothing resolves on a literal's content.
     """
     if isinstance(value, str):
-        return redact_content(_LITERAL_RE.sub(r"\1\1", value))[0] if value else value
+        return redact_content(literal.sub(r"\1\1", value))[0] if value else value
     if isinstance(value, list):
-        return [_scrub(v) for v in value]
+        return [_scrub(v, literal) for v in value]
     if isinstance(value, dict):
-        return {k: _scrub(v) for k, v in value.items()}
+        return {k: _scrub(v, literal) for k, v in value.items()}
     return value
 
 
-def _scrub_facts(symbols: list[Symbol], redact: bool) -> None:
+def _scrub_facts(symbols: list[Symbol], redact: bool, lang: str) -> None:
     """Every text field of a symbol that is not already redacted in context."""
+    literal = _RUST_LITERAL_RE if lang == "rust" else _LITERAL_RE
     for s in symbols if redact else ():
-        s.bases = _scrub(s.bases)
-        s.base_details = _scrub(s.base_details)
-        s.call_details = _scrub(s.call_details)
-        s.frameworks = _scrub(s.frameworks)
-        s.refs = _scrub(s.refs)
-        s.returns = _scrub(s.returns)
-        s.attr_types = _scrub(s.attr_types)
+        s.bases = _scrub(s.bases, literal)
+        s.base_details = _scrub(s.base_details, literal)
+        s.call_details = _scrub(s.call_details, literal)
+        s.frameworks = _scrub(s.frameworks, literal)
+        s.refs = _scrub(s.refs, literal)
+        s.returns = _scrub(s.returns, literal)
+        s.attr_types = _scrub(s.attr_types, literal)
 
 
 def _docstring(src: bytes, node: Node, lang: str, redact: bool = False) -> str:
@@ -3233,7 +3238,7 @@ def parse_source(
     if rs is not None:
         _finish_refs(symbols, rs)
     binds.finish(symbols)
-    _scrub_facts(symbols, redact)
+    _scrub_facts(symbols, redact, lang)
 
     import_details: list[ImportDetail] = list(declaration_exports)
     for raw, raw_line in imports_full:
@@ -3298,7 +3303,7 @@ class ChunkedParsedFile(ParsedFile):
 # Bump whenever extraction output or a cache entry's shape changes: an older
 # cache is ignored wholesale, never half-read, so an incremental build can never
 # differ from a full one. The per-version history is in git.
-PARSE_CACHE_FORMAT = 32  # 32: C++ `new X()` is a call of `X`; 31: C macro end_line; 30: string literals emptied in receiver heads, bases and other call facts; tokens inside names redacted; 29: preprocessor-blanked reparse (Swift/C# #if, C/C++ export macros), no keyword names; 28: default exports, TS ambient, PHP ?->, Ruby bare calls/DSL, @overload; 27: review round 3 (Swift extension kind; Rust generic impl names, type/union/macro_rules; C macros, `a::b` namespaces; Go/TS/Rust method signatures; Go func vars; Scala type/given); 26: route paths redacted, more secret rules; 25: review round 2 extraction (C/C++ operators, includes, typedefs; C# ctors, enums, members; PHP traits, enums, grouped use, include; Ruby mixins; Bash source; Swift init, protocols, modules; Java/Kotlin/Scala imports, annotations, Scala defs, Lua assigned functions); 24: 23's restriction undone (it dropped `got.extend` and zod's `inst._zod.parse`); 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
+PARSE_CACHE_FORMAT = 33  # 33: Rust lifetimes are no literal when redacting; 32: C++ `new X()` is a call of `X`; 31: C macro end_line; 30: string literals emptied in receiver heads, bases and other call facts; tokens inside names redacted; 29: preprocessor-blanked reparse (Swift/C# #if, C/C++ export macros), no keyword names; 28: default exports, TS ambient, PHP ?->, Ruby bare calls/DSL, @overload; 27: review round 3 (Swift extension kind; Rust generic impl names, type/union/macro_rules; C macros, `a::b` namespaces; Go/TS/Rust method signatures; Go func vars; Scala type/given); 26: route paths redacted, more secret rules; 25: review round 2 extraction (C/C++ operators, includes, typedefs; C# ctors, enums, members; PHP traits, enums, grouped use, include; Ruby mixins; Bash source; Swift init, protocols, modules; Java/Kotlin/Scala imports, annotations, Scala defs, Lua assigned functions); 24: 23's restriction undone (it dropped `got.extend` and zod's `inst._zod.parse`); 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
 
 
 def cache_entry(
