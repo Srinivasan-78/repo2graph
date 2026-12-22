@@ -2103,11 +2103,12 @@ class _CallResolver:
     def _jvm_neighbour_guess(
         self, rel: str, cands: list[str], sites: Iterable[Record], attr_only: bool
     ) -> bool:
-        """A Java/Kotlin/C# `x.m()` whose receiver names no home for any same-directory
+        """A Java/Kotlin/C#/JS/TS `x.m()` whose receiver names no home for any same-directory
         method `m` only guesses at it."""
         return (
             attr_only
-            and self.parsed[rel].lang in ("java", "kotlin", "csharp")
+            and self.parsed[rel].lang
+            in ("java", "kotlin", "csharp", "javascript", "typescript", "tsx")
             and all("." in self.g.nodes[c].get("qualname", "") for c in cands)
             and not any(self.names_home(rel, cd, c) for cd in sites for c in cands)
         )
