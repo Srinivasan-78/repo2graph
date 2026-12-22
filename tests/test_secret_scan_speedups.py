@@ -44,6 +44,7 @@ SAMPLES = {
     "jwt": "eyJ" + "a" * 12 + ".eyJ" + "b" * 12 + ".c",
     "basic_auth_url": "https://user:pw@host",
     "vendor_token": "dckr_pat_" + "a1" * 14,
+    "embedded_token": "hook_ghp_" + "a1" * 18,
 }
 
 ATOMS = [
