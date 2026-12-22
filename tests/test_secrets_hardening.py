@@ -3442,3 +3442,37 @@ def test_a_name_then_value_flag_pair_is_scanned_in_linear_time():
     assert time.perf_counter() - start < 1.0
     text = f"aws ssm put-parameter --name /prod/db/password --type SecureString --value {_R49}"
     assert _R49 not in redact_content(text)[0]
+
+
+@pytest.mark.parametrize(
+    ("line", "secret"),
+    [
+        ('<add key="DbPassword" value="Sup3rS3cretV4lue!" />', "Sup3rS3cretV4lue!"),
+        ('<add key="ApiKey" value="Sup3rS3cretV4lue!" />', "Sup3rS3cretV4lue!"),
+        ('<add key="ClientSecret" value="Sup3rS3cretV4lue!" />', "Sup3rS3cretV4lue!"),
+        ('<add key="ConnectionToken" value="Sup3rS3cretV4lue!" />', "Sup3rS3cretV4lue!"),
+        ('<add value="Sup3rS3cretV4lue!" key="DbPassword" />', "Sup3rS3cretV4lue!"),
+        ("<add key='DbPassword' value='Sup3rS3cretV4lue!' />", "Sup3rS3cretV4lue!"),
+        ("{ 'secret': `Sup3rS3cretV4lue9` }", "Sup3rS3cretV4lue9"),
+        ("{ apiKey: `abcDEF123456ghiJKL` }", "abcDEF123456ghiJKL"),
+        ("const c = { password: `Sup3rS3cretV4lue9` };", "Sup3rS3cretV4lue9"),
+    ],
+)
+def test_appsettings_and_template_literal_secrets_are_redacted(line, secret):
+    from repo2graph.security import redact_content
+
+    assert secret not in redact_content(line)[0]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '<add key="PageSize" value="20" />',
+        "const c = { password: `${process.env.X}` };",
+        "const c = { 'secret': `pre${x}` };",
+    ],
+)
+def test_appsettings_and_template_literal_non_secrets_are_left_alone(line):
+    from repo2graph.security import redact_content
+
+    assert redact_content(line)[0] == line

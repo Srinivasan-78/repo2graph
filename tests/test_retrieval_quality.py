@@ -112,9 +112,9 @@ def test_a_symbol_split_by_size_is_packed_whole_with_a_true_citation(tmp_path):
 
 
 def test_a_file_the_parser_named_few_symbols_in_can_give_several_seeds(tmp_path):
-    """`app.use = function` is not a symbol, so such a file is one node of many chunks."""
+    """`app['use'] = function` is not a symbol, so such a file is one node of many chunks."""
     body = "\n".join(
-        f"app.handler{i} = function (req, res) {{\n  // serve the request number {i}\n"
+        f"app['handler{i}'] = function (req, res) {{\n  // serve the request number {i}\n"
         f"  res.send('response body {i}' + req.path)\n}}\n"
         for i in range(120)
     )

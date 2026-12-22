@@ -278,6 +278,8 @@ LANG_CFG: dict[str, LangConfig] = {
             # `class C { json = (body) => ... }` defines a method;
             # `maybe_function` keeps `limit = 42` out.
             "field_definition": "maybe_function",
+            # `res.send = function send() {}`; see _js_member_assignment.
+            "assignment_expression": "maybe_function",
             # `export { Hono as HonoBase }`; `maybe_alias` keeps the bare
             # `export { Hono }` and re-exports out. See _export_specifier_alias.
             "export_specifier": "maybe_alias",
@@ -703,7 +705,27 @@ class ParsedFile:
     parse_skipped: str = ""
 
 
+def _js_member_assignment(src: bytes, node: Node) -> tuple[str, str] | None:
+    """`(object, property)` of `obj.prop = <function>`; `Foo.prototype.bar` gives `Foo`."""
+    left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
+    if left is None or left.type != "member_expression" or right is None:
+        return None
+    if right.type not in _FUNCTION_VALUES:
+        return None
+    obj, prop = left.child_by_field_name("object"), left.child_by_field_name("property")
+    if obj is None or prop is None or prop.type != "property_identifier":
+        return None
+    o = _text(src, obj).strip().removesuffix(".prototype")
+    # shortcut: plain dotted receivers only (no `this.x =`, no `a[0].b =`).
+    if not re.fullmatch(r"[\w$]+(?:\.[\w$]+)*", o) or o.split(".")[0] == "this":
+        return None
+    return o, _text(src, prop).strip()
+
+
 def _name_of(src: bytes, node: Node, lang: str) -> str | None:
+    if node.type == "assignment_expression":
+        target = _js_member_assignment(src, node)
+        return target[1] if target else None
     n = node.child_by_field_name("name")
     if n is not None:
         return _text(src, n).strip()
@@ -2041,6 +2063,8 @@ def _resolve_kind(
     if node.type in _C_SPECIFIERS and node.child_by_field_name("body") is None:
         return None, name  # `struct T *x;`, `enum E f(void)`: a use of the type, not its definition
     if kind == "maybe_function":
+        if node.type == "assignment_expression":
+            return (_function_kind(owner), name) if name else (None, name)
         value = node.child_by_field_name("value")
         if value is not None and value.type in _FUNCTION_VALUES:
             return _function_kind(owner), name
@@ -2153,6 +2177,8 @@ def _new_symbol(
         recv_type = _go_receiver_type(src, node)
     elif lang == "kotlin" and ntype == "function_declaration" and not scope:
         recv_type = _kotlin_receiver_type(src, node)
+    elif ntype == "assignment_expression" and (t := _js_member_assignment(src, node)):
+        recv_type = t[0]
     sym_scope = (*scope, clean_identifier(recv_type)) if recv_type else scope
     qualname = clean_identifier(".".join((*sym_scope, name)), MAX_QUALNAME_CHARS)
     start_line = node.start_point[0] + 1

@@ -362,6 +362,25 @@ def test_resolve_import_go_without_module_matches_the_first_dir_by_tail():
     assert resolve_import("x.com/any/missing", "cmd/main.go", "go", files, ctx) is None
 
 
+def test_go_import_links_every_file_of_the_package(tmp_path):
+    """A Go import names a package, so every non-test file of it gains the importer."""
+    (tmp_path / "go.mod").write_text("module example.com/m\n\ngo 1.21\n")
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    (tmp_path / "a" / "one.go").write_text("package a\n\nfunc One() int { return 1 }\n")
+    (tmp_path / "a" / "two.go").write_text("package a\n\nfunc Two() int { return 2 }\n")
+    (tmp_path / "a" / "two_test.go").write_text("package a\n\nfunc TestTwo() {}\n")
+    (tmp_path / "b" / "b.go").write_text(
+        'package b\n\nimport "example.com/m/a"\n\nfunc B() int { return a.One() }\n'
+    )
+    g = build(tmp_path)
+    edges = edges_of(g, "IMPORTS")
+    assert ("file:b/b.go", "file:a/one.go") in edges
+    assert ("file:b/b.go", "file:a/two.go") in edges
+    assert ("file:b/b.go", "file:a/two_test.go") not in edges
+    assert not any(src.startswith("file:a/") and dst.startswith("file:a/") for src, dst in edges)
+
+
 # ---------- graph ----------
 
 

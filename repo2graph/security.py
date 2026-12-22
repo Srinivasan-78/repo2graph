@@ -1006,7 +1006,7 @@ JSON_SECRET_RE = re.compile(
     r"(?:pass(?:word|wd|phrase)|(?:(?<![A-Za-z])pass|(?:smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)pass|(?-i:(?<=[a-z0-9])Pass))(?![A-Za-z])|pwd|(?<![A-Za-z])pw(?![A-Za-z0-9_])|secret"
     r"|token|api[-_. ]?key|(?:private|signing|encryption|master|client|fernet|secret)[-_ ]?key|access[-_. ]?key"
     r"|dockerconfigjson|(?<![A-Za-z])(?:salt|pepper|psk)(?![a-z]))"
-    r"(?P<suffix>[A-Za-z0-9_.-]{0,40})(?(kq)(?P=kq))\s*:\s*(?:(?(kq)[rRuUfF]{1,2}|(?!))(?=[\"']))?(?P<vq>[\"'])"
+    r"(?P<suffix>[A-Za-z0-9_.-]{0,40})(?(kq)(?P=kq))\s*:\s*(?:(?(kq)[rRuUfF]{1,2}|(?!))(?=[\"']))?(?P<vq>[\"'`])"
     r"(?P<value>(?:(?!(?P=vq))[^\\\s]|\\[^\r\n]){8,1024})(?P=vq)"
 )
 
@@ -1349,7 +1349,7 @@ def _hint_lines(text: str, hint: re.Pattern[str]) -> Iterable[tuple[int, int]]:
 #: Per rule, groups of characters: every match holds one of each group (a `[:=]`, a quote).
 _REGION_NEEDS: dict[re.Pattern[str], tuple[tuple[str, ...], ...]] = {
     ASSIGNMENT_RE: ((":", "="), ('"', "'", "`")),
-    JSON_SECRET_RE: ((":",), ('"', "'")),
+    JSON_SECRET_RE: ((":",), ('"', "'", "`")),
     UNQUOTED_SECRET_RE: ((":", "="),),
 }
 
