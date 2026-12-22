@@ -308,7 +308,9 @@ def secret_path(path: str) -> bool:
 
 def _path_secret(index: Index, node_id: str) -> bool:
     node = index.store.node(node_id) or {}
-    return secret_path(node.get("path") or "")
+    path = node.get("path") or ""
+    # A dir node's path is the dir itself; secret_path only tests the dirs above a name.
+    return secret_path(path + "/_" if node_id.startswith("dir:") else path)
 
 
 def _containing_file(index: Index, node_id: str) -> str | None:

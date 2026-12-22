@@ -362,7 +362,7 @@ REFRESHING_NOTE = (
 )
 
 #: Tools that fit their reply to a token budget, and so must pay for its notes.
-_TOKEN_BUDGETED_TOOLS = frozenset({"repo_search", "repo_neighbours"})
+_TOKEN_BUDGETED_TOOLS = frozenset({"repo_search", "repo_neighbours", "repo_read"})
 
 _STALENESS_NOTED_TOOLS = frozenset(
     {
