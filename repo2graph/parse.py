@@ -6,13 +6,13 @@ import json
 import re
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
 from functools import cache, lru_cache
 from pathlib import Path
 from typing import Any, TypedDict, cast
 
-from tree_sitter import Node, Parser
+from tree_sitter import Node, Parser, Tree
 
 from .bindings import (
     BINDING_LANGS,
@@ -2333,6 +2333,92 @@ def _cpp_retry_helps(parser: Parser, root: Node, source: bytes, filepath: Path |
     return _count_errors(parser.parse(cpp_bytes).root_node) < errors
 
 
+# Preprocessor constructs tree-sitter cannot place: a `#if` splitting a Swift type body or
+# a C# member, and C/C++ export macros (`FMT_EXPORT enum class color`).
+_CONDITIONAL_RE = re.compile(rb"[ \t]*#[ \t]*(if|elif|elseif|else|endif)\b")
+_MACRO = rb"\b[A-Z][A-Z0-9]*_[A-Z0-9_]*"
+_C_MACRO_RES = (
+    # Alone on its line, and not the continuation of a `#define`.
+    re.compile(rb"(?<!\\\n)(?<!\\\r\n)^[ \t]*" + _MACRO + rb"[ \t]*(?=\r?$)", re.M),
+    # A pragma-style call alone on its line: `FMT_PRAGMA_GCC(optimize("O1"))`.
+    re.compile(rb"^[ \t]*" + _MACRO + rb'\([^\r\n]*"[^\r\n]*\)[ \t]*(?=\r?$)', re.M),
+    # Before a declaration keyword, or between `class`/`struct` and the name.
+    re.compile(
+        rb"^[ \t]*" + _MACRO + rb"(?=[ \t]+(?:enum|class|struct|union|template|namespace)\b)", re.M
+    ),
+    re.compile(
+        rb"(?:(?<=\bclass )|(?<=\bstruct )|(?<=\bunion ))" + _MACRO + rb"(?=[ \t]+[A-Za-z_])"
+    ),
+    # Before a constructor, which has no return type: `FMT_CONSTEXPR join_view(`.
+    re.compile(rb"^[ \t]*" + _MACRO + rb"(?=[ \t]+[A-Za-z_]\w*\()", re.M),
+    # `if FMT_CONSTEXPR20 (x)`
+    re.compile(rb"(?<=\bif )" + _MACRO + rb"(?=[ \t]*\()"),
+)
+
+
+def _blank(text: bytes) -> bytes:
+    return re.sub(rb"[^\r\n]", b" ", text)
+
+
+def _blank_conditionals(source: bytes, drop_else: bool) -> bytes:
+    """`source` without its `#if` lines and, with `drop_else`, without the other branches."""
+    out: list[bytes] = []
+    skipping: list[bool] = []  # one entry per open `#if`
+    for line in source.splitlines(keepends=True):
+        m = _CONDITIONAL_RE.match(line)
+        word = m.group(1) if m else b""
+        if word == b"if":
+            skipping.append(False)
+        elif word == b"endif" and skipping:
+            skipping.pop()
+        elif word and skipping:
+            skipping[-1] = drop_else
+        out.append(_blank(line) if m or any(skipping) else line)
+    return b"".join(out)
+
+
+def _preprocessor_variants(source: bytes, lang: str) -> Iterator[bytes]:
+    """Same-length rewrites of `source`, so every offset and line still holds."""
+    if lang in ("swift", "csharp"):
+        yield _blank_conditionals(source, drop_else=False)
+        yield _blank_conditionals(source, drop_else=True)
+    elif lang in ("c", "cpp"):
+        for pattern in _C_MACRO_RES:
+            source = pattern.sub(lambda m: _blank(m.group()), source)
+        yield source
+
+
+def _damage(tree: Tree) -> int:
+    count, stack = 0, [tree.root_node]
+    while stack:
+        n = stack.pop()
+        count += n.type == "ERROR" or n.is_missing
+        stack.extend(c for c in n.children if c.has_error or c.is_missing)
+    return count
+
+
+def _parse_tree(parser: Parser, source: bytes, lang: str) -> Tree:
+    """The tree of `source`, or of a preprocessor-blanked rewrite that parses better."""
+    tree = parser.parse(source)
+    if not tree.root_node.has_error:
+        return tree
+    best = _damage(tree)
+    for variant in _preprocessor_variants(source, lang):
+        if variant == source:
+            continue
+        candidate = parser.parse(variant)
+        if (score := _damage(candidate)) < best:
+            tree, best = candidate, score
+    return tree
+
+
+#: A misparse can "declare" a symbol named after the keyword it tripped on.
+_KEYWORD_NAMES = {
+    "c": frozenset({"struct", "union", "enum"}),
+    "cpp": frozenset({"struct", "union", "enum", "class", "typename", "template", "namespace"}),
+}
+
+
 #: Grammars whose imports are ordinary nodes, told apart by their text.
 _IMPORTS_BY_TEXT = {
     "ruby": {"call"},
@@ -2958,6 +3044,8 @@ def _symbol_of(
     if kind == "ruby_dsl":
         return _ruby_dsl(src, node)
     name = value_name or _name_of(src, node, lang)
+    if name in _KEYWORD_NAMES.get(lang, ()):
+        name = None
     return (*_resolve_kind(src, node, lang, kind, name, owner, rs), "")
 
 
@@ -2986,7 +3074,7 @@ def parse_source(
             grammar_unavailable=cfg is not None and parser is None,
         )
     source = normalize_source_bytes(source)
-    tree = parser.parse(source)
+    tree = _parse_tree(parser, source, lang)
     used_cpp = (
         lang in ("c", "cpp")
         and filepath is not None
@@ -3158,7 +3246,7 @@ class ChunkedParsedFile(ParsedFile):
 # Bump whenever extraction output or a cache entry's shape changes: an older
 # cache is ignored wholesale, never half-read, so an incremental build can never
 # differ from a full one. The per-version history is in git.
-PARSE_CACHE_FORMAT = 28  # 28: default exports, TS ambient, PHP ?->, Ruby bare calls/DSL, @overload; 27: review round 3 (Swift extension kind; Rust generic impl names, type/union/macro_rules; C macros, `a::b` namespaces; Go/TS/Rust method signatures; Go func vars; Scala type/given); 26: route paths redacted, more secret rules; 25: review round 2 extraction (C/C++ operators, includes, typedefs; C# ctors, enums, members; PHP traits, enums, grouped use, include; Ruby mixins; Bash source; Swift init, protocols, modules; Java/Kotlin/Scala imports, annotations, Scala defs, Lua assigned functions); 24: 23's restriction undone (it dropped `got.extend` and zod's `inst._zod.parse`); 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
+PARSE_CACHE_FORMAT = 29  # 29: preprocessor-blanked reparse (Swift/C# #if, C/C++ export macros), no keyword names; 28: default exports, TS ambient, PHP ?->, Ruby bare calls/DSL, @overload; 27: review round 3 (Swift extension kind; Rust generic impl names, type/union/macro_rules; C macros, `a::b` namespaces; Go/TS/Rust method signatures; Go func vars; Scala type/given); 26: route paths redacted, more secret rules; 25: review round 2 extraction (C/C++ operators, includes, typedefs; C# ctors, enums, members; PHP traits, enums, grouped use, include; Ruby mixins; Bash source; Swift init, protocols, modules; Java/Kotlin/Scala imports, annotations, Scala defs, Lua assigned functions); 24: 23's restriction undone (it dropped `got.extend` and zod's `inst._zod.parse`); 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
 
 
 def cache_entry(
