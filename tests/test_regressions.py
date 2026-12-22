@@ -1619,3 +1619,18 @@ def test_python_unimported_bare_name_and_member_call_on_a_free_function(tmp_path
     c1 = [e for (s, _), e in calls.items() if s == "sym:d.py::c1"]
     assert c1 and all(e["resolution_kind"] != "imported_symbol" and e["confidence"] < 1 for e in c1)
     assert not [d for s, d in calls if s == "sym:d.py::c3"]
+
+
+def test_minified_line_is_redacted_once_not_per_symbol(tmp_path, monkeypatch):
+    from repo2graph import chunks, security
+    from repo2graph.cli import main
+
+    line = ";".join(f"function f{i}(a){{return a+{i}}}" for i in range(30))
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "m.js").write_text(line + "\n")
+    calls = []
+    real = security.redact_content
+    monkeypatch.setattr(security, "redact_content", lambda t, **k: calls.append(t) or real(t, **k))
+    chunks._redact.cache_clear()
+    main(["build", str(tmp_path / "src"), "-o", str(tmp_path / "o"), "--force"])
+    assert calls.count(line) == 1

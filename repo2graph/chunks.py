@@ -1,5 +1,6 @@
 """Turn graph nodes into retrieval chunks: code text + graph context header."""
 
+import functools
 import hashlib
 import re
 from collections import Counter, defaultdict
@@ -18,7 +19,10 @@ MAX_IMPORTS = 20
 MAX_DEFINES = 40
 
 
+@functools.lru_cache(maxsize=8)
 def _redact(text: str, policy: str) -> tuple[str, int]:
+    # Cached: every symbol on a minified file's one long line has that line as its body,
+    # and rescanning it per symbol took minutes.
     from .security import redact_content
 
     return redact_content(text, policy=policy)

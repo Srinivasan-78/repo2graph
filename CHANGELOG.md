@@ -51,6 +51,7 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- A build no longer hangs for minutes on a minified JS file: every symbol on its one long line had that line as its body, and the secret scan reran on it per symbol.
 - `diff --base-commit` and `--pr-mode` no longer mark every symbol of a file modified when a function is added with blank lines around it: blank added lines are module-level lines of no symbol.
 - A bare Python call of a name the file never imports no longer resolves as `imported_symbol` at confidence 1.0 because another name came from the same module.
 - `x.f()` on a receiver that names no home no longer binds to a top-level Python, Go or Rust function.
