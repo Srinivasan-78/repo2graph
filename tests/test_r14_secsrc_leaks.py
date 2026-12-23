@@ -112,3 +112,11 @@ def test_digits_over_several_lines(path: str, text: str) -> None:
 )
 def test_references_and_labels_stay(path: str, text: str) -> None:
     assert redact_content(text, path=path)[0] == text
+
+
+@pytest.mark.parametrize("key", ["password", "DB_PASS", "api key", "pwd", "x_token_v2", "Secret"])
+@pytest.mark.parametrize("arrow", ["' => ", "'=>", "'\n    => "])
+def test_hash_arrow_rule_is_not_gated_away(key, arrow):
+    value = "Zq8vLm2" + "Rt5xWn9p"
+    text = "  x => y,\n" * 3 + f"  '{key}{arrow}'{value}',\n"
+    assert value not in redact_content(text, path="config.php")[0]

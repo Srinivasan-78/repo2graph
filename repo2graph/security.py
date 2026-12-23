@@ -2426,6 +2426,20 @@ def _padded_runs(text: str, runs: list[list[int]], pad: int) -> list[list[int]]:
     return out
 
 
+#: What a `name => "x"` match holds just before its arrow. TypeScript has arrows on most
+#: lines and the rule tries every indent: it was half of what a whole file's scan cost.
+_HASH_ARROW_RE = re.compile(r"""=>[ \t]*["']""")
+_HASH_NAME_TAIL_RE = re.compile(r"""(?i)(?:pass|pwd|secret|token|key)[\w.-]{0,40}["']?\s{0,40}$""")
+
+
+def _secret_arrow(text: str) -> bool:
+    """False when no `=>` before a quote follows a secret word, so the rule cannot match."""
+    return any(
+        _HASH_NAME_TAIL_RE.search(text, max(0, m.start() - 200), m.start())
+        for m in _HASH_ARROW_RE.finditer(text)
+    )
+
+
 def _rule_matches(
     rx: re.Pattern[str],
     text: str,
@@ -2436,6 +2450,8 @@ def _rule_matches(
     """`rx`'s matches in `text` (keyword rules: those on keyword lines), skipping every
     line a line-local rule cannot match on: it lacks all of the rule's needles."""
     needles = _NEEDLES.get(rx)
+    if needles == ("=>",) and r"\s{0,40}=>" in rx.pattern and not _secret_arrow(text):
+        return ()
     keyword = rx in _CLI_KEYWORD_RULES
     if rx in _NEEDLE_LOCAL_RULES and len(folded) == len(text):  # `lower()` kept every offset
         # A match of such a rule never leaves its line, so a scan of the lines holding a
