@@ -58,6 +58,7 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- A killed or interrupted build no longer leaves parse workers running. They waited forever and held the build's error stream open, so a script capturing its output hung.
 - `repo_read` no longer redacts its own cite header for files named like secrets (`password.py:120-124`).
 - MCP reports an index lacking `nodes.jsonl` or `edges.jsonl`, or holding damaged files, with the rebuild
   command instead of a traceback or an internal error. A missing or damaged manifest is no longer called
