@@ -76,8 +76,13 @@ def _cli(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-@posix_only
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize(
+    "kind",
+    [
+        pytest.param(k, marks=posix_only if k in ("fifo", "dangling", "loop", "device") else ())
+        for k in KINDS
+    ],
+)
 def test_build_survives_every_manifest(tmp_path: Path, kind: str) -> None:
     repo, out = tmp_path / "repo", tmp_path / "out"
     for name, body in SOURCES.items():

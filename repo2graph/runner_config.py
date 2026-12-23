@@ -341,7 +341,7 @@ class _JsConfig:
         self.folder = posixpath.dirname(rel)
         self.data: Any = None
         self.text = ""
-        self.base = self.folder
+        self.base, self.bases = self.folder, [self.folder]  # kept when unreadable
         src = _source(root, rel) or ""
         if rel.endswith(".json"):
             try:
