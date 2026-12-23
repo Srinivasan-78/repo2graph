@@ -4142,7 +4142,7 @@ _DATA_LINE_RE = re.compile(
     r"|(?<![A-Za-z])(?:salt|pepper|psk)(?![a-z])"
     rf"|(?:private|signing|encryption|master|client|secret|access)[-_]?key|{_QUALIFIED_KEY})"
     r"(?P<suffix>[\w.-]{0,40}?))"
-    r"(?(kq)(?P=kq)?)[ \t]*[:=][ \t]*(?:![A-Za-z!][\w!./:-]{0,60}[ \t]+(?=\S))?"
+    r"(?(kq)(?P=kq)?)[ \t]*(?:::?=|\?=|[:=])[ \t]*(?:![A-Za-z!][\w!./:-]{0,60}[ \t]+(?=\S))?"
     r"(?P<value>(?![\"'\[{|>*<$`]|[rRbBuUfF]{1,2}[\"'])\S{6,1024})"
 )
 _END_OF_LINE_RE = re.compile(r"[ \t]*(?:(?:#|-->)[^\n]*)?\r?$", re.M)
