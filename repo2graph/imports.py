@@ -321,7 +321,7 @@ def _read_jsonc(path: Path) -> Any:
     text = _JSONC_RE.sub(lambda m: m.group(1) or "", text)
     try:
         return json.loads(re.sub(r",(\s*[}\]])", r"\1", text))
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
 
 
@@ -798,7 +798,7 @@ def package_manifests(root: Path, files: Iterable[str]) -> list[tuple[str, dict[
         if rel == "package.json" or rel.endswith("/package.json"):
             try:
                 data = json.loads((root / rel).read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+            except (OSError, ValueError, RecursionError):
                 continue
             if isinstance(data, dict):
                 out.append((posixpath.dirname(rel), data))
@@ -814,12 +814,20 @@ def _entry_targets(pkg_dir: str, spec: Any) -> list[str]:
 
     A pattern target (`./dist/helpers/*.js`) keeps its `*` for `js_alias_paths` to fill.
     """
-    if isinstance(spec, dict):  # conditions: `{"types": ..., "import": ..., "default": ...}`
-        return [t for v in spec.values() for t in _entry_targets(pkg_dir, v)]
-    if isinstance(spec, list):  # fallbacks, tried in order
-        return [t for v in spec for t in _entry_targets(pkg_dir, v)]
-    if not isinstance(spec, str) or not spec.startswith("."):
-        return []
+    out: list[str] = []
+    stack = [spec]  # no recursion: the file sets the depth
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):  # conditions: `{"types": ..., "import": ..., "default": ...}`
+            stack.extend(reversed(node.values()))
+        elif isinstance(node, list):  # fallbacks, tried in order
+            stack.extend(reversed(node))
+        elif isinstance(node, str) and node.startswith("."):
+            out += _path_targets(pkg_dir, node)
+    return out
+
+
+def _path_targets(pkg_dir: str, spec: str) -> list[str]:
     rel = posixpath.normpath(posixpath.join(pkg_dir, spec)).removesuffix(".d.ts")
     head, _, tail = posixpath.normpath(spec).partition("/")
     if head in _BUILD_DIRS and tail:  # `./dist/index.js` built from `src/index.ts`

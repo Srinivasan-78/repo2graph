@@ -10,6 +10,7 @@ import shutil
 
 import pytest
 
+from repo2graph import imports, runner_config
 from repo2graph.cli import main
 from repo2graph.graphdiff import find_affected_tests
 from repo2graph.query import Index
@@ -3079,3 +3080,18 @@ def test_a_module_loaded_by_name_through_importlib_reaches_the_loader_tests(tmp_
         repo_path=tmp_path / "v1" / "repo",
     )
     assert "tests/test_loader.py" in res["affected_tests"], res
+
+
+@pytest.mark.parametrize("depth", [1500, 3000])  # past the walkers' limit, then json's
+def test_deeply_nested_config_json_does_not_crash(tmp_path, depth):
+    nest = "[" * depth + "]" * depth
+    (tmp_path / "package.json").write_text(f'{{"jest": {nest}, "exports": {nest}}}', "utf-8")
+    (tmp_path / "tsconfig.json").write_text(nest, "utf-8")
+
+    assert isinstance(imports.repo_context(tmp_path), dict)
+    jest = runner_config._load_json(tmp_path, "package.json").get("jest")
+    assert list(runner_config._strings(jest)) == []
+    config = runner_config._JsConfig("package.json", tmp_path)
+    assert config.values("rootDir")[0] == []
+    for _, data in imports.package_manifests(tmp_path, ["package.json"]):
+        assert imports._entry_targets("", data["exports"]) == []

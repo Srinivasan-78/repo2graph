@@ -1132,7 +1132,7 @@ def _custom_js_matchers(root: Any, spans: Any) -> list[str]:
             if name == "package.json":
                 try:
                     jest = json.loads(_source(root, rel) or "{}").get("jest")
-                except (ValueError, AttributeError):
+                except (ValueError, AttributeError, RecursionError):
                     continue
                 custom = isinstance(jest, dict) and bool({"testMatch", "testRegex"} & set(jest))
             elif stem in ("jest", "vitest", "vite") and ".config." in name:
@@ -1634,7 +1634,7 @@ def pytest_options(start: str | Path | None) -> dict[str, Any]:
                     continue
                 # pytest stops at the first config that has the section, set or not.
                 return dict(cp.items(section))
-            except (OSError, ValueError, configparser.Error):
+            except (OSError, ValueError, RecursionError, configparser.Error):
                 continue
         if (d / ".git").exists():
             break

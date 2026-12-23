@@ -284,14 +284,15 @@ def _doctest_globs(
 
 
 def _json_values(data: Any, key: str) -> Iterator[Any]:
-    if isinstance(data, dict):
-        for k, v in data.items():
-            if k == key:
-                yield v
-            yield from _json_values(v, key)
-    elif isinstance(data, list):
-        for v in data:
-            yield from _json_values(v, key)
+    stack: list[tuple[Any, Any]] = [(None, data)]  # no recursion: the file sets the depth
+    while stack:
+        k, node = stack.pop()
+        if k == key:
+            yield node
+        if isinstance(node, dict):
+            stack.extend(reversed(node.items()))
+        elif isinstance(node, list):
+            stack.extend((None, v) for v in reversed(node))
 
 
 class _JsConfig:
@@ -304,7 +305,7 @@ class _JsConfig:
         if rel.endswith(".json"):
             try:
                 self.data = json.loads(src)
-            except ValueError:
+            except (ValueError, RecursionError):
                 return
             if posixpath.basename(rel) == "package.json":
                 self.data = self.data.get("jest") if isinstance(self.data, dict) else None
@@ -427,7 +428,7 @@ def _declared_packages(files: list[str], root: Any) -> set[str]:
             continue
         try:
             data = json.loads(_source(root, f) or "{}")
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         for key, value in data.items() if isinstance(data, dict) else ():
             if key.lower().endswith("dependencies") and isinstance(value, dict):
@@ -540,21 +541,21 @@ def _drop_values(text: str) -> str:
 
 
 def _strings(data: Any) -> Iterator[str]:
-    if isinstance(data, str):
-        yield data
-    elif isinstance(data, list):
-        for v in data:
-            yield from _strings(v)
-    elif isinstance(data, dict):
-        for k, v in data.items():
-            if k not in _NOT_LOADED_KEYS:
-                yield from _strings(v)
+    stack = [data]  # no recursion: the file sets the depth
+    while stack:
+        node = stack.pop()
+        if isinstance(node, str):
+            yield node
+        elif isinstance(node, list):
+            stack.extend(reversed(node))
+        elif isinstance(node, dict):
+            stack.extend(reversed([v for k, v in node.items() if k not in _NOT_LOADED_KEYS]))
 
 
 def _load_json(root: Any, rel: str) -> dict[str, Any]:
     try:
         data = json.loads(_source(root, rel) or "{}")
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
 
