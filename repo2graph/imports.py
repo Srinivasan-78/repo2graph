@@ -441,8 +441,12 @@ def go_package_files(target: str, ctx: dict[str, Any]) -> list[str]:
     """The non-test .go files of the package an import path names (first N, sorted)."""
     module = ctx.get("go_module")
     if not module:
-        # Without go.mod the directory is a guess by last segment (`"log"` may be the
-        # stdlib): one file, as before, not a fan-out over a namesake directory.
+        # A path whose first element has no dot is the standard library's (`net/http`),
+        # never a repo `http/` folder.
+        if "." not in target.split("/")[0]:
+            return []
+        # Without go.mod the directory is a guess by last segment: one file, as before,
+        # not a fan-out over a namesake directory.
         d = _go_dir_by_tail(ctx).get(target.split("/")[-1])
         return [p for p in ctx["by_dir"].get(d, []) if p.endswith(".go")][:1] if d else []
     if target != module and not target.startswith(module + "/"):
