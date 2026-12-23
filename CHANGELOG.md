@@ -54,6 +54,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+#### Affected tests
+
 - `diff --affected-tests` marks the selection incomplete when it reaches a Rust trait method that has
   no certain caller (`Display::fmt`, a visitor's `expecting`), instead of silently selecting nothing.
 - `diff --affected-tests` no longer silently misses tests for a package `__init__.py` whose submodule a
@@ -62,9 +64,6 @@ makes keeping it current a release-blocking step rather than a good intention.
   destructor, Ruby `Money.new` and JavaScript `await import()`.
 - PHP `$this->m()` in a class whose base comes from a package keeps its guessed link to a
   repository method, so editing a trait that package uses still selects those tests.
-
-#### Affected tests
-
 - `diff --affected-tests` selects test files it missed: AVA and Mocha default names, Deno, Bun,
   Vitest in-source tests, Jest `__tests__`, snapshots and manual mocks, pytest's `python_files`,
   `python_functions`, doctests and per-package configs, pytest-relaxed, Django's `tests.py`, Maven
@@ -182,6 +181,13 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 #### Build, index and discovery
 
+- A C or C++ file can no longer make `build` open any path (`/dev/zero`, a named pipe) through an
+  `#include` behind a comment, a BOM or a form feed: the `cpp` retry has no way to include a file.
+  A timeout ends `cc1` as well as `cpp`, and the preprocessor's memory cap applies on Linux too.
+- A small Swift file of unclosed nested comments no longer keeps a serial `build` busy for hours:
+  Swift files always go to a supervised parse worker.
+- A parse worker that died after its time budget is reported as a crash, not a timeout, and its freed
+  process id is no longer sent a kill signal.
 - Builds are linear on large, minified and deeply nested files, and spend less time resolving calls. `--parse-timeout` counts CPU time (a parse stuck
   without using the CPU is stopped after 30 times the budget, at least 60 s), a parser that crashes
   is counted and warned about, git calls no longer give up after 5 s on a busy machine, and a killed

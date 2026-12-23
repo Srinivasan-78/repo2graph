@@ -47,6 +47,7 @@ from ctypes import wintypes
 from typing import TYPE_CHECKING, Any
 
 from .cli_common import PARSE_TIMEOUT_S as PARSE_TIMEOUT_S
+from .lock import _is_pid_alive
 
 if TYPE_CHECKING:
     from concurrent.futures import Future, ProcessPoolExecutor
@@ -581,6 +582,9 @@ class _Round:
             if idx in self.finished or now - start <= self._timeout:
                 continue
             used = _cpu_seconds(pid) if cpu_at_start >= 0 else None
+            if used is None and not _is_pid_alive(pid):
+                # It died by itself: the pool reports that, and the pid may be reused.
+                continue
             if (
                 used is None  # unreadable here: the clock is all there is
                 or used - cpu_at_start > self._timeout

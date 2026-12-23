@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import signal
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -1976,14 +1978,19 @@ def _bases_with_details(
 _cpp_available_cache: bool | None = None
 
 # Backslash-newline splices are joined before directives are recognised, so
-# "#\<newline>include" is still an include; drop them first.
-_CPP_SPLICE_RE = re.compile(rb"\\\r?\n")
+# "#\<newline>include" is still an include; drop them first. As cpp does it:
+# blanks may follow the backslash, and a lone CR ends a line.
+_CPP_SPLICE_RE = re.compile(rb"\\[ \t\f\v\0]*(?:\r\n?|\n)")
 # `#` or its `%:` digraph, then blanks or /* */ comments, then any directive
 # that makes cpp open another file. `#embed` is C23.
 _CPP_INCLUDE_RE = re.compile(
     rb"^[ \t]*(?:#|%:)(?:[ \t]|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/)*(?:include|include_next|import|embed)\b[^\n]*",
     re.MULTILINE,
 )
+# A comment, a BOM, a lone CR or a form feed before `#` gets a directive past the
+# pattern above. These are the directives that read a file: on any line that could
+# hold one, however it is spelled, the name is changed so cpp does not know it.
+_CPP_OPENER_RE = re.compile(rb"\b(?:include|include_next|import|embed)\b")
 
 
 CPP_TIMEOUT = 10
@@ -2090,6 +2097,19 @@ def _win_close_job(job: int | None) -> None:
         pass
 
 
+def _kill_cpp(proc: subprocess.Popen[bytes], job: int | None) -> None:
+    """Kill `cpp` and the `cc1` it runs: the driver alone leaves `cc1` allocating
+    and holding the output pipe, so the read of it never ends."""
+    _win_close_job(job)
+    try:
+        if sys.platform != "win32":
+            os.killpg(proc.pid, signal.SIGKILL)  # its own group: start_new_session
+        else:
+            proc.kill()
+    except OSError:
+        pass
+
+
 def _run_cpp(source: bytes, limit: int, timeout: float = CPP_TIMEOUT) -> tuple[int, bytes | None]:
     """Preprocess `source` on stdin; return (returncode, output or None if over `limit`).
 
@@ -2099,11 +2119,21 @@ def _run_cpp(source: bytes, limit: int, timeout: float = CPP_TIMEOUT) -> tuple[i
     """
     import threading
 
+    cmd = ["cpp", "-w", "-P", "-undef", "-"]
+    if sys.platform != "win32":
+        # The shell sets the limits before `cc1` exists. The CPU one ends a `cc1`
+        # whose build was killed; a limit the system refuses (macOS -v) is skipped.
+        limits = (
+            f"ulimit -v {CPP_MEMORY_MB * 1024} 2>/dev/null; "
+            f"ulimit -t {CPP_TIMEOUT * 3} 2>/dev/null; "
+        )
+        cmd = ["/bin/sh", "-c", limits + 'exec "$0" "$@"', *cmd]
     proc = subprocess.Popen(
-        ["cpp", "-w", "-P", "-undef", "-"],
+        cmd,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
+        start_new_session=True,  # ignored on Windows, where the job holds the tree
     )
     # cpp allocates nothing worth capping before reading stdin, so capping it
     # here rather than spawning it suspended is enough.
@@ -2140,14 +2170,16 @@ def _run_cpp(source: bytes, limit: int, timeout: float = CPP_TIMEOUT) -> tuple[i
     reader = threading.Thread(target=_drain, daemon=True)
     writer.start()
     reader.start()
-    reader.join(timeout)
+    try:
+        reader.join(timeout)
+    except BaseException:
+        _kill_cpp(proc, job)  # Ctrl-C does not reach another session
+        raise
     timed_out = reader.is_alive()
     over = bool(got) and len(got[0]) > limit
     if timed_out or over:
-        try:
-            proc.kill()
-        except OSError:
-            pass
+        _kill_cpp(proc, job)
+        job = None
     reader.join(1)
     writer.join(1)
     try:
@@ -2168,13 +2200,19 @@ def _run_cpp(source: bytes, limit: int, timeout: float = CPP_TIMEOUT) -> tuple[i
 
 
 def _strip_cpp_includes(source: bytes) -> bytes:
-    """`source` with every file-opening directive blanked, for the cpp retry.
+    """`source` with no way left to open a file, for the cpp retry.
 
     Security: following includes would let an untrusted file point cpp at
     `/dev/zero`, a FIFO or any readable path. The retry only needs this file's
     own macros, and its output is only scored, never adopted.
     """
-    return _CPP_INCLUDE_RE.sub(b"", _CPP_SPLICE_RE.sub(b"", source))
+    out = _CPP_INCLUDE_RE.sub(b"", _CPP_SPLICE_RE.sub(b"", source))
+    return b"".join(
+        _CPP_OPENER_RE.sub(rb"\g<0>_r2g", line)
+        if b"#" in line or b"%:" in line or b"*/" in line
+        else line
+        for line in out.splitlines(keepends=True)  # bytes: only \n and \r end a line
+    )
 
 
 def _cpp_available() -> bool:
