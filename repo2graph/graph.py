@@ -2350,6 +2350,7 @@ class _CallResolver:
                 self.by_name_path[(n["name"], path)].append(nid)
                 self.by_name_dir[(n["name"], path.rpartition("/")[0])].append(nid)
                 self.sym_order[nid] = len(self.sym_order)
+        self._index_aliases(parsed)
         self.uncallable, self.rust_types = _uncallable_and_rust_types(g, parsed)
         # (file, name) -> whether a JS/TS function's name leaves its file.
         self._escapes: dict[tuple[str, str], bool] = {}
@@ -2404,6 +2405,19 @@ class _CallResolver:
             and n.get("kind") == "method"
             and n.get("lang") in ("javascript", "typescript", "tsx")
         )
+
+    def _index_aliases(self, parsed: dict[str, ParsedFile]) -> None:
+        """A function with two names, `res.set = res.header = function`, is found by both."""
+        for rel, pf in parsed.items():
+            for s_ in pf.symbols:
+                nid = f"sym:{rel}::{symbol_key(s_)}"
+                scope = self.scope_of(rel, s_.parent)
+                for name in s_.aliases if nid in self.sym_order else ():
+                    if scope is not None and nid in self.members[scope].get(s_.name, ()):
+                        self.members[scope][name].append(nid)
+                    self.by_name[name].append(nid)
+                    self.by_name_path[(name, rel)].append(nid)
+                    self.by_name_dir[(name, rel.rpartition("/")[0])].append(nid)
 
     def _cjs_export(self, nid: str) -> bool:
         """`exports.up = function ..`: no member of a type, an import binds it by name."""

@@ -263,3 +263,13 @@ def test_arrow_parameter_in_a_wrapper_is_not_what_it_hands_out(tmp_path: Path) -
         "a.js": "import { handler } from './m';\nfunction go() {\n  handler();\n}\n",
     }
     assert "log.js::log" not in _calls(tmp_path, files, "a.js::go")
+
+
+def test_chained_method_assignment_answers_to_every_name(tmp_path: Path) -> None:
+    files = {
+        "r.js": "var res = {};\nres.set =\nres.header = function header() {};\n"
+        "res.type = res.contentType = function () {\n  this.set('a');\n};\n"
+        "res.send = function () {\n  this.type('c');\n};\n",
+    }
+    assert _calls(tmp_path, files, "r.js::res.contentType") == {"r.js::res.header": 1.0}
+    assert "r.js::res.contentType" in _calls(tmp_path, files, "r.js::res.send")
