@@ -24,6 +24,7 @@ import hashlib
 import json
 import posixpath
 import re
+import shlex
 import subprocess
 from collections import Counter, defaultdict
 from collections.abc import Iterable
@@ -1600,8 +1601,32 @@ def _ini_list(value: Any) -> tuple[str, ...]:
     return tuple(map(str, value)) if isinstance(value, list) else ()
 
 
+def _addopts_args(value: Any) -> list[str]:
+    if isinstance(value, str):
+        try:
+            return shlex.split(value)
+        except ValueError:
+            return value.split()
+    return [str(v) for v in value] if isinstance(value, list) else []
+
+
 @lru_cache(maxsize=4096)
 def pytest_options(start: str | Path | None) -> dict[str, Any]:
+    """The nearest pytest config's settings, with the `-o name=value` of its `addopts`."""
+    options = dict(_pytest_section(start))
+    args = _addopts_args(options.get("addopts", ""))
+    for arg, after in zip(args, [*args, ""][1:], strict=True):
+        if arg in ("-o", "--override-ini"):
+            arg = after
+        else:
+            arg = arg.removeprefix("--override-ini=").removeprefix("-o")
+        key, eq, value = arg.partition("=")
+        if eq and key in ("python_files", "python_classes", "python_functions"):
+            options[key] = value
+    return options
+
+
+def _pytest_section(start: str | Path | None) -> dict[str, Any]:
     """The settings of the nearest pytest config at or above `start`, else {}."""
     import configparser
     import tomllib
@@ -2628,10 +2653,14 @@ def _runner_collects(path: str) -> bool:
 _JUNIT_RE = re.compile(r"@(?:[\w.]+\.)?(?:Test|ParameterizedTest|RepeatedTest|TestFactory)\b")
 
 
+#: A JVM source set other than `main`: `src/test/`, or a custom `src/e2e/`.
+_JVM_TEST_SET_RE = re.compile(r"(?:^|/)src/(?!main/)[^/]+/")
+
+
 def _annotated_java_test(root: Any, path: str) -> bool:
     return (
-        path.endswith(".java")
-        and "src/test/" in path
+        path.endswith((".java", ".kt", ".groovy", ".scala"))
+        and _JVM_TEST_SET_RE.search(path) is not None
         and _JUNIT_RE.search(_source(root, path) or "") is not None
     )
 
@@ -2855,6 +2884,7 @@ class _TestWalk:
             or self.is_test_path(path)
             or self._pytest_collects(path)
             or _runner_collects(path)
+            or _annotated_java_test(self.root, path)
         )
 
     def _name(self, nid: str) -> str:
@@ -3494,7 +3524,7 @@ def _framework_reasons(
     if walk.surefire_skipped:
         shown = ", ".join(sorted(walk.surefire_skipped)[:5])
         reasons.append(
-            f"{len(walk.surefire_skipped)} reached file(s) with @Test under src/test do not "
+            f"{len(walk.surefire_skipped)} reached file(s) with @Test in a test source set do not "
             f"match Surefire's default names and were left out ({shown})"
         )
     return reasons
@@ -3567,7 +3597,11 @@ def find_affected_tests(
         rel_norm = rel_path.replace("\\", "/")
         # Data under `tests/` is no test to start: it falls to the untraceable files.
         # A test the index has not seen yet (a PR adding it) is one, if it is code.
-        if (walk.is_test_path(rel_norm) or rel_norm in walk.custom_tests) and (
+        if (
+            walk.is_test_path(rel_norm)
+            or rel_norm in walk.custom_tests
+            or _annotated_java_test(walk.root, rel_norm)
+        ) and (
             _is_code_file(index, rel_norm)
             or (f"file:{rel_norm}" not in index.nodes and _looks_like_code(rel_norm))
         ):
@@ -3687,7 +3721,9 @@ def find_affected_tests(
             "shadowed builtin or a builtin container method, which is a heuristic"
         )
     inline = sorted(
-        n for n in walk.impacted | set(modified_sym_ids) if _inline_test(index, n, root)
+        n
+        for n in walk.impacted | set(modified_sym_ids)
+        if walk._path_of(n) not in walk.custom_tests and _inline_test(index, n, root)
     )
     if inline:
         # Rust `#[cfg(test)] mod tests` and the like: a test no file selection runs.
