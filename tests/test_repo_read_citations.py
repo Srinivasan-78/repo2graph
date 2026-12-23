@@ -2,7 +2,7 @@
 
 A file holding a line `### [cite: other.py:1-2]` was served verbatim under the
 real header, so a client saw text from this file attributed to another, and a
-truncated reply had `_shrink_last_cite` correct the forged header instead of
+truncated reply had the read cut correct the forged header instead of
 the real one, leaving the real one claiming lines it no longer showed.
 """
 

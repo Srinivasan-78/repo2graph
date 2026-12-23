@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import weakref
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,7 @@ from ..events import is_debug_mode, reraise_if_debug, shell_arg
 from ..export import path as artifact_path
 from ..indexcheck import DAMAGE_ERRORS, index_damage
 from ..integrity import MAX_METADATA_BYTES, _is_link_like, read_bounded
+from ..lock import BuildLock
 from ..query import Index
 from ..security import _is_secret_path
 from ..tasks import AUTO_BUILD_FORMATS as AUTO_BUILD_FORMATS
@@ -642,6 +644,11 @@ def _read_index(out_path: Path) -> Index:
     return Index(out_path, store=store)
 
 
+def publishing(out_path: Path) -> bool:
+    """Whether a build holds `out_path`; its swap leaves the index half there for a moment."""
+    return BuildLock(out_path).is_taken()
+
+
 def open_index(
     out: str | Path,
     repo: str | Path | None = None,
@@ -651,6 +658,24 @@ def open_index(
 ) -> Index:
     """Open or build an index for `out`, reusing instances across calls."""
     out_path = Path(out)
+    busy = publishing(out_path)
+    try:
+        return _open_index(out_path, repo, cache, allow_foreign_index)
+    except (SystemExit, ValueError):
+        if not (busy or publishing(out_path)):
+            raise
+    # "foreign", "no manifest" and the like may be the swap itself: look again after it.
+    with suppress(OSError), BuildLock(out_path):
+        pass
+    return _open_index(out_path, repo, cache, allow_foreign_index)
+
+
+def _open_index(
+    out_path: Path,
+    repo: str | Path | None,
+    cache: ResultCache | None,
+    allow_foreign_index: bool,
+) -> Index:
     key = str(out_path.resolve())
 
     with _index_lock(key):
@@ -702,8 +727,8 @@ def open_index(
                 # The default layout is <repo>/.r2g, so its parent is the repo to name.
                 source = f'"{out_path.parent}"' if out_path.name == INDEX_DIRNAME else "<repo>"
                 raise SystemExit(
-                    f"error: no repo2graph index found at '{out}'. "
-                    f'Build one first with: repo2graph build {source} -o "{out}"'
+                    f"error: no repo2graph index found at '{out_path}'. "
+                    f'Build one first with: repo2graph build {source} -o "{out_path}"'
                 )
             build_fn = getattr(sys.modules.get("repo2graph.mcp"), "_build_index", _build_index)
             build_fn(Path(repo), out_path)

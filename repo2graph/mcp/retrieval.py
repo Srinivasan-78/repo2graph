@@ -6,7 +6,7 @@ import difflib
 import re
 import weakref
 from collections import defaultdict
-from collections.abc import Container, Iterable
+from collections.abc import Callable, Container, Iterable
 from typing import Any
 
 from ..edgemeta import cite as edge_cite
@@ -271,7 +271,7 @@ def tool_repo_search(
     cut = bool(pack.get("truncated"))
     lines_cut = False
     if count_tokens(text) > room:
-        text = _fit_lines(text, room, count_tokens)
+        text = _fit_cited(text, room, count_tokens)
         cut = lines_cut = True
     if cut and not paged:
         template = SEARCH_CUT if budget < MCP_MAX_BUDGET_TOKENS else SEARCH_CUT_AT_CEILING
@@ -280,7 +280,7 @@ def tool_repo_search(
         # The note is paid for out of the same budget as the text it warns about.
         fit = max(1, room - (len(cut_note) + 3) // 4)
         if count_tokens(text) > fit:
-            text = _fit_lines(text, fit, count_tokens)
+            text = _fit_cited(text, fit, count_tokens)
     text = _say_when_empty(text, pack, paged, budget)
     if not paged:
         return note + text
@@ -438,12 +438,13 @@ def tool_repo_neighbours(
             "repo_neighbours needs a `node_id`: a symbol name, a file path, or an id "
             "(file:<path>, sym:<path>::<qualname>, dir:<path>) from repo_find_symbol."
         )
-    node_id = resolve_node(index, node_id)
+    given, node_id = node_id, resolve_node(index, node_id)
     if isinstance(node_id, ToolError):
         return node_id
     if _path_secret(index, node_id):
         return ToolError("repo_neighbours refuses a secret-excluded node id.")
     note = _defaulted_notes(hops=(hops, 1), limit=(limit, MCP_NEIGHBOUR_LIMIT))
+    note += _first_of_note(index, given, node_id)
     as_json, format_note = _neighbour_format(format)
     note += format_note
     limit = _clamp(limit, MCP_NEIGHBOUR_LIMIT, 1, MCP_MAX_NEIGHBOURS)
@@ -952,7 +953,13 @@ def _split_name(given: str, files: Container[str]) -> tuple[str, str]:
     return "", rest.replace("::", ".")
 
 
-def _fits(node: dict[str, Any], node_id: str, path: str, qual: str) -> bool:
+#: `parse.disambiguate_key`'s suffix on every definition of a name after its first.
+_REDEFINED_RE = re.compile(r"@L\d+(?:~\d+)?")
+
+
+def _fits(
+    node: dict[str, Any], node_id: str, path: str, qual: str, redefined: bool = False
+) -> bool:
     """Whether a node whose name matched is also in `path` and the class `qual` names."""
     if path and node.get("path") != path:
         return False
@@ -960,7 +967,23 @@ def _fits(node: dict[str, Any], node_id: str, path: str, qual: str) -> bool:
         return True
     # The id's own key, so `@L<line>` still tells redefinitions apart.
     key = node_id.removeprefix(f"sym:{node.get('path')}::").replace("::", ".")
+    if redefined and "@L" not in qual:  # a listing: overloads and redefinitions all fit
+        key = _REDEFINED_RE.sub("", key)
     return f".{key}".endswith(f".{qual}")
+
+
+def _first_of_note(index: Index, given: str, node_id: str) -> str:
+    """Says so when a name taken to mean `node_id` has later definitions too."""
+    if given in (node_id, node_id.partition(":")[2]):
+        return ""  # an id, or `path::qualname`: it names that one definition
+    name = (index.store.node(node_id) or {}).get("name") or ""
+    later = [i for i in _aux(index)["exact"].get(name, ()) if i.startswith(f"{node_id}@L")]
+    if not later:
+        return ""
+    return (
+        f"_note: {given[:200]!r} is defined {len(later) + 1} times; this answers for the first, "
+        f"{node_id}. For another, pass its id: {', '.join(later[:3])}._\n\n"
+    )
 
 
 def resolve_node(index: Index, given: str) -> str:
@@ -1024,7 +1047,7 @@ def _qualified(index: Index, given: str) -> list[str]:
     name = qual.rpartition(".")[2]
     for tier in (lookup["exact"], lookup["ci"], lookup["last_seg"]):
         ids = tier.get(name.lower() if tier is lookup["ci"] else name, ())
-        found = [i for i in ids if _fits(index.store.node(i) or {}, i, path, qual)]
+        found = [i for i in ids if _fits(index.store.node(i) or {}, i, path, qual, redefined=True)]
         if found:
             return found
     return []
@@ -1103,7 +1126,7 @@ def tool_repo_find_symbol(
     for node_id in candidates:
         node = index.store.node(node_id) or {}
         node_path = node.get("path") or ""
-        if secret_path(node_path):
+        if _path_secret(index, node_id):
             continue
         if kind_filter and not _kind_fits(node, kind_filter):
             continue
@@ -1232,7 +1255,7 @@ def tool_repo_read(
             f"ceiling; truncated at a line boundary. Narrow the range._\n\n"
         )
         # The notes count against the ceiling too.
-        text = _shrink_last_cite(_fit_lines(text, ceiling - len(note), len))
+        text = _fit_cited(text, ceiling - len(note), len)
 
     return note + text
 
@@ -1252,7 +1275,7 @@ def _cited_text(path: str, parts: list[tuple[int, int, str]]) -> str:
     from ..security import redact_content
 
     # A body line posing as a cite header is disarmed as `query._cite_block` does,
-    # so neither a client nor `_shrink_last_cite` takes it for a real header.
+    # so neither a client nor `_fit_cited` takes it for a real header.
     bodies = [disarm_cites(body) for _, _, body in parts]
     # Redaction keeps every newline, so each body is cut back out by its line count.
     lines = redact_content("\n\n".join(bodies), path=path)[0].split("\n")
@@ -1266,20 +1289,36 @@ def _cited_text(path: str, parts: list[tuple[int, int, str]]) -> str:
     return "\n\n".join(blocks)
 
 
-_READ_CITE_RE = re.compile(r"^### \[cite: (?P<path>.+):(?P<lo>\d+)-(?P<hi>\d+)\]\n\n", re.M)
+_CITE_HEAD_RE = re.compile(
+    r"^### \[cite: (?P<path>.+):(?P<lo>\d+)-(?P<hi>\d+)\](?P<rest>[^\n]*)$", re.M
+)
+#: Heads that cite a whole symbol while showing only its signature: nothing to shrink.
+_SIGNATURE_HEAD_RE = re.compile(r"\[(?:sym|file):|\[header and first line only")
+#: `chunks.CUT_MARKER`: one shown line standing for the lines up to the number in it.
+_ELIDED_RE = re.compile(r"\.\.\. \(lines \d+-(\d+) cited separately\)")
 
 
-def _shrink_last_cite(text: str) -> str:
-    """Make the last citation of a cut `repo_read` reply claim only the lines it still shows."""
-    found = list(_READ_CITE_RE.finditer(text))
-    if not found:
-        return text
+def _fit_cited(text: str, limit: int, measure: Callable[[str], int]) -> str:
+    """`_fit_lines`, with the citation the cut lands in claiming only the lines still shown."""
+    kept = _fit_lines(text, limit, measure)
+    cut_off = text[len(kept) :].lstrip("\n")
+    found = list(_CITE_HEAD_RE.finditer(kept))
+    if not found or not cut_off or cut_off.startswith("### [cite: "):
+        return kept
     last = found[-1]
-    shown = text[last.end() :].rstrip("\n").count("\n") + 1
+    if _SIGNATURE_HEAD_RE.search(last["rest"]):
+        return kept
+    # A `repo_read` head is bare and has a blank line under it; a search head does not.
+    body = kept[last.end() + (1 if last["rest"] else 2) :].rstrip("\n")
+    if not body:
+        return kept[: last.start()].rstrip("\n")
     lo, hi = int(last["lo"]), int(last["hi"])
-    end = min(hi, lo + shown - 1)
-    head = f"### [cite: {last['path']}:{lo}-{end}]\n\n"
-    return text[: last.start()] + head + text[last.end() :]
+    end = lo - 1
+    for line in body.split("\n"):
+        elided = _ELIDED_RE.fullmatch(line.strip())
+        end = int(elided[1]) if elided else end + 1
+    head = f"### [cite: {last['path']}:{lo}-{min(hi, end)}]{last['rest']}"
+    return kept[: last.start()] + head + kept[last.end() :]
 
 
 def _spans_text(chunks: list[dict[str, Any]], most: int = 20) -> str:
@@ -1415,6 +1454,7 @@ def tool_repo_path_between(
     to_id = _str(to_id, MCP_MAX_NODE_ID_CHARS)
     if not from_id.strip() or not to_id.strip():
         return ToolError("repo_path_between needs a non-empty `from_id` and `to_id`.")
+    given = (from_id, to_id)
     from_id, to_id = resolve_node(index, from_id), resolve_node(index, to_id)
     for node_id in (from_id, to_id):
         if isinstance(node_id, ToolError):
@@ -1429,6 +1469,9 @@ def tool_repo_path_between(
     paths_limit = _clamp(max_paths, MCP_PATH_PATHS, 1, MCP_MAX_PATHS)
     wanted, type_note = _clean_edge_types(edge_types)
     note += type_note
+    note += "".join(
+        _first_of_note(index, g, i) for g, i in zip(given, (from_id, to_id), strict=True)
+    )
 
     _dist_f, parents_f, _dist_b, parents_b, meets, truncated = _bidirectional_bfs(
         index, from_id, to_id, wanted, hops, MCP_MAX_PATH_VISITED
@@ -1606,13 +1649,14 @@ def tool_repo_blast_radius(
     node_id = _str(node_id, MCP_MAX_NODE_ID_CHARS)
     if not node_id.strip():
         return ToolError("repo_blast_radius needs a non-empty `node_id`.")
-    node_id = resolve_node(index, node_id)
+    given, node_id = node_id, resolve_node(index, node_id)
     if isinstance(node_id, ToolError):
         return node_id
     if _path_secret(index, node_id):
         return ToolError("repo_blast_radius refuses a secret-excluded node id.")
 
     note = _defaulted_notes(max_hops=(max_hops, MCP_IMPACT_HOPS), limit=(limit, MCP_IMPACT_LIMIT))
+    note += _first_of_note(index, given, node_id)
     hops = _clamp(max_hops, MCP_IMPACT_HOPS, 1, MCP_MAX_IMPACT_HOPS)
     lim = _clamp(limit, MCP_IMPACT_LIMIT, 1, MCP_MAX_NEIGHBOURS)
     want_cochange = True if include_cochange is None else _bool_arg(include_cochange)

@@ -669,7 +669,9 @@ def _mcp_launcher() -> tuple[str, list[str]] | None:
             installed = ""
         major = installed.split(".", 1)[0].strip()
         if major.isdigit() and int(major) >= 2:
-            local = (sys.executable, ["-m", "repo2graph.mcp"])
+            # -P: the agent starts it inside the project, whose `mcp/` or `json.py` would
+            # otherwise be imported, and run.
+            local = (sys.executable, ["-P", "-m", "repo2graph.mcp"])
     if local and _runs_from_source():
         return local
     spec = f"repo2graph[mcp]=={__version__}"
@@ -693,16 +695,24 @@ def _add_mcp_server(file: Path, key: str, folder: str, launcher: tuple[str, list
     servers = config.setdefault(key, {}) if isinstance(config, dict) else None
     if not isinstance(servers, dict):
         return f"skipped: not a JSON object with a {key!r} object, so add repo2graph to it by hand"
+    result = "added"
     if "repo2graph" in servers:
-        return "already has repo2graph"
-    servers["repo2graph"] = {
-        "type": "stdio",
-        "command": launcher[0],
-        "args": [*launcher[1], folder],
-    }
+        entry = servers["repo2graph"]
+        old = entry.get("args") if isinstance(entry, dict) else None
+        if not isinstance(old, list) or old[:2] != ["-m", "repo2graph.mcp"]:
+            return "already has repo2graph"
+        # Written before `-P`: Python would run a `repo2graph/` or `json.py` of the project.
+        entry["args"] = ["-P", *old]
+        result = "updated: the server no longer imports Python files from the project"
+    else:
+        servers["repo2graph"] = {
+            "type": "stdio",
+            "command": launcher[0],
+            "args": [*launcher[1], folder],
+        }
     with atomic_write(file, "w", encoding="utf8", newline="\n") as fh:
         fh.write(json.dumps(config, indent=2, ensure_ascii=False) + "\n")
-    return "added"
+    return result
 
 
 def cmd_setup(args: argparse.Namespace) -> int:

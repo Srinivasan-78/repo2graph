@@ -206,6 +206,14 @@ makes keeping it current a release-blocking step rather than a good intention.
 - The MCP server writes the `graph.sqlite` cache when it builds and reads it when it is current
   (loading an index with 256 MB of edges: 17.9 s to 11 ms), and memoises redaction (a warm flask
   pack: 691 ms to 9 ms).
+- The MCP server no longer answers "foreign index", "build was interrupted" or "the index directory is
+  gone" when a call lands while a build swaps the new index in.
+- A name with several definitions (`Calc.add`) is no longer answered for the first one without saying
+  so: `repo_find_symbol` lists them all, and the graph tools and `explain` name the others.
+- `repo_search` replies cut to the budget cite only the lines they show, `rag` no longer says a class
+  held back for its packed method did not fit, and `repo_find_symbol` hides a `--secret-dir`
+  directory's own node.
+- `embed` on a damaged index says so instead of printing a traceback.
 - A source line can no longer pose as a `### [cite: …]` header, `explain-path` no longer calls a
   credential file indexable when its path holds `..`, and more hidden Unicode is detected.
 - `rag --index` honours `--edge-type` and `--expansion`, and `rag --vectors` on an index embedded
@@ -216,6 +224,9 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 #### CLI, GitHub Action and VS Code
 
+- Security: `setup` run from a source install wrote an MCP entry that let the server import, and run,
+  Python files of the opened project (`json.py`, `mcp/`). It now starts Python with `-P`. If you used
+  `setup` that way, run it again: it repairs the old entry.
 - One-line errors instead of tracebacks for bad refs, unreachable repositories, cut LLM or Neo4j
   replies and models that cannot load; a closed pipe (`| head`) exits quietly.
 - `explain` takes names as `query` prints them. `doctor` warns when the `repo2graph-mcp` on `PATH`
