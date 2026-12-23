@@ -58,6 +58,7 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- Builds spend less time resolving calls, with the same graph, and deeply nested Ruby methods no longer take quadratic time.
 - VS Code: a build that ends while focus is off the editor no longer leaves the view saying it is still building.
 - External call names are plain identifiers again, not chunks of source text from anonymous classes, subscripted calls and immediately invoked functions.
 - A call into an external package no longer counts as evidence for a same-named call beside it in the same function.

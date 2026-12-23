@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Any
 
 # --- Which repo-relative paths are test code.
@@ -58,6 +59,7 @@ _TEST_BASENAME_SUFFIXES_CASED = (
 )
 
 
+@lru_cache(maxsize=1 << 16)  # asked of the same few thousand paths a million times a build
 def is_test_path(path: str) -> bool:
     """Whether a repo-relative path is test code, matched per path component.
 
