@@ -291,6 +291,26 @@ _CALLABLE_KINDS = frozenset({"function", "method"})
 _TYPE_FIRST_LANGS = frozenset({"java", "csharp", "cpp", "c"})
 
 
+# The patterns built around a name outnumber `re`'s own cache, which then recompiles
+# them, and every other pattern, over and over.
+_compiled = lru_cache(maxsize=4096)(re.compile)
+
+
+def _line_hits(pattern: str, text: str, literal: str) -> Iterator[re.Match[str]]:
+    """`finditer` for a pattern that needs `literal` and never matches across a newline:
+    only the lines holding `literal` are tried."""
+    found = _compiled(pattern)
+    if not literal:
+        yield from found.finditer(text)
+        return
+    at = text.find(literal)
+    while at >= 0:
+        end = text.find("\n", at)
+        end = len(text) if end < 0 else end
+        yield from found.finditer(text, text.rfind("\n", 0, at) + 1, end)
+        at = text.find(literal, end)
+
+
 def _declaration_re(lang: str, name: str) -> str:
     """What makes `name` a local of the function it is found in, typed or not."""
     h = re.escape(name.lstrip("$"))
@@ -2807,11 +2827,13 @@ class _CallResolver:
             if head.isidentifier():
                 text = self._file_text(rel) or ""
                 h = re.escape(head)
-                for a, b, c in re.findall(
+                for m in _line_hits(
                     rf"\b([A-Z]\w*)[ \t]*(?:<[^;(){{}}=\n]{{0,200}}>)?[ \t]+{h}[ \t]*[=;,)]"
                     rf"|\b{h}[ \t]*:[ \t]*([A-Z]\w*)|\b{h}[ \t]*=[ \t]*new[ \t]+([A-Z]\w*)",
                     text,
+                    head,
                 ):
+                    a, b, c = m.groups("")
                     types.add(a or b or c)
             self._head_types[key] = types
         return self._head_types[key]
@@ -3163,9 +3185,8 @@ class _CallResolver:
     def _declares(self, rel: str, first: int, last: int, name: str) -> bool:
         """Whether the function on those lines declares `name` itself."""
         text = "\n".join(self._file_lines(rel)[first - 1 : last])
-        return name.lstrip("$@") in text and bool(
-            re.search(_declaration_re(self.parsed[rel].lang, name), text)
-        )
+        pattern = _declaration_re(self.parsed[rel].lang, name)
+        return any(_line_hits(pattern, text, name.lstrip("$@")))
 
     def _file_scan(self, rel: str, name: str, keep: frozenset[str]) -> set[str]:
         """`_scan` of the whole file."""
@@ -3259,10 +3280,14 @@ class _CallResolver:
         pattern = _declaration_re(lang, name)
         if lang in _TYPE_FIRST_LANGS:
             pattern += rf"|[\w>\]*&][ \t]+[*&]?{re.escape(name)}[ \t]*[=;]"
-        local = re.compile(rf"(?!.*\b(?:public|private|protected|readonly)\b).*?(?:{pattern})")
-        kept = ["" if i in built and local.match(ln) else ln for i, ln in enumerate(kept)]
-        assigned = re.compile(rf"(?:self|this)(?:\.|->){re.escape(name.lstrip('$'))}\s*[:=]")
-        return "\n".join(kept + [ln for ln in body if assigned.search(ln)])
+        local = _compiled(rf"(?!.*\b(?:public|private|protected|readonly)\b).*?(?:{pattern})")
+        literal = name.lstrip("$")  # both patterns need it, and most lines lack it
+        kept = [
+            "" if i in built and literal in ln and local.match(ln) else ln
+            for i, ln in enumerate(kept)
+        ]
+        assigned = _compiled(rf"(?:self|this)(?:\.|->){re.escape(literal)}\s*[:=]")
+        return "\n".join(kept + [ln for ln in body if literal in ln and assigned.search(ln)])
 
     def _scan(
         self, rel: str, text: str, name: str, keep: frozenset[str], span: tuple[int, int]
@@ -3326,15 +3351,22 @@ class _CallResolver:
         # `p, q *DB`, `var a, b T`: every name of a Go group has the type (not `a, b := f()`).
         group = r"(?:(?:[ \t]*,[ \t]*\w+)+(?=[ \t]+[*&\[\w]))?" if lang == "go" else ""
         types: set[str] = set()
-        for m in re.finditer(
+        pattern = (
             rf"\b(?<!\w\.)(?<!\w::)((?:\w+(?:\.|::))*)((?:\w+[ \t]*\|[ \t]*){{0,50}}\w+)(?:<[^;(){{}}=\n]{{0,200}}>)?"
             rf"[ \t&*?\[\]]+(?={var}(?![\w$]|[ \t]*(?:\.|->)))"  # `T x`, never `&& x.m()`
             rf"|(?<![\w$@]){var}(?![\w$]){group}[ \t]*(?::[ \t]*|:?=[ \t]*|[ \t](?=[*&])){sep}"
             rf"((?:(?:new|mut)[ \t]+|[&*])*)((?:\w+(?:\.(?!new\b)|::(?!new\b)))*)(\w+)(?!\w|->|\.(?!new\b)|::(?!new\b))"
             # `T::new()` is a `T`; `T::new().build()` is whatever `build` returns.
-            rf"(?!::new\((?:[^()]|\([^()]*\))*\)\s*\.)",
-            text,
-        ):
+            rf"(?!::new\((?:[^()]|\([^()]*\))*\)\s*\.)"
+        )
+        literal = name.removeprefix("$") if lang == "php" else name
+        # Only the `T::new(..)` lookahead reads past the line.
+        hits = (
+            _compiled(pattern).finditer(text)
+            if "::new(" in text and literal in text
+            else _line_hits(pattern, text, literal)
+        )
+        for m in hits:
             q1, a, prefix, q2, b = m.groups("")
             qualifier, names = (q1, a.split("|")) if a else (q2, [b])
             if self._external_qualifier(rel, qualifier):
@@ -4110,11 +4142,13 @@ class _CallResolver:
         if not head.isidentifier():
             return False
         h = re.escape(head)
-        return bool(
-            re.search(
+        text = self._file_text(rel) or ""
+        return owner in text and any(
+            _line_hits(
                 rf"\b{o}(?:<[^;(){{}}=\n]{{0,200}}>)?[ \t&*?\[\]]+{h}\b"
                 rf"|\b{h}[ \t]*(?:(?::=?|=)[ \t]*)?(?:new[ \t]+|mut[ \t]+|[&*])*{o}\b",
-                self._file_text(rel) or "",
+                text,
+                head,
             )
         )
 
@@ -5900,11 +5934,15 @@ class _CallResolver:
                 h = re.escape(head)
                 # Every declaration of the name in the file, since scope is not tracked;
                 # an inferred one (`val x =`, `var x =`) is unknown.
-                decls = re.findall(
-                    rf"\b([A-Z]\w*)[ \t]*(?:<[^;(){{}}=\n]{{0,200}}>)?[ \t]*(?:\[[ \t]*\])?[ \t]+{h}[ \t]*[=;,)]"
-                    rf"|\b{h}[ \t]*:[ \t]*([A-Z]\w*)|\b(?:val|var|let|auto|dynamic)[ \t]+({h})[ \t]*=",
-                    text,
-                )
+                decls = [
+                    m.groups("")
+                    for m in _line_hits(
+                        rf"\b([A-Z]\w*)[ \t]*(?:<[^;(){{}}=\n]{{0,200}}>)?[ \t]*(?:\[[ \t]*\])?[ \t]+{h}[ \t]*[=;,)]"
+                        rf"|\b{h}[ \t]*:[ \t]*([A-Z]\w*)|\b(?:val|var|let|auto|dynamic)[ \t]+({h})[ \t]*=",
+                        text,
+                        head,
+                    )
+                ]
                 types = {a or b or "" for a, b, inferred in decls if not inferred}
                 known = bool(decls) and all(not inferred for _, _, inferred in decls)
                 self._declared_types[key] = (
