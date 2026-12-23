@@ -47,6 +47,8 @@ In VS Code, the extension in [`editors/vscode/`](editors/vscode/README.md) (a pr
 source) shows the callers, callees, base classes and co-changed files of the symbol at the cursor,
 through the same MCP server.
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-srinivasan-78-repo2graph-49fe75cd/badge.svg)](https://www.tensorblock.co/mcp/servers/github-srinivasan-78-repo2graph-49fe75cd)
+
 [![PyPI](https://img.shields.io/pypi/v/repo2graph.svg?color=blue&label=PyPI)](https://pypi.org/project/repo2graph/)
 [![CI](https://github.com/Srinivasan-78/repo2graph/actions/workflows/ci.yml/badge.svg)](https://github.com/Srinivasan-78/repo2graph/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
