@@ -1152,8 +1152,9 @@ def _split_nested(
     return nested
 
 
-def _cjs_requires(code: str) -> dict[str, dict[str, int]]:
+def cjs_requires(text: str) -> dict[str, dict[str, int]]:
     """name -> module -> line of every `name = require('module')`."""
+    code = _js_uncomment(text)
     required: dict[str, dict[str, int]] = defaultdict(dict)
     line, at_line = 1, 0
     for m in _CJS_REQUIRE_RE.finditer(code):
@@ -1165,7 +1166,7 @@ def _cjs_requires(code: str) -> dict[str, dict[str, int]]:
 
 def _cjs_bind(code: str, imports: dict[str, list[ImportDetail]]) -> dict[str, dict[str, int]]:
     """Add what `require()` binds to the import table; return the whole-module ones."""
-    required = _cjs_requires(code)
+    required = cjs_requires(code)
     for name, modules in required.items():
         if name not in imports:
             imports[name] = [
