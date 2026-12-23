@@ -72,6 +72,7 @@ makes keeping it current a release-blocking step rather than a good intention.
   writes there are skipped.
 - A test file that `--include` rescued from an excluded folder is no longer reported as left out of
   the index, and a build's own lock file no longer counts as a skipped dotfile.
+- On a busy or slow machine, local git calls no longer give up after 5 seconds and report an unreadable git config, no provenance or an unknown index state.
 - Files with Windows line ends no longer lose the type of a Ruby memoising reader, and a file with thousands of Kotlin, Java or Scala imports builds in linear time.
 - `repo_read` no longer redacts its own cite header for files named like secrets (`password.py:120-124`).
 - MCP reports an index lacking `nodes.jsonl` or `edges.jsonl`, or holding damaged files, with the rebuild

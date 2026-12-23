@@ -78,3 +78,28 @@ def test_stdin_closed_and_env_cleaned(repo: Path, monkeypatch: pytest.MonkeyPatc
     discovery._git_ignores(repo, repo / "a.py")
     assert len(seen) == 3
     assert all(k["stdin"] is subprocess.DEVNULL and k["env"] is not None for k in seen)
+
+
+def test_no_local_git_call_gives_up_early(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from repo2graph import integrity, status
+
+    limits: list[float] = []
+    real = subprocess.run
+
+    def spy(args, *rest, **kwargs):
+        if args[0] == "git":
+            limits.append(kwargs["timeout"])
+        return real(args, *rest, **kwargs)
+
+    _git(repo, "commit", "-qm", "one")
+    old = integrity.get_source_provenance(repo)["commit"]
+    _git(repo, "commit", "-qm", "two", "--allow-empty")
+    monkeypatch.setattr(subprocess, "run", spy)
+    assert discovery._git_files(repo)
+    assert discovery._count_gitignored(repo)
+    assert discovery._git_ignores(repo, repo / "debug.log")
+    assert integrity.get_source_provenance(repo)["commit"] != old
+    fresh = status.Freshness(indexed_commit=old)
+    assert status._check_head(fresh, repo, repo / "idx") == []  # an empty commit
+    assert len(limits) >= 8
+    assert min(limits) >= 60

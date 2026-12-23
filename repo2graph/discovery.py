@@ -77,7 +77,6 @@ def _git_files(root: Path) -> list[Path] | None:
     out = run_git(
         root,
         ["ls-files", "-z", "-co", "--exclude-standard"],
-        timeout=60,
         allow_empty=True,
         strip=False,
     )
@@ -304,7 +303,6 @@ def _count_gitignored(root: Path) -> int:
         root,
         # `--directory`: one entry per ignored directory, not per file in it.
         ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"],
-        timeout=60,
         allow_empty=True,
         strip=False,
     )
@@ -689,8 +687,7 @@ def _git_ignores(root_path: Path, target_path: Path) -> bool:
     if not (root_path / ".git").exists():
         return False
     return (
-        run_git(root_path, ["check-ignore", "-q", str(target_path)], timeout=5, allow_empty=True)
-        is not None
+        run_git(root_path, ["check-ignore", "-q", str(target_path)], allow_empty=True) is not None
     )
 
 
