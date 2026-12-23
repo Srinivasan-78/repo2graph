@@ -2684,6 +2684,8 @@ def _record_call(
         detail["lua_table"] = _text(src, table)[:200]
     elif (
         recv_head == ""
+        and "macro" not in detail  # `vec![]` is no call of a local `vec`
+        and src[node.start_byte : node.start_byte + 1] not in (b".", b":")  # `.zz()`, `::zz()`
         and node.type not in ("new_expression", "object_creation_expression")
         and local_names.covers(callee, node.start_byte)
     ):
@@ -2708,17 +2710,19 @@ def _is_component(src: bytes, node: Node) -> bool:
     return name is not None and _text(src, name).rpartition(".")[2][:1].isupper()
 
 
-def _turbofish_start(toks: list[Node], close: int) -> int:
-    """The name before the `::<..>` that ends at `toks[close]`, or -1 (`<T as Tr>::new`)."""
-    depth = 0
-    for i in range(close, -1, -1):
-        kind = toks[i].type
-        depth += kind.count(">") if kind in (">", ">>") else 0
-        depth -= kind.count("<") if kind in ("<", "<<") else 0
-        if depth <= 0:
-            i -= 2 if i and toks[i - 1].type == "::" else 1
-            return i if i >= 0 and toks[i].type == "identifier" else -1
-    return -1
+def _generic_opens(toks: list[Node]) -> dict[int, int]:
+    """Index of each `>`/`>>` -> the token that opened the outermost group it closes, in one
+    pass (a comparison's stray `>` closes nothing)."""
+    opens: list[int] = []
+    out: dict[int, int] = {}
+    for i, tok in enumerate(toks):
+        if tok.type in ("<", "<<"):
+            opens += [i] * len(tok.type)
+        elif tok.type in (">", ">>"):
+            for _ in tok.type:
+                if opens:
+                    out[i] = opens.pop()
+    return out
 
 
 def _record_macro_calls(
@@ -2729,6 +2733,7 @@ def _record_macro_calls(
     stack = [c for c in node.children if c.type == "token_tree"]
     while stack:
         toks = stack.pop().children
+        opens = _generic_opens(toks)
         for i, tok in enumerate(toks):
             if tok.type == "token_tree":
                 stack.append(tok)
@@ -2742,7 +2747,9 @@ def _record_macro_calls(
             while j >= 2 and toks[j - 1].type in ("::", "."):
                 k = j - 2
                 if toks[j - 1].type == "::" and toks[k].type in (">", ">>"):
-                    k = _turbofish_start(toks, k)  # `Stack::<u8>::new`
+                    # `Stack::<u8>::new`; -1 for `<T as Tr>::new`
+                    k = opens.get(k, -1)
+                    k -= 2 if k > 0 and toks[k - 1].type == "::" else 1
                 if k < 0 or toks[k].type not in ("identifier", "self", "crate", "super"):
                     break
                 head[:0] = [_text(src, toks[k]), toks[j - 1].type]
