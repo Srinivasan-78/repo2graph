@@ -220,7 +220,6 @@ def _check_head(fresh: Freshness, repo: Path, idx_dir: Path) -> list[str] | None
             fresh.indexed_commit,
             fresh.head_commit,
         ],
-        timeout=5,
         allow_empty=True,
         strip=False,
     )
