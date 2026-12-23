@@ -392,3 +392,173 @@ def test_kotlin_import_alias(tmp_path: Path) -> None:
         "a/A.kt": "package a\nimport b.util.other as renamed\nfun m() { renamed() }\n",
     }
     assert "b/util/B.kt::other" in sure(calls(tmp_path, files))
+
+
+def lines(*body: str) -> str:
+    return "".join(f"{line}\n" for line in body)
+
+
+PHP_A = lines(
+    "<?php",
+    "namespace App\\Lib;",
+    "class A {",
+    "    public function m() {}",
+    "    public static function s() {}",
+    "    public static function make(): A { return new A(); }",
+    "}",
+)
+PHP_Z = lines(
+    "<?php",
+    "namespace App\\Other;",
+    "class Z {",
+    "    public function m() {}",
+    "    public static function s() {}",
+    "}",
+)
+
+
+@pytest.mark.parametrize(
+    "use, member",
+    [
+        ("", "private \\App\\Lib\\A $x;\n    function run() { $this->x->m(); }"),
+        ("use App\\Lib;", "function run(Lib\\A $x) { $x->m(); }"),
+        ("use App\\Lib;", "function run() { (new Lib\\A())->m(); }"),
+        ("use App\\Lib;", "function run() { $x = Lib\\A::make(); $x->m(); }"),
+        ("use App\\Lib\\A as B;", "function run(B $x) { $x->m(); }"),
+        ("use App\\Lib\\A;", "function run($x) { if ($x instanceof A) { $x->m(); } }"),
+        ("use App\\Lib\\A;", "function run($x) { assert($x instanceof A); $x->m(); }"),
+        ("", "function run() { \\App\\Lib\\A::s(); }"),
+    ],
+)
+@pytest.mark.parametrize("decoy", [True, False])
+def test_php_receiver_type_picks_the_method(
+    tmp_path: Path, use: str, member: str, decoy: bool
+) -> None:
+    files = {
+        "app/Lib/A.php": PHP_A,
+        "app/Web/U.php": lines(
+            "<?php", "namespace App\\Web;", use, "class U {", f"    {member}", "}"
+        ),
+    }
+    if decoy:
+        files["app/Other/Z.php"] = PHP_Z
+    edges = calls(tmp_path, files)
+    want = "A.s" if "::s()" in member else "A.m"
+    assert f"app/Lib/A.php::{want}" in sure(edges)
+    assert not any("::Z." in dst for _, dst, _ in edges)
+
+
+def test_php_instanceof_does_not_type_the_other_branch(tmp_path: Path) -> None:
+    files = {
+        "a/A.php": "<?php\nclass A {\n    function m() {}\n}\n",
+        "a/Z.php": "<?php\nclass Z {\n    function m() {}\n}\n",
+        "a/U.php": "<?php\nfunction run($x) {\n    if ($x instanceof A) {\n        return 1;\n"
+        "    }\n    $x->m();\n}\n",
+    }
+    assert {dst.split("::")[1] for _, dst, _ in calls(tmp_path, files)} == {"A.m", "Z.m"}
+
+
+RB = {
+    "lib/a.rb": "class A\n  def m\n  end\n  def self.s\n  end\nend\n",
+    "lib/z.rb": "class Z\n  def m\n  end\n  def self.s\n  end\nend\n",
+}
+
+
+@pytest.mark.parametrize(
+    "body, target",
+    [
+        ("  def run\n    x = A.new\n    x.m\n  end\n", "A.m"),
+        ("  def run\n    A.new().m()\n  end\n", "A.m"),
+        ("  def initialize\n    @a = A.new\n  end\n  def run\n    @a.m\n  end\n", "A.m"),
+        ("  def a\n    @a ||= A.new\n  end\n  def run\n    a.m\n  end\n", "A.m"),
+        ("  X = A.new\n  def run\n    X.m\n  end\n", "A.m"),
+    ],
+)
+def test_ruby_receiver_type_picks_the_method(tmp_path: Path, body: str, target: str) -> None:
+    edges = calls(tmp_path, {**RB, "app/u.rb": f"class U\n{body}end\n"})
+    assert {(dst, conf) for _, dst, conf in edges if dst.endswith(".m")} == {
+        (f"lib/a.rb::{target}", 1.0)
+    }
+
+
+def test_ruby_self_class_and_lexical_constant(tmp_path: Path) -> None:
+    files = {
+        **RB,
+        "app/u.rb": "class U < A\n  def run\n    self.class.s\n  end\nend\n",
+        "app/p.rb": "module P\n  class Q\n    def self.t\n    end\n  end\n  class R\n"
+        "    def run\n      Q.t\n    end\n  end\nend\n",
+        "app/q.rb": "class Q\n  def self.t\n  end\nend\n",
+    }
+    edges = calls(tmp_path, files)
+    assert {("app/u.rb", "lib/a.rb::A.s", 1.0), ("app/p.rb", "app/p.rb::P.Q.t", 1.0)} <= edges
+    assert not any(dst in ("lib/z.rb::Z.s", "app/q.rb::Q.t") for _, dst, _ in edges)
+
+
+def test_guessed_type_takes_no_candidate_away(tmp_path: Path) -> None:
+    files = {
+        **RB,
+        "lib/u.rb": "class U\n  def initialize(dep)\n    @a = dep\n  end\n  def d\n"
+        "    @a = A.new\n  end\n  def g\n    @a.m\n  end\nend\n",
+    }
+    assert {dst.split("::")[1] for _, dst, _ in calls(tmp_path, files)} >= {"A.m", "Z.m"}
+
+
+def test_two_typed_receivers_in_one_function(tmp_path: Path) -> None:
+    files = {
+        "A.java": "class A { void m(){} }\n",
+        "Z.java": "class Z { void m(){} }\n",
+        "U.java": "class U { void run(){ A x = new A(); x.m(); var y = new A(); y.m(); } }\n",
+    }
+    assert {(dst, conf) for _, dst, conf in calls(tmp_path, files) if dst.endswith(".m")} == {
+        ("A.java::A.m", 1.0)
+    }
+
+
+@pytest.mark.parametrize(
+    "caller",
+    [
+        "use Illuminate\\Database;\nfunction f() { $c = new Database\\Eloquent\\Model(); }\n",
+        "function f() { $c = new \\Vendor\\Pkg\\Model(); $c->save(); }\n",
+        "function f() { $c = new \\Model(); $c->save(); }\n",
+        "function f() { \\Vendor\\helper(); }\n",
+    ],
+)
+def test_php_written_external_name(tmp_path: Path, caller: str) -> None:
+    files = {
+        "app/Models/Model.php": "<?php\nnamespace App\\Models;\n"
+        "class Model {\n    function save() {}\n}\nfunction helper() {}\n",
+        "app/u.php": f"<?php\nnamespace App\\Web;\n{caller}",
+    }
+    assert not sure(calls(tmp_path, files))
+
+
+@pytest.mark.parametrize("ext", ["js", "ts"])
+@pytest.mark.parametrize(
+    "src",
+    [
+        "const Client = require('pg');\nexport function run() { Client.create(); }\n",
+        "import * as S from '@sentry/node';\nexport function run() { new S.Client(); }\n",
+    ],
+)
+def test_js_external_binding(tmp_path: Path, ext: str, src: str) -> None:
+    files = {
+        f"lib/client.{ext}": "export class Client { static create() {} }\n",
+        f"web/u.{ext}": src,
+    }
+    assert not sure(calls(tmp_path, files))
+
+
+def test_ruby_external_mixin(tmp_path: Path) -> None:
+    files = {
+        "lib/a.rb": "module M\n  def mm\n  end\nend\n",
+        "app/u.rb": "class U\n  include Ext::M\n  def run\n    self.mm\n  end\nend\n",
+    }
+    assert not sure(calls(tmp_path, files))
+
+
+def test_scala_package_object_member_is_bare(tmp_path: Path) -> None:
+    files = {
+        "a/package.scala": "package object a { def f(): Unit = () }\n",
+        "a/U.scala": "package a\nclass U { def g() = f() }\n",
+    }
+    assert "a/package.scala::a.f" in sure(calls(tmp_path, files))

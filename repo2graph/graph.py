@@ -507,7 +507,27 @@ def _external_names(
             bound = imp.alias or (imp.name if imp.name not in (None, "*", "default") else None)
             if bound and imp.module in external_specs.get(rel, ()):
                 names[rel].add(bound)
+        names[rel] |= _required_names(Path(g.root) / rel, pf, external_specs.get(rel, ()))
     return names
+
+
+def _required_names(path: Path, pf: Any, external_specs: Iterable[str]) -> set[str]:
+    """`const Client = require('pg')`: names a whole external module is bound to."""
+    wanted = {s for s in external_specs if any("require" in r and s in r for r in pf.imports)}
+    if not wanted:
+        return set()
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return set()
+    return {
+        m[1]
+        for m in re.finditer(
+            r"\b(?:const|let|var)[ \t]+([\w$]+)[ \t]*=[ \t]*require[ \t]*\([ \t]*['\"]([^'\"\n]+)['\"]",
+            text,
+        )
+        if m[2] in wanted
+    }
 
 
 def _python_external_names(pf: Any, external_specs: Iterable[str]) -> set[str]:
@@ -3370,7 +3390,8 @@ class _CallResolver:
             for c in self.by_name.get(t, ())
         )
         # A guard types the call for this question only: say so even when nothing narrows.
-        if fits and (structural or (len(fits) == len(chosen) and not guards)):
+        # A borrowed type is a hint: it never takes a candidate away.
+        if fits and (structural or borrowed or (len(fits) == len(chosen) and not guards)):
             return [], False
         return list(dict.fromkeys([*typed, *fits])), borrowed
 
@@ -3562,8 +3583,12 @@ class _CallResolver:
             r"(?m)^[ \t]+(?:use|include|extend|prepend)[ \t]+((?:[\\\w:]+[ \t]*,\s*)*[\\\w:]+)",
             "\n".join(body),
         )
+        rel = str(node.get("path"))
         return {
-            _last_segment(n.strip().rpartition("\\")[2]) for m in found for n in m.split(",")
+            _last_segment(n.strip().rpartition("\\")[2])
+            for m in found
+            for n in m.split(",")
+            if not self._bound_outside(rel, n.strip())  # `include Ext::M` is no repo `M`
         } - {""}
 
     def _not_a_member(self, rel: str, cands: list[str], sites: Sequence[Record]) -> set[str]:
@@ -4014,6 +4039,8 @@ class _CallResolver:
             # A C++ namespace's or a Scala package object's, not a class's.
             if owner == "`package`" or not owner or not self._is_type(owner):
                 continue
+            if self.parsed[rel].lang == "scala" and self._in_package_object(rel, node, owner):
+                continue
             if qualified:
                 if owner == head:
                     out.add(c)
@@ -4024,6 +4051,17 @@ class _CallResolver:
             ):
                 out.add(c)
         return (set(), out) if unresolved or unsure else (out, set())
+
+    def _in_package_object(self, rel: str, node: Record, owner: str) -> bool:
+        """Whether `node` is in `package object owner`, whose members `rel` names bare
+        because it is in that package or one below."""
+        path = str(node.get("path"))
+        text = self._file_text(path) or ""
+        if not re.search(rf"\bpackage[ \t]+object[ \t]+{re.escape(owner)}\b", text):
+            return False
+        home = ".".join([*_PACKAGE_RE.findall(text), owner])
+        here = ".".join(_PACKAGE_RE.findall(self._file_text(rel) or ""))
+        return f"{here}.".startswith(f"{home}.")
 
     def _includes(self, rel: str) -> set[str]:
         """Every file `rel` includes, at any depth."""
