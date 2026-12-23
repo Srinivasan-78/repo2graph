@@ -53,6 +53,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- Call resolution by receiver type: field types are read from the class or struct wherever it is declared (C++ headers, other Go files in the package, Rust structs, base classes); PHP typed and promoted constructor properties; smart pointers and wrappers (`unique_ptr`, `Arc`, `Mutex`, `Option`, `T* const`, `.lock().unwrap()`); Go grouped declarations; a variable typed in another function no longer outranks the enclosing function and class fields; an external type such as `strings.Builder` no longer binds a repo type of the same name.
+- `diff --affected-tests` tolerates runner configs of any JSON shape (a list where an object was expected, wrong-typed `addopts` or `python_files`) instead of crashing.
 - `build` and `diff` no longer crash with a `RecursionError` on a deeply nested `package.json`,
   `tsconfig.json` or runner config.
 - `build --incremental` discards the parse cache when an option is turned off (reference or
