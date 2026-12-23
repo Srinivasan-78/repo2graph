@@ -14,6 +14,7 @@ import os
 import re
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable
+from functools import lru_cache
 from itertools import accumulate
 from re import _constants as _sre_constants  # type: ignore[attr-defined]
 from re import _parser as _sre_parse  # type: ignore[attr-defined]
@@ -4550,6 +4551,16 @@ def _service_spans(text: str, folded: str) -> list[tuple[str, int, int]]:
     return findings
 
 
+#: A parse redacts each name, receiver and literal on its own, and they repeat (68,000
+#: scans of 13,500 texts on zod): texts up to this long are scanned once.
+_MEMO_CHARS = 200
+
+
+@lru_cache(maxsize=32768)
+def _scan_short(text: str, path: str, unescaped: bool) -> tuple[tuple[str, int, int], ...]:
+    return tuple(_scan_content_secrets(text, path, _unescaped=unescaped))
+
+
 def scan_content_secrets(
     text: str, path: str = "", *, _unescaped: bool = False
 ) -> list[tuple[str, int, int]]:
@@ -4564,6 +4575,12 @@ def scan_content_secrets(
     Returns:
         List of (secret_type, start_idx, end_idx) spans into `text`, by start.
     """
+    if len(text) <= _MEMO_CHARS:
+        return list(_scan_short(text, path, _unescaped))
+    return _scan_content_secrets(text, path, _unescaped=_unescaped)
+
+
+def _scan_content_secrets(text: str, path: str, *, _unescaped: bool) -> list[tuple[str, int, int]]:
     if not text:
         return []
 
