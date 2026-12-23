@@ -319,6 +319,12 @@ def _modifiers(signature: str, name: str) -> tuple[str, str]:
     return signature, re.split(rf"(?<![\w.]){re.escape(name)}(?![\w])|\{{", signature)[0]
 
 
+def _scopes(sym: Symbol) -> set[str]:
+    """The qualified names of `sym` and each of its enclosing scopes."""
+    parts = sym.qualname.split(".")
+    return {".".join(parts[:i]) for i in range(1, len(parts) + 1)}
+
+
 def _declaration_re(lang: str, name: str) -> str:
     """What makes `name` a local of the function it is found in, typed or not."""
     h = re.escape(name.lstrip("$"))
@@ -5208,8 +5214,7 @@ class _CallResolver:
 
     def _in_scope(self, sym: Symbol, cands: Iterable[str]) -> list[str]:
         """Those of `cands` defined directly in `sym` or one of its enclosing scopes."""
-        parts = sym.qualname.split(".")
-        scopes = {".".join(parts[:i]) for i in range(1, len(parts) + 1)}
+        scopes = _scopes(sym)
         return [
             c for c in cands if self.g.nodes[c].get("qualname", "").rpartition(".")[0] in scopes
         ]
@@ -5405,12 +5410,16 @@ class _CallResolver:
             or not all(cd.get("receiver") == "none" for cd in sites)
         ):
             return set()
+        nodes, scopes = self.g.nodes, _scopes(sym)  # once, not once per candidate
         hidden = {
             c
             for c in cands
-            if self.g.nodes[c].get("kind") == "function"
+            if nodes[c].get("kind") == "function"
             and self._nested_in_function(c)
-            and not (self.g.nodes[c].get("path") == rel and self._in_scope(sym, [c]))
+            and not (
+                nodes[c].get("path") == rel
+                and nodes[c].get("qualname", "").rpartition(".")[0] in scopes
+            )
         }
         if self.parsed[rel].lang in _JS_LANGS:
             own = f"sym:{rel}::{symbol_key(sym)}"
