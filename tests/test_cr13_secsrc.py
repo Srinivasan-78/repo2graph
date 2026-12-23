@@ -87,7 +87,7 @@ LEAKS = [
     ('expect(cfg.password).toBe("§");', UUID),
     ('assertEquals("§", cfg.password);', UUID),
     ('("password", "§"),', UUID),
-    ('client.setApiKey("§");', UUID),
+    ('setPassword("§");', UUID),
     (': "${PASSWORD:=§}"', UUID),
     # S4
     ('config.password "§"', FAKE),
@@ -114,6 +114,9 @@ LEAKS = [
     ('test "$SECRET" != "§"', FAKE),
     ('if ($password -ne "§") {}', FAKE),
     ('case password\nwhen "§"', FAKE),
+    ('[ "§" = "$PASSWORD" ]', FAKE),
+    ('case password when "§"', FAKE),
+    ('password to "§"', FAKE),
     # S7
     ('@Value("§")\nprivate String password;', FAKE),
     ('[DefaultValue("§")]\npublic string Password { get; set; }', FAKE),
@@ -129,6 +132,8 @@ LEAKS = [
     ('var password: String {\n    return "§"\n}', FAKE),
     ('fn api_key() -> String {\n    "§".to_string()\n}', FAKE),
     ('function get_password()\n  return "§"\nend', FAKE),
+    ('func Password() string {\n    return "§"\n}', FAKE),
+    ('fun password() =\n    "§"', FAKE),
     # S9
     ('aes_key = "§"', FAKE),
     ('c = {"subscription_key": "§"}', FAKE),
@@ -177,6 +182,7 @@ MUST_NOT_CHANGE = [
     # O1
     'tokenize = "whitespace_tokenizer_v2"',
     "tokenization_mode = 'byte_pair_v2'",
+    'Tokenize: "simple_split_v2"',
     # O2
     "api_key = settings.API_KEY_V2",
     "password = config.db.password2",
@@ -220,6 +226,10 @@ HOSTILE = {
     "decorated_lines": 'x = L"abc"\n' * 800,
     "extra": "aes_key" * 1500,
 }
+
+
+def test_a_secret_word_after_tokenizer_still_counts() -> None:
+    assert FAKE not in redact_content(f'tokenization_secret = "{FAKE}"')[0]
 
 
 def _cpu(text: str) -> float:

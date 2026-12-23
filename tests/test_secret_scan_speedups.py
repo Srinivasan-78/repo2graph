@@ -45,6 +45,8 @@ SAMPLES = {
     "basic_auth_url": "https://user:pw@host",
     "vendor_token": "dckr_pat_" + "a1" * 14,
     "embedded_token": "hook_ghp_" + "a1" * 18,
+    "prefixed_token": "doo_v1_" + "a1" * 32,
+    "azure_client_secret": "abc8" + "Q~" + "a1" * 17,
 }
 
 ATOMS = [

@@ -25,7 +25,7 @@ LEAKS = [
     ("app.properties", "db.password=@\n", "Ab1&" + TAIL),
     ("Dockerfile", "ENV DB_PASSWORD=@\n", "Ab1;" + TAIL),
     ("Dockerfile", "ENV A=1 \\\n    DB_PASSWORD=@\n", "Ab1;" + TAIL),
-    ("Makefile", "DB_PASSWORD := @\n", "Ab1;" + TAIL),
+    ("Makefile", "DB_PASSWORD := @\n", "Ab1)" + TAIL),
     ("Makefile", "DB_PASSWORD ?= @\n", "Kp4(w)" + TAIL),
     ("Makefile", "export API_TOKEN := @\n", "Kp4(w)" + TAIL),
     ("app.service", 'Environment="DB_PASSWORD=@"\n', "Ab1;" + TAIL),
@@ -34,7 +34,7 @@ LEAKS = [
     # SC-2: quoted key, unquoted value
     ("app.yml", "'password': @\n", PW + "!"),
     ("app.yml", '"db-password": @\n', PW + "!"),
-    ("app.yml", '"api_key": @\n', RAND),
+    ("app.yml", '"api_key": @\n', "Ab1;" + TAIL),
     # SC-3: `@` inside a curl password
     ("run.sh", "curl -u admin:@ https://x.io\n", "P@ssw0rd" + "123"),
     ("c.md", "curl --user 'elastic:@' http://localhost:9200\n", "Sup3r@" + "Secret1"),
@@ -42,7 +42,7 @@ LEAKS = [
     ("app.properties", "db.password @\n", PW + "!"),
     ("app.properties", "db.password=\\\n  @\n", RAND),
     ("httpd.conf", "AuthLDAPBindPassword @\n", PW + ";" + TAIL),
-    ("Caddyfile", "  header_up X-API-Key @\n", RAND),
+    ("Caddyfile", "  header_up X-API-Key @\n", "Ab1;" + TAIL),
     ("Caddyfile", "basicauth {\n    admin @\n}\n", RAND),
     ("Caddyfile", "tls {\n  dns cloudflare @\n}\n", RAND),
     (".fetchmailrc", 'poll x user "a" password "@"\n', PW + "!"),
@@ -51,7 +51,7 @@ LEAKS = [
     ("pgpass.sample", "db:5432:app:app:@\n", RAND),
     ("app.yml", "requirepass: @\n", "hunter" + "338zq"),
     # SC-5: tables and SQL
-    ("env.csv", "name,value\nDB_PASSWORD,@\n", RAND),
+    ("env.csv", "name,value\nDB_PASSWORD,@\n", "Ab1;" + TAIL),
     ("users.csv", "user;password\na;@\n", PW + "!"),
     ("dump.sql", "COPY public.users (id, password) FROM stdin;\n1\t@\n\\.\n", PW + "!"),
     ("schema.sql", "CREATE TABLE t (api_key text DEFAULT '@');\n", RAND),
@@ -61,6 +61,12 @@ LEAKS = [
     ("alertmanager.yml", "  - routing_key: @\n", RAND),
     ("machine.xml", '<machineKey validationKey="@" />\n', RAND),
     ("trace.har", '{"name": "Cookie", "value": "sessionid=@"}\n', RAND),
+    ("app.yml", "authorization: {credentials: @}\n", "Ab1;" + TAIL),
+    ("app.yml", "db: {user: a, password: @}\n", "Ab1;" + TAIL),
+    ("app.yml", 'routing_key: "@"\n', RAND),
+    ("Makefile", "DB_PASSWORD += @\n", "Ab1)" + TAIL),
+    ("Makefile", "DB_PASSWORD=@\n", PW + "(Summer99)"),
+    (".pgpass.sample", "db:5432:app:app:@\n", RAND),
     # SC-7: children of a credentials parent
     ("app.yml", "credentials:\n  admin: @\n", PW + "!"),
     ("app.yml", "auth:\n  basic:\n    admin: @\n", PW + "!"),
@@ -100,6 +106,9 @@ KEPT = [
     ("Makefile", "SECRETS_DIR := ./deploy/secrets-v2\n"),
     ("Dockerfile", "RUN apt-get install -y passwd=1:4.13+dfsg1-4\n"),
     ("settings.json", '{"editor.semanticTokenColors": "monokai-v2"}\n'),
+    # an AMQP routing key is a topic name, not PagerDuty's token
+    ("app.yml", "routing_key: order-events-v2\n"),
+    ("app.yml", 'routing_key: "orders.created.v2"\n'),
 ]
 
 

@@ -1538,7 +1538,10 @@ _SUBSCRIPT_TYPE_RE = re.compile(r"[A-Za-z_][\w.]*\[")
 _DOTTED_PATH_RE = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+")
 #: `password_validators = [MinimumLengthValidator, ...]`: a list of names.
 #: Keys a secret word sits inside without naming a credential.
-_NEVER_SECRET_KEY_RE = re.compile(r"(?i)tokeni[sz](?:e|ing|ation)|logging_token")
+# Not `tokenization_secret` or `tokenizer_api_key`: a secret word after it still counts.
+_NEVER_SECRET_KEY_RE = re.compile(
+    r"(?i)tokeni[sz](?:e[rd]?|ing|ation)(?![\w.-]{0,40}?(?:secret|passw|key))|logging_token"
+)
 _FILE_KEY_RE = re.compile(r"(?i)[_.-](?:file|path|dir)$")
 _INTEGER_RE = re.compile(r"\d[\d_]*")
 #: A secret word's key that names a limit, count or duration, not the credential.
@@ -1928,6 +1931,7 @@ def _json_secret_spans(
         )
         if not _NON_SECRET_SUFFIX_RE.match(m.group("suffix"))
         and not _LABEL_SUFFIX_RE.search(m.group("suffix"))
+        and not _NEVER_SECRET_KEY_RE.search(text, m.start(), m.start("vq"))
         and _json_secret_value_ok(m.group("value"))
         and not _fstring_of_fields(text, m.start("value"), m.group("value"))
     ]
@@ -3993,7 +3997,15 @@ _ASSERT_EQUAL_RE = re.compile(
     + r"""[ \t]*,[ \t]*(?P<name>@?[\w.]{1,80}(?:\[[^\]\n]{0,40}\])?)"""
 )
 _CASE_WHEN_RE = re.compile(
-    r"""\bcase[ \t]+(?P<name>[\w.@]{1,80})[ \t]*\r?\n[ \t]*when[ \t]+""" + _LIT
+    r"""\bcase[ \t]+(?P<name>[\w.@]{1,80})(?:[ \t]*\r?\n[ \t]*|[ \t]+)when[ \t]+""" + _LIT
+)
+#: `[ "v" = "$PASSWORD" ]`: the literal first.
+_REVERSED_TEST_RE = re.compile(
+    r"""(?:\[\[?|\btest)[ \t]+""" + _LIT + r"""[ \t]+(?:==?|!=)[ \t]+"?\$\{?(?P<name>\w{1,80})"""
+)
+#: `password to "x"` opening a line or an argument (Kotlin).
+_BARE_PAIR_RE = re.compile(
+    r"""(?m)(?:^|[(,{])[ \t]*(?P<name>[A-Za-z_]\w{0,60})[ \t]+to[ \t]+""" + _LIT
 )
 #: An annotation or attribute and the declaration it sits on.
 _ANNOTATION_RE = re.compile(
@@ -4035,8 +4047,9 @@ _BODY_LITERAL_RE = re.compile(
 _GETTER_HEAD_RE = re.compile(
     r"""(?:(?:\b(?:def|fn|func|fun|function|get)[ \t]+(?:\([^()\n]{0,60}\)[ \t]*)?"""
     r"""(?:\w{1,40}[.:])?|\b(?=\w{1,60}[ \t]*\())(?P<name>\w{1,60})"""
-    r"""(?:[ \t]*\([^()\n]{0,80}\))?(?:[ \t]*(?:->|:)[^={;\n]{0,60})?"""
-    r"""|\b(?:var|val)[ \t]+(?P<prop>\w{1,60})[ \t]*:[^={;\n]{0,60})[ \t]*[{:]?[ \t]*\r?$"""
+    r"""(?:[ \t]*\([^()\n]{0,80}\))?"""
+    r"""(?:[ \t]*(?:->|:)[^={;\n]{0,60}|[ \t]+\*?[\w.\[\]]{1,40}(?=[ \t]*\{))?"""
+    r"""|\b(?:var|val)[ \t]+(?P<prop>\w{1,60})[ \t]*:[^={;\n]{0,60})[ \t]*[{:=]?[ \t]*\r?$"""
 )
 #: A here-string or heredoc opened after a key, its one-line body on the next line.
 _HEREDOC_RE = re.compile(
@@ -4084,6 +4097,8 @@ _NAMED_LITERAL_RULES: tuple[tuple[tuple[str, ...], re.Pattern[str]], ...] = (
     (("->", "=>", " to ", "\tto "), _PAIR_RE),
     (("-eq", "-ne", "-ceq", "-cne", "should"), _COMPARE_RE),
     (("$",), _SHELL_TEST_RE),
+    (("$",), _REVERSED_TEST_RE),
+    ((" to ",), _BARE_PAIR_RE),
     (("_equal",), _ASSERT_EQUAL_RE),
     (("when",), _CASE_WHEN_RE),
     (("option(",), _COMMANDER_RE),
@@ -4495,7 +4510,8 @@ def _file_kind(path: str) -> str:
         return "conf"
     if (
         ".env" in name
-        or name.startswith(("env.", "dot-env", "pgpass"))
+        or name.startswith(("env.", "dot-env"))
+        or "pgpass" in name
         or name in ("env", "envfile")
     ):
         return "env"
@@ -4518,7 +4534,7 @@ _DATA_LINE_RE = re.compile(
     r"|(?<![A-Za-z])(?:salt|pepper|psk)(?![a-z])"
     rf"|(?:private|signing|encryption|master|client|secret|access)[-_]?key|{_QUALIFIED_KEY})"
     r"(?P<suffix>[\w.-]{0,40}?))"
-    r"(?(kq)(?P=kq)?)[ \t]*(?:::?=|\?=|[:=])[ \t]*(?:![A-Za-z!][\w!./:-]{0,60}[ \t]+(?=\S))?"
+    r"(?(kq)(?P=kq)?)[ \t]*(?:::?=|\?=|\+=|[:=])[ \t]*(?:![A-Za-z!][\w!./:-]{0,60}[ \t]+(?=\S))?"
     r"(?P<value>(?![\"'\[{|>*<$`]|[rRbBuUfF]{1,2}[\"'])\S{6,1024})"
 )
 _END_OF_LINE_RE = re.compile(r"[ \t]*(?:(?:#|-->)[^\n]*)?\r?$", re.M)
@@ -4532,11 +4548,28 @@ _NEW_KEY_RE = re.compile(
 def _in_env_instruction(text: str, pos: int) -> bool:
     """True if the line at `pos` is an `ENV`/`ARG`, or continues one (`RUN` is shell)."""
     for _ in range(40):  # bounded: called per match
-        prev = text.rfind("\n", max(0, pos - 4096), max(0, pos - 1)) + 1
+        low = max(0, pos - 4096)
+        prev = text.rfind("\n", low, max(0, pos - 1)) + 1 or low  # never back past the window
         if not pos or not text[prev:pos].rstrip().endswith("\\"):
             break
         pos = prev
     return text[pos : pos + 64].lstrip().upper().startswith(("ENV ", "ARG "))
+
+
+#: An AMQP `routing_key` is a dotted topic name; PagerDuty's is one unbroken random token.
+_OPAQUE_KEY_RE = re.compile(r"(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z0-9]{12,}")
+_QUOTED_ROUTING_KEY_RE = re.compile(
+    r"""(?i)routing_key["']?[ \t]*[:=][ \t]*["'](?P<value>[A-Za-z0-9]{12,256})["']"""
+)
+#: A secret key inside a YAML flow mapping, where the value ends at `,` or a brace.
+_FLOW_VALUE_RE = re.compile(
+    r"(?i)[{,][ \t]*[\w.-]{0,40}?(?:password|passwd|secret|token|api[-_]?key|credentials)"
+    r"""(?P<suffix>[\w.-]{0,20}?)[ \t]*:[ \t]+(?P<value>[^\s,{}\[\]"'$*&!<|>]{6,1024})(?=[ \t]*[,}])"""
+)
+
+
+def _opaque_key(value: str) -> bool:
+    return _OPAQUE_KEY_RE.fullmatch(value) is not None
 
 
 def _data_line_spans(text: str, kind: str) -> list[tuple[str, int, int]]:
@@ -4551,11 +4584,12 @@ def _data_line_spans(text: str, kind: str) -> list[tuple[str, int, int]]:
             continue
         if kind == "make" and head.startswith("\t"):
             continue  # a recipe line is shell
-        if kind in ("doc", "make"):  # prose and code samples: the whole line, no call
-            if not _END_OF_LINE_RE.match(text, m.end()) or _CALL_VALUE_RE.fullmatch(
-                value.rstrip(";,")
-            ):
-                continue
+        if kind in ("doc", "make") and not _END_OF_LINE_RE.match(text, m.end()):
+            continue  # prose and code samples: only a value that ends its line
+        if kind == "doc" and _CALL_VALUE_RE.fullmatch(value.rstrip(";,")):
+            continue
+        if "routing_key" in m.group("key").lower() and not _opaque_key(value.rstrip(",;")):
+            continue
         if _json_secret_value_ok(value.rstrip(",;")):
             matches.append(m)
     out = []
@@ -4592,7 +4626,7 @@ _HTTP_BASIC_RE = re.compile(
     r"(?im)^[ \t]*authorization:[ \t]*basic[ \t]+[^\s:{}]{1,80}[ \t]+(?P<value>[^\s{}]{6,1024})[ \t]*\r?$"
 )
 _KEY_VALUE_ROW_RE = re.compile(
-    rf"(?im)^[\"']?[\w.-]{{0,60}}?{_NAMED}(?P<suffix>[\w.-]{{0,20}})[\"']?[,;\t][\"']?(?P<value>[^,;\t\"'\r\n]{{6,1024}})[\"']?\r?$"
+    rf"(?im)^[\"']?[\w.-]{{0,60}}?{_NAMED}(?P<suffix>[\w.-]{{0,20}})[\"']?(?P<sep>[,;\t])[\"']?(?P<value>(?:(?!(?P=sep))[^\"'\r\n]){{6,1024}})[\"']?\r?$"
 )
 #: Four or more digits, too plain for every value test, under a password key: beside it,
 #: in the `value` paired with it, or in the XML element it names.
@@ -4733,21 +4767,22 @@ def _config_spans(text: str, path: str) -> list[tuple[str, int, int]]:
         return out + _copy_spans(text)
     out += _data_line_spans(text, kind)
     add(_DIGIT_PASSWORD_RE)
+    add(_QUOTED_ROUTING_KEY_RE, _opaque_key)
+    if kind == "yaml":
+        add(_FLOW_VALUE_RE, _json_secret_value_ok)
     if kind == "conf":
         add(_DIRECTIVE_RE, _json_secret_value_ok)
         add(_CONTINUED_RE, _json_secret_value_ok)
-    if name.startswith("caddyfile"):
-        add(_CADDY_RE, _cli_value_ok)
-    if name.startswith("userlist"):
-        add(_USERLIST_RE, _cli_value_ok)
-    if "pgpass" in name:
-        add(_PGPASS_RE, _cli_value_ok)
-    if name.endswith((".http", ".rest")):
-        add(_HTTP_BASIC_RE, _cli_value_ok)
-    if name.endswith((".csv", ".tsv")):
-        add(_KEY_VALUE_ROW_RE, _json_secret_value_ok)
-    if name.endswith((".xml", ".config")):
-        add(_MACHINE_KEY_RE, _cli_value_ok)
+    for applies, rule, test in (
+        (name.startswith("caddyfile"), _CADDY_RE, _cli_value_ok),
+        (name.startswith("userlist"), _USERLIST_RE, _cli_value_ok),
+        ("pgpass" in name, _PGPASS_RE, _cli_value_ok),
+        (name.endswith((".http", ".rest")), _HTTP_BASIC_RE, _cli_value_ok),
+        (name.endswith((".csv", ".tsv")), _KEY_VALUE_ROW_RE, _json_secret_value_ok),
+        (name.endswith((".xml", ".config")), _MACHINE_KEY_RE, _cli_value_ok),
+    ):
+        if applies:
+            add(rule, test)
     if kind == "doc":
         out += _rst_table_spans(text)
     if kind == "yaml":

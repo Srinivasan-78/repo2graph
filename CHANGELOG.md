@@ -71,7 +71,8 @@ makes keeping it current a release-blocking step rather than a good intention.
   `DEFAULT` and RST table values, children of a `credentials:` mapping, digit-only passwords and more
   secret names are covered, and vault password, API key, token, `shadow` and `.yarnrc` files are no
   longer indexed. Secret-store references, relative paths and `%env()%` placeholders are now left as
-  written.
+  written. A `routing_key` is redacted only when it is one random token, so AMQP topic names
+  stay visible.
 - VS Code extension: rows for external modules are plain text instead of links that only warned, and a late reply no longer replaces the message for the file now in the editor. Docs and the CLI help now say Django `urlpatterns` routes get `ROUTES_TO` edges, and the environment variable table, the MCP `kind` filter and the module table are corrected.
 - `diff --affected-tests` no longer selects every reader of a class when only the inside of one of its methods changed, and it now follows a module-level call through a longer dotted path (`app.u.build_table()`) and a Rust associated constant initialised by a call. It also no longer misses the tests reading a field deleted beside an edited method, a PHP class constant read from the same namespace without a `use`, or an edited Rust associated constant.
 - Secrets passed by position are now redacted: passwords typed into password fields in UI tests, literals given to password hashing and verification calls, HMAC keys (Go, PHP, Ruby, Python, .NET, Rust), `create_user`, Firebase sign-in and LDAP bind passwords, and the .NET and Ruby forms of an SSM `SecureString` parameter.
