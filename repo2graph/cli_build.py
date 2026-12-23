@@ -669,7 +669,9 @@ def _mcp_launcher() -> tuple[str, list[str]] | None:
             installed = ""
         major = installed.split(".", 1)[0].strip()
         if major.isdigit() and int(major) >= 2:
-            local = (sys.executable, ["-m", "repo2graph.mcp"])
+            # -P: the agent starts it inside the project, whose `mcp/` or `json.py` would
+            # otherwise be imported, and run.
+            local = (sys.executable, ["-P", "-m", "repo2graph.mcp"])
     if local and _runs_from_source():
         return local
     spec = f"repo2graph[mcp]=={__version__}"

@@ -6,12 +6,14 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import threading
 import time
 from pathlib import Path
 
 import pytest
 
+from repo2graph import cli_build
 from repo2graph.lock import BuildLock
 from repo2graph.mcp import common, retrieval
 from repo2graph.mcp.server import run_tool
@@ -175,3 +177,16 @@ def test_a_qualified_name_says_it_has_later_overloads(tmp_path):
         assert "is defined 2 times" in said and both[1] in said, said
     for named in (both[0], both[1], "Calc.java::Calc.add", "Calc.run"):
         assert "is defined" not in retrieval.tool_repo_neighbours(index, named), named
+
+
+def test_the_server_setup_configures_does_not_import_the_projects_modules(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli_build, "_runs_from_source", lambda: True)
+    command, args = cli_build._mcp_launcher()
+    (tmp_path / "repo2graph").mkdir()
+    (tmp_path / "repo2graph" / "__init__.py").write_text("open('ran', 'w')\n", encoding="utf8")
+    # The agent runs the configured command from the project's own folder.
+    said = subprocess.run(
+        [command, *args, "--version"], cwd=tmp_path, capture_output=True, text=True, timeout=60
+    )
+    assert said.returncode == 0, said.stderr
+    assert not (tmp_path / "ran").exists()
