@@ -2474,7 +2474,7 @@ def _value_users(
                 first = (c.get("start_line") or 0) <= (holder.get("start_line") or 0)
                 sig = _SIGNATURE_END_RE.search(text) if first else None
                 head = text[: sig.start() + 1] if sig else ""  # with the `)`: `cb=helper)`
-                if re.search(_DEFAULT_USE.format(re.escape(name)), head):
+                if any(re.search(_DEFAULT_USE.format(re.escape(x)), head) for x in names):
                     # `def run(x, cb=helper)`, FastAPI `db = Depends(get_db)`: a default.
                     out.add(str(user))
                     continue
@@ -2483,9 +2483,13 @@ def _value_users(
                     text,
                     re.M,
                 ):
-                    continue  # a parameter or local of that name shadows it: `let price = n + 1`
+                    # A parameter or local of that name shadows it (`let price = n + 1`), not
+                    # its aliases: `import {a as b}`.
+                    live = [r for x in aliases if (r := _value_ref_re({**node, "name": x, "qualname": x}))]
+                else:
+                    live = rxs
                 if (
-                    ln := next(filter(None, (_value_line(r, text) for r in rxs)), None)
+                    ln := next(filter(None, (_value_line(r, text) for r in live)), None)
                 ) is not None:
                     out.add(_decorated(index, root, f, ln) or str(user))
             # Module code using it: a small file has no chunk for that, and a module-level

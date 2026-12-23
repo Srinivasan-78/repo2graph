@@ -2371,6 +2371,11 @@ class _CallResolver:
             and n.get("lang") in ("javascript", "typescript", "tsx")
         )
 
+    def _cjs_export(self, nid: str) -> bool:
+        """`exports.up = function ..`: no member of a type, an import binds it by name."""
+        qual = self.g.nodes[nid].get("qualname", "")
+        return qual.rpartition(".")[0] in ("exports", "module.exports")
+
     @cached_property
     def macros(self) -> dict[str, list[str]]:
         """Rust `macro_rules!` by name: only `name!()` reaches them."""
@@ -4692,7 +4697,7 @@ class _CallResolver:
         if alias is not None:
             cands = self.named_in(alias[1] or callee, imported)
             return (cands, "import_alias") if cands else ([], "")
-        cands = [c for c in self.named_in(callee, imported) if c in pool]
+        cands = [c for c in self.named_in(callee, imported) if c in pool or self._cjs_export(c)]
         # A JS barrel's `export *` makes another file's `callee` importable
         # from it too, beside (or instead of) a same-named local declaration.
         cands += [

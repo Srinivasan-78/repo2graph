@@ -326,3 +326,53 @@ def test_nothing_is_forwarded_through_a_type_only_import(tmp_path, files, edited
     res = _affected(tmp_path, files, *edited)
     assert [t for t in res["affected_tests"] if "other" in t] == []
     assert len(res["affected_tests"]) == 1
+
+
+def test_a_function_held_under_an_alias_as_a_parameter_default_is_followed(tmp_path):
+    files = {
+        "src/utils.ts": "export function toString(v: any) {\n  return String(v);\n}\n",
+        "src/item.ts": (
+            "import { toString as toStringImpl } from './utils';\n\nexport class Item {\n"
+            "  constructor(\n"
+            "    // Not `toString`: that would override `Object.prototype.toString`.\n"
+            "    private readonly stringify = toStringImpl,\n  ) {}\n\n"
+            "  run(v: any) {\n    return this.stringify(v);\n  }\n}\n"
+        ),
+        "src/chain.ts": (
+            "import { Item } from './item';\n\nexport function chain(v: any) {\n"
+            "  return new Item().run(v);\n}\n"
+        ),
+        "tests/chain.test.ts": (
+            "import { chain } from '../src/chain';\ntest('a', () => {\n  chain(1);\n});\n"
+        ),
+    }
+    res = _affected(tmp_path, files, "src/utils.ts", "String(v)", "`${v}`")
+    assert res["affected_tests"] == ["tests/chain.test.ts"]
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [
+        "var up = require('./util').up;\n",
+        "const shout = require('./util').up;\n",
+        "var up = require('./util').up, down = require('./util').down;\n",
+    ],
+    ids=["same-name", "renamed", "two-declarators"],
+)
+def test_a_commonjs_function_bound_from_a_require_member_is_followed(tmp_path, binding):
+    name = "shout" if "shout" in binding else "up"
+    files = {
+        "lib/util.js": (
+            "exports.up = function (s) {\n  return s.toUpperCase();\n};\n\n"
+            "exports.down = function (s) {\n  return s.toLowerCase();\n};\n"
+        ),
+        "lib/app.js": f"{binding}\nexports.go = function (s) {{\n  return {name}(s);\n}};\n",
+        "test/app.js": (
+            "var app = require('../lib/app');\nit('goes', function () {\n  app.go('a');\n});\n"
+        ),
+        "test/util.js": (
+            "var util = require('../lib/util');\nit('ups', function () {\n  util.up('a');\n});\n"
+        ),
+    }
+    res = _affected(tmp_path, files, "lib/util.js", "toUpperCase", "toLocaleUpperCase")
+    assert {"test/app.js", "test/util.js"} <= set(res["affected_tests"])
