@@ -112,6 +112,14 @@ def test_java_this_under_external_base_stays_external(tmp_path: Path) -> None:
     assert not calls(tmp_path, files)
 
 
+def test_cpp_base_does_not_call_a_subclass_method_it_never_declares(tmp_path: Path) -> None:
+    files = {
+        "a.h": "class Base {\n  void f(double x) { log(x); }\n};\n"
+        "class Derived : public Base {\n  void log(double x) {}\n};\n",
+    }
+    assert not sure(calls(tmp_path, files))
+
+
 @pytest.mark.parametrize(
     "body",
     [
@@ -195,3 +203,18 @@ def test_override_selects_tests_that_call_through_the_base(tmp_path: Path, case:
         Index(tmp_path / "idx"), modified_spans={edited: [(line, line)]}, repo_path=repo
     )
     assert [t for t in got["affected_tests"] if "est" in t], got
+
+
+@pytest.mark.parametrize(
+    "embedded, conf", [("sync.Mutex", 0.5), ("*log.Logger", 0.5), ("d.D", 1.0)]
+)
+def test_go_method_promoted_from_an_external_embed_is_a_guess(
+    tmp_path: Path, embedded: str, conf: float
+) -> None:
+    files = {
+        "go.mod": "module ex\n",
+        "d/d.go": "package d\ntype D struct{}\nfunc (D) Lock() {}\n",
+        "c/c.go": f'package c\nimport (\n "sync"\n "log"\n "ex/d"\n)\n'
+        f"type S struct {{\n {embedded}\n}}\nfunc (s *S) F() {{ s.Lock() }}\n",
+    }
+    assert ("c/c.go", "d/d.go::D.Lock", conf) in calls(tmp_path, files)

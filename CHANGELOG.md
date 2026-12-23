@@ -58,6 +58,7 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- Go `s.Lock()` on a struct that embeds a type from outside the repository (`sync.Mutex`) is a 0.5 guess, no longer a certain link to another type's `Lock`.
 - An edit to an override now selects the tests that reach it through the base class in C++ (out-of-line or pure virtual), C# `partial` classes, Swift extensions and Rust `impl` blocks.
 - A C# or Kotlin extension function called as `this.name()` in a class with a base outside the repository is linked, not dropped as external.
 - A base named in one C# `partial` part or on a Swift type now serves `this.`, `self.`, `base.` and `super.` calls in the other parts.

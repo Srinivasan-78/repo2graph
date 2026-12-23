@@ -3601,7 +3601,7 @@ class _CallResolver:
             types |= found
             borrowed = borrowed or far
         typed = self._members_of(types, callee, all_cands, rel)
-        if not typed and self.parsed[rel].lang == "cpp":
+        if not typed and self.parsed[rel].lang == "cpp" and self._declares_virtual(types, callee):
             # A pure virtual has no definition of its own: the subclasses' are what runs.
             typed = [c for c in all_cands if self._is_subtype_member(c, types)]
         if not typed:
@@ -3741,6 +3741,28 @@ class _CallResolver:
             and self.parsed[rel].lang != "lua"
             and not any(self._typed_receiver(rel, sym, callee, cd, chosen) for cd in sites)
         )
+
+    def _past_external_embed(
+        self, rel: str, sym: Symbol, target: str, sites: Sequence[Record]
+    ) -> bool:
+        """Go `s.Lock()` where `s`'s struct embeds `sync.Mutex`: the method promoted from
+        outside may well be the one, not another type's `Lock`."""
+        if self.parsed[rel].lang != "go":
+            return False
+        owner = _owner_name(self.g.nodes[target])
+        for head in {str(cd.get("receiver_head") or "") for cd in sites} - {""}:
+            types = self._receiver_types(rel, head, sym)[0]
+            for cid in (c for t in types - {owner} for c in self.by_name.get(t, ())):
+                node = self.g.nodes[cid]
+                path = str(node.get("path"))
+                first, last = int(node.get("start_line") or 1), int(node.get("end_line") or 0)
+                body = "\n".join(self._file_lines(path)[first - 1 : last])
+                embedded = re.findall(
+                    r"(?:^|[{;])[ \t]*\*?(\w+)\.\w+[ \t]*(?=$|[;}`/\[])", body, re.M
+                )
+                if self.external_names.get(path, set()).intersection(embedded):
+                    return True
+        return False
 
     def _past_external_base(
         self, rel: str, sym: Symbol, callee: str, target: str, sites: Sequence[Record]
@@ -4410,11 +4432,27 @@ class _CallResolver:
                 and not self._is_friend(node)
                 # `m()` in a base runs a subclass's override of a pure virtual.
                 and not (
-                    lang == "cpp" and bare and owner in self._subtype_names(frozenset(enclosing))
+                    lang == "cpp"
+                    and bare
+                    and owner in self._subtype_names(frozenset(enclosing))
+                    and self._declares_virtual(enclosing, callee)
                 )
             ):
                 out.add(c)
         return (set(), out) if unresolved or unsure else (out, set())
+
+    def _declares_virtual(self, types: Iterable[str], name: str) -> bool:
+        """Whether a C++ class of `types`, or a base of one, declares `virtual name(`: a pure
+        virtual has no definition of its own to link."""
+        form = re.compile(rf"\bvirtual\b[^;{{}}]*?\b{re.escape(name)}\s*\(")
+        for cid in (c for t in self._closure(types)[0] for c in self.by_name.get(t, ())):
+            node = self.g.nodes[cid]
+            if node.get("lang") == "cpp" and node.get("kind") not in _NOT_OWNER_KINDS:
+                lines = self._file_lines(str(node.get("path")))
+                first, last = int(node.get("start_line") or 1), int(node.get("end_line") or 0)
+                if form.search("\n".join(lines[first - 1 : last])):
+                    return True
+        return False
 
     def _is_friend(self, node: Record) -> bool:
         """A C++ `friend` defined in a class is no member of it: argument lookup finds it."""
@@ -6337,6 +6375,7 @@ class _CallResolver:
                 borrowed
                 or unproven
                 or chosen[0] in self._doubtful
+                or self._past_external_embed(rel, sym, chosen[0], facts.details.get(callee, []))
                 or self._past_external_base(
                     rel, sym, callee, chosen[0], facts.details.get(callee, [])
                 )
