@@ -16,8 +16,12 @@ from pathlib import Path
 from typing import Any
 
 from ..cache import ResultCache
+from ..cli_common import _require_graph_index
 from ..edgemeta import cite as edge_cite
+from ..events import is_debug_mode, reraise_if_debug, shell_arg
 from ..export import path as artifact_path
+from ..indexcheck import DAMAGE_ERRORS, index_damage
+from ..integrity import MAX_METADATA_BYTES, _is_link_like, read_bounded
 from ..query import Index
 from ..security import _is_secret_path
 from ..tasks import AUTO_BUILD_FORMATS as AUTO_BUILD_FORMATS
@@ -520,7 +524,6 @@ def _index_mtime(out_path: Path) -> float:
 
 
 def _index_build_id(out_path: Path) -> str | None:
-    import json
     import os
     import stat
 
@@ -548,15 +551,73 @@ def _has_index(out_path: Path) -> bool:
     return out_path.exists() and artifact_path(out_path, "chunks.jsonl").is_file()
 
 
-def _load_index(out_path: Path, replaced: Index | None = None) -> Index:
-    """`Index` on the build's sqlite cache when it is current, as `repo2graph query` opens it.
+def _corrupt(out_path: Path, what: object) -> str:
+    """The message for a damaged index, worded as the CLI words it."""
+    return (
+        f"corrupt index at {out_path}: {what}\n"
+        f"rebuild it with `repo2graph build <repo> -o {shell_arg(out_path)}`"
+    )
 
-    Otherwise the JSONL, as before. `replaced` is the instance this one supersedes.
-    """
-    from ..store import SqliteGraphStore, open_graph_store
+
+def damaged_index(out_path: Path) -> str | None:
+    """The corrupt-index message when the files at `out_path` are malformed, else None."""
+    if is_debug_mode():
+        return None
+    problem = index_damage(out_path)
+    return _corrupt(out_path, problem) if problem else None
+
+
+def _manifest_problem(out_path: Path) -> str | None:
+    """Why the manifest cannot be read, or None. A missing or damaged one says
+    nothing about where the index was built, so it is not reported as foreign."""
+    manifest = artifact_path(out_path, "manifest.json")
+    if _is_link_like(manifest):
+        return None  # left to the foreign-index check, which refuses a link
+    if not manifest.exists():
+        return (
+            f"index at {out_path} has no manifest.json: the last build was interrupted "
+            f"and the index may be incomplete; rebuild it with "
+            f"`repo2graph build <repo> -o {shell_arg(out_path)}`"
+        )
+    try:
+        if manifest.is_file():
+            data = json.loads(read_bounded(manifest, MAX_METADATA_BYTES, what="manifest.json"))
+            if isinstance(data, dict) and data.get("build_id"):
+                return None
+        return _corrupt(out_path, "manifest.json is not a JSON object with a build_id")
+    except (OSError, ValueError, RecursionError) as exc:
+        return _corrupt(out_path, f"manifest.json is unreadable ({exc})")
+
+
+def _load_index(out_path: Path, replaced: Index | None = None) -> Index:
+    """`_read_index`, with a missing or damaged artifact reported as a ValueError
+    naming the rebuild command: a tool call or resource read can answer with that."""
+    from ..store import SqliteGraphStore
 
     if replaced is not None and isinstance(replaced.store, SqliteGraphStore):
         replaced.store.close()  # Windows cannot replace a graph.sqlite that is still open
+    try:
+        _require_graph_index(out_path)
+    except SystemExit as exc:
+        raise ValueError(str(exc)) from None
+    try:
+        return _read_index(out_path)
+    except (OSError, ValueError) as exc:
+        reraise_if_debug()
+        raise ValueError(_corrupt(out_path, exc)) from None
+    except DAMAGE_ERRORS as exc:  # a record of the wrong shape, or a bug
+        if problem := damaged_index(out_path):
+            raise ValueError(problem) from exc
+        raise
+
+
+def _read_index(out_path: Path) -> Index:
+    """`Index` on the build's sqlite cache when it is current, as `repo2graph query` opens it.
+
+    Otherwise the JSONL, as before.
+    """
+    from ..store import SqliteGraphStore, open_graph_store
+
     store = open_graph_store(out_path, "auto")
     if store is None:
         # Stale (a refresh could not replace it while it was open) or never written.
@@ -589,7 +650,11 @@ def open_index(
     key = str(out_path.resolve())
 
     with _index_lock(key):
+        if artifact_path(out_path, "chunks.jsonl").is_dir():
+            raise ValueError(_corrupt(out_path, "chunks.jsonl is a directory"))
         if _has_index(out_path) and not allow_foreign_index:
+            if problem := _manifest_problem(out_path):
+                raise ValueError(problem)
             from ..integrity import is_foreign_index
 
             if is_foreign_index(out_path):

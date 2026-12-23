@@ -224,6 +224,10 @@ RAG_EDGE_TYPES = (
 _READS_INDEX = frozenset({"query", "rag", "embed", "map", "stats", "index-status", "explain"})
 
 
+#: The commands that read an index, so a failure in one may be the index's fault.
+_DAMAGE_CHECKED = _READS_INDEX | {"diff", "doctor", "bug-report"}
+
+
 def _nearest_index(start: Path) -> str | None:
     """The closest `.r2g` holding an index, from `start` up; None when none does."""
     for d in (start, *start.parents):
@@ -1105,6 +1109,25 @@ def _build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argumen
     return p, {"build": build_p, "rag": rag_p, "explain-path": explain_path_p}
 
 
+def _run_reporting_damage(args: argparse.Namespace) -> int:
+    """`args.func`, naming a damaged index instead of showing where it broke a reader."""
+    from .indexcheck import DAMAGE_ERRORS, index_damage
+
+    try:
+        return args.func(args) or 0
+    except BrokenPipeError:  # an OSError, but about stdout
+        raise
+    except DAMAGE_ERRORS as exc:
+        if getattr(args, "cmd", None) in _DAMAGE_CHECKED and not os.environ.get("REPO2GRAPH_DEBUG"):
+            for name in ("out", "from_dir", "to_dir", "target"):
+                where = getattr(args, name, None)
+                if where and (problem := index_damage(where)):
+                    from .cli_query import _corrupt_index
+
+                    raise _corrupt_index(Path(where), ValueError(problem)) from exc
+        raise
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     if argv is None:
         # Only as the real entry point: in-process callers own their streams.
@@ -1147,7 +1170,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not hasattr(args, "func"):
             p.print_help()
             return 0
-        return args.func(args) or 0
+        return _run_reporting_damage(args)
     except KeyboardInterrupt:
         return 130
     except BrokenPipeError:
@@ -1160,6 +1183,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         # Looked up, not imported: a command that never loaded `graph` cannot raise it.
         graph = sys.modules.get(f"{__package__}.graph")
         if graph is None or not isinstance(exc, graph.GraphLimitExceeded):
+            raise
+        diagnostic(f"repo2graph: error: {exc}")
+        return 1
+    except OSError as exc:  # a path that cannot be read or written: report it, no traceback
+        if os.environ.get("REPO2GRAPH_DEBUG"):
             raise
         diagnostic(f"repo2graph: error: {exc}")
         return 1
