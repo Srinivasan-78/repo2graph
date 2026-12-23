@@ -59,6 +59,37 @@ makes keeping it current a release-blocking step rather than a good intention.
 ### Fixed
 
 - VS Code: a build that ends while focus is off the editor no longer leaves the view saying it is still building.
+- External call names are plain identifiers again, not chunks of source text from anonymous classes, subscripted calls and immediately invoked functions.
+- A call into an external package no longer counts as evidence for a same-named call beside it in the same function.
+- PHP calls on `(new A)` and on `$this->make()` take that type, and members assigned before `module.exports = obj` resolve.
+- Files with Windows (CRLF) line endings now resolve the same calls as LF files: Lua modules returned by `require` and Ruby memoised readers were missed.
+- A `require()` or import of an external package is no longer bound to a same-named function in the
+  repository, and a base class, receiver or constructor imported as a plain value no longer resolves to a
+  same-named class elsewhere.
+- JavaScript and TypeScript: object properties and `o.x = function` members are not names of their file,
+  an import written inside a function applies to that function only, and `this.x()` reaching another
+  file's `obj.x` is 0.5. Import statements longer than 300 characters keep their IMPORTS edge. `.mts` and
+  `.cts` specifiers, `export =`, `import x = require()`, `x = require()` and `{ g: impl.f }` exports resolve.
+- `diff --affected-tests` no longer misses JavaScript and TypeScript tests behind `const up = u.up` or
+  `const {up} = u` of a required module, behind an ES5 `X.prototype.y =` method, or behind a `x.m()` on an
+  unknown value when the caller's file also has an `m`: every plausible method is kept at low confidence.
+- Lua: `local` values, parameters and `local function`s are file scoped, and `local M = require(..)` then
+  `M.f()` resolves to that module's function.
+- Bash: a command does not call a function of the same name from a script that is never sourced; other
+  unsourced matches are 0.5.
+- Ruby `super` inside a module reaches what the including classes inherit. PHP `use function A\b as c`
+  resolves `c()`.
+- Python, JavaScript and TypeScript: a name imported from a repository file that holds no function or class
+  of that name (an assigned value, a re-export of an external package) no longer resolves to a same-named
+  function elsewhere. When the source does not show what the name is, the edge is kept at 0.5.
+- A parameter or local that shadows a module or class name no longer gives a 1.0 edge through it.
+- PHP: a base class or interface imported under an alias now gets its INHERITS edge, and an interface
+  method no longer competes with the inherited class method that runs.
+- Ruby: `super` now calls the ancestor's method instead of an external `super`.
+- CommonJS `module.exports` and `exports.name` forms, including `require('./m').f()` and a forwarded
+  `require`, now resolve.
+- A bare call no longer resolves to a function nested in another function, or to a module-level definition
+  that a function-local Python import replaces.
 - A called function literal no longer adds an external call named by a piece of its body.
 - A return type is read from a repo base method although a higher ancestor is external, and a Kotlin call inherited through `expect`/`actual` classes means the `actual` beside the caller.
 - Java, Kotlin and Scala: a type written with its repository package (`a.b.Document d`) binds there although the file imports an external `Document`.

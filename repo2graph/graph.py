@@ -8,6 +8,7 @@ import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Container, Iterable, Iterator, Sequence
 from functools import cached_property, lru_cache
+from itertools import islice
 from pathlib import Path
 from typing import IO, Any, NamedTuple, TypeVar
 
@@ -49,9 +50,11 @@ from .events import diagnostic
 from .imports import (
     ReceiverResolver,
     Verdict,
+    cjs_requires,
     go_package_files,
     import_targets,
     js_condition_targets,
+    js_pair,
     jvm_import_files,
     package_manifests,
     path_index,
@@ -311,6 +314,13 @@ def _declaration_re(lang: str, name: str) -> str:
     return "|".join(alts)
 
 
+# Shell names that are the system's unless a sourced script redefines them.
+_SHELL_COMMANDS = frozenset(
+    "apt awk basename cat cd chmod chown cp curl cut date diff dirname docker echo env exec "
+    "exit export find git grep gzip head install kill kubectl ln ls make mkdir mktemp mv node "
+    "npm pip printf ps pwd python python3 read rm rmdir sed sleep sort ssh stat sudo tail tar "
+    "tee test touch tr trap uname uniq wait wc wget which xargs".split()
+)
 #: Rust prelude names callable bare: another file's `struct Some;` needs a `use` to be meant.
 _RUST_PRELUDE_CALLS = frozenset({"Some", "Ok", "Err", "drop"})
 _BLOCK_OR_LINE_RE = re.compile(r"/\*[\s\S]*?(?:\*/|(?P<open>\Z))|(?<![:\\])//[^\n]*")
@@ -422,6 +432,8 @@ def _constructed_type(head: str) -> str:
     """The class a receiver expression visibly constructs: `new A<T>(x)`, `A{}`, `A.new`."""
     if head.startswith("(new "):  # PHP, Java: `(new A())->m()`
         head = head[1:-1]
+        if re.fullmatch(r"new\s+[\w\\]+", head):  # PHP `(new A)`
+            head += "()"
     flat, n = head, 1
     while n:  # empty every argument list, innermost first
         flat, n = re.subn(
@@ -574,14 +586,7 @@ def _required_names(path: Path, pf: Any, external_specs: Iterable[str]) -> set[s
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return set()
-    return {
-        m[1]
-        for m in re.finditer(
-            r"\b(?:const|let|var)[ \t]+([\w$]+)[ \t]*=[ \t]*require[ \t]*\([ \t]*['\"]([^'\"\n]+)['\"]",
-            text,
-        )
-        if m[2] in wanted
-    }
+    return {name for name, modules in cjs_requires(text).items() if wanted.intersection(modules)}
 
 
 def _python_external_names(pf: Any, external_specs: Iterable[str]) -> set[str]:
@@ -2359,8 +2364,21 @@ class _CallResolver:
         self._cand_homes: dict[str, set[str]] = {}
         self._merge_partials()
         self.receivers = ReceiverResolver(
-            g, parsed, file_index, ctx, self.members, self.match_bases
+            g,
+            parsed,
+            file_index,
+            ctx,
+            self.members,
+            self.match_bases,
+            self._file_text,
+            self.external_names,
+            _package_names(Path(g.root), file_index),
         )
+        self._js_member_memo: dict[str, bool] = {}
+        self._shell_groups: dict[str, set[str]] | None = None
+        self._js_assigned_memo: dict[str, bool] = {}
+        self._lua_memo: dict[str, tuple[dict[str, tuple[str, str]], set[str]]] = {}
+        self._lua_export_memo: dict[tuple[str, str], list[str]] = {}
         # Members of a type: what a bare call can never name in BINDING_LANGS.
         # A TS `namespace`'s functions are not: its own code calls them bare.
         self.methods = {
@@ -2402,11 +2420,27 @@ class _CallResolver:
 
     def _inside_function(self, nid: str) -> bool:
         node = self.g.nodes[nid]
+        if node.get("lang") in _JS_LANGS and self._js_assigned(nid):
+            return False  # `View.prototype.paint = ..` is a member, wherever `View` comes from
         parent = node.get("qualname", "").rpartition(".")[0]
         if not parent:
             return False
         holder = f"sym:{node.get('path')}::{parent}"
         return self.g.nodes.get(holder, {}).get("kind") in ("function", "method")
+
+    def _js_assigned(self, nid: str) -> bool:
+        """Whether a symbol is written `X.name = ..`."""
+        if nid not in self._js_assigned_memo:
+            node = self.g.nodes[nid]
+            name = re.escape(str(node.get("name") or ""))
+            found = re.search(rf"\.{name}\s*=(?!=)", self._start_line(node)) is not None
+            self._js_assigned_memo[nid] = found
+        return self._js_assigned_memo[nid]
+
+    def _start_line(self, node: Record) -> str:
+        lines = self._file_lines(str(node.get("path") or ""))
+        start = int(node.get("start_line") or 0)
+        return lines[start - 1] if 0 < start <= len(lines) else ""
 
     def scope_of(self, rel: str, qualname: str | None) -> str | None:
         if not qualname:
@@ -2442,12 +2476,27 @@ class _CallResolver:
             base.split("[")[0].split("<")[0].split("::")[-1].split("\\")[-1].split(".")[-1].strip()
         )
         base_cands = [c for c in self.by_name.get(clean_base, []) if c != exclude_sid]
+        if (
+            (pf := self.parsed.get(rel)) is not None
+            and pf.lang == "php"
+            and (alias := self.import_aliases.get(rel, {}).get(base))
+        ):  # `use A\B as C; extends C`: the imported class, or one outside the repository
+            aliased = [c for c in self.by_name.get(alias[1] or "", []) if c != exclude_sid]
+            return self._php_base(rel, base, [], [])[: self.max_call_candidates], aliased
         if (pf := self.parsed.get(rel)) is not None and pf.lang == "ruby":
             # `< Clearance.configuration.parent_controller` is a value, not a class name.
             if not _RUBY_CONSTANT_RE.fullmatch(base.strip()):
                 return [], []
             if full := [c for c in self._ruby_classes(clean_base, base) if c != exclude_sid]:
                 return full[: self.max_call_candidates], full
+        # `Base = declarative_base()` elsewhere, imported here: no other file's `Base`.
+        if (
+            (pf := self.parsed.get(rel)) is not None
+            and pf.lang in BINDING_LANGS
+            and (simple := re.split(r"[\[<(]", base)[0].strip()).isidentifier()
+            and self.receivers.imported(rel, None, simple) == ([], True)
+        ):
+            return [], base_cands
         # `urllib.request.Request` names the package's class, never a repo `Request`.
         head, dot, _ = base.partition(".")
         if dot and head in self.external_names.get(rel, ()):
@@ -2810,6 +2859,9 @@ class _CallResolver:
                 self._receiver_memo[key] = held, False
         if key not in self._receiver_memo:
             types, borrowed = {_constructed_type(head)}, False
+            if factory := re.fullmatch(r"\$this->(\w+)\(\)", head):  # PHP `$this->make()->m()`
+                span = sym.start_line, sym.end_line
+                types.add(self._returned_type(factory[1], "this", "", keep, rel, span))
             if self.parsed[rel].lang == "rust":
                 head, unwrapped = _RUST_UNWRAPPING_RE.subn("", head)
                 if unwrapped:  # `m.lock().unwrap().get_mut()` is past the wrapper
@@ -3524,6 +3576,7 @@ class _CallResolver:
                 _constructed_type(head)
                 or (ruby and head == "self.class")
                 or re.fullmatch(r"(?:[$@]?\w+(?:\.|->))?[$@]?\w+", head)
+                or re.fullmatch(r"\$this->\w+\(\)", head)
             ):
                 return [], False
             found, far = self._receiver_types(rel, head, sym, _wrappers_owning(callee))
@@ -3620,9 +3673,19 @@ class _CallResolver:
         of `cands`."""
         if cd.get("receiver") != "other" or cd.get("receiver_static"):
             return True
-        if any(self.names_home(rel, cd, c) for c in cands):
-            return True
+        # A parameter or local of the same name is not the module or class it shadows.
         head = str(cd.get("receiver_head") or "")
+        shadowed = bool(cd.get("shadowed"))
+        # `inst.run = ..; inst.run()` on a parameter: that very object's member.
+        sibling = bool(cd.get("local")) and sym.qualname.startswith(f"{head}.")
+        if (shadowed or sibling) and any(
+            self.g.nodes[c].get("path") == rel
+            and self.g.nodes[c].get("qualname") == f"{head}.{callee}"
+            for c in cands
+        ):
+            return True
+        if not shadowed and any(self.names_home(rel, cd, c) for c in cands):
+            return True
         if head in _OWN_CLASS_HEADS:
             return True
         hint = str(cd.get("receiver_type") or "").partition(":")[2].rpartition(".")[2]
@@ -3631,13 +3694,16 @@ class _CallResolver:
         # `class Index(View)` inside a function, then `Index.as_view()`: the head is a class.
         if any(
             self.g.nodes[c].get("kind") not in ("function", "method")
+            and (not shadowed or self._in_scope(sym, [c]))  # a local class is itself
             for c in self.by_name_path.get((head, rel), ())
         ):
             types.add(head)
         if self._members_of(types, callee, cands, rel):
             return True
-        return self.parsed[rel].lang in _JS_LANGS and any(
-            self._js_object_member(rel, self.g.nodes[c], cd) for c in cands
+        return (
+            not shadowed
+            and self.parsed[rel].lang in _JS_LANGS
+            and any(self._js_object_member(rel, self.g.nodes[c], cd) for c in cands)
         )
 
     def _unknown_receiver(
@@ -4810,7 +4876,7 @@ class _CallResolver:
             settled: dict[str, list[tuple[Verdict, Record]]] = {}
             self._maybes.clear()
             self._externals.clear()
-            if typed:
+            if typed or pf.lang == "ruby":
                 details = self._settle(rel, sym, details, settled, scip)
             facts = _call_facts(details, parent_sym, in_type, implicit_this)
             for callee, count in Counter(sym.calls).items():
@@ -4857,12 +4923,55 @@ class _CallResolver:
             if (cd.get("line"), cd["name"]) in scip_sites:
                 rest.append(cd)
                 continue
-            verdict = self.receivers.resolve(rel, sym, cd)
+            verdict = (
+                self._ruby_super(rel, sym, cd)
+                if self.parsed[rel].lang == "ruby"
+                else self.receivers.resolve(rel, sym, cd)
+            )
             if verdict is None:
                 rest.append(cd)
             else:
                 settled.setdefault(cd["name"], []).append((verdict, cd))
         return rest
+
+    def _ruby_super(self, rel: str, sym: Symbol, cd: Record) -> Verdict | None:
+        """Ruby `super`, settled apart: `@app.call(env) : super` has a second `call` that the
+        name tiers must still see. None for any other call."""
+        if cd.get("receiver_head") != "super" or not symbol_parent_key(sym):
+            return None
+        cls_id = f"sym:{rel}::{symbol_parent_key(sym)}"
+        if self.g.nodes.get(cls_id, {}).get("kind") == "module":
+            found = self._ruby_mixed_super(cls_id, cd["name"])
+        else:
+            found, _ = self._resolve_super_sites(rel, sym, cls_id, cd["name"], [cd])
+        return Verdict(tuple(found), "base_class" if found else "unresolved_external")
+
+    def _ruby_mixed_super(self, module_id: str, callee: str) -> list[str]:
+        """`super` in a module runs what comes after it in each includer: another module or
+        the superclass, or for a `prepend` the class's own method."""
+        found: dict[str, None] = {}
+        for cls_id, (crel, bases) in sorted(self.class_bases.items()):
+            if not any(
+                module_id in self.match_bases(crel, b, exclude_sid=cls_id)[0] for b in bases
+            ):
+                continue
+            text = self._file_text(crel) or ""
+            name = re.escape(str(self.g.nodes[module_id].get("name") or ""))
+            if re.search(rf"\bprepend[ \t(]+(?:[\w:]*::)?{name}\b", text) and (
+                own := self._scope_methods(cls_id, callee)
+            ):
+                found.update(dict.fromkeys(own))
+                continue
+            for base in bases:
+                for bid in self.match_bases(crel, base, exclude_sid=cls_id)[0]:
+                    if bid != module_id:
+                        found.update(
+                            dict.fromkeys(
+                                self._scope_methods(bid, callee)
+                                or self._base_methods_with_uncertainty(bid, callee)[0]
+                            )
+                        )
+        return list(found)
 
     @staticmethod
     def _merge_evidence(edge: Record, candidate: Record | None) -> None:
@@ -5028,7 +5137,9 @@ class _CallResolver:
         parts = qual.split(".")
         for i in range(len(parts) - 1, 0, -1):
             outer = (self.g.nodes.get(f"{head}::{'.'.join(parts[:i])}") or {}).get("kind")
-            if outer in ("function", "method"):
+            if outer in ("function", "method") and not (
+                pf.lang in _JS_LANGS and self._js_assigned(cand)
+            ):
                 # `def test_x(): def log(...)` or `class Doubling: def convert` inside it.
                 return True
         if node.get("kind") != "function":
@@ -5094,6 +5205,187 @@ class _CallResolver:
         ):
             return set()
         return {c for c in cands if self.g.nodes[c].get("kind") == "method"}
+
+    def _js_member(self, nid: str) -> bool:
+        """An object literal's or a class's method, or `inst.f = function`: a property, never
+        what a bare `f()` or `import {f}` names."""
+        if nid not in self._js_member_memo:
+            node = self.g.nodes[nid]
+            found = node.get("kind") == "method" and node.get("lang") in _JS_LANGS
+            name, qualname = str(node.get("name") or ""), str(node.get("qualname") or "")
+            if not found and node.get("lang") in _JS_LANGS:
+                line = self._start_line(node)
+                n = re.escape(name)
+                pair = node.get("kind") == "function" and js_pair(line, name)
+                found = pair or (
+                    qualname.endswith(f".{name}")
+                    and re.search(rf"\.{n}\s*=(?!=)", line) is not None
+                    # `function f`, `const f = o.f = ..`, `window.f =`: bare names too.
+                    and not re.search(
+                        rf"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\b|"
+                        rf"\b(?:const|let|var)\s+{n}(?![\w$])",
+                        line,
+                    )
+                    and qualname.partition(".")[0] not in ("window", "globalThis", "self", "global")
+                )
+            self._js_member_memo[nid] = found
+        return self._js_member_memo[nid]
+
+    def _declares_itself(self, nid: str) -> bool:
+        node = self.g.nodes[nid]
+        line = self._start_line(node)
+        name = re.escape(str(node.get("name")))
+        return re.search(rf"\bfunction\s*\*?\s*{name}(?![\w$])", line) is not None
+
+    def _php_used_function(
+        self, rel: str, callee: str, sites: Sequence[Record]
+    ) -> tuple[list[str], str, int, bool] | None:
+        """`use function Y\\collect as c; c()`: that namespace's function."""
+        if not sites or not all(cd.get("receiver") == "none" for cd in sites):
+            return None
+        for imp in self.parsed[rel].import_details:
+            if imp.alias != callee or not re.match(r"use\s+function\b", imp.raw.lstrip()):
+                continue
+            space, _, name = imp.module.strip("\\").rpartition("\\")
+            found = [
+                c
+                for c in self.by_name.get(name, ())
+                if self.g.nodes[c].get("kind") == "function"
+                and self._php_namespace(str(self.g.nodes[c].get("path"))) == space
+            ]
+            if found:
+                return found, "import_alias", 0, False
+        return None
+
+    def _value_owners(
+        self, rel: str, sym: Symbol, sites: Sequence[Record], cands: list[str]
+    ) -> tuple[set[str], bool]:
+        """(candidates that are members of a namesake of an imported value, whether such a
+        name may or may not be that class). `Client = make()` elsewhere, imported here:
+        `Client.send()` is no call of some other `class Client`."""
+        if self.parsed[rel].lang not in BINDING_LANGS:
+            return set(), False
+        roots: set[str] = set()
+        for cd in sites:
+            if cd.get("receiver") != "other":
+                return set(), False
+            head = str(cd.get("receiver_head") or "").strip("()! ")
+            if m := re.match(r"(?:new\s+)?([A-Za-z_$][\w$]*)", head):
+                roots.add(m[1])
+            roots.add(str(cd.get("receiver_type") or "").partition(":")[2].partition(".")[0])
+        excluded: set[str] = set()
+        unsure = False
+        for root in roots - {""}:
+            owned = {
+                c
+                for c in cands
+                if _owner_name(self.g.nodes[c]) == root and self.g.nodes[c].get("path") != rel
+            }
+            if owned and (reach := self.receivers.imported(rel, sym, root)) is not None:
+                if reach[0]:
+                    continue
+                if reach[1]:
+                    excluded |= owned
+                else:
+                    unsure = True
+        return excluded, unsure
+
+    def _not_that_name(
+        self, rel: str, sym: Symbol, sites: Sequence[Record], cands: list[str]
+    ) -> set[str]:
+        """Candidates the call's names cannot mean: a member of a class named like an
+        imported value, or another file's `local function` in Lua."""
+        found = self._value_owners(rel, sym, sites, cands)[0]
+        if self.parsed[rel].lang == "lua":
+            found |= {
+                c for c in cands if self.g.nodes[c].get("path") != rel and self._lua_is_local(c)
+            }
+        return found
+
+    def _property_guess(
+        self, rel: str, callee: str, chosen: list[str], sites: Sequence[Record]
+    ) -> bool:
+        """`this.f()` reaching another file's `obj.f = function`: only a guess when this file
+        does not import that one, or keeps data of its own in `this.f`."""
+        if (
+            self.parsed[rel].lang not in _JS_LANGS
+            or not sites
+            or not all(cd.get("receiver") == "self" for cd in sites)
+        ):
+            return False
+        others = [
+            c
+            for c in chosen
+            if self.g.nodes[c].get("path") != rel
+            and self.g.nodes[c].get("kind") == "function"
+            and self._js_member(c)
+        ]
+        if not others:
+            return False
+        data = re.search(
+            rf"\bthis\.{re.escape(callee)}\s*=(?!=)(?!\s*(?:async\s+)?(?:function\b|\([^()]*\)\s*=>))",
+            self._file_text(rel) or "",
+        )
+        imported = self.imported_files.get(rel, set())
+        return bool(data) or any(self.g.nodes[c].get("path") not in imported for c in others)
+
+    def _shell_group(self, rel: str) -> set[str]:
+        """The scripts joined to `rel` by `source`, either way round."""
+        if self._shell_groups is None:
+            near: dict[str, set[str]] = defaultdict(set)
+            for src, targets in self.imported_files.items():
+                for dst in targets:
+                    near[src].add(dst)
+                    near[dst].add(src)
+            self._shell_groups = {}
+            for start in near:
+                if start in self._shell_groups:
+                    continue
+                group, todo = {start}, [start]
+                while todo:
+                    for other in near[todo.pop()] - group:
+                        group.add(other)
+                        todo.append(other)
+                self._shell_groups.update(dict.fromkeys(group, group))
+        return self._shell_groups.get(rel, {rel})
+
+    def _out_of_scope(
+        self, rel: str, sym: Symbol, sites: Sequence[Record], cands: list[str]
+    ) -> set[str]:
+        """Those of `cands` a bare Python/JS/TS call cannot see: a function nested in another
+        function, or a module-level def a function-local import replaces; all of them when
+        that import is of a module outside the repository."""
+        if (
+            self.parsed[rel].lang not in BINDING_LANGS
+            or not sites
+            or not all(cd.get("receiver") == "none" for cd in sites)
+        ):
+            return set()
+        hidden = {
+            c
+            for c in cands
+            if self.g.nodes[c].get("kind") == "function"
+            and self._nested_in_function(c)
+            and not (self.g.nodes[c].get("path") == rel and self._in_scope(sym, [c]))
+        }
+        if self.parsed[rel].lang in _JS_LANGS:
+            own = f"sym:{rel}::{symbol_key(sym)}"
+            hidden |= {
+                c
+                for c in cands
+                if self._js_member(c)
+                # `o.f = function f() { f() }` does name itself.
+                and not (c == own and self._declares_itself(c))
+            }
+        if all(cd.get("local_import") for cd in sites):
+            if all(self.receivers._is_outside(str(cd["local_import"])) for cd in sites):
+                return set(cands)
+            hidden |= {
+                c
+                for c in cands
+                if self.g.nodes[c].get("path") == rel and not self._nested_in_function(c)
+            }
+        return hidden
 
     def _out_of_reach(
         self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record], all_cands: list[str]
@@ -5195,21 +5487,6 @@ class _CallResolver:
             and not self._in_scope(sym, self.by_name_path.get((callee, rel), ()))
         )
 
-    def _imports_in_body(self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record]) -> bool:
-        """`def pager(): from ._impl import pager; return pager()` calls the import."""
-        if self.parsed[rel].lang != "python" or not sites:
-            return False
-        if not all(cd.get("receiver") == "none" for cd in sites):
-            return False
-        lines = (self._file_text(rel) or "").split("\n")[sym.start_line - 1 : sym.end_line]
-        return bool(
-            re.search(
-                rf"(?m)^[ \t]+from[ \t]+[.\w]+[ \t]+import[ \t]+(?:\([^)]*?|[^\n(]*?)"
-                rf"(?<![\w.]){re.escape(callee)}\b(?![ \t]+as\b)",
-                "\n".join(lines),
-            )
-        )
-
     def _choose(
         self,
         rel: str,
@@ -5233,7 +5510,10 @@ class _CallResolver:
         bare_methods = self._uncallable_bare(rel, sites, all_cands)
         excluded |= bare_methods
         recurse_ok = recurse_ok and sid not in bare_methods
-        recurse_ok = recurse_ok and not self._imports_in_body(rel, sym, callee, sites)
+        hidden = self._out_of_scope(rel, sym, sites, all_cands)
+        excluded |= hidden
+        recurse_ok = recurse_ok and sid not in hidden
+        excluded |= self._not_that_name(rel, sym, sites, all_cands)
         all_cands = [c for c in all_cands if c not in excluded or c == sid]
         pool: Container[str] = _AllExcept(excluded if recurse_ok else {sid, *excluded})
         # Bare, and not through a local alias, so never one of a type's methods.
@@ -5293,6 +5573,7 @@ class _CallResolver:
         attr_only = bool(sites) and all(cd.get("receiver") == "other" for cd in sites)
         tier2 = self._drop_nested(tier2, attr_only)
         if tier2:
+            tier2 += self._other_homes(rel, callee, sites, tier2, all_cands, pool)
             return tier2, "same_file", 1, False
         # A call through a local binding (a parameter shadowing the import) is
         # not a call of the import, so the imported file's symbols are no tier.
@@ -5339,6 +5620,44 @@ class _CallResolver:
             return self._lone_global(rel, callee, globals_, all_cands, sites, attr_only)
         several = self._jvm_visible(rel, globals_) if globals_ else []
         return several, "ambiguous_global_name" if several else "", 5 if several else 0, False
+
+    def _other_homes(
+        self,
+        rel: str,
+        callee: str,
+        sites: Sequence[Record],
+        same_file: list[str],
+        all_cands: list[str],
+        pool: Container[str],
+    ) -> list[str]:
+        """Methods of other files a JS/Python `x.m()` may as well mean as this file's `m`,
+        when nothing says what `x` is."""
+        if self.parsed[rel].lang not in (*_JS_LANGS, "python") or not sites:
+            return []
+        if any(cd.get("receiver") != "other" for cd in sites):
+            return []
+        for cd in sites:
+            head = str(cd.get("receiver_head") or "")
+            for c in same_file:
+                node = self.g.nodes[c]
+                if (
+                    node.get("qualname") == f"{head}.{callee}"
+                    or self.names_home(rel, cd, c)
+                    or (node.get("lang") in _JS_LANGS and self._js_object_member(rel, node, cd))
+                ):
+                    return []
+        others = (
+            c
+            for c in all_cands
+            if c in pool
+            and c not in same_file
+            and "." in self.g.nodes[c].get("qualname", "")
+            and not self._nested_in_function(c)
+            and not self._sealed_in_module(rel, c)
+            and not self._free_on_attr(rel, c, sites)
+        )
+        # Lazily: a name many classes share costs no more than the edges it may get.
+        return list(islice(others, self.max_call_candidates))
 
     def _drop_js_free(self, rel: str, cands: list[str], sites: Sequence[Record]) -> list[str]:
         if self.parsed[rel].lang not in _JS_LANGS:
@@ -5643,6 +5962,107 @@ class _CallResolver:
         )
         return untyped, shadowed
 
+    @cached_property
+    def _lua_modules(self) -> list[str]:
+        return [rel for rel, pf in self.parsed.items() if pf.lang == "lua"]
+
+    def _lua_module(self, spec: str) -> str | None:
+        stem = spec.replace(".", "/")
+        ends = (f"{stem}.lua", f"{stem}/init.lua")
+        found = [
+            p for p in self._lua_modules if p in ends or p.endswith(tuple(f"/{e}" for e in ends))
+        ]
+        return found[0] if len(found) == 1 else None
+
+    def _lua_exports(self, module: str, name: str) -> list[str]:
+        key = (module, name)
+        if key not in self._lua_export_memo:
+            self._lua_export_memo[key] = self._read_lua_exports(module, name)
+        return self._lua_export_memo[key]
+
+    def _read_lua_exports(self, module: str, name: str) -> list[str]:
+        """What `require` of `module` calls `name`: `function M.name`, `M.name = f` or
+        `return { name = f }`; with no name, the function the module returns."""
+        text = self._file_text(module) or ""
+        returned = re.findall(r"^return[ \t]+(\w+)[ \t]*$", text, re.M)
+        table = returned[-1] if returned else ""
+        if not name:
+            wanted = {table}
+        else:
+            n = re.escape(name)
+            wanted = {f"{table}.{name}", f"{table}:{name}"} if table else set()
+            if table:
+                wanted |= set(
+                    re.findall(rf"^{re.escape(table)}\.{n}[ \t]*=[ \t]*(\w+)[ \t]*$", text, re.M)
+                )
+            for body in re.findall(r"^return[ \t]*\{([^{}]*)\}", text, re.M):
+                wanted |= set(re.findall(rf"(?<![\w.]){n}[ \t]*=[ \t]*(\w+)", body))
+        return [
+            f"sym:{module}::{symbol_key(s)}"
+            for s in self.parsed[module].symbols
+            if s.qualname in wanted and f"sym:{module}::{symbol_key(s)}" in self.g.nodes
+        ]
+
+    def _lua_bindings(self, rel: str) -> tuple[dict[str, tuple[str, str]], set[str]]:
+        """(name -> required module and field, every `local name =`) of a Lua file, read once."""
+        if rel not in self._lua_memo:
+            text = self._file_text(rel) or ""
+            requires = {
+                m[1]: (m[2], m[3] or "")
+                for m in re.finditer(
+                    r"""^[ \t]*local[ \t]+(\w+)[ \t]*=[ \t]*require[ \t]*\(?[ \t]*['"]([\w./-]+)['"]"""
+                    r"""[ \t]*\)?(?:\.(\w+))?""",
+                    text,
+                    re.M,
+                )
+            }
+            locals_ = set(re.findall(r"^[ \t]*local[ \t]+(\w+)[ \t]*=", text, re.M))
+            self._lua_memo[rel] = requires, locals_
+        return self._lua_memo[rel]
+
+    def _lua_is_local(self, nid: str) -> bool:
+        return self._start_line(self.g.nodes[nid]).lstrip().startswith("local ")
+
+    def _lua_choice(
+        self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record], cands: list[str]
+    ) -> tuple[list[str], tuple[list[str], str, int, bool] | None, bool]:
+        """(candidates, the choice if the file's own text settles it, whether what is left is
+        only a guess) for a Lua call: locals are the file's own, `require` names a file."""
+        lines = self._file_lines(rel)
+        tables = {str(cd.get("lua_table") or "") for cd in sites}
+        head = tables.pop() if len(tables) == 1 else ""
+        name = callee.rpartition(":")[2]
+        requires, locals_ = self._lua_bindings(rel)
+        params = re.search(
+            r"function\b[^(\n]*\(([^)\n]*)\)", "\n".join(lines[sym.start_line - 1 : sym.start_line])
+        )
+        parameters = set(re.findall(r"\w+", params[1])) if params else set()
+        word = head or callee
+        if word in parameters:
+            # A parameter is whatever was passed in.
+            return cands, None if head else ([], "", 0, False), bool(head)
+        if word in requires and (not head or not requires[word][1]):
+            spec, attr = requires[word]
+            module = self._lua_module(spec)
+            if module is None:
+                return cands, ([], "", 0, False), False  # a module from outside
+            if found := self._lua_exports(module, name if head else attr):
+                return cands, (found, "imported_symbol", 2, False), False
+            return [c for c in cands if self.g.nodes[c].get("path") == module], None, True
+        here = self.by_name_path
+        if head:
+            own = [c for q in (f"{head}.{name}", f"{head}:{name}") for c in here.get((q, rel), ())]
+            if own:
+                return cands, (own, "same_file", 1, False), False
+            # `M.go()` is no call of a global `go`, short of proof.
+            tableless = any(
+                self.g.nodes[c].get("qualname") == self.g.nodes[c].get("name") for c in cands
+            )
+            return cands, None, head != "_G" and tableless
+        if not here.get((callee, rel)) and callee in locals_:
+            return cands, ([], "", 0, False), False  # `local log = ngx.log`
+        return cands, None, False
+
     def _lua_reachable(self, sym: Symbol, cands: list[str], sites: Sequence[Record]) -> list[str]:
         """`cands` a Lua call can name: a table's field only through that table, and a
         stdlib table (`table.insert`) only when the repo defines that very table."""
@@ -5690,6 +6110,28 @@ class _CallResolver:
             via_use = [c for c in all_cands if _in_module(g.nodes[c]["path"], module)]
         return all_cands, (list(via_use or all_cands), "import_alias", 0, False)
 
+    def _imported_answer(
+        self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record]
+    ) -> tuple[tuple[list[str], str, int, bool] | None, bool] | None:
+        """(the answer the import gives, whether it leaves the name open) for a bare call of
+        an imported name: `from .mod import f; f()` is what `mod` calls `f`, never a namesake
+        elsewhere."""
+        if not sites or not all(
+            cd.get("receiver") == "none" and not cd.get("local") for cd in sites
+        ):
+            return None
+        if (reach := self.receivers.imported(rel, sym, callee)) is None:
+            return None
+        found, proof = reach
+        if targets := [c for c in found if c in self.sym_order]:
+            kind = (
+                "import_alias" if callee in self.import_aliases.get(rel, {}) else "imported_symbol"
+            )
+            return (targets, kind, 2, False), False
+        if proof and not found:
+            return ([], "", 0, False), False
+        return None, True
+
     def _decide(
         self,
         rel: str,
@@ -5702,6 +6144,23 @@ class _CallResolver:
         """The candidates for `callee` in `sym`, and how sure they are."""
         all_cands = self.by_name.get(callee, [])
         choice = None
+        unproven = False
+        sites = facts.details.get(callee, [])
+        sites = facts.details.get(callee, [])
+        if len(sites) > 1:
+            # A call into a package (`Ext::build()`) says nothing about its neighbour `$x->build()`.
+            inside = [cd for cd in sites if not self._outside_receiver(rel, cd)]
+            if inside and len(inside) < len(sites):
+                facts = facts._replace(details={**facts.details, callee: inside})
+        lang = getattr(self.parsed.get(rel), "lang", None)
+        if lang == "lua":
+            all_cands, choice, unproven = self._lua_choice(rel, sym, callee, sites, all_cands)
+        elif lang == "php":
+            choice = self._php_used_function(rel, callee, sites)
+        elif self._value_owners(rel, sym, sites, all_cands)[1]:
+            unproven = True
+        if (found := self._imported_answer(rel, sym, callee, sites)) is not None:
+            choice, unproven = found[0] or choice, unproven or found[1]
         # Rust callers only: a JS `import {dbl} from 'pkg'` is no Rust `pub use ... as dbl`.
         if getattr(self.parsed.get(rel), "lang", None) == "rust":
             all_cands, choice = self._rust_choice(
@@ -5719,6 +6178,15 @@ class _CallResolver:
             choice = self._choose(rel, sym, sid, callee, facts, all_cands, in_type)
         chosen, res_kind, scope_dist, uncertain_base = choice
         chosen = list(dict.fromkeys(chosen))  # same-named classes share a method's id
+        if self._property_guess(rel, callee, chosen, sites):
+            unproven = True
+        if lang == "bash" and chosen:
+            group = self._shell_group(rel)
+            if not any(self.g.nodes[c].get("path") in group for c in chosen):
+                # A script nothing sources: `git`, `test` there are the commands.
+                if callee in _SHELL_COMMANDS:
+                    chosen = []
+                unproven = True
         borrowed = False
         fan_out = res_kind in ("unique_global_name", "ambiguous_global_name")
         if fan_out or res_kind in (
@@ -5735,7 +6203,7 @@ class _CallResolver:
             if typed and not (fan_out and from_elsewhere):
                 chosen, res_kind, scope_dist = typed, "static_type", 0
                 borrowed = from_elsewhere
-        if getattr(self.parsed.get(rel), "lang", None) == "lua":
+        if lang == "lua" and res_kind != "imported_symbol":
             chosen = self._lua_reachable(sym, chosen, facts.details.get(callee, []))
         untyped_builtin, shadowed_builtin = self._guesses(rel, callee, chosen, res_kind, facts)
         if untyped_builtin and self._library_receiver(rel, facts.details.get(callee, [{}])):
@@ -5752,6 +6220,7 @@ class _CallResolver:
             and not guessed_call
             and (
                 borrowed
+                or unproven
                 or chosen[0] in self._doubtful
                 or self._past_external_base(
                     rel, sym, callee, chosen[0], facts.details.get(callee, [])
@@ -5876,6 +6345,13 @@ class _CallResolver:
             subtype = bd.get("subtype", "INHERITS")
             if scip is not None and scip.base(rel, sid, sym, base, subtype, raw_base):
                 continue
+            reach = None
+            if (simple := re.split(r"[\[<(]", base)[0].strip()).isidentifier():
+                reach = self.receivers.imported(rel, sym, simple)
+            if reach == ([], True):
+                self.g.stats["unresolved_bases"] += 1
+                continue
+            guess = reach is not None and not reach[0]
             matched_base, base_cands = self.match_bases(rel, base, sym.parent, exclude_sid=sid)
             matched_base = [c for c in matched_base if c != sid]  # a class never inherits itself
             if not matched_base:
@@ -5890,8 +6366,8 @@ class _CallResolver:
                     raw_base=raw_base,
                     method=METHOD_NAME_RESOLVER,
                     candidate_count=len(base_cands),
-                    confidence=round(1.0 / len(matched_base), 3) if len(matched_base) > 1 else 1.0,
-                    ambiguous=len(matched_base) > 1,
+                    confidence=round((0.5 if guess else 1.0) / len(matched_base), 3),
+                    ambiguous=guess or len(matched_base) > 1,
                     # The class header line; the symbol's start line is the same
                     # wherever the base clause sits in the header.
                     evidence=make_evidence(rel, bd.get("line") or sym.start_line),
