@@ -1029,6 +1029,78 @@ def _js_uncomment(code: str) -> str:
     return _JS_STRING_OR_COMMENT_RE.sub(lambda m: m[1] or " ", code)
 
 
+_REQUIRE = r"""(?<![\w$.])require\(\s*['"]([^'"\n]+)['"]\s*\)"""
+_CJS_REQUIRE_RE = re.compile(rf"\b(?:const|let|var)\s+([\w$]+)\s*=\s*{_REQUIRE}(?![ \t]*[.(\[])")
+# `module.exports = X`, `exports.f = X`, `const api = module.exports = {}`, at the top level.
+_CJS_EXPORT_RE = re.compile(
+    r"^(?:(?:const|let|var)\s+(?P<alias>[\w$]+)\s*=\s*)?(?:exports\s*=\s*)?"
+    r"(?P<lhs>module\.exports|(?:module\.)?exports\.(?P<prop>[\w$]+))\s*=(?![=>])[ \t]*",
+    re.M,
+)
+_CJS_FUNCTION_RE = re.compile(r"(?:async\s+)?function\b|(?:async\s*)?(?:\([^()]*\)|[\w$]+)\s*=>")
+_CJS_CLASS_RE = re.compile(r"class\s+(?!extends\b)([\w$]+)")
+_CJS_NAME_RE = re.compile(r"(?!require\b)([\w$]+)[ \t\r]*(?:;|$)", re.M)
+
+
+def _object_members(text: str, start: int) -> list[str]:
+    """The top-level entries of the object literal opening at `text[start]`."""
+    depth, piece, out = 0, "", []
+    for ch in text[start:]:
+        depth += 1 if ch in "([{" else -1 if ch in ")]}" else 0
+        if not depth:
+            break
+        if ch == "," and depth == 1:
+            out.append(piece)
+            piece = ""
+        elif depth > 1 or ch != "{":
+            piece += ch
+    return [p.strip() for p in [*out, piece] if p.strip()]
+
+
+def _load_commonjs(
+    text: str,
+    symbols: list[Symbol],
+    defs: dict[str, list[Symbol]],
+    imports: dict[str, list[ImportDetail]],
+    exports: dict[str, list[ImportDetail]],
+) -> None:
+    """Add a file's CommonJS bindings to its tables: `const m = require('./m')`, and what
+    `module.exports` / `exports.f` hand out ("=" is the whole `module.exports` value).
+
+    shortcut: textual, so only statements at the start of a line are exports."""
+    if "require(" not in text and "exports" not in text:
+        return
+    code = _js_uncomment(text)
+    for name, module in _CJS_REQUIRE_RE.findall(code):
+        if name not in imports and not defs.get(name):
+            imports[name].append(ImportDetail("", module, "="))
+    found: dict[str, set[str]] = defaultdict(set)
+    aliases = set()
+    for m in _CJS_EXPORT_RE.finditer(code):
+        key, lhs, at = m["prop"] or "=", m["lhs"], m.end()
+        if m["alias"]:
+            aliases.add(m["alias"])
+        if named := _CJS_CLASS_RE.match(code, at) or _CJS_NAME_RE.match(code, at):
+            found[key].add(named[1])
+        elif _CJS_FUNCTION_RE.match(code, at):
+            found[key].add(lhs)
+        elif key == "=" and code.startswith("{", at):
+            for entry in _object_members(code, at):
+                if pair := re.fullmatch(r"([\w$]+)(?:\s*:\s*([\w$]+))?", entry):
+                    found[pair[1]].add(pair[2] or pair[1])
+    for alias in aliases:  # `api.f = ..` after `const api = module.exports = {}`
+        for m in re.finditer(rf"^{re.escape(alias)}\.([\w$]+)\s*=(?![=>])[ \t]*", code, re.M):
+            named = _CJS_NAME_RE.match(code, m.end())
+            found[m[1]].add(named[1] if named else f"{alias}.{m[1]}")
+    dotted = {n for names in found.values() for n in names if "." in n}
+    for s in symbols:
+        if s.qualname in dotted:
+            defs[s.qualname].append(s)
+    for key, names in found.items():
+        if key not in exports:
+            exports[key] = [ImportDetail("", "", n) for n in sorted(names)]
+
+
 _JS_EXPORT_RE = re.compile(
     r"export\s*(?:type\s*)?(?:(?P<star>\*)(?P<ns>\s*as\s+\S+)?|\{[^}]*\})\s*(?P<src>from\b)?"
 )
@@ -1113,7 +1185,9 @@ class ReceiverResolver:
         ctx: dict[str, Any],
         members: Mapping[str, Mapping[str, list[str]]],
         match_bases: Callable[[str, str, str | None, str | None], tuple[list[str], list[str]]],
+        text: Callable[[str], str | None],
     ) -> None:
+        self.text = text
         self.g = g
         self.parsed = parsed
         self.files = file_index
@@ -1180,6 +1254,8 @@ class ReceiverResolver:
                 elif m := _JS_DECL_EXPORT_RE.match(_js_uncomment(raw)):
                     # `export /* note */ function run`: comments are kept in the raw text.
                     exports[m["name"]].append(ImportDetail(raw, "", m["name"]))
+        if pf is not None and pf.lang in ("javascript", "typescript", "tsx"):
+            _load_commonjs(self.text(rel) or "", pf.symbols, defs, imports, exports)
         self._defs[rel], self._imports[rel], self._stars[rel] = defs, imports, stars
         self._exports[rel] = exports
         self._by_key[rel] = keys
@@ -1318,7 +1394,7 @@ class ReceiverResolver:
         if found := {self._js_import(rel, d) for d in exports.get(name, ())}:
             return found.pop() if len(found) == 1 else None
         if name == "default":  # an anonymous one, perhaps; a star never carries it
-            return None
+            return self.name(rel, "=", True) if "=" in exports else None
         # Explicit exports (declarations included) were handled above; a star
         # re-export is consulted before a local binding, which at this point is
         # a private declaration or an import the file never exported by name.
@@ -1396,6 +1472,10 @@ class ReceiverResolver:
         path = self._js_file(rel, d.module)
         if path is None:
             return None
+        if d.name == "=":  # `require()`: what `module.exports` is, else its names
+            self._load(path)
+            whole = self.name(path, "=", True) if "=" in self._exports[path] else None
+            return whole or Value("mod", path)
         if d.name is None or d.name == "*":
             return Value("mod", path)
         return self.name(path, d.name, True)
@@ -1724,6 +1804,8 @@ class ReceiverResolver:
         if receiver != "other":
             return None
         head = str(cd.get("receiver_head", "")).rstrip("!")
+        if head.startswith("require(") and head.endswith(")"):
+            return self._required_call(rel, cd)
         if head.startswith("(") and head.endswith(")"):
             head = head[1:-1].strip()
         cls = self._class_of(rel, sym)
@@ -1739,6 +1821,19 @@ class ReceiverResolver:
                 value = self.step(value, attr) if value is not None else None
         else:
             value = self._path(rel, cls, head) if dotted else None
+        return self._method(value, cd["name"]) if value is not None else None
+
+    def _required_call(self, rel: str, cd: Mapping[str, Any]) -> Verdict | None:
+        """`require('./m').f()`. The head's string is emptied, so the line is read."""
+        lines = (self.text(rel) or "").split("\n")
+        line = int(cd.get("line") or 0)
+        if not 0 < line <= len(lines):
+            return None
+        call = rf"{_REQUIRE}\s*\.\s*{re.escape(cd['name'])}\s*\("
+        found = set(re.findall(call, lines[line - 1]))
+        if len(found) != 1:
+            return None
+        value = self._js_import(rel, ImportDetail("", found.pop(), "="))
         return self._method(value, cd["name"]) if value is not None else None
 
     def _bare(self, rel: str, name: str) -> Verdict | None:

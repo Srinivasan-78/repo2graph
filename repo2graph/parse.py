@@ -2049,6 +2049,10 @@ _JS_NAMED_RE = re.compile(r"\{([^}]+)\}")
 _JS_NAMESPACE_RE = re.compile(r"\*\s+as\s+(\w+)")
 _JS_DEFAULT_RE = re.compile(r"^import\s+(\w+)(?:\s*,|\s+from)")
 _JS_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
+# The `export` statements whose braces list names.
+_JS_EXPORT_CLAUSE_RE = re.compile(
+    r"export\s*(?:type\s*)?[{*]|export\s*=|export\s+(?:import|default|const|let|var)\s*\{"
+)
 _GO_IMPORT_RE = re.compile(r"""(?:(\w+|\.)\s+)?['"]([^'"]+)['"]""")
 _USING_PREFIX_RE = re.compile(r"^(?:using|use)\s+(?:function\s+|const\s+|static\s+)?")
 _CS_ALIAS_RE = re.compile(r"^(\w+)\s*=\s*([\w.\\]+)$")
@@ -2202,6 +2206,9 @@ def _js_import_details(raw: str) -> list[ImportDetail]:
     module = m.group(1) if m else ""
     named = _JS_NAMED_RE.search(raw)
     names = _JS_COMMENT_RE.sub("", named.group(1)) if named else ""
+    head = uncommented.lstrip()
+    if head.startswith("export") and not _JS_EXPORT_CLAUSE_RE.match(head):
+        names = ""  # `export function run() { a.b(); }`: a body, not a list of names
     if names and not raw.lstrip().startswith(("import", "export")):
         names = re.sub(r"\s*:\s*", " as ", names)  # `{ add: plus } = require(...)`
     details = _named_imports(raw, names, module)
@@ -2655,7 +2662,7 @@ def _record_call(
     redact: bool = False,
 ) -> None:
     callee = _callee_name(src, node)
-    if not callee:
+    if not callee or (lang == "ruby" and callee == "super"):  # see `_record_super`
         return
     callee = _safe_name(callee, redact)
     call_kind = "static"
@@ -2684,6 +2691,17 @@ def _record_call(
     binds.call(owner, detail, node)
     if node.type == "macro_invocation":
         _record_macro_calls(src, node, owner, redact)
+
+
+def _record_super(node: Node, owner: Symbol | None, lang: str) -> None:
+    """Ruby `super`, with or without arguments, calls the ancestor's method of this name."""
+    if node.type != "super" or lang != "ruby" or owner is None or owner.kind != "method":
+        return
+    owner.calls.append(owner.name)
+    owner.call_details.append(
+        {"name": owner.name, "kind": "static", "line": node.start_point[0] + 1}
+        | _receiver_fields("super", False)
+    )
 
 
 _JSX_ELEMENTS = frozenset({"jsx_self_closing_element", "jsx_opening_element"})
@@ -3198,6 +3216,7 @@ def parse_source(
             _record_call(
                 source, node, owner, lang, go_self.get(id(owner), frozenset()), binds, redact
             )
+        _record_super(node, owner, lang)
         binds.visit(ntype, node, owner)
         if rs is not None and owner is not None:
             ref_of(source, node, owner, rs)
@@ -3310,7 +3329,7 @@ class ChunkedParsedFile(ParsedFile):
 # Bump whenever extraction output or a cache entry's shape changes: an older
 # cache is ignored wholesale, never half-read, so an incremental build can never
 # differ from a full one. The per-version history is in git.
-PARSE_CACHE_FORMAT = 39  # 39: redaction of C array secrets, Jenkins parameter and Jinja defaults, SDK SecureString, wrapped kubernetes_secret maps, secrets passed by position (password fields, hash, HMAC and account calls); 38: redaction of dotted and XML qualified keys, kubernetes_secret maps, camelCase flags, more secret-store commands, commented JWT calls; 37: redaction of qualified key names, #define, Terraform secret blocks, JWT calls, secret-manager commands, test Stripe keys, DSN passwords with @; 36: redaction of any secret-named flag, XML name/value attributes, Windows setters, pipes into secret stores, more escapes; 35: structural secret redaction (defaults, YAML subtrees, escaped tokens); 34: Kotlin `object : X by y() {}` reparse; 33: Rust lifetimes are no literal when redacting; 32: C++ `new X()` is a call of `X`; 31: C macro end_line; 30: string literals emptied in receiver heads, bases and other call facts; tokens inside names redacted; 29: preprocessor-blanked reparse (Swift/C# #if, C/C++ export macros), no keyword names; 28: default exports, TS ambient, PHP ?->, Ruby bare calls/DSL, @overload; 27: review round 3 (Swift extension kind; Rust generic impl names, type/union/macro_rules; C macros, `a::b` namespaces; Go/TS/Rust method signatures; Go func vars; Scala type/given); 26: route paths redacted, more secret rules; 25: review round 2 extraction (C/C++ operators, includes, typedefs; C# ctors, enums, members; PHP traits, enums, grouped use, include; Ruby mixins; Bash source; Swift init, protocols, modules; Java/Kotlin/Scala imports, annotations, Scala defs, Lua assigned functions); 24: 23's restriction undone (it dropped `got.extend` and zod's `inst._zod.parse`); 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
+PARSE_CACHE_FORMAT = 39  # 39: (also shadowed and function-local-import receivers, Ruby super, no names from exported bodies) redaction of C array secrets, Jenkins parameter and Jinja defaults, SDK SecureString, wrapped kubernetes_secret maps, secrets passed by position (password fields, hash, HMAC and account calls); 38: redaction of dotted and XML qualified keys, kubernetes_secret maps, camelCase flags, more secret-store commands, commented JWT calls; 37: redaction of qualified key names, #define, Terraform secret blocks, JWT calls, secret-manager commands, test Stripe keys, DSN passwords with @; 36: redaction of any secret-named flag, XML name/value attributes, Windows setters, pipes into secret stores, more escapes; 35: structural secret redaction (defaults, YAML subtrees, escaped tokens); 34: Kotlin `object : X by y() {}` reparse; 33: Rust lifetimes are no literal when redacting; 32: C++ `new X()` is a call of `X`; 31: C macro end_line; 30: string literals emptied in receiver heads, bases and other call facts; tokens inside names redacted; 29: preprocessor-blanked reparse (Swift/C# #if, C/C++ export macros), no keyword names; 28: default exports, TS ambient, PHP ?->, Ruby bare calls/DSL, @overload; 27: review round 3 (Swift extension kind; Rust generic impl names, type/union/macro_rules; C macros, `a::b` namespaces; Go/TS/Rust method signatures; Go func vars; Scala type/given); 26: route paths redacted, more secret rules; 25: review round 2 extraction (C/C++ operators, includes, typedefs; C# ctors, enums, members; PHP traits, enums, grouped use, include; Ruby mixins; Bash source; Swift init, protocols, modules; Java/Kotlin/Scala imports, annotations, Scala defs, Lua assigned functions); 24: 23's restriction undone (it dropped `got.extend` and zod's `inst._zod.parse`); 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
 
 
 def cache_entry(

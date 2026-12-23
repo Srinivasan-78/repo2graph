@@ -407,6 +407,8 @@ class Bindings:
         self.scopes: dict[int, _Scope] = {0: _Scope()}
         self.parents: dict[int, Symbol | None] = {}
         self.calls: list[tuple[Symbol, dict[str, Any], Node]] = []
+        # (function id, name) -> the module a function-local Python import takes it from
+        self.local_imports: dict[tuple[int, str], str] = {}
         # class symbol id -> attribute -> [(hint, scope it was written in)]
         self.attrs: dict[int, dict[str, list[tuple[str, Symbol | None]]]] = {}
         self._asking: set[tuple[int, str]] = set()
@@ -565,8 +567,28 @@ class Bindings:
         hints = self.scopes[0].names.get(name)
         return FREE if hints is None else self._combine(hints, None, depth)
 
+    def _shadows(self, owner: Symbol | None, name: str) -> bool:
+        """Whether a function around the call binds `name` itself, by no import: the name is
+        that value there, not the module or class of the same name."""
+        start = owner
+        while owner is not None:
+            if owner is start or owner.kind in _FUNC_KINDS:
+                scope = self.scopes[id(owner)]
+                if name in scope.globals:
+                    break
+                if (hints := scope.names.get(name)) is not None:
+                    return owner.kind in _FUNC_KINDS and any(h != FREE for h in hints)
+            owner = self.parents.get(id(owner))
+        return False
+
     def _annotate(self, owner: Symbol, detail: dict[str, Any], node: Node) -> None:
         if detail["receiver"] == "none":
+            scope: Symbol | None = owner
+            while scope is not None:
+                if module := self.local_imports.get((id(scope), detail["name"])):
+                    detail["local_import"] = module
+                    break
+                scope = self.parents.get(id(scope))
             if self.lookup(owner, detail["name"]) != FREE:
                 detail["local"] = True
             return
@@ -580,6 +602,8 @@ class Bindings:
         elif path := self.dotted(recv):
             root = path.split(".", 1)[0]
             hint = FREE if root in SELF_NAMES else self.lookup(owner, root)
+            if root not in SELF_NAMES and self._shadows(owner, root):
+                detail["shadowed"] = True
         else:
             hint = self._settle(self.value(recv), owner, 0)
         if hint in (UNKNOWN, NOTHING):
@@ -709,6 +733,11 @@ def _py_import(b: Bindings, node: Node, owner: Symbol | None) -> None:
         first = alias or (c.named_children[0] if c.named_children else None)
         if first is not None:
             b.bind(owner, _text(b.src, first), FREE)
+            if owner is not None and owner.kind in _FUNC_KINDS:
+                module = node.child_by_field_name("module_name")
+                if module is None:  # `import a.b as c`
+                    module = c.child_by_field_name("name") or c
+                b.local_imports[id(owner), _text(b.src, first)] = _text(b.src, module)
 
 
 Handler = Callable[[Bindings, "Node", "Symbol | None"], None]
@@ -787,7 +816,9 @@ def _js_declarator(b: Bindings, node: Node, owner: Symbol | None) -> None:
 
         # `const a = debounce(..)`, `forwardRef(..)`: a definition too, as parse.py has it.
         is_fn = _unwrap_function(value, True) is not None
-    hint = FREE if is_fn and owner is None else _ts_hint(b, node)
+    # `const m = require('./m')` is an import: `m` is looked up, not a local value.
+    imported = _is_require(b, value)
+    hint = FREE if imported or (is_fn and owner is None) else _ts_hint(b, node)
     if not hint and value is not None:
         hint = UNKNOWN if is_fn else b.value(value)
     b.bind_all(owner, name, hint)

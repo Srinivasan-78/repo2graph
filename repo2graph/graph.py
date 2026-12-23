@@ -2338,7 +2338,7 @@ class _CallResolver:
         self._cand_homes: dict[str, set[str]] = {}
         self._merge_partials()
         self.receivers = ReceiverResolver(
-            g, parsed, file_index, ctx, self.members, self.match_bases
+            g, parsed, file_index, ctx, self.members, self.match_bases, self._file_text
         )
         # Members of a type: what a bare call can never name in BINDING_LANGS.
         # A TS `namespace`'s functions are not: its own code calls them bare.
@@ -2415,6 +2415,13 @@ class _CallResolver:
             base.split("[")[0].split("<")[0].split("::")[-1].split("\\")[-1].split(".")[-1].strip()
         )
         base_cands = [c for c in self.by_name.get(clean_base, []) if c != exclude_sid]
+        if (
+            (pf := self.parsed.get(rel)) is not None
+            and pf.lang == "php"
+            and (alias := self.import_aliases.get(rel, {}).get(base))
+        ):  # `use A\B as C; extends C`: the imported class, or one outside the repository
+            aliased = [c for c in self.by_name.get(alias[1] or "", []) if c != exclude_sid]
+            return self._php_base(rel, base, [], [])[: self.max_call_candidates], aliased
         if (pf := self.parsed.get(rel)) is not None and pf.lang == "ruby":
             # `< Clearance.configuration.parent_controller` is a value, not a class name.
             if not _RUBY_CONSTANT_RE.fullmatch(base.strip()):
@@ -3335,9 +3342,18 @@ class _CallResolver:
         of `cands`."""
         if cd.get("receiver") != "other" or cd.get("receiver_static"):
             return True
-        if any(self.names_home(rel, cd, c) for c in cands):
-            return True
+        # A parameter or local of the same name is not the module or class it shadows.
         head = str(cd.get("receiver_head") or "")
+        shadowed = bool(cd.get("shadowed"))
+        # `inst.run = ..; inst.run()` on a parameter: that very object's member.
+        if shadowed and any(
+            self.g.nodes[c].get("path") == rel
+            and self.g.nodes[c].get("qualname") == f"{head}.{callee}"
+            for c in cands
+        ):
+            return True
+        if not shadowed and any(self.names_home(rel, cd, c) for c in cands):
+            return True
         if head in _OWN_CLASS_HEADS:
             return True
         hint = str(cd.get("receiver_type") or "").partition(":")[2].rpartition(".")[2]
@@ -3346,13 +3362,16 @@ class _CallResolver:
         # `class Index(View)` inside a function, then `Index.as_view()`: the head is a class.
         if any(
             self.g.nodes[c].get("kind") not in ("function", "method")
+            and (not shadowed or self._in_scope(sym, [c]))  # a local class is itself
             for c in self.by_name_path.get((head, rel), ())
         ):
             types.add(head)
         if self._members_of(types, callee, cands):
             return True
-        return self.parsed[rel].lang in _JS_LANGS and any(
-            self._js_object_member(rel, self.g.nodes[c], cd) for c in cands
+        return (
+            not shadowed
+            and self.parsed[rel].lang in _JS_LANGS
+            and any(self._js_object_member(rel, self.g.nodes[c], cd) for c in cands)
         )
 
     def _unknown_receiver(
@@ -4069,7 +4088,7 @@ class _CallResolver:
             settled: dict[str, list[tuple[Verdict, Record]]] = {}
             self._maybes.clear()
             self._externals.clear()
-            if typed:
+            if typed or pf.lang == "ruby":
                 details = self._settle(rel, sym, details, settled, scip)
             details = self._mark_locals(rel, sym, details)
             facts = _call_facts(details, parent_sym, in_type, implicit_this)
@@ -4117,12 +4136,25 @@ class _CallResolver:
             if (cd.get("line"), cd["name"]) in scip_sites:
                 rest.append(cd)
                 continue
-            verdict = self.receivers.resolve(rel, sym, cd)
+            verdict = (
+                self._ruby_super(rel, sym, cd)
+                if self.parsed[rel].lang == "ruby"
+                else self.receivers.resolve(rel, sym, cd)
+            )
             if verdict is None:
                 rest.append(cd)
             else:
                 settled.setdefault(cd["name"], []).append((verdict, cd))
         return rest
+
+    def _ruby_super(self, rel: str, sym: Symbol, cd: Record) -> Verdict | None:
+        """Ruby `super`, settled apart: `@app.call(env) : super` has a second `call` that the
+        name tiers must still see. None for any other call."""
+        if cd.get("receiver_head") != "super" or not symbol_parent_key(sym):
+            return None
+        cls_id = f"sym:{rel}::{symbol_parent_key(sym)}"
+        found, _ = self._resolve_super_sites(rel, sym, cls_id, cd["name"], [cd])
+        return Verdict(tuple(found), "base_class" if found else "unresolved_external")
 
     @staticmethod
     def _merge_evidence(edge: Record, candidate: Record | None) -> None:
@@ -4355,6 +4387,35 @@ class _CallResolver:
             return set()
         return {c for c in cands if self.g.nodes[c].get("kind") == "method"}
 
+    def _out_of_scope(
+        self, rel: str, sym: Symbol, sites: Sequence[Record], cands: list[str]
+    ) -> set[str]:
+        """Those of `cands` a bare Python/JS/TS call cannot see: a function nested in another
+        function, or a module-level def a function-local import replaces; all of them when
+        that import is of a module outside the repository."""
+        if (
+            self.parsed[rel].lang not in BINDING_LANGS
+            or not sites
+            or not all(cd.get("receiver") == "none" for cd in sites)
+        ):
+            return set()
+        hidden = {
+            c
+            for c in cands
+            if self.g.nodes[c].get("kind") == "function"
+            and self._nested_in_function(c)
+            and not (self.g.nodes[c].get("path") == rel and self._in_scope(sym, [c]))
+        }
+        if all(cd.get("local_import") for cd in sites):
+            if all(self.receivers._is_outside(str(cd["local_import"])) for cd in sites):
+                return set(cands)
+            hidden |= {
+                c
+                for c in cands
+                if self.g.nodes[c].get("path") == rel and not self._nested_in_function(c)
+            }
+        return hidden
+
     def _choose(
         self,
         rel: str,
@@ -4378,6 +4439,9 @@ class _CallResolver:
         bare_methods = self._uncallable_bare(rel, sites, all_cands)
         excluded |= bare_methods
         recurse_ok = recurse_ok and sid not in bare_methods
+        hidden = self._out_of_scope(rel, sym, sites, all_cands)
+        excluded |= hidden
+        recurse_ok = recurse_ok and sid not in hidden
         all_cands = [c for c in all_cands if c not in excluded or c == sid]
         pool: Container[str] = _AllExcept(excluded if recurse_ok else {sid, *excluded})
         # Bare, and not through a local alias, so never one of a type's methods.
