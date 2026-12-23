@@ -459,3 +459,75 @@ def test_include_strip_is_linear_on_nested_comment_lookalikes():
     parse_mod._strip_cpp_includes(evil)
     elapsed = time.process_time() - start
     assert elapsed < 1.0, f"strip took {elapsed:.2f}s of CPU; the backtracking form is back"
+
+
+#: Spellings cpp honours that a line-anchored pattern does not see; `{}` is the header.
+_HIDDEN_INCLUDES = (
+    '/* c */ #include "{}"',
+    '/*\n*/ #include "{}"',
+    'int x;\r#include "{}"',
+    '\ufeff#include "{}"',
+    '\f#include "{}"',
+    '\v#include "{}"',
+    '#\\ \ninclude "{}"',
+    '/**/%:include "{}"',
+    '#/*\n*/include "{}"',
+    '/**/#define H "{}"\n#include H',
+)
+
+
+@pytest.mark.parametrize("spelling", _HIDDEN_INCLUDES)
+def test_a_hidden_include_opens_nothing(tmp_path, spelling):
+    """An include that survived the strip let an untrusted file point cpp at
+    `/dev/zero` or a FIFO, and `build` then never ended."""
+    _require_cpp()
+    header = tmp_path / "h.h"
+    header.write_text("int INCLUDED_MARKER;\n", encoding="utf8")
+    source = spelling.format(header.as_posix()).encode("utf8") + b"\n"
+    _rc, out = _REAL_RUN_CPP(parse_mod._strip_cpp_includes(source), 10_000)
+    assert out is not None and b"INCLUDED_MARKER" not in out
+
+
+posix_cpp = pytest.mark.skipif(sys.platform == "win32", reason="Windows uses a job object")
+
+
+@posix_cpp
+def test_the_cpp_timeout_ends_cc1_too(tmp_path):
+    """Killing only the `cpp` driver left `cc1` holding the output pipe, so the
+    read of it, and the build, never ended. A FIFO keeps `cc1` waiting for good."""
+    _require_cpp()
+    import os
+    import threading
+
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)
+    raised = []
+
+    def run():
+        try:
+            _REAL_RUN_CPP(f'#include "{fifo}"\n'.encode(), 100, timeout=1)
+        except subprocess.TimeoutExpired:
+            raised.append(True)
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(60)  # a hang guard, not a speed limit
+    ended = not worker.is_alive()
+    if not ended:
+        with open(fifo, "w"):  # give the stranded cc1 its end of file
+            pass
+    assert ended and raised
+
+
+@posix_cpp
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS does not enforce RLIMIT_AS")
+def test_the_cpp_memory_cap_holds_outside_windows(monkeypatch):
+    """A file parsed in the build's own process had no cap on what `cc1` used."""
+    _require_cpp()
+    monkeypatch.setattr(parse_mod, "CPP_MEMORY_MB", 100)
+    bomb = b"#define A0 1\n" + b"".join(
+        b"#define A%d (A%d+A%d)\n" % (i, i - 1, i - 1) for i in range(1, 21)
+    )  # about 450 MB to expand, under a second
+    rc, _out = _REAL_RUN_CPP(bomb + b"#if A20\nint z;\n#endif\n", 1000, timeout=60)
+    assert rc != 0
+    assert _REAL_RUN_CPP(b"int z;\n", 1000)[0] == 0

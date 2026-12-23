@@ -211,6 +211,12 @@ APPSETTINGS_OVERLAY_RE = re.compile(r"^appsettings\..+\.json$")
 
 SECRET_WORD_RE = re.compile(r"[a-z0-9]+")
 
+#: A service or account before a glued `pass`: `smtpPass`, `dbpass`, `ldapBindPass`.
+_SERVICE_NAMES = (
+    r"(?:require|smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind"
+    r"|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key"
+    r"|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)"
+)
 #: `key` behind a word that makes it a credential (`serverKey`, `JWT_KEY`, `appkey`; not `key`,
 #: `keyName`, `primaryKey`, `sortKey`, `cacheKey`). The lookarounds split camelCase, snake and
 #: kebab tokens. Every rule that judges a name holds it, so the vocabulary grows in one place.
@@ -1030,7 +1036,7 @@ CLI_SECRET_RES = tuple(
         r"""(?P<value>[^"'\s]{6,256})["'][ \t]*\)[ \t]*(?:#[^\n]*)?\r?$""",
         r"""(?i)(?:\bauthorization["'`]?\]?[ \t]*[:=,][ \t]*[f]?["'`]?bearer|["'`]bearer)[ \t]+"""
         r"""(?P<value>[A-Za-z0-9._~+/=-]{8,1024})(?![\w{])""",
-        r"""(?i)\bcrypt\([ \t]*(?P<vq>["'])(?P<value>[^"'\n]{6,256})(?P=vq)[ \t]*,""",
+        r"""(?i)\bcrypt\(\s{0,30}(?P<vq>["'])(?P<value>[^"'\n]{6,256})(?P=vq)\s{0,30},""",
         r"""(?<![\w.>])PASSWORD\([ \t]*(?P<vq>["'])(?P<value>[^"'\n]{6,256})(?P=vq)[ \t]*\)""",
         r"""(?i)\bsp_addlogin[ \t]+(?:@loginame[ \t]*=[ \t]*)?N?'[^'\n]{0,128}'[ \t]*,[ \t]*"""
         r"""(?:@passwd[ \t]*=[ \t]*)?N?'(?P<value>[^'\n]{6,256})'""",
@@ -1058,9 +1064,9 @@ CLI_SECRET_RES = tuple(
         # (`Headers.Add("X-Api-Key", "X")`), `SetEnvironmentVariable("DB_PASSWORD", "X")`.
         # Any call taking a secret's name then its value: `os.Setenv("DB_PASSWORD", "X")`,
         # `getEnv("JWT_SECRET", "X")`, `map.set("apiKey", "X")`.
-        r"""(?<=[\w.>])\([ \t]*["'][\w.:-]{0,60}?"""
+        r"""(?<=[\w.>])\(\s{0,30}["'][\w.:-]{0,60}?"""
         r"""(?i:password|passwd|secret|token|api[-_. ]?key|subscription[-_]key|auth[-_]?key)["']"""
-        r"""[ \t]*,[ \t]*["'](?P<value>(?!\w+://)[^"'\n]{6,256})["']""",
+        r"""\s{0,30},\s{0,30}["'](?P<value>(?!\w+://)[^"'\n]{6,256})["']""",
         # `process.env.DB_PASSWORD ??= "X"`, `ENV["API_TOKEN"] ||= "X"`.
         r"""(?:process\.env|\bENV|os\.environ)(?:\.|\[["'])(?P<name>[\w.-]{0,60}?"""
         r"""(?i:password|passwd|secret|token|api[-_. ]?key)[\w.-]{0,40})(?:["']\])?[ \t]*(?:\?\?|\|\|)=[ \t]*"""
@@ -1091,9 +1097,9 @@ CLI_SECRET_RES = tuple(
         r"""<<<[ \t]*["']?(?P<value>[^\s"'`$|]{6,256})""",
         # Vendor clients taking the token positionally: Twilio `Client("AC...", "X")` and
         # `require('twilio')(sid, 'X')`, `SendGridAPIClient("X")`, `new Octokit({ auth: "X" })`.
-        r"""\bClient\([ \t]*["']AC[0-9a-fA-F]{32}["'][ \t]*,[ \t]*["'](?P<value>[^"'\s]{6,256})["']""",
-        r"""\brequire\([ \t]*["']twilio["'][ \t]*\)\([^,()\n]{1,80},[ \t]*["'](?P<value>[^"'\s]{6,256})["']""",
-        r"""\bSendGridAPIClient\([ \t]*(?:api_key[ \t]*=[ \t]*)?["'](?P<value>[^"'\s]{6,256})["']""",
+        r"""\bClient\(\s{0,30}["']AC[0-9a-fA-F]{32}["']\s{0,30},\s{0,30}["'](?P<value>[^"'\s]{6,256})["']""",
+        r"""\brequire\([ \t]*["']twilio["'][ \t]*\)\(\s{0,30}[^,()\n]{1,80},\s{0,30}["'](?P<value>[^"'\s]{6,256})["']""",
+        r"""\bSendGridAPIClient\(\s{0,30}(?:api_key[ \t]*=[ \t]*)?["'](?P<value>[^"'\s]{6,256})["']""",
         r"""\bnew[ \t]+Octokit\([ \t]*\{[^}]{0,200}?\bauth[ \t]*:[ \t]*["'`](?P<value>[^"'`\s]{6,256})["'`]""",
         # Basic auth built inline: `btoa("u:X")`, `Buffer.from("u:X")`, `b64encode(b"u:X")`,
         # Java `encodeToString("u:X".getBytes())`, PHP `base64_encode("u:X")`.
@@ -1121,7 +1127,7 @@ CLI_SECRET_RES = tuple(
         r"""["'`](?P<value>[^"'`\s]{6,1024})["'`]""",
         r"""(?i)(?<![\w.])(?P<name>[\w.]{0,40}?(?:password|passwd|secret|token|api_?key)[\w]{0,40})[ \t]*"""
         r"""=[ \t]*b(?P<vq>["'])(?!(?:\\(?:x[0-9a-fA-F]{2}|[0-7]{1,3}|.))+(?P=vq))(?P<value>(?:\\.|(?!(?P=vq))[^\s]){6,512})(?P=vq)""",
-        r"""\bSymmetricSecurityKey\([ \t]*Encoding\.\w+\.GetBytes\([ \t]*"(?P<value>[^"\s]{6,1024})\"""",
+        r"""\bSymmetricSecurityKey\(\s{0,30}Encoding\.\w+\.GetBytes\(\s{0,30}"(?P<value>[^"\s]{6,1024})\"""",
         # ASP.NET `"Jwt": { "Key": "X" }` and `"JwtKey": "X"`.
         r"""(?i)"jwt(?:[_-]?(?:key|secret)"|"[ \t]*:[ \t]*\{[^{}]{0,200}?"(?:key|secret)")[ \t]*:[ \t]*"""
         r""""(?P<value>[^"\s]{6,1024})\"""",
@@ -1149,6 +1155,9 @@ CLI_SECRET_RES = tuple(
         # Scala `"X-Api-Key" -> "X"`.
         r"""(?i)["'](?P<name>[\w-]{0,60}?(?:password|passwd|secret|token|api[-_]?key)[\w-]{0,40})["']"""
         r"""[ \t]*->[ \t]*["'](?P<value>[^"'\s]{6,1024})["']""",
+        # ObjC `[req setValue:@"X" forHTTPHeaderField:@"Authorization"]`: the name comes last.
+        r"""(?i)\b(?:set|add)Value:\s{0,30}@"(?P<value>[^"\n]{6,1024})"\s{0,30}forHTTPHeaderField:\s{0,30}"""
+        r"""@"[\w-]{0,40}?(?:authorization|api-?key|token|secret)""",
         # AWS CDK `SecretValue.unsafePlainText('X')`.
         r"""\bSecretValue\.(?:unsafePlainText|plainText)\([ \t]*["'`](?P<value>[^"'`\s]{6,1024})["'`]""",
         # Auth helpers: reqwest `.bearer_auth("X")`, `.basic_auth("u", Some("X"))`, Play
@@ -1158,8 +1167,8 @@ CLI_SECRET_RES = tuple(
         r"""\.withAuth\([ \t]*"[^"\n]{0,120}"[ \t]*,[ \t]*"(?P<value>[^"\s]{6,1024})\"""",
         r"""\bCredentials\((?:[ \t]*"[^"\n]{0,120}"[ \t]*,){3}[ \t]*"(?P<value>[^"\s]{6,1024})\"""",
         # Notebook clients: `wandb.login(key="X")`, `cohere.Client("X")`.
-        r"""\bwandb\.login\([^()\n]{0,120}?\bkey[ \t]*=[ \t]*["'](?P<value>[^"'\s]{6,1024})["']""",
-        r"""\bcohere\.Client(?:V2)?\([ \t]*["'](?P<value>[^"'\s]{6,1024})["']""",
+        r"""\bwandb\.login\([^()]{0,120}?\bkey[ \t]*=[ \t]*["'](?P<value>[^"'\s]{6,1024})["']""",
+        r"""\bcohere\.Client(?:V2)?\(\s{0,30}["'](?P<value>[^"'\s]{6,1024})["']""",
         # Supabase secret keys carry their own prefix.
         r"""\b(?P<value>sb_secret_[A-Za-z0-9_-]{20,256})""",
         # Vendor tokens told by their prefix alone: xAI, Replicate, Notion, Doppler, a Mapbox
@@ -1190,7 +1199,7 @@ CLI_SECRET_RES = tuple(
         r"""|password|secret|apiKey|clientSecret)\([ \t]*"(?P<value>[^"\n]{6,256})"[ \t]*\)""",
         # `new BasicAWSCredentials("AKIA...", "X")`, `Jwts.builder().signWith(HS256, "X")`.
         r"""\bnew[ \t]+Basic(?:AWS|Session)Credentials\([ \t]*"[^"\n]*"[ \t]*,[ \t]*"(?P<value>[^"\n]{6,256})\"""",
-        r"""\bsignWith\([^,()\n]{1,80},[ \t]*"(?P<value>[^"\n]{6,256})"[ \t]*\)""",
+        r"""\bsignWith\(\s{0,30}[^,()\n]{1,80},\s{0,30}"(?P<value>[^"\n]{6,256})"\s{0,30}\)""",
         # Any call given an access key id then its secret: `boto3.Session("AKIA...", "X")`.
         r"""["'](?:AKIA|ASIA)[0-9A-Z]{16}["'][ \t]*,[ \t]*["'](?P<value>[A-Za-z0-9/+=]{40})["']""",
         # The IAM console's `credentials.csv` (`AKIA...,<secret>`), `create-access-key
@@ -1201,9 +1210,9 @@ CLI_SECRET_RES = tuple(
         # C# `new AuthenticationHeaderValue("Bearer", "X")`; java-jwt `Algorithm.HMAC256("X")`,
         # `new SecretKeySpec("X".getBytes(), ...)`, jjwt `Keys.hmacShaKeyFor("X"...)`, Go
         # `token.SignedString([]byte("X"))`.
-        r"""\bAuthenticationHeaderValue\([ \t]*"(?:Bearer|Basic|Token)"[ \t]*,[ \t]*"(?P<value>[^"\s]{6,4096})\"""",
-        r"""\b(?:Algorithm\.HMAC(?:256|384|512)|SecretKeySpec|hmacShaKeyFor|SignedString)\([ \t]*"""
-        r"""(?:\[\]byte\([ \t]*)?"(?P<value>[^"\s]{6,1024})\"""",
+        r"""\bAuthenticationHeaderValue\(\s{0,30}"(?:Bearer|Basic|Token)"\s{0,30},\s{0,30}"(?P<value>[^"\s]{6,4096})\"""",
+        r"""\b(?:Algorithm\.HMAC(?:256|384|512)|SecretKeySpec|hmacShaKeyFor|SignedString)\(\s{0,30}"""
+        r"""(?:\[\]byte\(\s{0,30})?"(?P<value>[^"\s]{6,1024})\"""",
         # PHP `curl_setopt($ch, CURLOPT_USERPWD, "user:X")`.
         # keytool / jarsigner `-storepass X -keypass X`.
         # PowerShell `-Password 'X'` too; not openssl `-password pass:$P` / `env:P` / `file:f`.
@@ -1215,8 +1224,8 @@ CLI_SECRET_RES = tuple(
         r"""(?:["'][^"'\n]{0,80}["']|[\w.]{1,80}(?:\([^()\n]{0,80}\)|\[[^\[\]\n]{0,80}\])?)\s{0,30},"""
         r"""\s{0,30}["'](?P<value>[^"'\n]{6,256})["']""",
         # PHP `define('DB_PASSWORD', 'X')`.
-        r"""(?i)\bdefine\([ \t]*["'][\w.]{0,60}?(?:password|passwd|pass|secret|token|key|salt)[\w.]{0,40}["']"""
-        r"""[ \t]*,[ \t]*["'](?P<value>[^"'\n]{6,256})["']""",
+        r"""(?i)\bdefine\(\s{0,30}["'][\w.]{0,60}?(?:password|passwd|pass|secret|token|key|salt)[\w.]{0,40}["']"""
+        r"""\s{0,30},\s{0,30}["'](?P<value>[^"'\n]{6,256})["']""",
         # strongSwan `ipsec.secrets`: `: PSK "X"`, `left right : PSK 'X'`.
         r"""(?m)^[^\n#:]{0,200}:[ \t]*PSK[ \t]+(?P<vq>["'])(?P<value>[^"'\n]{6,256})(?P=vq)""",
         # The password argument of a connect call: `new PDO(dsn, "root", "X")`,
@@ -1272,7 +1281,7 @@ CLI_SECRET_RES = tuple(
         r"""(?m)(?:^|[{;])[ \t]*(?:store|key)?(?i:password|passwd)[ \t]+(?P<vq>["'])(?P<value>[^"'\s]{6,1024})(?P=vq)"""
         r"""[ \t]*(?=$|[;}])""",
         r"""(?i)(?<![\w.])(?P<name>[\w.]{0,40}?(?:password|passwd|(?<![a-z])pass(?![a-z])|pwd|(?<![a-z])pw(?![a-z])|secret|token|api_?key)"""
-        r"""[\w.]{0,40})(?:["']\))?[ \t]*\|[ \t]*default\([ \t]*["'](?P<value>[^"'\s]{6,1024})["']""",
+        r"""[\w.]{0,40})(?:["']\))?[ \t]*\|[ \t]*default\(\s{0,30}["'](?P<value>[^"'\s]{6,1024})["']""",
         # Jenkins `password(name: 'X', defaultValue: 'v')`; `string`/`text` for a secret name.
         r"""\bpassword\("""
         + _ARGS
@@ -1371,14 +1380,14 @@ CLI_SECRET_RES = tuple(
         r"""(?i:password|passwd|pass|pwd)\w{0,20}["']?[ \t]*[:=][ \t]*["'](?P<value>[a-z]{4}(?: [a-z]{4}){3})["']""",
         # Go `smtp.PlainAuth("", user, "X", host)`, `gomail.NewDialer(host, 587, user, "X")`.
         r"""\bPlainAuth\(\s{0,30}"[^"\n]*"\s{0,30},\s{0,30}(?:"[^"\n]*"|[\w.]{1,80})\s{0,30},\s{0,30}"(?P<value>[^"\n]{6,256})\"""",
-        r"""\bNewDialer\([^,\n]{1,120},[^,\n]{1,40},[^,\n]{1,120},\s{0,30}"(?P<value>[^"\n]{6,256})\"""",
+        r"""\bNewDialer\(\s{0,30}[^,\n]{1,120},\s{0,30}[^,\n]{1,40},\s{0,30}[^,\n]{1,120},\s{0,30}"(?P<value>[^"\n]{6,256})\"""",
         # JDBC `DriverManager.getConnection(url, "user", "X")`.
         r"""\bgetConnection\(\s{0,30}[^,()\n]{1,300},\s{0,30}"[^"\n]{0,80}",\s{0,30}"(?P<value>[^"\n]{6,256})\"""",
         # A literal fallback or branch: `api_key = args.api_key or "X"`, `opts.apiKey ?? "X"`,
         # `isProd ? "X" : "dev"`, Rust `env::var("P").unwrap_or("X".to_string())`.
         r"""(?i)(?<![\w.$])(?P<name>[\w.$]{0,40}?(?:password|passwd|(?<![a-z])pass(?![a-z])|pwd|secret|token|api_?key)\w{0,40})["'\]]?[ \t]*(?::=|=)(?!=)[ \t]*(?!["'`])"""
         r"""(?:[^\n"'`;=]|"[^"\n]{0,60}"|'[^'\n]{0,60}'){0,120}?(?:[ \t]or|\|\||[ \t]else|\?\?|\?:?|\blambda[^:\n]{0,40}:"""
-        r"""|\.unwrap_or(?:_else)?\((?:\|_\|)?)[ \t]*(?:String::from\([ \t]*)?"""
+        r"""|\.unwrap_or(?:_else)?\((?:\s{0,30}\|_\|)?\s{0,30})[ \t]*(?:String::from\([ \t]*)?"""
         r"""(?P<vq>["'`])(?P<value>[^"'`\s]{6,256})(?P=vq)""",
         # The value on the next line: `password = (\n    "X"\n)`, `password = \\\n    "X"`.
         r"""(?im)(?<![\w.$])(?P<name>[\w.$]{0,40}?(?:password|passwd|(?<![a-z])pass(?![a-z])|pwd|secret|token|api_?key)\w{0,40})[ \t]*=[ \t]*(?:\(|\\)[ \t]*\r?\n[ \t]*"""
@@ -1416,8 +1425,8 @@ CLI_SECRET_RES = tuple(
         r"""(?i)`[^`\n]{0,80}?\benv(?:config)?:"(?P<name>[\w.-]{0,40}?(?:password|passwd|pass|pwd|secret|token|api_?key)[\w.-]{0,40})\""""
         r"""[^`\n]{0,80}?\b(?:env)?default:"(?P<value>[^"\s]{6,256})\"""",
         # A CLI flag's default: argparse/click `("--password", default="X")`.
-        r"""(?i)\b(?:add_argument|option)\([ \t]*["']-{1,2}(?P<name>[\w-]{0,40}?(?:password|passwd|secret|token|api-?key)[\w-]{0,40})["']"""
-        r"""[^)\n]{0,200}?\bdefault[ \t]*=[ \t]*["'](?P<value>[^"'\s]{6,256})["']""",
+        r"""(?i)\b(?:add_argument|option)\(\s{0,30}["']-{1,2}(?P<name>[\w-]{0,40}?(?:password|passwd|secret|token|api-?key)[\w-]{0,40})["']"""
+        r"""[^)]{0,200}?\bdefault[ \t]*=[ \t]*["'](?P<value>[^"'\s]{6,256})["']""",
         # clap `#[arg(long, default_value = "X")]` over `password: String`.
         r"""(?i)\bdefault_value(?:_t)?[ \t]*=[ \t]*(?:String::from\([ \t]*)?"(?P<value>[^"\s]{6,256})"[^\n]{0,80}\)\][ \t]*\r?\n"""
         r"""[ \t]*(?:pub[ \t]+)?(?P<name>\w{0,40}?(?:password|passwd|secret|token|api_?key)\w{0,40})[ \t]*:""",
@@ -3294,6 +3303,7 @@ _CONTEXT_HINT_RE = re.compile(r"(?i)pass|pwd|secret|token|key|auth|credential")
 _CONTEXT_NAME_RE = re.compile(
     r"(?i)(?:password|passwd|pwd|secret|token(?!i[sz])|api[-_]?key"
     r"|(?:access|private|session|signing|encryption)[-_]?key"
+    rf"|{_SERVICE_NAMES}[-_]?pass(?![a-z])"
     rf"|credential|auth(?![a-z])|authorization|{_QUALIFIED_KEY})s?"
 )
 _CONTEXT_COUNT_RE = re.compile(
@@ -3366,7 +3376,7 @@ _CONTEXT_HEADER_RE = re.compile(
 #: Spring XML: `<property name="password">` then `<value>X</value>`.
 _CONTEXT_XML_RE = re.compile(
     r"""(?i)<property\b[^<>]{0,200}?\bname=["'][\w.:-]{0,80}?(?:password|passwd|secret|token|api[-_.]?key"""
-    rf"""|{_QUALIFIED_KEY})"""
+    rf"""|(?<![a-z])pass(?![a-z])|{_SERVICE_NAMES}[-_]?pass(?![a-z])|{_QUALIFIED_KEY})"""
     r"""[\w.:-]{0,40}["'][^<>]{0,200}>\s{0,80}<value>(?P<value>[^<\s]{6,512})</value>"""
 )
 #: The literal is a log or error message, not a value.
@@ -3394,8 +3404,10 @@ _COMMENT_LINE_RE = re.compile(
 _PASSWORD_WORD_RE = re.compile(r"(?i)passw|passphrase|pwd")
 _CONTEXT_REACH = 200
 #: A statement that goes on: a line ending on an operator, or the next one starting with one.
-_OPEN_END_RE = re.compile(r"(?:\|\||\?\?|[ \t]\?|=|\+|\bor)[ \t]*\r?$")
-_CARRIED_ON_RE = re.compile(r"[ \t]*(?:\|\||\?|:(?!:)|\+|or\b)")
+_OPEN_END_RE = re.compile(
+    r"(?:\|\||\?\?|\?:|[ \t]\?|=|\+|\bor|\\|unwrap_or(?:_else)?\((?:\|_\|)?)[ \t]*\r?$"
+)
+_CARRIED_ON_RE = re.compile(r"[ \t]*(?:\|\||\?|:(?!:)|\+|or\b|\.unwrap_or)")
 _CONTEXT_SPAN_CHARS = 4000
 
 
@@ -3404,7 +3416,7 @@ _PAGE_TOKEN_RE = re.compile(r"(?i)(?:page|next|continuation|sync)[-_]?token")
 
 
 #: C#: `public string Password => "x";`
-_EXPRESSION_PROPERTY_RE = re.compile(r"\b(?:string|String)\??[ \t]+\w+[ \t]*=>$")
+_EXPRESSION_PROPERTY_RE = re.compile(r"\b(?:string|String)\??[ \t]+\w+(?:\(\))?[ \t]*=>$")
 #: `{ get; set; }`: its `;` ends no statement.
 _BRACED_RE = re.compile(r"\{[^{}]*\}")
 _SHORT_HASH_RE = re.compile(r"[0-9a-f]{7,12}")
@@ -3493,6 +3505,8 @@ def _context_literal(text: str, m: re.Match[str]) -> tuple[int, int] | None:
     # a backticked value shares its line with what precedes it: a wrapped one is prose
     before = text[max(0, m.start() - 60) : m.start()].rstrip(" \t" if group == "b" else None)
     after = text[m.end() : m.end() + 16].lstrip()
+    if before.endswith("\\"):  # `x or \\`, the literal on the next line
+        before = before[:-1].rstrip()
     if prefix := _STRING_PREFIX_RE.search(before):  # `b"X"`, `@"X"`
         before = before[: prefix.start()].rstrip(" \t")
     body = before.endswith("=>") and _EXPRESSION_PROPERTY_RE.search(before) is not None
@@ -3577,7 +3591,7 @@ def _statement_end(text: str, start: int, end: int) -> int:
         nl = text.find("\n", end + 1)
         nl = len(text) if nl < 0 else nl
         if not (
-            _OPEN_END_RE.search(text, max(start, end - 8), end)
+            _OPEN_END_RE.search(text, max(start, end - 24), end)
             or _CARRIED_ON_RE.match(text, end + 1, nl)
         ):
             break
@@ -4397,16 +4411,24 @@ def _defaulted_literals(text: str) -> Iterable[re.Match[str]]:
 
 #: A literal alone on its line (maybe returned): the body of a getter named on the line above.
 _BODY_LITERAL_RE = re.compile(
-    r"""(?m)^[ \t]*+(?:return[ \t]+)?(?:String::from\()?"""
+    # also Kotlin `get() = "x"`, C# `get { return "x"; }`, ObjC `return @"x";`
+    r"""(?m)^[ \t]*+(?:return[ \t]+|get(?:\(\)[ \t]*=[ \t]*|[ \t]*=>[ \t]*|[ \t]*\{[ \t]*return[ \t]+))?(?:String::from\()?@?"""
     + _LIT
-    + r"""\)?(?:\.(?:to_string|to_owned|into|toString)\(\))?;?[ \t]*\r?$"""
+    + r"""\)?(?:\.(?:to_string|to_owned|into|toString)\(\))?;?(?:[ \t]*\})?[ \t]*\r?$"""
 )
 _GETTER_HEAD_RE = re.compile(
-    r"""(?:(?:\b(?:def|fn|func|fun|function|get)[ \t]+(?:\([^()\n]{0,60}\)[ \t]*)?"""
+    r"""(?m)(?:(?:\b(?:def|fn|func|fun|function|get)[ \t]+(?:\([^()\n]{0,60}\)[ \t]*)?"""
     r"""(?:\w{1,40}[.:])?|\b(?=\w{1,60}[ \t]*\())(?P<name>\w{1,60})"""
-    r"""(?:[ \t]*\([^()\n]{0,80}\))?"""
+    r"""(?:[ \t]*\([^()\n]{0,80}\))?(?:[ \t]+(?:const|override|final|noexcept))*"""
+    r"""(?:[ \t]+throws[ \t]+[\w.]{1,60}(?:[ \t]*,[ \t]*[\w.]{1,60}){0,5})?"""
     r"""(?:[ \t]*(?:->|:)[^={;\n]{0,60}|[ \t]+\*?[\w.\[\]]{1,40}(?=[ \t]*\{))?"""
-    r"""|\b(?:var|val)[ \t]+(?P<prop>\w{1,60})[ \t]*:[^={;\n]{0,60})[ \t]*[{:=]?[ \t]*\r?$"""
+    r"""|\b(?:var|val)[ \t]+(?P<prop>\w{1,60})[ \t]*:[^={;\n]{0,60}"""
+    r"""|\b(?:string|String)\??[ \t]+(?P<field>\w{1,60})"""  # a C# property
+    # `getPassword = () => {`, `password: function () {`, Lua `M.password = function()`
+    r"""|\b(?P<bound>\w{1,60})[ \t]*[:=][ \t]*(?:async[ \t]+)?(?:function\b[^()\n]{0,60}\([^()\n]{0,80}\)"""
+    r"""|\([^()\n]{0,80}\)[ \t]*(?::[^={;\n]{0,60})?=>)"""
+    r"""|^[ \t]*[-+][ \t]*\([^()\n]{0,60}\)[ \t]*(?P<objc>\w{1,60}))"""  # ObjC `- (T *)password`
+    r"""[ \t]*(?:=>|[{:=])?[ \t]*\r?$"""
 )
 #: A here-string or heredoc opened after a key, its one-line body on the next line.
 _HEREDOC_RE = re.compile(
@@ -4544,7 +4566,10 @@ _SKIPPED_LINE_RE = re.compile(r"[ \t]*(?:\{|//[^\n]*|#[^\n]*|/\*[^\n]*)?[ \t]*\r
 #: A block a `return` can sit in inside a getter.
 _BLOCK_LINE_RE = re.compile(
     r"[ \t]*(?:\}[ \t]*)?(?:(?:if|elif|else|try|except|finally|catch|switch|case|default|when|guard"
-    r"|unless|begin|rescue|for|while)\b|\}?[ \t]*\r?$)"
+    r"|unless|begin|rescue|for|while|with|match|do|loop|lock|using|synchronized|foreach|unsafe|async[ \t]+(?:with|for)"
+    r"|by[ \t]+lazy)\b"
+    r"|get(?:\(\))?[ \t]*[{=]?[ \t]*\r?$"  # an accessor: the property's name is further up
+    r"|\}?[ \t]*\r?$)"
 )
 
 
@@ -4567,12 +4592,14 @@ def _getter_head(text: str, at: int) -> re.Match[str] | None:
             continue
         line = text[start:end].strip()
         if line.endswith(('"""', "'''")):
-            if not (len(line) >= 6 and line.startswith(line[-3:])):  # its closing line
+            if line.count(line[-3:]) % 2:  # the closing line of a longer string
                 opening = text.rfind(line[-3:], max(0, start - 2000), start)
                 if opening < 0:
                     return None
                 at = _line_start(text, opening, 200)
-            continue
+                continue
+            if line.lstrip("rRbBuU").startswith(line[-3:]):  # a one-line docstring
+                continue
         shallower = _indent(text, start) < body
         if shallower and _BLOCK_LINE_RE.match(text, start, end):
             body = _indent(text, start)  # `} catch (e) {`: the head is further up
@@ -4613,7 +4640,7 @@ def _syntax_spans(text: str, folded: str) -> list[tuple[str, int, int]]:
                 take(m, m["name"], keyed=True)
         for m in _BODY_LITERAL_RE.finditer(text):
             if head := _getter_head(text, m.start()):
-                take(m, head["name"] or head["prop"])
+                take(m, head[head.lastgroup or 0])
         if any(n in folded for n in ('@"', "@'", '"""', "'''", "<<")):
             for m in _HEREDOC_RE.finditer(text):
                 take(m, m["name"])
@@ -4894,12 +4921,7 @@ def _scan_content_secrets(text: str, path: str, *, _unescaped: bool) -> list[tup
 
 #: A name holding a stronger secret word than a glued `pass`: no value test needed.
 _STRONG_SECRET_NAME_RE = re.compile(r"(?i)pass(?:word|wd|phrase)|pwd|secret|token|key|cred|auth")
-#: A service or account before a glued `pass`: `smtpPass`, `dbpass`, `ldapBindPass`.
-_PASS_SERVICE_RE = re.compile(
-    r"(?i)(?:require|smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind"
-    r"|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key"
-    r"|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)$"
-)
+_PASS_SERVICE_RE = re.compile(rf"(?i){_SERVICE_NAMES}$")
 #: The key a finding's value is assigned to, read back from the value's start.
 _KEY_BEFORE_VALUE_RE = re.compile(
     r"""([A-Za-z_$][\w.$-]*)["'`\]]*[ \t]*(?:=>|:=|[:=])[ \t]*(?:[rRuUfFbB@$]{0,2}["'`])?$"""
@@ -4914,7 +4936,7 @@ def _weak_pass_name(key: str) -> bool:
     if _STRONG_SECRET_NAME_RE.search(key):
         return False
     for seg in re.split(r"[_.\-$]+", key):
-        m = re.fullmatch(r"([A-Za-z0-9]*?)(?:pass|Pass|PASS)", seg)
+        m = re.fullmatch(r"([A-Za-z0-9]*?)(?:pass|Pass|PASS)\d*", seg)
         if m and (not m[1] or _PASS_SERVICE_RE.search(m[1])):
             return False  # `DB_PASS`, `smtpPass`, `dbpass`
     return True
@@ -5027,7 +5049,11 @@ def _is_secret_reference(text: str, start: int, end: int) -> bool:
     return text[max(0, start - 16) : start].rstrip(" \t").endswith("!vault")  # `!vault secret/x`
 
 
-_SHELL_SUFFIXES = (".sh", ".bash", ".zsh", ".fish", ".ps1", ".bat", ".cmd", "bashrc", "zshrc")
+#: Scripts, then the profile files a login or interactive shell reads.
+_SHELL_SUFFIXES: tuple[str, ...] = (
+    *(".sh", ".bash", ".zsh", ".fish", ".ps1", ".bat", ".cmd", ".ksh", "bashrc", "zshrc"),
+    *(".profile", "bash_profile", "zprofile", ".zshenv", "bash_aliases", "bash_login", ".zlogin"),
+)
 _DOC_SUFFIXES = (".md", ".markdown", ".mdx", ".rst", ".adoc", ".txt")
 _JSON_SUFFIXES = (".json", ".jsonc", ".json5", ".toml")
 _DATA_SUFFIXES = (
@@ -5764,6 +5790,11 @@ _SHELL_SET_RE = re.compile(
     r"(?im)^[ \t]*+(?:setx(?:[ \t]+/m)?|set(?:[ \t]+-[a-z]++){1,3})[ \t]+"
     r"(?P<name>[A-Za-z_]\w{0,80}+)[ \t]+(?=[^\s-])"
 )
+#: A bash array, `PASSWORDS=(a b)`, and its items: the quoted rules read the quoted ones.
+_SHELL_ARRAY_RE = re.compile(
+    r"(?<![\w.$-])(?P<name>[A-Za-z_]\w{0,80}+)\+?=\((?P<body>[^()]{0,4000}+)\)"
+)
+_SHELL_ITEM_RE = re.compile(r"""#[^\n]*+|"[^"]*+"|'[^']*+'|(?P<value>[^\s"'#]{1,1024}+)""")
 #: A value the shell fills in (`$TOKEN`, `$(cmd)`, `%1`, `!VAR!`). cmd never expands `$`.
 _SHELL_EXPANSION_RE = re.compile(r"[$`(\[{<]|%[^%\s]++%|%~?\d|%%|![^!\s]++!")
 _BATCH_EXPANSION_RE = re.compile(r"\$[({]|[`(\[{<]|%[^%\s]++%|%~?\d|%%|![^!\s]++!")
@@ -5777,6 +5808,12 @@ def _shell_spans(text: str, name: str) -> list[tuple[str, int, int]]:
             found = _value_at(text, m.end(), "", "shell")
             if found and _data_secret(m["name"], found[2], found[3], calls=False):
                 out.append(("CREDENTIAL_ASSIGNMENT", found[0], found[1]))
+    for m in _SHELL_ARRAY_RE.finditer(text):
+        key = m["name"].removesuffix("s").removesuffix("S")
+        if _data_name(key):
+            for item in _SHELL_ITEM_RE.finditer(text, *m.span("body")):
+                if item["value"] and _data_secret(key, item["value"], False, calls=False):
+                    out.append(("CREDENTIAL_ASSIGNMENT", *item.span("value")))
     expands = _BATCH_EXPANSION_RE if name.endswith((".bat", ".cmd")) else _SHELL_EXPANSION_RE
     return [f for f in out if not expands.match(text, f[1])]
 

@@ -145,6 +145,26 @@ def test_an_in_process_parse_over_budget_is_discarded_too(tmp_path, monkeypatch)
     assert read[2].parse_skipped == "" and read[2].symbols
 
 
+def test_a_small_swift_file_is_parsed_where_it_can_be_stopped(tmp_path, monkeypatch):
+    """Unclosed nested comments cost the Swift grammar cubic time (2 KB took 12 s), and
+    an in-process parse cannot be interrupted."""
+    from repo2graph import graph as graph_mod
+
+    swift, py = tmp_path / "a.swift", tmp_path / "b.py"
+    swift.write_text("func f() {}\n", encoding="utf8")
+    py.write_text("def f():\n    pass\n", encoding="utf8")
+    real, sent = graph_mod.supervised_map, []
+
+    def spy(func, items, *args):
+        sent.extend(item[0] for item in items)
+        return real(func, items, *args)
+
+    monkeypatch.setattr(graph_mod, "supervised_map", spy)
+    results = parse_all([("a.swift", swift), ("b.py", py)], 1, BuildConfig())
+    assert sent == ["a.swift"]
+    assert [read[2].symbols[0].name for _, _, read in results] == ["f", "f"]
+
+
 def test_an_in_process_parse_that_only_waited_is_kept(tmp_path, monkeypatch):
     from repo2graph import graph as graph_mod
 
@@ -190,6 +210,9 @@ def _work(item):
         time.sleep(value)
     elif kind == "spin":
         _burn(value)
+    elif kind == "die":
+        time.sleep(value)
+        os._exit(3)
     elif kind == "exit":
         os._exit(3)  # a worker that dies under its file, like a parser crash
     elif kind == "mem":
@@ -250,6 +273,16 @@ def test_a_parse_that_keeps_the_cpu_busy_is_stopped():
     items = [("spin", HUNG_S), ("ok", 1)]
     got = supervised_map(_work, items, 2, 0.5, _init)
     assert [g if isinstance(g, str) else g[0] for g in got] == [TIMEOUT, 1]
+
+
+def test_a_worker_that_dies_late_is_a_crash_and_its_pid_is_left_alone(monkeypatch):
+    # Past the budget on the clock but not in CPU: the slot of the dead worker still
+    # names its pid, which the system may already have given to another process.
+    killed = []
+    monkeypatch.setattr(parsepool, "_kill", killed.append)
+    got = supervised_map(_work, [("die", 1.0), ("ok", 1)], 2, 0.3, _init)
+    assert [g if isinstance(g, str) else g[0] for g in got] == [CRASH, 1]
+    assert killed == []
 
 
 def test_supervisor_without_a_time_budget_waits():
