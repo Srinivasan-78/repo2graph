@@ -2925,7 +2925,7 @@ _CODE_EXPRESSION_RE = re.compile(
 #: `TokenStream,`, `MalformedKey)`: a type's name as an item of a list, told by its ending.
 #: `CorrectHorseBatteryStaple,` is a password.
 _LISTED_TYPE_RE = re.compile(
-    r"(?:[A-Z]+[a-z]*\d?)*(?:Token|Key|Secret|Password|Credentials?|Stream|Tree|Array|Buffer"
+    r"(?:[A-Z][a-z]*\d?)*(?:Token|Key|Secret|Password|Credentials?|Stream|Tree|Array|Buffer"
     r"|Bytes|Kind|Type|Field|Info|Data|List)[,)\]}>{]+"
 )
 
