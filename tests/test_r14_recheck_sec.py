@@ -86,6 +86,11 @@ LEAKS = [
         "a.rs",
         f'let password: String = env::var("P")\n    .ok()\n    .unwrap_or_else(|_e| {{\n        "{X}".into()\n    }});',
     ),
+    (
+        "a.rs",
+        f'let password =\n    env::var("P")\n        .map(|v| v)\n        .unwrap_or("{X}".into());',
+    ),
+    ("a.rs", f'let password = env::var("P")\n    // local only\n    .unwrap_or("{X}".into());'),
     # more getter shapes
     ("a.rs", f'fn password<T>() -> String {{\n    "{X}".into()\n}}'),
     ("a.rs", f'fn password<T: AsRef<str>>(x: T) -> String {{\n    String::from("{X}")\n}}'),
