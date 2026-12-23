@@ -347,8 +347,10 @@ rather than going quietly stale:
 A file's parse can be far costlier than its size suggests: `x = a<b<a<b<...;` as C++ is quadratic
 in tree-sitter's time and memory, and 300 KB of it exhausted 13.8 GB. tree-sitter cannot be
 interrupted from Python, so `parsepool.py` runs parses that can be expensive in worker processes and
-kills a worker whose file runs over `--parse-timeout` (10 s by default; the slowest real file across
-the five benchmark corpora took 0.74 s). On Linux a worker's address space is capped too, so a
+kills a worker whose file runs over `--parse-timeout` (10 s of CPU time by default; the slowest real
+file across the five benchmark corpora took 0.74 s). CPU time, not clock time, so a loaded machine
+does not drop files an idle one keeps; a worker stuck without using the CPU is killed after 30 times
+the budget on the clock, and at least 60 s. On Linux a worker's address space is capped too, so a
 runaway allocation crashes only that worker, and the parent re-runs the files in flight one at a time
 to pin the crash on the file that caused it. Either way the file keeps its node, contributes no
 symbols, is counted (`skipped_parse_timeout`, `skipped_parse_crash`) and is never cached. A parallel
@@ -500,7 +502,7 @@ language has been exercised against real code".
 | **python** | Tier 1 | **85 (B+)** | 95 (A) | 55 (D) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 27 funcs |
 | **go** | Tier 2 | **74 (B-)** | 95 (A) | 75 (B-) | 55 (D) | 100 (A) | 86 (B+) | 0 (F) | 36 funcs |
 | **java** | Tier 2 | **73 (B-)** | 90 (A-) | 65 (C+) | 75 (B-) | 80 (B) | 92 (A-) | 20 (F) | 18 funcs |
-| **kotlin** | Tier 2 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 18 funcs |
+| **kotlin** | Tier 2 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 19 funcs |
 | **php** | Tier 3 | **79 (B)** | 90 (A-) | 90 (A-) | 80 (B) | 90 (A-) | 94 (A) | 0 (F) | 18 funcs |
 | **csharp** | Tier 3 | **76 (B-)** | 90 (A-) | 90 (A-) | 65 (C+) | 90 (A-) | 90 (A-) | 0 (F) | 21 funcs |
 | **rust** | Tier 3 | **70 (B-)** | 90 (A-) | 75 (B-) | 55 (D) | 100 (A) | 56 (D) | 0 (F) | 40 funcs |
@@ -642,6 +644,7 @@ Built-in functions (`merge`, `cidrsubnet`) are external calls.
 | `events.py` | Structured event sink. |
 | `edgemeta.py` | Edge citation formatting. Also: `is_test_path`: which paths are test code, shared by retrieval's test demotion and `TESTS` edges. |
 | `parsepool.py` | Supervised parse workers: the per-file parse budget, the Linux worker memory cap, and pinning a crash on the file that caused it. |
+| `safeio.py` | Reading repository and index files: only regular files are opened, so a directory or FIFO at a manifest name is "no file" rather than a crash or a hang. |
 | `config.py` | `[tool.repo2graph]` and `.repo2graph.toml`: the build options a repository can set for itself, validated, and where each one came from. Also: Shared numeric ceilings. Also: The named exclusion groups and their glob/reason tables. |
 | `graphdiff.py` | The structural diff between two builds, behind `repo2graph diff` and the per-build changelog. Also the semantic PR surface: `get_git_diff_spans` maps a `git diff` to touched line ranges, and `find_affected_tests` walks `CALLS`/`TESTS`/`INHERITS`/`ROUTES_TO` backwards from the touched symbols to the tests covering them. That walk is tuned for recall, not precision — a missed test means CI is green over unexercised code — so it keeps ambiguous (`confidence = 1/n`) edges and reports `truncated` when `max_hops` cut it short, rather than returning a short answer that looks complete. Also: The per-push structural graph diff in `human/CHANGELOG.md`. |
 | `runner_config.py` | Tests a runner's configuration reaches with no graph edge, for `find_affected_tests`: pytest `pytest_plugins` / `-p` modules and `--doctest-glob` documents, jest/vitest setup files, and jest module paths or vite aliases that leave an import unresolved. |

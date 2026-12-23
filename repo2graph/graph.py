@@ -1499,9 +1499,9 @@ def parse_all(
             results = [None] * len(items)
     for i, item in enumerate(results):
         if item is None:
-            started = time.monotonic()
+            started = time.thread_time()  # CPU, as the workers count it
             res = _read_and_parse(items[i])
-            results[i] = _settle(items[i], (res, time.monotonic() - started), timeout)
+            results[i] = _settle(items[i], (res, time.thread_time() - started), timeout)
     if config is not None and config.parse_policy == "strict":
         for rel, _lang, read in results:
             if read is not None and read[2] is not None and read[2].parse_skipped:
@@ -1525,7 +1525,7 @@ def _settle(
 ) -> ReadResult:
     """`parse_all`'s result for one file, from what its parse came back with.
 
-    `outcome` is `(result, seconds)` or parsepool's TIMEOUT / CRASH marker. A
+    `outcome` is `(result, CPU seconds)` or parsepool's TIMEOUT / CRASH marker. A
     parse that finished but over budget is discarded the same as one that had
     to be killed, so where the deadline is noticed never changes the output.
     """

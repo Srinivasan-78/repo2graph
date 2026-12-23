@@ -58,6 +58,9 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- The per-file parse budget (`--parse-timeout`) now counts CPU time, so a loaded machine no longer
+  drops ordinary files and builds a different graph; a parse stuck without using the CPU is
+  still stopped after 30 times the budget (at least 60 s).
 - Large files build much faster where many methods share a name, where classes form a deep
   hierarchy, in Kotlin files with many imports and in Terraform `locals` blocks. A Terraform
   local no longer takes the comment written above an earlier local.
