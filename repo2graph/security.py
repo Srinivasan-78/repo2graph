@@ -5328,6 +5328,22 @@ def _xml_entry_spans(text: str) -> list[tuple[str, int, int]]:
     return out
 
 
+def _multi_value_spans(text: str, kind: str) -> list[tuple[str, int, int]]:
+    """A value on the line after its key, and the items of a list under one key."""
+    out: list[tuple[str, int, int]] = []
+    for m in _SPLIT_ENTRY_RE.finditer(text):
+        if _data_name(m["name"]) and _data_secret(m["name"], m["value"], False):
+            out.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
+    for m in _LIST_ENTRY_RE.finditer(text) if kind in ("json", "yaml", "hcl") else ():
+        name_ = m["name"].removesuffix("s")
+        if _data_name(name_):
+            for item in _ITEM_RE.finditer(text, *m.span("body")):
+                group = item.lastgroup or "d"
+                if _data_secret(name_, item[group], True):
+                    out.append(("CREDENTIAL_ASSIGNMENT", *item.span(group)))
+    return out
+
+
 def _named_spans(text: str, kind: str, name: str) -> list[tuple[str, int, int]]:
     """Entries whose name and value are written apart."""
     out: list[tuple[str, int, int]] = []
@@ -5347,16 +5363,7 @@ def _named_spans(text: str, kind: str, name: str) -> list[tuple[str, int, int]]:
     for rx, how in ((_NESTED_VALUE_RE, kind), (_PIPED_DEFAULT_RE, kind)):
         for m in rx.finditer(text) if kind == "yaml" else ():
             take(m["name"], m.end(), how)
-    for m in _SPLIT_ENTRY_RE.finditer(text):
-        if _data_name(m["name"]) and _data_secret(m["name"], m["value"], False):
-            out.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
-    for m in _LIST_ENTRY_RE.finditer(text) if kind in ("json", "yaml", "hcl") else ():
-        name_ = m["name"].removesuffix("s")
-        if _data_name(name_):
-            for item in _ITEM_RE.finditer(text, *m.span("body")):
-                group = item.lastgroup or "d"
-                if _data_secret(name_, item[group], True):
-                    out.append(("CREDENTIAL_ASSIGNMENT", *item.span(group)))
+    out += _multi_value_spans(text, kind)
     for m in _AUTHORIZATION_RE.finditer(text):
         take("password", m.end(), "conf")
     for m in _NAMED_ENTRY_RE.finditer(text):
