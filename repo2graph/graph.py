@@ -4772,22 +4772,16 @@ class _CallResolver:
         self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record]
     ) -> bool:
         """`this.m()` that the class neither declares nor inherits from the repository, under a
-        base the graph cannot see (`ArrayList`): it is that base's `m`."""
+        base the graph cannot see (`ArrayList`): it is that base's `m`. Not PHP, where a
+        package's base class uses the repository's own traits (Testbench and Laravel)."""
         scope_id = self.scope_of(rel, sym.parent) or ""
         cls_id = f"sym:{rel}::{symbol_parent_key(sym)}"
         return (
-            self.parsed[rel].lang in ("java", "kotlin", "csharp", "php")
+            self.parsed[rel].lang in ("java", "kotlin", "csharp")
             and bool(sites)
-            and all(cd.get("receiver_head") in ("this", "$this") for cd in sites)
+            and all(cd.get("receiver_head") == "this" for cd in sites)
             and callee not in self.declared_members.get(scope_id, ())
             and self._has_unresolved_base(cls_id)
-            # PHP aliases hide a repo base from `match_bases`: ask for an external one.
-            and (
-                self.parsed[rel].lang != "php"
-                or any(
-                    self._bound_outside(rel, b) for b in self.class_bases.get(cls_id, ("", []))[1]
-                )
-            )
             and not self._base_methods_with_uncertainty(cls_id, callee)[0]
         )
 

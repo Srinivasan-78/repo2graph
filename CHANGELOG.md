@@ -58,6 +58,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- PHP `$this->m()` in a class whose base comes from a package keeps its guessed link to a
+  repository method, so editing a trait that package uses still selects those tests.
 - Affected tests read the shell scripts a test command runs, noxfile `session.run` calls and the `addopts` of a `pytest -c` file, and say the selection is incomplete when one cannot be read.
 - VS Code: a build that ends while focus is off the editor no longer leaves the view saying it is still building.
 - External call names are plain identifiers again, not chunks of source text from anonymous classes, subscripted calls and immediately invoked functions.
