@@ -73,6 +73,47 @@ LEAKS = [
     (".zshenv", f"export DB_PASSWORD=ab1;{X}"),
     ("a.sh", f"PASSWORDS=({X} two)"),
     ("a.sh", f"DB_PASSWORDS=(\n  # prod\n  {X}\n)"),
+    # `else` wrapped onto the next line
+    ("a.py", f'password = x if c else \\\n    "{X}"'),
+    ("a.py", f'password: str = x if c else \\\n    "{X}"'),
+    ("a.py", f'password = (\n    a.pw\n    if a.pw\n    else "{X}"\n)'),
+    # a method chain before `.unwrap_or`, and a closure that is a block
+    (
+        "a.rs",
+        f'let password = env::var("P")\n    .map(|s| s.trim().to_string())\n    .unwrap_or_else(|_| "{X}".into());',
+    ),
+    (
+        "a.rs",
+        f'let password: String = env::var("P")\n    .ok()\n    .unwrap_or_else(|_e| {{\n        "{X}".into()\n    }});',
+    ),
+    (
+        "a.rs",
+        f'let password =\n    env::var("P")\n        .map(|v| v)\n        .unwrap_or("{X}".into());',
+    ),
+    ("a.rs", f'let password = env::var("P")\n    // local only\n    .unwrap_or("{X}".into());'),
+    # more getter shapes
+    ("a.rs", f'fn password<T>() -> String {{\n    "{X}".into()\n}}'),
+    ("a.rs", f'fn password<T: AsRef<str>>(x: T) -> String {{\n    String::from("{X}")\n}}'),
+    ("a.rs", f'fn password() -> Option<String> {{\n    Some("{X}".into())\n}}'),
+    ("a.rs", f'fn password() -> Result<String, E> {{\n    Ok("{X}".to_string())\n}}'),
+    (
+        "a.rs",
+        f'fn password(&self) -> String\nwhere\n    Self: Sized,\n{{\n    "{X}".into()\n}}',
+    ),
+    ("a.swift", f'func apiKey() throws -> String {{\n    "{X}"\n}}'),
+    ("a.swift", f'func apiKey() async throws -> String {{\n    return "{X}"\n}}'),
+    ("a.kt", f'override val apiKey\n    get() = "{X}"'),
+    ("a.cs", f'protected override string ApiKey\n    => "{X}";'),
+    ("a.rb", f'def password\n  ENV.fetch("P") do\n    "{X}"\n  end\nend'),
+    ("a.rb", f'password = ENV.fetch("P") do\n  "{X}"\nend'),
+    ("a.rb", f'key = ENV.fetch("SECRET_KEY_BASE") do |k|\n  "{X}"\nend'),
+    # shell: `pass` arrays, associative and element values, a literal glued to a variable
+    ("a.sh", f"DB_PASS=({X})"),
+    ("a.sh", f"declare -A PASSWORDS=([admin]={X} [root]=two)"),
+    ("a.sh", f"PASSWORDS[admin]={X}"),
+    ("a.sh", f'PASSWORD="$P"{X}'),
+    ("a.sh", f'export PASSWORD="${{P}}"{X} && run'),
+    ("a.sh", f'PASSWORD="$P""{X}"'),
 ]
 
 KEPT = [
@@ -87,6 +128,12 @@ KEPT = [
     ("a.sh", 'PASSWORDS=("$A" $B)'),
     ("a.sh", "TOKENS=(alpha beta gamma)"),
     ("a.m", f'[req setValue:@"{X}" forHTTPHeaderField:@"Content-Type"];'),
+    ("a.sh", "TOKENS=(--verbose --dry-run)"),
+    ("a.sh", 'PASSWORD="$P"/suffix'),
+    ("a.sh", 'SECRET="$APP"-credentials-v2'),
+    ("a.sh", "SECRETS[db]=prod/db/password"),
+    ("a.rb", f'items.fetch(:name) do\n  "{X}"\nend'),
+    ("a.rs", f'fn bypass<T>() -> String {{\n    "{X}".into()\n}}'),
 ]
 
 

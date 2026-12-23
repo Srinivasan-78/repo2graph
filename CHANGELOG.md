@@ -111,6 +111,8 @@ makes keeping it current a release-blocking step rather than a good intention.
   `or \`, `?:` or `.unwrap_or(`, and in more getter shapes (Kotlin, C#, Swift, Objective-C, assigned
   JavaScript and Lua functions). `smtp_pass`, `dbPass` and similar names count as secrets in code and
   Spring XML. Shell profile files, `.ksh` scripts and unquoted bash arrays follow the shell rules.
+  Also covered: a wrapped `else`, the end of a Rust method chain, Rust and Ruby getters, associative
+  bash arrays, and a value joined to a shell variable. Command flags in a token array stay visible.
 - Many more secrets are redacted: in config, data and document files, read by their format (keys
   anywhere on a line, YAML blocks and lists, XML and plist elements, tables, SQL, Terraform,
   Kubernetes, CI files, notebooks); on command lines (`curl -u`, `mysql -p`, `docker login`,
