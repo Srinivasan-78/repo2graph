@@ -6078,9 +6078,10 @@ class _CallResolver:
             return []
         called = []
         for cd in sites:
-            if cd.get("receiver") != "other":
+            head = str(cd.get("receiver_head") or "")
+            if cd.get("receiver") != "other" or head not in self.import_bound.get(rel, {}):
                 continue
-            types, borrowed = self._receiver_types(rel, str(cd.get("receiver_head") or ""), sym)
+            types, borrowed = self._receiver_types(rel, head, sym)
             # `import st "x/pkg"` reads as a declaration of type `import`.
             if borrowed or not types - {"import"}:  # else a variable of that name
                 called.append(cd)
