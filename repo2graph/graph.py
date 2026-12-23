@@ -311,6 +311,14 @@ def _line_hits(pattern: str, text: str, literal: str) -> Iterator[re.Match[str]]
         at = text.find(literal, end)
 
 
+@lru_cache(maxsize=1 << 16)  # asked of a candidate at every call of its name
+def _modifiers(signature: str, name: str) -> tuple[str, str]:
+    """(signature without annotations, the part of it before the name): a class's signature
+    runs on into its body."""
+    signature = re.sub(r"@[\w.]+(\([^()]*\))?", "", signature)
+    return signature, re.split(rf"(?<![\w.]){re.escape(name)}(?![\w])|\{{", signature)[0]
+
+
 def _declaration_re(lang: str, name: str) -> str:
     """What makes `name` a local of the function it is found in, typed or not."""
     h = re.escape(name.lstrip("$"))
@@ -4467,10 +4475,6 @@ class _CallResolver:
             path, lang = str(node.get("path") or ""), node.get("lang")
             if path == rel or (lang != self.parsed[rel].lang and lang not in ("c", "cpp")):
                 continue
-            signature = re.sub(r"@[\w.]+(\([^()]*\))?", "", str(node.get("signature") or ""))
-            # Before the name only: a class's signature runs on into its body.
-            name = str(node.get("name") or "")
-            modifiers = re.split(rf"(?<![\w.]){re.escape(name)}(?![\w])|\{{", signature)[0]
             if lang == "go":
                 if path.rpartition("/")[0] != rel.rpartition("/")[0] and (
                     node.get("name", "")[:1].islower()
@@ -4478,7 +4482,13 @@ class _CallResolver:
                     or (bare and path not in self.imported_files.get(rel, ()))
                 ):
                     hidden.add(c)
-            elif lang in ("c", "cpp"):
+                continue
+            if lang not in ("c", "cpp", "rust", "swift", "java", "kotlin", "scala"):
+                continue  # no modifier hides it
+            signature, modifiers = _modifiers(
+                str(node.get("signature") or ""), str(node.get("name") or "")
+            )
+            if lang in ("c", "cpp"):
                 if (
                     self.parsed[rel].lang in ("c", "cpp", "objc")
                     and path.lower().endswith(_C_SOURCES)
