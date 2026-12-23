@@ -59,7 +59,7 @@ makes keeping it current a release-blocking step rather than a good intention.
 ### Fixed
 
 - Java, Kotlin and Scala: a type written with its repository package (`a.b.Document d`) binds there although the file imports an external `Document`.
-- Receiver types are read in files with CRLF line endings: a memoised Ruby reader (`@a ||= A.new`) again binds its method.
+- Files with Windows line ends no longer lose the type of a Ruby memoising reader, and a file with thousands of Kotlin, Java or Scala imports builds in linear time.
 - `repo_read` no longer redacts its own cite header for files named like secrets (`password.py:120-124`).
 - MCP reports an index lacking `nodes.jsonl` or `edges.jsonl`, or holding damaged files, with the rebuild
   command instead of a traceback or an internal error. A missing or damaged manifest is no longer called
