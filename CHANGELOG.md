@@ -59,6 +59,7 @@ makes keeping it current a release-blocking step rather than a good intention.
 ### Fixed
 
 - Builds spend less time resolving calls, with the same graph, and deeply nested Ruby methods no longer take quadratic time.
+- A long run of capital letters in a secret-named value no longer hangs the redaction scan.
 - `diff --affected-tests` marks the selection incomplete when it reaches a Rust trait method that has
   no certain caller (`Display::fmt`, a visitor's `expecting`), instead of silently selecting nothing.
 - PHP `$this->m()` in a class whose base comes from a package keeps its guessed link to a
@@ -122,6 +123,31 @@ makes keeping it current a release-blocking step rather than a good intention.
 - A `bm25.jsonl` that is empty, cut short or not made of postings is recomputed from the chunks
   instead of answering "no matches".
 
+- Secret scanning of TypeScript files is faster: the hash-arrow rule runs only where an arrow follows a secret word, with the same redactions.
+- Secrets: nginx `map` keys and `secure_link_md5`, `useradd -p` and a password passed to a bare `login(user, password)` call are redacted.
+- Secrets: a found secret is removed from literals, comments and chunk text even when the file also uses the word as a name; single-quoted `$` values in shell and PowerShell, header tokens holding a bracket or quote, and `word(word)` passwords in settings files are redacted.
+- A found secret spelled like a function, class or imported path of the same file no longer renames symbols or drops their edges.
+- Secrets: `curl -u` passwords are redacted however the user or password is quoted, as are quoted values that hold the other quote, nginx `set $name` values, cmd `set "NAME=value"` and the rest of a value behind an escaped quote.
+- Secrets: in config, data and document files, values beginning with `$` or cut at `;` or `&`, values written over several lines or in lists, call-shaped passwords and prose naming a key are redacted.
+- Building no longer spends more CPU on redaction than before the fragment scrubbing was added: repeated short texts are scanned once.
+- Config and data files are redacted by one set of rules wherever a value stands: keys that do
+  not start their line, every Makefile assignment operator, tables, rows and named entries under
+  the same secret names, values holding quotes, escapes or punctuation, unquoted letters-only and
+  digits-only passwords, and more secret file names. Secret-store paths, pointer keys such as
+  `existingSecret` and `${{ ... }}` expressions stay readable.
+- A backslash password piped into `docker login`, a password ending in `{}` outside Go, and a
+  `key` entry with a random value are redacted; Anthropic and OpenAI project keys in a file name
+  keep the file out of the index; an unterminated SQL string no longer takes quadratic time.
+  Metadata under a secret key, and the next statement on a line, stay readable.
+- In source code a literal beside a secret name is redacted unless it reads as a reference, a
+  placeholder, a label or a type: base64 padding, edge punctuation and hyphenated passphrases no
+  longer exempt it. `#[test]`, `#define` and `*ptr` lines are read as code, and typed, continued,
+  attribute-default and Allman-getter declarations are covered. Type and reference expressions,
+  interpolations and `publicKeyToken` stay readable, and redacting twice changes nothing.
+- What redacting a whole source file finds is also removed from the parse cache and graph, which
+  could hold a backtick literal or a commented secret of an import or export statement.
+- A Terraform block's body can no longer become part of a symbol name.
+- A comment closed with `--!>` keeps its end when the secret before it is redacted.
 - `repo_read` no longer redacts its own cite header for files named like secrets (`password.py:120-124`).
 - MCP reports an index lacking `nodes.jsonl` or `edges.jsonl`, or holding damaged files, with the rebuild
   command instead of a traceback or an internal error. A missing or damaged manifest is no longer called

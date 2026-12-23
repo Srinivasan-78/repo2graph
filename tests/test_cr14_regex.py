@@ -91,3 +91,11 @@ def test_unclosed_block_comments_are_stripped_in_linear_time():
     assert_linear(lambda n: list(graph._object_literals("/* " * (n // 3), ["a"])), 30_000)
     # as `re.sub` did it: what follows an unclosed `/*` is still read
     assert strip('a /* b */ c /* "d" // e\nf') == "a   c /*    \nf"
+
+
+def test_a_run_of_capitals_is_no_exponential_type_name():
+    from repo2graph.security import _LISTED_TYPE_RE
+
+    # Small on purpose: each further letter used to double the time.
+    assert_linear(lambda n: _LISTED_TYPE_RE.fullmatch("A" * n + ","), 25)
+    assert _LISTED_TYPE_RE.fullmatch("HTTPToken,") and not _LISTED_TYPE_RE.fullmatch("Correct,")

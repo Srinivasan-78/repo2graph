@@ -405,8 +405,28 @@ def test_go_constructors_of_a_stdlib_interface_implementation_are_followed(tmp_p
         ),
         "vfs/fs_test.go": (
             'package vfs\n\nimport "testing"\n\n'
-            'func TestOpen(t *testing.T) {\n\tvar f FS\n\tf.Open("a")\n}\n'
+            'func TestOpen(t *testing.T) {\n\tf := FS{}\n\tf.Open("a")\n}\n'
         ),
     }
     res = _affected(tmp_path, files, "vfs/fs.go", "return 1", "return 2")
     assert {"render/render_test.go", "vfs/fs_test.go"} <= set(res["affected_tests"])
+
+
+def test_go_type_whose_getter_is_called_directly_does_not_pull_in_every_builder(tmp_path):
+    files = {
+        "go.mod": "module x\n",
+        "v/v.go": (
+            "package v\n\ntype V struct{}\n\nfunc New() *V {\n\treturn &V{}\n}\n\n"
+            "func (v *V) Get(k string) int {\n\treturn 1\n}\n\n"
+            "func (v *V) Other() int {\n\treturn 3\n}\n\n"
+            'func (v *V) Sum() int {\n\treturn v.Get("a")\n}\n'
+        ),
+        "v/a_test.go": (
+            'package v\n\nimport "testing"\n\nfunc TestSum(t *testing.T) {\n\tNew().Sum()\n}\n'
+        ),
+        "v/b_test.go": (
+            'package v\n\nimport "testing"\n\nfunc TestOther(t *testing.T) {\n\tNew().Other()\n}\n'
+        ),
+    }
+    res = _affected(tmp_path, files, "v/v.go", "return 1", "return 2")
+    assert res["affected_tests"] == ["v/a_test.go"]
