@@ -616,3 +616,29 @@ def test_inherited_from_same_named_generic_classes_is_one_call(tmp_path: Path) -
         "    void M() { Names(); }\n  }\n}\n",
     }
     assert [conf for _, dst, conf in calls(tmp_path, files) if dst.endswith("Names")] == [1.0]
+
+
+def test_kotlin_class_with_private_members_is_not_private(tmp_path: Path) -> None:
+    files = {
+        "h/Sha.kt": "package x.internal\ninternal class Sha {\n  private var n = 0L\n"
+        "  private val words = IntArray(16)\n}\n",
+        "a/B.kt": "package x\nimport x.internal.Sha\nfun m() { Sha() }\n",
+    }
+    assert "h/Sha.kt::Sha" in sure(calls(tmp_path, files))
+
+
+def test_kotlin_imported_extension_is_called_bare(tmp_path: Path) -> None:
+    files = {
+        "h/E.kt": "package x.internal\ninternal fun Bytes.commonArray() = data\n",
+        "a/B.kt": "package x\nimport x.internal.commonArray\nclass Bytes {\n"
+        "  fun array() = commonArray()\n}\n",
+    }
+    assert "h/E.kt::Bytes.commonArray" in sure(calls(tmp_path, files))
+
+
+def test_extension_of_an_external_type_keeps_its_receiver(tmp_path: Path) -> None:
+    files = {
+        "h/E.kt": "package x\nimport java.lang.reflect.Type\nfun Type.canon(): Type = this\n",
+        "a/B.kt": "package x\nimport java.lang.reflect.Type\nfun m(t: Type) { t.canon() }\n",
+    }
+    assert "h/E.kt::Type.canon" in sure(calls(tmp_path, files))

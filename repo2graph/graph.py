@@ -473,6 +473,14 @@ def _external_names(
         if pf.lang in ("java", "kotlin")
         for s in pf.symbols
     }
+    # A Kotlin `fun T.name()` is imported as a top-level `name`.
+    jvm_defs |= {
+        ("", s.name)
+        for pf in parsed.values()
+        if pf.lang == "kotlin"
+        for s in pf.symbols
+        if re.search(rf"\bfun\b[^{{=(]*\.{re.escape(s.name)}\b", s.signature)
+    }
     for rel, pf in parsed.items():
         if pf.lang == "go":
             # `encoding/json` binds `json`; `gopkg.in/yaml.v3` `yaml`; `.../cobra/v2` `cobra`;
@@ -3324,7 +3332,10 @@ class _CallResolver:
         self, types: set[str], callee: str, cands: list[str], rel: str = ""
     ) -> list[str]:
         """`cands` that a value of one of `types` has: declared there or inherited."""
+        outside: set[str] = set()
         if rel:
+            # An external type has no repo members, but the repo may extend it.
+            outside = {t for t in types if self._bound_outside(rel, t) and not self._is_type(t)}
             types = {t for t in types if not self._bound_outside(rel, t)}
             aliases = self.import_aliases.get(rel, {})
             types |= {  # `use a.Client as Base`: a `Base` here is a `Client`
@@ -3337,7 +3348,9 @@ class _CallResolver:
             if self.g.nodes[cid].get("kind") not in ("function", "method")
             for m in self._base_methods_with_uncertainty(cid, callee)[0]
         }
-        return [c for c in cands if c in inherited or _owner_name(self.g.nodes[c]) in types]
+        return [
+            c for c in cands if c in inherited or _owner_name(self.g.nodes[c]) in types | outside
+        ]
 
     def _declared_target(
         self,
@@ -4048,6 +4061,8 @@ class _CallResolver:
                 continue
             if self.parsed[rel].lang == "scala" and self._in_package_object(rel, node, owner):
                 continue
+            if self.parsed[rel].lang == "kotlin" and self._imported_extension(rel, node):
+                continue
             if qualified:
                 if owner == head:
                     out.add(c)
@@ -4069,6 +4084,19 @@ class _CallResolver:
         home = ".".join([*_PACKAGE_RE.findall(text), owner])
         here = ".".join(_PACKAGE_RE.findall(self._file_text(rel) or ""))
         return f"{here}.".startswith(f"{home}.")
+
+    def _imported_extension(self, rel: str, node: Record) -> bool:
+        """Whether `node` is a Kotlin `fun T.name()` that `rel` imports or shares a package
+        with: it is no member of `T`, and a `this` of that type calls it bare."""
+        name = str(node.get("name") or "")
+        if not re.search(rf"\bfun\b[^{{=(]*\.{re.escape(name)}\b", str(node.get("signature"))):
+            return False
+        there = _PACKAGE_RE.findall(self._file_text(str(node.get("path"))) or "")
+        package = there[0] if there else ""
+        if _PACKAGE_RE.findall(self._file_text(rel) or "")[:1] == there[:1]:
+            return True
+        imports = " ".join(self.parsed[rel].imports)
+        return bool(re.search(rf"\b{re.escape(package)}\.(?:\*|{re.escape(name)}\b)", imports))
 
     def _includes(self, rel: str) -> set[str]:
         """Every file `rel` includes, at any depth."""
@@ -4122,7 +4150,9 @@ class _CallResolver:
             if path == rel or (lang != self.parsed[rel].lang and lang not in ("c", "cpp")):
                 continue
             signature = re.sub(r"@[\w.]+(\([^()]*\))?", "", str(node.get("signature") or ""))
-            modifiers = signature.split("(")[0]
+            # Before the name only: a class's signature runs on into its body.
+            name = str(node.get("name") or "")
+            modifiers = re.split(rf"(?<![\w.]){re.escape(name)}(?![\w])|\{{", signature)[0]
             if lang == "go":
                 if path.rpartition("/")[0] != rel.rpartition("/")[0] and (
                     node.get("name", "")[:1].islower()
