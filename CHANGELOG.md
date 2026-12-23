@@ -121,6 +121,12 @@ makes keeping it current a release-blocking step rather than a good intention.
   redaction tag's fingerprint is salted per process (a weak password was recoverable from it).
 - Redaction is much faster, and linear on long lines and repeated keys.
 - A long run of capital letters in a secret-named value no longer hangs the redaction scan.
+- In shell and batch scripts an unquoted secret is no longer cut at `;`, `&` or a parenthesis, and
+  `setx` and fish `set` lines, quoted digit passwords and a value on the line after `\` are redacted.
+- npm `_auth`, `rootpw`, `bindpw`, `authtok`, a password in backticks after the word "password" and a
+  short random value in a `token` or `key` table column are redacted. `npmrc.example` and similar names
+  are read as config files, a `sasl_passwd` file is skipped, and a quoted CSV cell holding newlines no
+  longer ends the table.
 - `query` redacts both halves of a private key split across two chunks.
 
 #### Call graph and symbols
