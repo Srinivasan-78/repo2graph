@@ -1,0 +1,61 @@
+"""Secrets in source code, found by the last round-14 review."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from repo2graph.cli import main
+from repo2graph.security import redact_content
+
+# built at runtime, so no token literal is in this file
+X = "Qz7a" + "3kmK9vTr"
+
+
+def _built(tmp_path: Path, files: dict[str, str]) -> dict[str, str]:
+    """Every text artifact of a build of `files`, by name."""
+    src, out = tmp_path / "src", tmp_path / "out"
+    src.mkdir()
+    for name, text in files.items():
+        (src / name).write_text(text, encoding="utf-8")
+    assert main(["build", str(src), "-o", str(out)]) == 0
+    return {
+        p.name: p.read_text(encoding="utf-8", errors="replace")
+        for p in out.rglob("*")
+        if p.is_file() and p.suffix != ".sqlite"
+    }
+
+
+@pytest.mark.parametrize("name", ["a.ts", "a.js"])
+def test_a_string_in_an_exported_body_is_not_a_module_that_keeps_the_secret(
+    tmp_path: Path, name: str
+) -> None:
+    body = f'export function one() {{\n  connect("{X}");\n}}\nconst password = "{X}";\n'
+    for file, text in _built(tmp_path, {name: body}).items():
+        assert X not in text, file
+
+
+def test_an_exported_body_drops_the_literal_of_a_secret_that_is_also_a_name(
+    tmp_path: Path,
+) -> None:
+    body = (
+        f'const password = "{X}";\nexport function {X}() {{ return 1; }}\n'
+        f'export default {{ run() {{ return use("{X}"); }} }};\n'
+    )
+    built = _built(tmp_path, {"a.js": body})
+    assert f'("{X}")' not in built["parse.cache.json"].replace("\\", "")
+    assert f'"name": "{X}"' in built["nodes.jsonl"]
+
+
+def test_a_re_export_still_names_its_module() -> None:
+    from repo2graph.parse import parse_import_details
+
+    for raw in (
+        'export * from "./m";',
+        'export * as ns from "./m";',
+        'export { a, b as c } from "./m";',
+        'export type { T } from "./m";',
+        'export import n = require("./m");',
+    ):
+        assert {d.module for d in parse_import_details(raw, "typescript")} == {"./m"}, raw

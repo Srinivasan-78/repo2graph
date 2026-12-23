@@ -58,6 +58,7 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- A secret written inside an exported JS or TS function, class or default object no longer stays in the parse cache as a module name or as the text of an import.
 - `diff --affected-tests` marks the selection incomplete when it reaches a Rust trait method that has
   no certain caller (`Display::fmt`, a visitor's `expecting`), instead of silently selecting nothing.
 - PHP `$this->m()` in a class whose base comes from a package keeps its guessed link to a
