@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import IO, Any, NamedTuple, TypeVar
 
 # Re-exported so `from repo2graph.graph import X` keeps working.
-from .bindings import BINDING_LANGS
+from .bindings import BINDING_LANGS, LOCAL_CALL_LANGS
 from .cochange import (  # noqa: F401
     COCHANGE_TIMEOUT,
     MAX_COCHANGE_BYTES,
@@ -309,117 +309,9 @@ def _declaration_re(lang: str, name: str) -> str:
     return "|".join(alts)
 
 
-#: Languages where calling a local or parameter is written like calling a function, and
-#: `bindings` records none. Java methods and Ruby/PHP functions live apart from variables.
-_LOCAL_CALL_LANGS = frozenset({"c", "cpp", "csharp", "go", "kotlin", "rust", "scala", "swift"})
-_COMMENT_OR_STRING_RE = re.compile(
-    r"//[^\n]*|/\*[\s\S]*?\*/|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])'"
-)
 #: Rust prelude names callable bare: another file's `struct Some;` needs a `use` to be meant.
 _RUST_PRELUDE_CALLS = frozenset({"Some", "Ok", "Err", "drop"})
 _CS_NAMESPACE_RE = re.compile(r"^[ \t]*namespace[ \t]+([\w.]+)", re.M)
-
-
-def _local_declaration_re(lang: str, name: str) -> str:
-    """`_declaration_re` plus the binding forms only a called local needs."""
-    v = rf"(?<![\w$@.]){re.escape(name)}(?![\w$])"
-    alts = [_declaration_re(lang, name)]
-    if lang == "go":  # a func literal's parameter: `func(run func()) {`
-        alts.append(rf"\bfunc\b[ \t]*\((?:[^()\n]|\([^()\n]*\))*?{v}[ \t]+[\w*\[]")
-    elif lang == "rust":
-        alts.append(rf"\blet\b[^=;\n]*?{v}")
-        alts.append(rf"\([ \t]*(?:(?:ref|mut)[ \t]+)*{v}[ \t]*\)[ \t]*=>")
-        alts.append(rf"\|[ \t\w,&:]*?{v}[ \t\w,&:<>]*\|")
-    elif lang == "swift":
-        alts.append(rf"{v}(?:[ \t]*,[ \t]*\w+)*[ \t]*\)?[ \t]+in\b")
-    elif lang in ("c", "cpp", "csharp"):  # `Callback run = x;`, `void (*run)();`
-        alts.append(
-            rf"(?m:^|[;{{(])[ \t]*(?!(?:return|delete|throw|goto|case|else|new|co_return|co_await"
-            rf"|co_yield|await|yield)\b)(?:[\w:]+(?:<[^;()=\n]*>)?(?:\[\])?[*&? \t]+)+{v}"
-            rf"[ \t]*(?:=(?!=)|;)"
-        )
-        alts.append(rf"\([ \t]*[*^&][ \t]*{v}[ \t]*\)[ \t]*\(")
-    return "|".join(alts)
-
-
-def _declared_ends(lang: str, name: str, code: str) -> list[int]:
-    """Where each local declaration of `name` in `code` has just written the name."""
-    # `const Slice& key`, `let x: Foo = Foo(..)`, `if let Some(f)` declare no `Slice`/`Foo`/`Some`.
-    after = (
-        r"[ \t]*(?:[=;,)\[{:]|$)" if lang in ("c", "cpp", "csharp") else r"(?![ \t]*(?:\(|::|\.))"
-    )
-    ends = []
-    for m in re.finditer(_local_declaration_re(lang, name), code):
-        if name not in m[0]:
-            continue
-        end = m.start() + m[0].rfind(name) + len(name)
-        if re.compile(after, re.M).match(code, end):
-            ends.append(end)
-    return ends
-
-
-def _in_scope_at(lang: str, code: str, end: int, pos: int) -> bool:
-    """Whether a name declared at `end` is still bound at `pos`: its block has not closed, and
-    a Rust closure parameter (`|m|`) lives only as long as the closure's body."""
-    closure = lang == "rust" and re.compile(r"[ \t\w,&:<>]*\|").match(code, end)
-    if closure and re.search(r"\|[^|\n]*$", code[:end]):
-        body = re.compile(r"\s*(?:->[^{\n]*)?").match(code, closure.end())
-        start = body.end() if body else closure.end()
-        braced = code.startswith("{", start)
-        depth = 0
-        for i in range(start, pos):
-            depth += 1 if code[i] in "([{" else -1 if code[i] in ")]}" else 0
-            if depth < 0 or (not depth and (code[i] == "}" if braced else code[i] in ",;")):
-                return False
-        return True
-    depth = 0
-    for c in code[end:pos]:
-        depth += 1 if c == "{" else -1 if c == "}" else 0
-        if depth < 0:
-            return False
-    return True
-
-
-def _parameter_names(lang: str, header: str, function: str) -> set[str]:
-    """The names `function`'s parameter list binds, read from its (comment-free) text."""
-    m = re.search(rf"(?<![\w$]){re.escape(function)}[ \t]*(?:[<\[][^()]*[>\]])?[ \t]*\(", header)
-    if not m:
-        return set()
-    pieces, depth, piece = [], 0, ""
-    for ch in header[m.end() :].replace("->", "  ").replace("=>", "  "):
-        depth += 1 if ch in "([{<" else -1 if ch in ")]}>" else 0
-        if depth < 0:
-            break
-        if ch == "," and not depth:
-            pieces.append(piece)
-            piece = ""
-        else:
-            piece += ch
-    names: set[str] = set()
-    for p in [*pieces, piece]:
-        if lang == "go":
-            names |= set(re.findall(r"^\s*(\w+)", p))
-        elif lang in ("c", "cpp", "csharp"):
-            p = p.split("=")[0].strip()  # `TEST_F(Suite, Name)`: one word is no parameter
-            if found := re.search(r"\(\s*[*&^]\s*(\w+)", p):
-                names.add(found[1])
-            elif found := re.search(r"[\s*&>\]](\w+)\s*(?:\[[^\]]*\])?$", p):
-                names.add(found[1])
-        elif ":" in p:
-            before = re.findall(r"\w+", p.split(":")[0])
-            names |= set(before if lang == "rust" else before[-1:])
-    return names
-
-
-def _in_initialiser(gap: str) -> bool:
-    """Whether a call that follows a declared name by `gap` is in that name's own initialiser
-    (`let has = has(x)`), which runs before the name is bound.
-
-    shortcut: a `{` or `;` ends the statement, so `let f = unsafe { f() };` reads as a local."""
-    if not re.search(r":=|(?<![=!<>+\-*/|&])=(?![=>])", gap) or re.search(r"[;{}]", gap):
-        return False
-    gap = re.sub(r"[ \t]+\n", "\n", gap)
-    return not re.search(r"(?<![=(\[,+\-*/&|.\n])\n(?!\s*[.?)\]&|+])", gap)
 
 
 def _after_parens(text: str, start: int) -> str:
@@ -2261,10 +2153,6 @@ class _CallResolver:
         self._callees: dict[tuple[str, str, str, tuple[int, int]], str | None] = {}
         self._resolving = 0
         self._module_texts: dict[str, str] = {}
-        # (file, first line, last line) -> the function's text, comments and strings blanked
-        self._code: dict[tuple[str, int, int], str] = {}
-        # (file, first, last, name) -> (whether a parameter, where the body declares it)
-        self._bound: dict[tuple[str, int, int, str], tuple[bool, list[int]]] = {}
         self._module_scans: dict[tuple[str, str, frozenset[str]], set[str]] = {}
         self._pytest: dict[str, dict[str, Any]] = {}
         # file -> callee -> (calling symbol, its parent, its calls of that name)
@@ -2972,55 +2860,6 @@ class _CallResolver:
             self._span_scans[key] = self._scan(rel, text, name, keep, (first, last))
         return self._span_scans[key]
 
-    def _mark_locals(self, rel: str, sym: Symbol, sites: list[Record]) -> list[Record]:
-        """`sites` with `local` set on each bare call of a parameter or earlier local of an
-        enclosing function: it calls that value, whatever else in the repo has the name."""
-        if self.parsed[rel].lang not in _LOCAL_CALL_LANGS:
-            return sites
-        return [
-            {**cd, "local": True}
-            if cd.get("receiver") == "none"
-            and not cd.get("macro")
-            and self._calls_local(rel, sym, cd["name"], int(cd.get("line") or 0))
-            else cd
-            for cd in sites
-        ]
-
-    def _calls_local(self, rel: str, sym: Symbol, name: str, line: int) -> bool:
-        lang = self.parsed[rel].lang
-        for first, last in self._enclosing(rel, sym):
-            if not first <= line <= last:
-                continue
-            span = (rel, first, last)
-            if span not in self._code:
-                self._code[span] = _COMMENT_OR_STRING_RE.sub(
-                    lambda m: re.sub(r"[^\n]", " ", m[0]),
-                    "\n".join(self._file_lines(rel)[first - 1 : last]),
-                )
-            code = self._code[span]
-            if code.count(name) < 2:  # the binding and the call
-                continue
-            key = (*span, name)
-            if key not in self._bound:
-                function = next(f for a, b, f in self._functions(rel) if (a, b) == (first, last))
-                ends = _declared_ends(lang, name, code)
-                self._bound[key] = name in _parameter_names(lang, code, function), ends
-            param, ends = self._bound[key]
-            start = 0
-            for _ in range(line - first):
-                start = code.find("\n", start) + 1
-            stop = code.find("\n", start)
-            call = rf"(?<![\w$.]){re.escape(name)}(?![\w$])[ \t]*(?:(?:::)?<[^()\n]*>)?[ \t]*[({{]"
-            for m in re.compile(call).finditer(code, start, len(code) if stop < 0 else stop):
-                if param or any(
-                    e <= m.start()
-                    and not _in_initialiser(code[e : m.start()])
-                    and _in_scope_at(lang, code, e, m.start())
-                    for e in ends
-                ):
-                    return True
-        return False
-
     def _declares(self, rel: str, first: int, last: int, name: str) -> bool:
         """Whether the function on those lines declares `name` itself."""
         text = "\n".join(self._file_lines(rel)[first - 1 : last])
@@ -3308,7 +3147,6 @@ class _CallResolver:
             in_type = bool(sym.parent) and not (
                 parent is not None and parent.kind in ("function", "method")
             )
-            sites = self._mark_locals(rel, sym, sites)
             facts = _call_facts(sites, parent, in_type, lang in IMPLICIT_THIS_LANGS)
             sid = f"sym:{rel}::{symbol_key(sym)}"
             d = self._decide(rel, sym, sid, name, facts, in_type)
@@ -4511,7 +4349,6 @@ class _CallResolver:
             self._externals.clear()
             if typed:
                 details = self._settle(rel, sym, details, settled, scip)
-            details = self._mark_locals(rel, sym, details)
             facts = _call_facts(details, parent_sym, in_type, implicit_this)
             for callee, count in Counter(sym.calls).items():
                 exact: dict[str, Record] = {}
@@ -4770,7 +4607,7 @@ class _CallResolver:
         # A called local or parameter is that value: only a nested function can be it. Python
         # and JS/TS are answered after the class tier (`load = self.load` may be the method).
         if all(cd.get("local") for cd in sites):
-            if self.parsed[rel].lang not in _LOCAL_CALL_LANGS:
+            if self.parsed[rel].lang not in LOCAL_CALL_LANGS:
                 return None
             here = [
                 c for c in self._in_scope(sym, same_file) if c in cands and c not in self.methods

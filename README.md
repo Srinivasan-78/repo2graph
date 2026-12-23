@@ -241,9 +241,9 @@ Build cost up to 50,000 files: [benchmarks/perf/README.md](benchmarks/perf/READM
 - **Cross language boundaries** (Python calling C++ through bindings).
 - **See a route that is registered by a call.** `build --framework-edges` links
   decorator-declared routes to their handlers (FastAPI, Flask, Starlette, Sanic, NestJS) and adds
-  a node per endpoint, so `GET /users/{id}` is a thing you can ask about. Express, Hono and
-  Django's `urlpatterns` register with a call instead — `app.get("/x", handler)` — where the
-  handler is an argument and often an inline function, and those get no edge.
+  a node per endpoint, so `GET /users/{id}` is a thing you can ask about. Django's `urlpatterns` are
+  read too (method `ANY`). Express and Hono register with a call instead — `app.get("/x", handler)` — where
+  the handler is an argument and often an inline function, and those get no edge.
 
 <a id="languages"></a>Symbols, calls and classes are extracted for Python, JS, TS, TSX, Go, Rust, Java, Ruby, C, C++,
 C#, PHP, Kotlin, Swift, Scala, Bash, Lua, Objective-C and HCL (Terraform), plus the `<script>` blocks

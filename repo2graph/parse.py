@@ -20,6 +20,7 @@ from .bindings import (
     REF_LANGS,
     VALUE_KINDS,
     Bindings,
+    LocalNames,
     _finish_refs,
     _js_ref,
     _js_value_kind,
@@ -2656,6 +2657,7 @@ def _record_call(
     lang: str,
     self_names: frozenset[str],
     binds: Bindings,
+    local_names: LocalNames,
     redact: bool = False,
 ) -> None:
     callee = _callee_name(src, node)
@@ -2684,10 +2686,16 @@ def _record_call(
     ):
         # Its own key: `receiver` stays "none", so name resolution is otherwise unchanged.
         detail["lua_table"] = _text(src, table)[:200]
+    elif (
+        recv_head == ""
+        and node.type not in ("new_expression", "object_creation_expression")
+        and local_names.covers(callee, node.start_byte)
+    ):
+        detail["local"] = True  # calls that value, whatever else has the name
     owner.call_details.append(detail)
     binds.call(owner, detail, node)
     if node.type == "macro_invocation":
-        _record_macro_calls(src, node, owner, redact)
+        _record_macro_calls(src, node, owner, local_names, redact)
 
 
 _JSX_ELEMENTS = frozenset({"jsx_self_closing_element", "jsx_opening_element"})
@@ -2704,7 +2712,22 @@ def _is_component(src: bytes, node: Node) -> bool:
     return name is not None and _text(src, name).rpartition(".")[2][:1].isupper()
 
 
-def _record_macro_calls(src: bytes, node: Node, owner: Symbol, redact: bool = True) -> None:
+def _turbofish_start(toks: list[Node], close: int) -> int:
+    """The name before the `::<..>` that ends at `toks[close]`, or -1 (`<T as Tr>::new`)."""
+    depth = 0
+    for i in range(close, -1, -1):
+        kind = toks[i].type
+        depth += kind.count(">") if kind in (">", ">>") else 0
+        depth -= kind.count("<") if kind in ("<", "<<") else 0
+        if depth <= 0:
+            i -= 2 if i and toks[i - 1].type == "::" else 1
+            return i if i >= 0 and toks[i].type == "identifier" else -1
+    return -1
+
+
+def _record_macro_calls(
+    src: bytes, node: Node, owner: Symbol, local_names: LocalNames, redact: bool = True
+) -> None:
     """Calls inside a Rust macro's arguments (`assert_eq!(tokenize("a").len(), 1)`), which
     tree-sitter leaves as an unparsed token tree: `name(`, `path::name(`, `recv.name(`."""
     stack = [c for c in node.children if c.type == "token_tree"]
@@ -2720,19 +2743,14 @@ def _record_macro_calls(src: bytes, node: Node, owner: Symbol, redact: bool = Tr
                 continue
             j = i
             head: list[str] = []
-            while (
-                j >= 2
-                and toks[j - 1].type in ("::", ".")
-                and toks[j - 2].type
-                in (
-                    "identifier",
-                    "self",
-                    "crate",
-                    "super",
-                )
-            ):
-                head[:0] = [_text(src, toks[j - 2]), toks[j - 1].type]
-                j -= 2
+            while j >= 2 and toks[j - 1].type in ("::", "."):
+                k = j - 2
+                if toks[j - 1].type == "::" and toks[k].type in (">", ">>"):
+                    k = _turbofish_start(toks, k)  # `Stack::<u8>::new`
+                if k < 0 or toks[k].type not in ("identifier", "self", "crate", "super"):
+                    break
+                head[:0] = [_text(src, toks[k]), toks[j - 1].type]
+                j = k
             if not head and i >= 2 and toks[i - 1].type == ".":
                 # `Rect::square(1).scaled(2)`: a method on an expression, never a free fn.
                 # Redacted before the cut, as `_clip` does: `Client::new("ghp_...").send()`.
@@ -2745,6 +2763,8 @@ def _record_macro_calls(src: bytes, node: Node, owner: Symbol, redact: bool = Tr
                 "line": tok.start_point[0] + 1,
                 **_receiver_fields("".join(head[:-1]), sep == "::", frozenset({"self"}), "rust"),
             }
+            if not sep and local_names.covers(detail["name"], tok.start_byte):
+                detail["local"] = True
             owner.calls.append(detail["name"])
             owner.call_details.append(detail)
 
@@ -3164,6 +3184,7 @@ def parse_source(
     want_fw = frameworks and lang in FRAMEWORK_LANGS
     ref_of = _py_ref if lang == "python" else _js_ref
     binds = Bindings(source, lang)
+    local_names = LocalNames(tree.root_node, lang)
     importing = import_types | _IMPORTS_BY_TEXT.get(lang, set())
     # Ruby `helper`: (caller, identifier or None for an alias, name, line).
     bare: list[tuple[Symbol, Node | None, str, int]] = []
@@ -3199,9 +3220,8 @@ def parse_source(
             )
         if owner is not None and _is_call(source, node, call_types):
             # File-scope calls produce no edge, so are not recorded.
-            _record_call(
-                source, node, owner, lang, go_self.get(id(owner), frozenset()), binds, redact
-            )
+            self_names = go_self.get(id(owner), frozenset())
+            _record_call(source, node, owner, lang, self_names, binds, local_names, redact)
         binds.visit(ntype, node, owner)
         if rs is not None and owner is not None:
             ref_of(source, node, owner, rs)
@@ -3314,7 +3334,7 @@ class ChunkedParsedFile(ParsedFile):
 # Bump whenever extraction output or a cache entry's shape changes: an older
 # cache is ignored wholesale, never half-read, so an incremental build can never
 # differ from a full one. The per-version history is in git.
-PARSE_CACHE_FORMAT = 39  # 39: Scala `new X()` is a call of `X`, Kotlin `import a.b as c` records its alias, redaction of C array secrets, Jenkins parameter and Jinja defaults, SDK SecureString, wrapped kubernetes_secret maps, secrets passed by position (password fields, hash, HMAC and account calls); 38: redaction of dotted and XML qualified keys, kubernetes_secret maps, camelCase flags, more secret-store commands, commented JWT calls; 37: redaction of qualified key names, #define, Terraform secret blocks, JWT calls, secret-manager commands, test Stripe keys, DSN passwords with @; 36: redaction of any secret-named flag, XML name/value attributes, Windows setters, pipes into secret stores, more escapes; 35: structural secret redaction (defaults, YAML subtrees, escaped tokens); 34: Kotlin `object : X by y() {}` reparse; 33: Rust lifetimes are no literal when redacting; 32: C++ `new X()` is a call of `X`; 31: C macro end_line; 30: string literals emptied in receiver heads, bases and other call facts; tokens inside names redacted; 29: preprocessor-blanked reparse (Swift/C# #if, C/C++ export macros), no keyword names; 28: default exports, TS ambient, PHP ?->, Ruby bare calls/DSL, @overload; 27: review round 3 (Swift extension kind; Rust generic impl names, type/union/macro_rules; C macros, `a::b` namespaces; Go/TS/Rust method signatures; Go func vars; Scala type/given); 26: route paths redacted, more secret rules; 25: review round 2 extraction (C/C++ operators, includes, typedefs; C# ctors, enums, members; PHP traits, enums, grouped use, include; Ruby mixins; Bash source; Swift init, protocols, modules; Java/Kotlin/Scala imports, annotations, Scala defs, Lua assigned functions); 24: 23's restriction undone (it dropped `got.extend` and zod's `inst._zod.parse`); 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
+PARSE_CACHE_FORMAT = 39  # 39: Scala `new X()` is a call of `X`, Kotlin `import a.b as c` records its alias, `local` on a call of a declared local (compiled languages), Rust turbofish qualifiers inside macros, redaction of C array secrets, Jenkins parameter and Jinja defaults, SDK SecureString, wrapped kubernetes_secret maps, secrets passed by position (password fields, hash, HMAC and account calls); 38: redaction of dotted and XML qualified keys, kubernetes_secret maps, camelCase flags, more secret-store commands, commented JWT calls; 37: redaction of qualified key names, #define, Terraform secret blocks, JWT calls, secret-manager commands, test Stripe keys, DSN passwords with @; 36: redaction of any secret-named flag, XML name/value attributes, Windows setters, pipes into secret stores, more escapes; 35: structural secret redaction (defaults, YAML subtrees, escaped tokens); 34: Kotlin `object : X by y() {}` reparse; 33: Rust lifetimes are no literal when redacting; 32: C++ `new X()` is a call of `X`; 31: C macro end_line; 30: string literals emptied in receiver heads, bases and other call facts; tokens inside names redacted; 29: preprocessor-blanked reparse (Swift/C# #if, C/C++ export macros), no keyword names; 28: default exports, TS ambient, PHP ?->, Ruby bare calls/DSL, @overload; 27: review round 3 (Swift extension kind; Rust generic impl names, type/union/macro_rules; C macros, `a::b` namespaces; Go/TS/Rust method signatures; Go func vars; Scala type/given); 26: route paths redacted, more secret rules; 25: review round 2 extraction (C/C++ operators, includes, typedefs; C# ctors, enums, members; PHP traits, enums, grouped use, include; Ruby mixins; Bash source; Swift init, protocols, modules; Java/Kotlin/Scala imports, annotations, Scala defs, Lua assigned functions); 24: 23's restriction undone (it dropped `got.extend` and zod's `inst._zod.parse`); 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
 
 
 def cache_entry(

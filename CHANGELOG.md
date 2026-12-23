@@ -58,6 +58,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- VS Code extension: rows for external modules are plain text instead of links that only warned, and a late reply no longer replaces the message for the file now in the editor. Docs and the CLI help now say Django `urlpatterns` routes get `ROUTES_TO` edges, and the environment variable table, the MCP `kind` filter and the module table are corrected.
+- `diff --affected-tests` no longer selects every reader of a class when only the inside of one of its methods changed, and it now follows a module-level call through a longer dotted path (`app.u.build_table()`) and a Rust associated constant initialised by a call. It also no longer misses the tests reading a field deleted beside an edited method, a PHP class constant read from the same namespace without a `use`, or an edited Rust associated constant.
 - A name now binds only what the source can reach. A bare call no longer links to a method or nested type of an unrelated class, to another file's `static`, `private` or unexported symbol, or to a repository symbol that shares its name with an explicitly imported external one (Java, Kotlin, Scala, C#, Rust, C++, PHP, JS/TS and Ruby `Ext::X`); where an unseen base or import could still provide it, the edge is kept at low confidence. A declared receiver type now picks its own method over same-named ones, inherited calls resolve under bases with common names such as `Base` in C#, Scala and Swift, and Scala `new X()` and Kotlin `import a.b as c` calls now have edges.
 - Secrets passed by position are now redacted: passwords typed into password fields in UI tests, literals given to password hashing and verification calls, HMAC keys (Go, PHP, Ruby, Python, .NET, Rust), `create_user`, Firebase sign-in and LDAP bind passwords, and the .NET and Ruby forms of an SSM `SecureString` parameter.
 - Secret redaction now covers C, Arduino and Go array declarations of password and pre-shared-key names, Jenkins parameter defaults, the Jinja default fallback under a secret key, SSM SecureString values written through the SDK (including Java-style builders, and calls with a nested `Tags` object) and kubernetes_secret maps wrapped in a function call. A long unbroken run of dotted key names no longer takes seconds per few kilobytes to scan.
@@ -73,6 +75,11 @@ makes keeping it current a release-blocking step rather than a good intention.
   `Billing::Invoice.build`) now picks the one it names, the parts of a C# `partial` class are one
   class, a Kotlin explicit import beats a wildcard, and Ruby `JSON.parse` or `YAML.generate` reach
   no repository method.
+- Which names a function declares (Go, Rust, Kotlin, Swift, Scala, C, C++, C#) is now read off
+  the syntax tree at parse time instead of its text, so a type named in a pattern or function type
+  (`is Circle -> Circle(..)`, `(Item) -> Unit`) keeps its constructor edge, a `for`/`if` header
+  binding ends with its block, and large functions no longer take quadratic time. A Rust turbofish
+  call inside a macro (`Stack::<u8>::new()`) keeps its type.
 - A PHP `use A\B\Model as BaseModel` base is found by the namespace its file declares, so PSR-4
   layouts keep certain `$this->` calls. A Rust `self.m()` sees the trait defaults of the type's other
   `impl` blocks. Without go.mod, an in-repo import such as `myproj/util` links its package again,

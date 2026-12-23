@@ -180,6 +180,7 @@ class Controller implements vscode.WebviewViewProvider {
     if (!editor || editor.document.uri.scheme !== "file") {
       return; // keep showing the last symbol while focus is elsewhere
     }
+    const seq = ++this.sequence; // before any early return: it supersedes a reply in flight
     const file = editor.document.uri.fsPath;
     const session = this.sessionFor(editor.document.uri);
     if (!session) {
@@ -200,7 +201,6 @@ class Controller implements vscode.WebviewViewProvider {
       return;
     }
     const line = editor.selection.active.line + 1;
-    const seq = ++this.sequence;
     const started = Date.now();
     try {
       const navigator = await session.ready();
