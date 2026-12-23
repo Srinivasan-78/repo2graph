@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import ctypes
 import json
+import multiprocessing.connection
 import os
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -283,6 +285,27 @@ def test_a_worker_that_dies_late_is_a_crash_and_its_pid_is_left_alone(monkeypatc
     got = supervised_map(_work, [("die", 1.0), ("ok", 1)], 2, 0.3, _init)
     assert [g if isinstance(g, str) else g[0] for g in got] == [CRASH, 1]
     assert killed == []
+
+
+def test_a_dead_worker_not_yet_reaped_is_not_a_timeout(monkeypatch):
+    # macOS: the pid of a zombie still answers, and its CPU time cannot be read.
+    killed = []
+    monkeypatch.setattr(parsepool, "_kill", killed.append)
+    monkeypatch.setattr(parsepool, "_is_pid_alive", lambda pid: True)
+    monkeypatch.setattr(parsepool, "_cpu_seconds", lambda pid: None)
+    proc = multiprocessing.get_context("spawn").Process(target=int)
+    proc.start()
+    assert multiprocessing.connection.wait([proc.sentinel], 60)
+    this = SimpleNamespace(
+        _timeout=0.3,
+        _pool=SimpleNamespace(_processes={proc.pid: proc}),
+        finished={},
+        overrun=set(),
+    )
+    this._died = lambda pid: parsepool._Round._died(this, pid)
+    parsepool._Round._kill_over_time(this, [(proc.pid, 0, 0.0, 0.0)], 100.0)
+    proc.join()
+    assert (killed, this.overrun) == ([], set())
 
 
 def test_supervisor_without_a_time_budget_waits():

@@ -574,6 +574,13 @@ class _Round:
                 self._broken = True
         return bool(done)
 
+    def _died(self, pid: int) -> bool:
+        from multiprocessing.connection import wait
+
+        proc = (getattr(self._pool, "_processes", None) or {}).get(pid)
+        # The sentinel, not the pid: a dead child keeps its pid until it is reaped.
+        return bool(wait([proc.sentinel], 0)) if proc else not _is_pid_alive(pid)
+
     def _kill_over_time(self, running: list[tuple[int, int, float, float]], now: float) -> None:
         if self._timeout <= 0:
             return
@@ -581,10 +588,9 @@ class _Round:
             # Less than the budget on the clock cannot be more than it in CPU.
             if idx in self.finished or now - start <= self._timeout:
                 continue
-            used = _cpu_seconds(pid) if cpu_at_start >= 0 else None
-            if used is None and not _is_pid_alive(pid):
-                # It died by itself: the pool reports that, and the pid may be reused.
+            if self._died(pid):  # by itself: the pool reports that, and the pid may be reused
                 continue
+            used = _cpu_seconds(pid) if cpu_at_start >= 0 else None
             if (
                 used is None  # unreadable here: the clock is all there is
                 or used - cpu_at_start > self._timeout

@@ -56,6 +56,11 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 #### Affected tests
 
+- A call through a Go interface or a C++ base class reaches every implementation, not only the one in
+  the caller's file, whose tests alone used to be selected. A Lua change always marks the selection
+  incomplete: tests written as blocks have no edge.
+- A CommonJS export of a function under its own name (`module.exports = {a}`, `exports.a = a`) no
+  longer marks the selection incomplete, and `diff` is faster on large repositories.
 - `diff --affected-tests` marks the selection incomplete when it reaches a Rust trait method that has
   no certain caller (`Display::fmt`, a visitor's `expecting`), instead of silently selecting nothing.
 - `diff --affected-tests` no longer silently misses tests for a package `__init__.py` whose submodule a
@@ -111,6 +116,8 @@ makes keeping it current a release-blocking step rather than a good intention.
   `or \`, `?:` or `.unwrap_or(`, and in more getter shapes (Kotlin, C#, Swift, Objective-C, assigned
   JavaScript and Lua functions). `smtp_pass`, `dbPass` and similar names count as secrets in code and
   Spring XML. Shell profile files, `.ksh` scripts and unquoted bash arrays follow the shell rules.
+  Also covered: a wrapped `else`, the end of a Rust method chain, Rust and Ruby getters, associative
+  bash arrays, and a value joined to a shell variable. Command flags in a token array stay visible.
 - Many more secrets are redacted: in config, data and document files, read by their format (keys
   anywhere on a line, YAML blocks and lists, XML and plist elements, tables, SQL, Terraform,
   Kubernetes, CI files, notebooks); on command lines (`curl -u`, `mysql -p`, `docker login`,
@@ -146,6 +153,16 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 #### Call graph and symbols
 
+- Lua `self:m()` and `x:m()` are linked to `function T:m()`; they had no edge. A C++ virtual call
+  through a base pointer is no longer a certain call of one override. A header whose only C++ sign is
+  `struct T : Base` or a virtual member is parsed as C++, not C.
+- Java, Kotlin and Scala imports no longer bring a same-named nested type into reach, and `this.m()`
+  next to `m()` links the base's `m`, not another class's. A Java method named like its class is
+  linked.
+- Swift `.x()` is no longer read as `self.x()`, and is a guess when it names an instance method;
+  `.init(..)` is a guess unless it is `self = .init(..)`.
+- A C++ member below a `friend class` line is no friend function, a Go call on the type that declares
+  the method stays certain, and a JavaScript function assigned twice under one name counts once.
 - A name binds only what the source can reach: no link to another class's method, another file's
   private or unexported symbol, a test's local function, or a repository namesake of an external
   import or runtime global (`JSON.parse`, `dataclasses.asdict`, `std::`). A call through a
