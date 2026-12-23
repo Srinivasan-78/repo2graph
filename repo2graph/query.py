@@ -263,6 +263,8 @@ DEFAULT_EDGE_DIRS = {
     "ROUTES_TO": ("in",),
     "INJECTS": ("out",),
     "MODELS": ("out", "in"),
+    # USES_FIXTURE is left out on purpose, like TESTS below: it is test wiring.
+    # Ask for it with `edge_types`.
 }
 DEFAULT_EDGE_TYPES = frozenset(DEFAULT_EDGE_DIRS)
 # Edge types whose `confidence` can fall below 1.0 (an ambiguous name split

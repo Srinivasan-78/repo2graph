@@ -14,7 +14,6 @@ from ..edgemeta import constructor_class, is_test_path
 from ..query import (
     ALL_EDGE_DIRS,
     CONFIDENCE_GATED_EDGE_TYPES,
-    DEFAULT_EDGE_TYPES,
     QUALNAME_SEP_RE,
     Index,
     _fit_lines,
@@ -509,7 +508,9 @@ def tool_repo_neighbours(
     return note + "\n".join(lines)
 
 
-_NEIGHBOUR_EDGES = frozenset(DEFAULT_EDGE_TYPES | {"CONTAINS", "CO_CHANGE"})
+# Everything but TESTS, which `_tests_of` lists, and CALLS_EXTERNAL, whose
+# stdlib calls would crowd out the repository's own rows.
+_NEIGHBOUR_EDGES = PATH_EDGE_TYPES - {"TESTS", "CALLS_EXTERNAL"}
 # What a reader asks about first. A function's own nested helpers come last.
 _NEIGHBOUR_ORDER = (
     "CALLS in",
@@ -658,7 +659,7 @@ def _paged_neighbours(
     walk = index.expand(
         [node_id],
         hops=hops,
-        edge_types=frozenset(DEFAULT_EDGE_TYPES | {"CONTAINS", "CO_CHANGE"}),
+        edge_types=_NEIGHBOUR_EDGES,
         edge_dirs=ALL_EDGE_DIRS,
         min_confidence=floor,
         per_hop=MCP_MAX_PAGED_NEIGHBOURS,

@@ -100,4 +100,5 @@ export const EDGE_TYPES: Readonly<Record<string, string>> = {
   "ROUTES_TO": "route -> the handler symbol its decorator or Django `urlpatterns` entry names; exact, confidence 1.0. Decorators (FastAPI, Flask, Starlette, Sanic, NestJS) and `urlpatterns` only; a call-registered route has no edge",
   "INJECTS": "symbol -> a dependency it declares (FastAPI `Depends`/`Security`)",
   "MODELS": "model class -> a related model class, from an ORM relation field (Django `ForeignKey`/`ManyToManyField`, SQLAlchemy `relationship`); carries `relation` and the declaring `field`",
+  "USES_FIXTURE": "pytest test or fixture -> a fixture it receives or names",
 };
