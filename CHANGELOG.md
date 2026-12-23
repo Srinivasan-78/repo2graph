@@ -58,6 +58,14 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- Redaction now reads config, infrastructure, data and document files by their format. An unquoted
+  value in a line-based file runs to the next space, so a password holding `;`, `&`, parentheses or
+  quotes is no longer cut or missed (shell scripts and code are unchanged). Quoted keys with unquoted
+  values, `curl -u` passwords containing `@`, separator-less directives, CSV, `COPY`, column
+  `DEFAULT` and RST table values, children of a `credentials:` mapping, digit-only passwords and more
+  secret names are covered, and vault password, API key, token, `shadow` and `.yarnrc` files are no
+  longer indexed. Secret-store references, relative paths and `%env()%` placeholders are now left as
+  written.
 - Secrets passed by position are now redacted: passwords typed into password fields in UI tests, literals given to password hashing and verification calls, HMAC keys (Go, PHP, Ruby, Python, .NET, Rust), `create_user`, Firebase sign-in and LDAP bind passwords, and the .NET and Ruby forms of an SSM `SecureString` parameter.
 - Secret redaction now covers C, Arduino and Go array declarations of password and pre-shared-key names, Jenkins parameter defaults, the Jinja default fallback under a secret key, SSM SecureString values written through the SDK (including Java-style builders, and calls with a nested `Tags` object) and kubernetes_secret maps wrapped in a function call. A long unbroken run of dotted key names no longer takes seconds per few kilobytes to scan.
 - `diff --affected-tests` no longer silently misses three changes. A change that reaches a Go

@@ -849,7 +849,7 @@ def _residual_runs(index: Index, c: dict[str, Any], whole: bool) -> list[dict[st
 
     # Before slicing: a line range could cut a PEM body from the markers that
     # identify it, and the index may have been built with redaction off.
-    text = redact_content(c.get("text") or "")[0]
+    text = redact_content(c.get("text") or "", path=path)[0]
     # A part before the last keeps its final newline: not one more line.
     lines = text.removesuffix("\n").split("\n")
     from ..chunks import CUT_MARKER_RE
@@ -1210,7 +1210,7 @@ def tool_repo_read(
     # say the text is already clean. A redacting build's text is unchanged.
     from ..security import redact_content
 
-    text, _ = redact_content(text)
+    text, _ = redact_content(text, path=norm)
 
     ceiling = MCP_MAX_READ_CHARS - max(0, reserve_chars)
     if len(note) + len(text) > ceiling:
