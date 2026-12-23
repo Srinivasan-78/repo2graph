@@ -58,6 +58,10 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- A C or C++ file could make `build` open any path (`/dev/zero`, a named pipe) through an
+  `#include` written behind a comment, a BOM or a form feed, and then never end. The `cpp` retry
+  now has no way to include a file, a timeout ends `cc1` as well as `cpp`, and the preprocessor's
+  memory cap applies on Linux too.
 - `diff --affected-tests` marks the selection incomplete when it reaches a Rust trait method that has
   no certain caller (`Display::fmt`, a visitor's `expecting`), instead of silently selecting nothing.
 - PHP `$this->m()` in a class whose base comes from a package keeps its guessed link to a
