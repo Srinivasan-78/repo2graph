@@ -34,6 +34,7 @@ from .discovery import discover
 from .edgemeta import (
     METHOD_FILESYSTEM,
     METHOD_NAME_RESOLVER,
+    OVERVIEW_MIN_CALL_CONFIDENCE,
     SCOPED_CALL_KINDS,
     is_test_path,
     tree_sitter_method,
@@ -227,6 +228,31 @@ _OWN_CLASS_HEADS = frozenset(
 _RUBY_CONSTANT_RE = re.compile(r"(?:::)?(?:[A-Z]\w*::)*([A-Z]\w*)")
 # Declarations that are no call target and no base, in any tier.
 _NEVER_CALLED = frozenset({"property", "extension", "method_signature", "macro"})
+
+
+# Languages whose receivers no binding analysis types: a declaration in the file does.
+_DECLARED_TYPE_LANGS = frozenset({"java", "csharp", "kotlin", "go", "swift", "scala", "cpp", "php"})
+
+
+def _owner_name(node: Record) -> str:
+    """The simple name of the class (or module) that declares `node`; "" for a free one."""
+    parts = re.split(r"\.|::", str(node.get("qualname") or ""))
+    return parts[-2] if len(parts) > 1 else ""
+
+
+def _constructed_type(head: str) -> str:
+    """The class a receiver expression visibly constructs: `new A<T>(x)`, `A{}`, `A.new`."""
+    flat, n = head, 1
+    while n:  # empty every argument list, innermost first
+        flat, n = re.subn(
+            r"\((?:[^()]|\(\))+\)|\{(?:[^{}]|\{\})+\}", lambda m: m[0][0] + m[0][-1], flat
+        )
+    m = re.fullmatch(
+        r"\(?(?:new\s+)?(?:\w+(?:\.|::))*?([A-Z]\w*)(?:<[^()]*>)?"
+        r"(?:(?:\.|::)new(?:\(\))?|\(\)|\{\})\)?",
+        flat,
+    )
+    return m[1] if m else ""
 
 
 def _rust_owner(name: str) -> str:
@@ -2093,6 +2119,12 @@ class _CallResolver:
             base.split("[")[0].split("<")[0].split("::")[-1].split("\\")[-1].split(".")[-1].strip()
         )
         base_cands = [c for c in self.by_name.get(clean_base, []) if c != exclude_sid]
+        if (pf := self.parsed.get(rel)) is not None and pf.lang == "ruby":
+            # `< Clearance.configuration.parent_controller` is a value, not a class name.
+            if not _RUBY_CONSTANT_RE.fullmatch(base.strip()):
+                return [], []
+            if full := [c for c in self._ruby_classes(clean_base, base) if c != exclude_sid]:
+                return full[: self.max_call_candidates], full
         # `urllib.request.Request` names the package's class, never a repo `Request`.
         head, dot, _ = base.partition(".")
         if dot and head in self.external_names.get(rel, ()):
@@ -2134,6 +2166,23 @@ class _CallResolver:
         if clean_base not in COMMON_STDLIB_BASES:
             return base_cands[: self.max_call_candidates], base_cands
         return self._same_package(rel, base_cands)[:1], base_cands
+
+    @cached_property
+    def _ruby_by_leaf(self) -> dict[str, list[tuple[str, str]]]:
+        """Last segment -> (full `A::B` name, id) of every Ruby class and module, however
+        it was written (`class A::B` or nested)."""
+        found: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        for nid, n in self.g.nodes.items():
+            if n.get("lang") == "ruby" and n.get("kind") in ("class", "module"):
+                full = str(n.get("qualname", "")).replace(".", "::")
+                found[full.rpartition("::")[2]].append((full, nid))
+        return found
+
+    def _ruby_classes(self, leaf: str, base: str) -> list[str]:
+        want = base.strip().removeprefix("::")
+        named = self._ruby_by_leaf.get(leaf, [])
+        exact = [nid for full, nid in named if full == want]
+        return exact or [nid for full, nid in named if full.endswith(f"::{want}")]
 
     def _same_package(self, rel: str, cands: list[str]) -> list[str]:
         """Java/Kotlin see their own package with no import, whatever the class is called."""
@@ -2321,13 +2370,199 @@ class _CallResolver:
         return self._head_types[key]
 
     def _named_target(
-        self, rel: str, callee: str, sites: Sequence[Record], free_only: bool, all_cands: list[str]
+        self,
+        rel: str,
+        sym: Symbol,
+        callee: str,
+        sites: Sequence[Record],
+        free_only: bool,
+        all_cands: list[str],
     ) -> tuple[list[str], str, int, bool] | None:
         """The verdict when the call's own text settles it: external, or a named type's members."""
+        if callee == "new" and (made := self._ruby_new(rel, sym, sites, all_cands)) is not None:
+            return made, "static_type" if made else "", 0, False
         if self._stays_external(rel, callee, sites, free_only):
             return [], "", 0, False
         typed = self._type_qualified(rel, callee, sites, all_cands)
         return None if typed is None else (typed, "static_type", 0, False)
+
+    def _receiver_types(self, rel: str, head: str) -> set[str]:
+        """Names the receiver `head` is declared, assigned or constructed as in `rel`:
+        `Pool p`, `p: Pool`, `p = new Pool()`, `p := &pkg.Pool{}`, `new Pool().m()`.
+
+        shortcut: textual and file-wide, not scoped; only names of repo types matter to
+        callers. A per-scope binding pass (as bindings.py for Python/JS) if that misleads."""
+        key = (rel, head)
+        if key not in self._head_types:
+            types = {_constructed_type(head)} - {""}
+            if m := re.fullmatch(r"(?:[$@]?\w+(?:\.|->))*([$@]?\w+)(?:!!)?", head):
+                h = re.escape(m[1])
+                # Go writes `p Pool` with nothing between; elsewhere that is prose.
+                sep = "?" if self.parsed[rel].lang == "go" else ""
+                for a, b in re.findall(
+                    rf"\b(\w+)(?:<[^;(){{}}=\n]{{0,200}}>)?[ \t&*?\[\]]+(?={h}(?![\w$]))"
+                    rf"|(?<![\w$@]){h}[ \t]*(?::[ \t]*|:?=[ \t]*|[ \t](?=[*&])){sep}"
+                    rf"(?:(?:new|mut)[ \t]+|[&*])*(?:\w+(?:\.|::))*(\w+)(?!\w|\.(?!new\b)|::(?!new\b))",
+                    self._file_text(rel) or "",
+                ):
+                    types.add(a or b)
+            self._head_types[key] = types
+        return self._head_types[key]
+
+    def _members_of(self, types: set[str], callee: str, cands: list[str]) -> list[str]:
+        """`cands` that a value of one of `types` has: declared there or inherited."""
+        inherited = {
+            m
+            for t in types
+            for cid in self.by_name.get(t, ())
+            if self.g.nodes[cid].get("kind") not in ("function", "method")
+            for m in self._base_methods_with_uncertainty(cid, callee)[0]
+        }
+        return [c for c in cands if c in inherited or _owner_name(self.g.nodes[c]) in types]
+
+    def _declared_target(
+        self,
+        rel: str,
+        callee: str,
+        chosen: list[str],
+        sites: Sequence[Record],
+        all_cands: list[str],
+    ) -> list[str]:
+        """`pool.Return()` after `var pool = new Pool()`: that type's method, not a same-named
+        one that only sits in the caller's file, class or directory. Empty keeps `chosen`: the
+        source does not say, or `chosen` already is that type's (or a subtype's) method."""
+        if self.parsed[rel].lang not in _DECLARED_TYPE_LANGS or not sites:
+            return []
+        heads = {str(cd.get("receiver_head") or "") for cd in sites}
+        head = next(iter(heads))
+        if (
+            len(heads) != 1
+            or head[:1].isupper()
+            or not all(cd.get("receiver") == "other" for cd in sites)
+            or not (_constructed_type(head) or re.fullmatch(r"\$?\w+", head))
+        ):
+            return []
+        types = self._receiver_types(rel, head)
+        typed = self._members_of(types, callee, all_cands)
+        if not typed or any(c in typed or self._is_subtype_member(c, types) for c in chosen):
+            return []
+        return typed
+
+    def _is_subtype_member(self, nid: str, types: set[str]) -> bool:
+        """Whether `nid`'s class extends or implements one of `types`, at any depth."""
+        todo, seen = [_owner_name(self.g.nodes[nid])], set()
+        while todo:
+            for cid in self.by_name.get(todo.pop(), ()):
+                for base in self.class_bases.get(cid, ("", []))[1]:
+                    name = _last_segment(re.split(r"[<(\[]", base)[0].strip())
+                    if name in types:
+                        return True
+                    if name not in seen:
+                        seen.add(name)
+                        todo.append(name)
+        return False
+
+    def _typed_receiver(self, rel: str, callee: str, cd: Record, cands: list[str]) -> bool:
+        """Whether something says what the receiver of `cd` is, for one of `cands`."""
+        if cd.get("receiver") != "other" or cd.get("receiver_static"):
+            return True
+        if any(self.names_home(rel, cd, c) for c in cands):
+            return True
+        head = str(cd.get("receiver_head") or "")
+        if head in _OWN_CLASS_HEADS:
+            return True
+        hint = str(cd.get("receiver_type") or "").partition(":")[2].rpartition(".")[2]
+        types = self._receiver_types(rel, head) | ({hint} - {""})
+        if self._members_of(types, callee, cands):
+            return True
+        return self.parsed[rel].lang in _JS_LANGS and any(
+            self._js_object_member(rel, self.g.nodes[c], cd) for c in cands
+        )
+
+    def _unknown_receiver(
+        self, rel: str, callee: str, chosen: list[str], res_kind: str, sites: Sequence[Record]
+    ) -> bool:
+        """Every call is `x.m()` on a value nothing types: matching it by name is a guess."""
+        return (
+            bool(chosen)
+            and bool(sites)
+            and res_kind not in ("static_type", "base_class", "self_recursive")
+            # A Lua candidate is already held to the table the call names (`_lua_reachable`).
+            and self.parsed[rel].lang != "lua"
+            and not any(self._typed_receiver(rel, callee, cd, chosen) for cd in sites)
+        )
+
+    def _not_a_member(self, rel: str, cands: list[str], sites: Sequence[Record]) -> set[str]:
+        """Java/C# `x.Retry()` is a method call: never a class (or constructor) called `Retry`."""
+        if (
+            self.parsed[rel].lang not in ("java", "csharp")
+            or not sites
+            or not all(cd.get("receiver") == "other" for cd in sites)
+        ):
+            return set()
+        return {
+            c
+            for c in cands
+            if (
+                self.g.nodes[c].get("kind") not in ("function", "method")
+                or _owner_name(self.g.nodes[c]) == self.g.nodes[c].get("name")
+            )
+            and not any(self.names_home(rel, cd, c) for cd in sites)
+        }
+
+    def _kotlin_package(self, rel: str) -> str | None:
+        if (text := self._file_text(rel)) is None:
+            return None
+        m = re.search(r"^[ \t]*package[ \t]+([\w.`]+)", text, re.M)
+        return m[1] if m else ""
+
+    def _kotlin_unimported(
+        self, rel: str, callee: str, sites: Sequence[Record], all_cands: list[str]
+    ) -> set[str]:
+        """Top-level functions a bare Kotlin call cannot name: another package, not imported."""
+        if (
+            self.parsed[rel].lang != "kotlin"
+            or not sites
+            or callee in self.import_bound.get(rel, {})
+            or not all(cd.get("receiver") == "none" for cd in sites)
+            or (own := self._kotlin_package(rel)) is None
+        ):
+            return set()
+        imports = "\n".join(self.parsed[rel].imports)
+        out = set()
+        for c in all_cands:
+            node = self.g.nodes[c]
+            if node.get("kind") != "function" or "." in node.get("qualname", ""):
+                continue
+            pkg = self._kotlin_package(str(node.get("path")))
+            if pkg is None or pkg == own:
+                continue
+            prefix = re.escape(f"{pkg}." if pkg else "")
+            if not re.search(rf"\bimport\s+{prefix}(?:\*|{re.escape(callee)}\b)", imports):
+                out.add(c)
+        return out
+
+    def _ruby_new(
+        self, rel: str, sym: Symbol, sites: Sequence[Record], all_cands: list[str]
+    ) -> list[str] | None:
+        """Ruby `new`: a constant's own or inherited `self.new`, or for a bare or `self.class`
+        call the caller's; `klass.new` names no class. None when this is not Ruby."""
+        if self.parsed[rel].lang != "ruby" or not sites:
+            return None
+        consts = [
+            cd
+            for cd in sites
+            if cd.get("receiver") == "other"
+            and _RUBY_CONSTANT_RE.fullmatch(str(cd.get("receiver_head") or ""))
+        ]
+        found = list(self._ruby_constant("new", consts, all_cands) or ())
+        if any(
+            cd.get("receiver") != "other" or cd.get("receiver_head") == "self.class" for cd in sites
+        ):
+            own = f"sym:{rel}::{symbol_parent_key(sym)}"
+            found += self._members_of({_last_segment(sym.parent or "")} - {""}, "new", all_cands)
+            found += self._base_methods_with_uncertainty(own, "new")[0]
+        return list(dict.fromkeys(found))
 
     def _type_qualified(
         self, rel: str, callee: str, sites: Sequence[Record], all_cands: list[str]
@@ -3025,8 +3260,10 @@ class _CallResolver:
         sites = facts.details.get(callee, ())
         excluded = self._go_types_on_attr(rel, all_cands, sites)
         excluded |= self._kotlin_unreachable(rel, sym, callee, sites, all_cands)
+        excluded |= self._kotlin_unimported(rel, callee, sites, all_cands)
+        excluded |= self._not_a_member(rel, all_cands, sites)
         excluded |= self.uncallable
-        all_cands = [c for c in all_cands if c not in self.uncallable]
+        all_cands = [c for c in all_cands if c not in excluded or c == sid]
         pool: Container[str] = _AllExcept(excluded if recurse_ok else {sid, *excluded})
         # Bare, and not through a local alias, so never one of a type's methods.
         # A bare PHP `substr()` is a function, never a method.
@@ -3036,7 +3273,7 @@ class _CallResolver:
         )
         if free_only:
             pool = _FreeNames(pool, self.methods)
-        if (early := self._named_target(rel, callee, sites, free_only, all_cands)) is not None:
+        if (early := self._named_target(rel, sym, callee, sites, free_only, all_cands)) is not None:
             return early
         scope_id = self.scope_of(rel, sym.parent)
         scope_members = self.members.get(scope_id, {}).get(callee, []) if scope_id else []
@@ -3506,6 +3743,13 @@ class _CallResolver:
         if choice is None:
             choice = self._choose(rel, sym, sid, callee, facts, all_cands, in_type)
         chosen, res_kind, scope_dist, uncertain_base = choice
+        # Only the location tiers: a repo-wide fan-out may rightly hold the implementations.
+        if res_kind in ("same_file", "same_class", "same_module") and (
+            typed := self._declared_target(
+                rel, callee, chosen, facts.details.get(callee, []), all_cands
+            )
+        ):
+            chosen, res_kind, scope_dist = typed, "static_type", 0
         if getattr(self.parsed.get(rel), "lang", None) == "lua":
             chosen = self._lua_reachable(sym, chosen, facts.details.get(callee, []))
         untyped_builtin, shadowed_builtin = self._guesses(rel, callee, chosen, res_kind, facts)
@@ -3515,6 +3759,13 @@ class _CallResolver:
             self._jvm_chained(rel, chosen, facts.details.get(callee, []))
         )
         guessed_call = untyped_builtin or shadowed_builtin or uncertain_base or chained
+        # A lone match for `x.m()` on a value nothing types: still counted as a call (the
+        # repo map, TESTS, affected tests), never a certain one. Fan-outs are unsure already.
+        unknown = (
+            len(chosen) == 1
+            and not guessed_call
+            and self._unknown_receiver(rel, callee, chosen, res_kind, facts.details.get(callee, []))
+        )
         common: dict[str, Any] = dict(
             count=count,
             call_kind=call_kind,
@@ -3540,7 +3791,7 @@ class _CallResolver:
         common.update(
             resolution_kind=res_kind, candidate_count=len(all_cands), scope_distance=scope_dist
         )
-        if len(chosen) == 1 and not guessed_call:
+        if len(chosen) == 1 and not guessed_call and not unknown:
             if chosen[0] in exact:
                 exact[chosen[0]]["count"] += count
                 self._merge_evidence(exact[chosen[0]], common["evidence"])
@@ -3552,9 +3803,11 @@ class _CallResolver:
                 g.stats["calls_scoped"] += 1
             return
         limit = min(len(chosen), self.max_call_candidates)
-        # Both guesses mean "kept as a possibility, not asserted"; confidence
+        # The guesses mean "kept as a possibility, not asserted"; confidence
         # reflects the whole candidate set, never inflated by the cap.
         ceiling = UNTYPED_RECEIVER_CONFIDENCE if guessed_call else 1.0
+        if unknown:
+            ceiling = OVERVIEW_MIN_CALL_CONFIDENCE
         conf = round(ceiling / len(chosen), 3)
         if len(chosen) > limit:
             common["capped_candidates"] = True

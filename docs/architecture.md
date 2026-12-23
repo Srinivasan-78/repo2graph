@@ -285,7 +285,7 @@ Every edge goes through `Graph.add_edge()`, which normalises three fields:
   repo) and `ambiguous_global_name` (one of several). `CALLS_EXTERNAL` edges carry
   `external_receiver` or `unresolved_external`. Name-only matches on a receiver that names no
   home for the target (`x.get()`, `client.newBuilder()`) also carry `untyped_receiver: true` and
-  a confidence of 0.2 split across candidates.
+  a confidence of 0.2 split across candidates. A confidence of 1.0 is a certainty: a lone match for `x.m()` whose receiver nothing types (no declared or constructed type, not `self`/`this`, not an imported module or type) is instead `ambiguous: true` at 0.5.
 - **`evidence`** — the source line the reader is shown. Structural edges (`CONTAINS`) and
   historical ones (`CO_CHANGE`) legitimately carry `evidence: null`; never synthesise a line for a
   relation that has no syntactic site.
@@ -494,15 +494,15 @@ language has been exercised against real code".
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **tsx** | Tier 1 | **94 (A)** | 95 (A) | 100 (A) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 1 funcs |
 | **typescript** | Tier 1 | **94 (A)** | 95 (A) | 100 (A) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 9 funcs |
-| **javascript** | Tier 1 | **90 (A-)** | 95 (A) | 80 (B) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 13 funcs |
+| **javascript** | Tier 1 | **90 (A-)** | 95 (A) | 80 (B) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 14 funcs |
 | **python** | Tier 1 | **85 (B+)** | 95 (A) | 55 (D) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 25 funcs |
-| **go** | Tier 2 | **74 (B-)** | 95 (A) | 75 (B-) | 55 (D) | 100 (A) | 86 (B+) | 0 (F) | 20 funcs |
+| **go** | Tier 2 | **74 (B-)** | 95 (A) | 75 (B-) | 55 (D) | 100 (A) | 86 (B+) | 0 (F) | 21 funcs |
 | **java** | Tier 2 | **73 (B-)** | 90 (A-) | 65 (C+) | 75 (B-) | 80 (B) | 92 (A-) | 20 (F) | 18 funcs |
-| **kotlin** | Tier 2 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 15 funcs |
+| **kotlin** | Tier 2 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 17 funcs |
 | **php** | Tier 3 | **79 (B)** | 90 (A-) | 90 (A-) | 80 (B) | 90 (A-) | 94 (A) | 0 (F) | 13 funcs |
-| **csharp** | Tier 3 | **76 (B-)** | 90 (A-) | 90 (A-) | 65 (C+) | 90 (A-) | 90 (A-) | 0 (F) | 13 funcs |
+| **csharp** | Tier 3 | **76 (B-)** | 90 (A-) | 90 (A-) | 65 (C+) | 90 (A-) | 90 (A-) | 0 (F) | 15 funcs |
 | **rust** | Tier 3 | **70 (B-)** | 90 (A-) | 75 (B-) | 55 (D) | 100 (A) | 56 (D) | 0 (F) | 32 funcs |
-| **ruby** | Tier 3 | **68 (C+)** | 90 (A-) | 45 (F) | 80 (B) | 80 (B) | 94 (A) | 0 (F) | 7 funcs |
+| **ruby** | Tier 3 | **68 (C+)** | 90 (A-) | 45 (F) | 80 (B) | 80 (B) | 94 (A) | 0 (F) | 9 funcs |
 | **c** | Tier 3 | **60 (C)** | 75 (B-) | 60 (C) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 6 funcs |
 | **cpp** | Tier 3 | **60 (C)** | 75 (B-) | 60 (C) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 27 funcs |
 | **scala** | Tier 4 | **71 (B-)** | 90 (A-) | 75 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 3 funcs |
