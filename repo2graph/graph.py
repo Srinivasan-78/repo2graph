@@ -709,6 +709,11 @@ def _object_literals(text: str, names: Iterable[str]) -> Iterator[str]:
         yield "".join(own)
 
 
+@lru_cache(maxsize=256)  # asked again for every `head.x()` that may name the same literals
+def _literal_bodies(text: str, names: frozenset[str]) -> tuple[str, ...]:
+    return tuple(_object_literals(text, names))
+
+
 def _in_module(path: str, module: str) -> bool:
     """Whether `path` is the file of Rust module `module`: `calc.rs` or `calc/mod.rs`."""
     p = Path(path)
@@ -5839,10 +5844,12 @@ class _CallResolver:
             if f != node.get("path") and node.get("path") not in self.imported_files.get(f, ()):
                 continue
             text = self._file_text(f) or ""
+            if name not in text:
+                continue  # no literal of it holds the property
             # `const api = {..}; export default api;`
             exported = re.findall(r"\bexport\s+default\s+([\w$]+)\s*;?\s*$", text, re.M)
             bound = names | set(exported if f != rel and "default" in names else ())
-            if any(member.search(body) for body in _object_literals(text, bound)):
+            if any(member.search(body) for body in _literal_bodies(text, frozenset(bound))):
                 return True
         return False
 
