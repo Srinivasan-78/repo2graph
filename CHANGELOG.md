@@ -58,6 +58,7 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- Secrets: nginx `map` keys and `secure_link_md5`, `useradd -p` and a password passed to a bare `login(user, password)` call are redacted.
 - A found secret spelled like a function, class or imported path of the same file no longer renames symbols or drops their edges.
 - Secrets: `curl -u` passwords are redacted however the user or password is quoted, as are quoted values that hold the other quote, nginx `set $name` values, cmd `set "NAME=value"` and the rest of a value behind an escaped quote.
 - Secrets: in config, data and document files, values beginning with `$` or cut at `;` or `&`, values written over several lines or in lists, call-shaped passwords and prose naming a key are redacted.

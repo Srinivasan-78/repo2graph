@@ -965,6 +965,9 @@ CLI_SECRET_RES = tuple(
         r"""|\$env:(?P<var3>[A-Za-z_]\w{0,80}+)[ \t]*=[ \t]*(?=["']))"""
         r"""["']?(?P<value>[^\s"'&|^]{6,1024})""",
         r"""(?im)^[ \t]*@?set[ \t]+"(?P<var2>[A-Za-z_][\w.]{0,80}+)=(?P<value>[^"\n]{6,1024})(?=")""",
+        r"""\b(?:useradd|adduser)\b[^\n]{0,200}?[ \t\"'](?:-p|--password)""" + _FLAG_SEP + _V,
+        # nginx: the secret is the word beside the variables of the hashed string
+        r"""\bsecure_link_md5[ \t]+["'](?:[^"'\n]{0,200}?[ \t}])?(?P<value>[^\s"'$;{}]{6,256})(?=[$"'])""",
         # A literal echoed into a command or file that stores or reads a secret.
         r"""\b(?:echo|printf)[ \t]+(?:-\w+[ \t]+)*(?:["']?%s(?:\\n)?["']?[ \t]+)?(?P<vq>["']?)"""
         r"""(?P<value>[^\s"'|$\\<>;&]{6,512})(?:\\n)?(?P=vq)[ \t]*(?:>{1,2}[ \t]*["']?/run/secrets/"""
@@ -4089,6 +4092,7 @@ _POSITIONAL_SECRETS: tuple[tuple[tuple[str, ...], re.Pattern[str], int | _Picker
         (("hmacsha",), r"\bHMACSHA(?:1|256|384|512)", 0),
         (("new_from_slice",), r"\bnew_from_slice", 0),
         # Account and bind credentials.
+        (("login", "log_in"), r"(?<![\w.$])(?:login|log_in)", 1),
         (("create_",), r"\bcreate_(?:super)?user", _django_password),
         (("withemailandpassword",), r"\b(?:signIn|createUser)WithEmailAndPassword", -1),
         (("authenticate",), r"\bauthenticate(?=[ \t]{0,8}\([^(),\n]{0,80}[\"'],)", 1),
@@ -5289,6 +5293,13 @@ _SPLIT_ENTRY_RE = re.compile(
     r"""(?:[ \t]*+[=:]?[ \t]*+\\|[ \t]*+[=:][ \t]*+(?:\"{3}|'{3}|<<[-~]?\w{1,40}+))"""
     r"""\r?\n[ \t]*+(?P<value>[^\s\\]{4,1024}?)(?=(?:\"{3}|'{3})?[ \t]*+\r?$)"""
 )
+#: nginx `map $http_x_api_key $ok { "x" 1; }`: the matched strings are the keys.
+_MAP_RE = re.compile(
+    r"(?m)^[ \t]*+map[ \t]+\$(?P<name>\w{1,80}+)[ \t]+\$\w+[ \t]*+\{(?P<body>[^{}]{0,4000}+)\}"
+)
+_MAP_KEY_RE = re.compile(
+    r"""(?m)^[ \t]*+["']?(?P<value>[^\s"';~*$#]{6,256}+)["']?[ \t]+[^\s;]{1,80}+;"""
+)
 #: `"passwords": ["x", "y"]`: each item is judged under the key.
 _LIST_ENTRY_RE = re.compile(
     r"""(?<![\w.-])["']?(?P<name>[A-Za-z_][\w.-]{0,80}+)["']?[ \t]*+[=:][ \t]*+\[(?P<body>[^\[\]{}]{0,4000}+)\]"""
@@ -5329,8 +5340,13 @@ def _xml_entry_spans(text: str) -> list[tuple[str, int, int]]:
 
 
 def _multi_value_spans(text: str, kind: str) -> list[tuple[str, int, int]]:
-    """A value on the line after its key, and the items of a list under one key."""
+    """A value on the line after its key, the items of a list and the keys of a `map`."""
     out: list[tuple[str, int, int]] = []
+    for m in _MAP_RE.finditer(text) if kind == "conf" else ():
+        if _data_name(m["name"]):
+            for key in _MAP_KEY_RE.finditer(text, *m.span("body")):
+                if _data_secret(m["name"], key["value"], True):
+                    out.append(("CREDENTIAL_ASSIGNMENT", *key.span("value")))
     for m in _SPLIT_ENTRY_RE.finditer(text):
         if _data_name(m["name"]) and _data_secret(m["name"], m["value"], False):
             out.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))

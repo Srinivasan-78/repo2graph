@@ -53,6 +53,13 @@ LEAKS = [
     # prose naming the key
     ("R.md", f"The db_password is `{X}!a`."),
     ("R.md", f"The clientSecret is `{X}`."),
+    # niche forms
+    ("a.conf", f'map $http_x_api_key $ok {{\n  "{X}" 1;\n}}\n'),
+    ("a.conf", f'secure_link_md5 "$uri {X}";'),
+    ("a.conf", f'secure_link_md5 "{X}$uri";'),
+    ("Dockerfile", f"RUN useradd -p {X} bob"),
+    ("a.sh", f"useradd -m -p '{X}' bob"),
+    ("a.js", f'login("admin", "{X}")'),
     # call-shaped
     ("c.yaml", f"password: ab14gky({X})"),
     ("u.csv", f'id,password\n1,"abc1def({X})"'),
