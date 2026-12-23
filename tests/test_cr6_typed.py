@@ -151,7 +151,7 @@ def test_every_config_reader_takes_any_json_shape(tmp_path):
         for name in names:
             _folder, exts, refs = runner_config._config_refs(name, tmp_path, set(names), names)
             assert refs <= set(names) and all(isinstance(e, str) for e in exts), data
-            found, unsure = runner_config._js_patterns(name, tmp_path, names)
+            found, unsure = runner_config._config_patterns("jest", name, tmp_path, names)
             assert found <= set(names) and isinstance(unsure, bool), data
         assert all(isinstance(p, str) for p in runner_config._declared_packages(names, tmp_path))
         for key in runner_config._SETUP_KEYS:

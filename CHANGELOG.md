@@ -93,6 +93,20 @@ makes keeping it current a release-blocking step rather than a good intention.
 - A called function literal no longer adds an external call named by a piece of its body.
 - A return type is read from a repo base method although a higher ancestor is external, and a Kotlin call inherited through `expect`/`actual` classes means the `actual` beside the caller.
 - Java, Kotlin and Scala: a type written with its repository package (`a.b.Document d`) binds there although the file imports an external `Document`.
+- Affected tests read the code that Makefile recipes, GitHub workflow steps, `sh -c`, `npm run` indirection, `mocha.opts`, a mocha config's folder, a jest preset folder, an imported base config, a Playwright `webServer` command and `import_plugin` load.
+- `diff --affected-tests` no longer returns a short list without saying so when a test command or
+  config changes which tests run or what they load: every option of the runners it reads is applied
+  or marks the selection incomplete (unknown options included), now also for `composer.json`
+  scripts, `tox.ini` commands, `.rspec`, `mocha.opts`, Surefire and Gradle include patterns, Cargo
+  targets with `test = true` and Rake test tasks. Each jest project's `rootDir` is its own context,
+  a folder's index file named as set-up code is found, and a `pytest_plugins` value that is not a
+  literal is flagged in every plugin module.
+- A test regex or glob from the repository that could take exponential time to match is not run; the
+  selection is marked incomplete instead.
+- A folder holding an index marker is no longer left out of the build whole: only the files a build
+  writes there are skipped.
+- A test file that `--include` rescued from an excluded folder is no longer reported as left out of
+  the index, and a build's own lock file no longer counts as a skipped dotfile.
 - On a busy or slow machine, local git calls no longer give up after 5 seconds and report an unreadable git config, no provenance or an unknown index state.
 - Files with Windows line ends no longer lose the type of a Ruby memoising reader, and a file with thousands of Kotlin, Java or Scala imports builds in linear time.
 - `repo_read` no longer redacts its own cite header for files named like secrets (`password.py:120-124`).

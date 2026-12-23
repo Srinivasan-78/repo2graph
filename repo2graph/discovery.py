@@ -45,6 +45,22 @@ def _is_index_dir(d: Path) -> bool:
     return isinstance(data, dict) and str(data.get("format", "")).startswith(INDEX_MARKER_FORMAT)
 
 
+def _index_owned(rest: Sequence[str]) -> bool:
+    """Whether `rest`, a path below an index directory, is a file a build writes there.
+
+    Anything else beside a marker (planted, or an index copied into a source folder)
+    is the user's file, and is indexed.
+    """
+    from .export import _SECTION_EXTRAS, SECTIONS
+
+    name = rest[-1]
+    if len(rest) == 1:
+        return name in ("local.json", ".gitignore", "index.json") or name.startswith("graph.sqlite")
+    if len(rest) != 2 or rest[0] not in ("agent", "human"):
+        return False
+    return name in SECTIONS or name in _SECTION_EXTRAS or name.endswith(".tmp")
+
+
 def _output_rel_prefix(root: Path, config: BuildConfig) -> tuple[str, ...] | None:
     """The configured output dir's path parts relative to `root`, if inside it."""
     if not config.output_dir:
@@ -372,13 +388,10 @@ def _should_keep_candidate(
             key = "skipped_dotfile" if skip_part.startswith(".") else "skipped_vendor"
             stats[key] += 1
         return False, False
+    # A build's own lock and half-swapped output: not counted, nothing of the user's is missed.
     if abspath.name.startswith(".") and abspath.name.endswith(".r2glock"):
-        if stats is not None:
-            stats["skipped_dotfile"] += 1
         return False, False
     if any(_SWAP_DIR_RE.match(part) for part in rel.parts[:-1]):
-        if stats is not None:
-            stats["skipped_dotfile"] += 1
         return False, False
     # Before the secret test: that test counts files, and a file the include never selected is not one.
     if include_globs and not matches_any(rp, include_globs):
@@ -580,7 +593,7 @@ def discover(
             hit = index_dir_cache.get(prefix)
             if hit is None:
                 hit = index_dir_cache[prefix] = _is_index_dir(root.joinpath(*prefix))
-            if hit:
+            if hit and _index_owned(parts[i:]):
                 return True
         return False
 
