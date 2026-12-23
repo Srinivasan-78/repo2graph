@@ -132,6 +132,8 @@ makes keeping it current a release-blocking step rather than a good intention.
   `var up = require('./util').up`, or for a function held under an import alias as a parameter default.
 - `diff --affected-tests` walks callers until nothing new is found (`--affected-tests-max-hops`
   now defaults to 100, was 4), so tests more than four calls away are selected.
+- `diff --affected-tests` follows a Go type whose method a standard-library interface names (`Open`,
+  `ServeHTTP`) to the functions that build it.
 - `diff --affected-tests` selects a test file the index does not hold, applies a readable jest
   `testRegex` or vitest `include` instead of marking the selection incomplete, and forwards nothing
   through a type-only import.

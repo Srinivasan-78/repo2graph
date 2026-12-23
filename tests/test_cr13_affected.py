@@ -387,3 +387,26 @@ def test_a_test_many_calls_away_is_selected_by_default(tmp_path):
     res = _affected(tmp_path, files, "lib/chain.py", "return 1", "return 2")
     assert res["affected_tests"] == TEST
     assert "max_hops" not in res["incomplete_reason"]
+
+
+def test_go_constructors_of_a_stdlib_interface_implementation_are_followed(tmp_path):
+    files = {
+        "go.mod": "module x\n",
+        "vfs/fs.go": (
+            "package vfs\n\ntype FS struct{ dir string }\n\n"
+            "func (f FS) Open(name string) (int, error) {\n\treturn 1, nil\n}\n"
+        ),
+        "render/render.go": (
+            'package render\n\nimport (\n\t"html/template"\n\n\t"x/vfs"\n)\n\n'
+            'func Load() {\n\ttemplate.ParseFS(vfs.FS{}, "*")\n}\n'
+        ),
+        "render/render_test.go": (
+            'package render\n\nimport "testing"\n\nfunc TestLoad(t *testing.T) {\n\tLoad()\n}\n'
+        ),
+        "vfs/fs_test.go": (
+            'package vfs\n\nimport "testing"\n\n'
+            'func TestOpen(t *testing.T) {\n\tvar f FS\n\tf.Open("a")\n}\n'
+        ),
+    }
+    res = _affected(tmp_path, files, "vfs/fs.go", "return 1", "return 2")
+    assert {"render/render_test.go", "vfs/fs_test.go"} <= set(res["affected_tests"])

@@ -3054,6 +3054,40 @@ def _go_tests_naming(index: Any, funcs: list[str]) -> set[str]:
     return out
 
 
+def _go_interface_builders(index: Any, walk: _TestWalk, root: Any) -> set[str]:
+    """Functions that build a type whose reached method a standard-library interface names
+    (`fs.FileSystem{..}` for its `Open`): that value is called where no edge records it."""
+    types: set[tuple[str, str]] = set()  # (package folder, type)
+    for nid in walk.visited:
+        node = index.store.node(nid) or {}
+        path = str(node.get("path") or "").replace("\\", "/")
+        owner = str(node.get("qualname") or "").rpartition(".")[0]
+        if owner and path.endswith(".go") and str(node.get("name") or "") in _GO_STDLIB_METHODS:
+            types.add((path.rpartition("/")[0], owner))
+    out: set[str] = set()
+    for folder, owner in types:
+        name, package = re.escape(owner), re.escape(folder.rpartition("/")[2])
+        # `T{`, `&T{`, `new(T)`, `T(x)`; from another package, through its name.
+        near = re.compile(rf"(?<![\w.\]])(?:{name}[ \t]*\{{|new\({name}\)|{name}\()")
+        far = (
+            re.compile(rf"\.{name}[ \t]*[{{()]")
+            if not package
+            else re.compile(rf"\b{package}\.{name}(?:[ \t]*[{{(]|\))")
+        )
+        for path, chunks in walk.by_path.items():
+            if not path.endswith(".go"):
+                continue
+            rx = near if path.rpartition("/")[0] == folder else far
+            src = _source(root, path) or ""
+            lines = [src.count("\n", 0, m.start()) + 1 for m in rx.finditer(src)]
+            for c in chunks:
+                if c.get("kind") in ("function", "method") and any(
+                    (c.get("start_line") or 0) <= n <= (c.get("end_line") or 0) for n in lines
+                ):
+                    out.add(str(c.get("node_id")))
+    return out
+
+
 _RSPEC_REQUIRE_RE = re.compile(r"(?:^|\s)(?:-r|--require)[ \t=]+(\S+)")
 
 
@@ -4434,6 +4468,12 @@ def find_affected_tests(
     url_tests, url_reasons = _url_tests(index, walk, walk.visited | near, root)
     for t in _tests_naming_classes(index, walk, near, root) | url_tests:
         walk.record_test_path(t)
+    if builders := _go_interface_builders(index, walk, root) - walk.visited:
+        for u in builders:
+            if walk._test_like(u_path := walk._path_of(u)):
+                walk.record_test_path(u_path)
+        walk.impacted |= builders
+        frontier += walk.run(builders, max_hops)
     walk.tests.update(_rust_mod_users(index, walk))
     walk.tests.update(_go_init_tests(index, walk, spans))
 
