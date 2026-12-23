@@ -1076,6 +1076,10 @@ _CJS_CLASS_RE = re.compile(r"class\s+(?!extends\b)([\w$]+)")
 _CJS_NAME_RE = re.compile(r"(?!require\b)([\w$]+)[ \t\r]*(?:;|$)", re.M)
 _CJS_DOTTED_RE = re.compile(r"([\w$]+\.[\w$]+)[ \t\r]*(?:;|$)", re.M)
 _CJS_FORWARD_RE = re.compile(rf"{_REQUIRE}(?:\.([\w$]+))?[ \t\r]*(?:;|$)", re.M)
+# `Object.assign(module.exports, require('./m'))`: every name of `./m`, like `export *`.
+_CJS_ASSIGN_RE = re.compile(
+    rf"^Object\.assign\(\s*(?:module\.)?exports\s*,\s*{_REQUIRE}\s*\)", re.M
+)
 
 # A module-level `name = value`, at column 0; `{n}` is the escaped name.
 _PY_VALUE = (
@@ -1233,7 +1237,11 @@ def _cjs_object(
 ) -> None:
     """What `module.exports = {..}` hands out: names, a required module's, its own methods."""
     for entry in entries:
-        if pair := re.fullmatch(r"([\w$]+)(?:\s*:\s*([\w$]+(?:\.[\w$]+)?))?", entry):
+        if spread := re.fullmatch(r"""\.\.\.\s*require\(\s*['"]([^'"\n]+)['"]\s*\)""", entry):
+            forwards["*"].append(ImportDetail("", spread[1], "*"))
+        elif taken := re.fullmatch(rf"([\w$]+)\s*:\s*{_REQUIRE}(?:\.([\w$]+))?", entry):
+            forwards[taken[1]].append(ImportDetail("", taken[2], taken[3] or "="))
+        elif pair := re.fullmatch(r"([\w$]+)(?:\s*:\s*([\w$]+(?:\.[\w$]+)?))?", entry):
             if through := member(pair[2] or ""):
                 forwards[pair[1]].append(through)
             else:
@@ -1297,6 +1305,7 @@ def _load_commonjs(
             found[key].add(lhs)
         elif key == "=" and code.startswith("{", at):
             _cjs_object(_object_members(code, at), member, symbols, defs, found, forwards)
+    forwards["*"] += [ImportDetail("", module, "*") for module in _CJS_ASSIGN_RE.findall(code)]
     aliases |= set(found.get("=", ()))  # .. or before `module.exports = api`
     for alias in aliases:  # `api.f = ..` after `const api = module.exports = {}`
         for m in re.finditer(rf"^{re.escape(alias)}\.([\w$]+)\s*=(?![=>])[ \t]*", code, re.M):
@@ -1667,6 +1676,10 @@ class ReceiverResolver:
             return through.pop()
         if through:
             return None
+        if name != "=" and "=" in exports:  # `module.exports = require('./m')`: its names
+            whole = self.name(rel, "=", True)
+            if whole is not None and whole.kind == "mod":
+                return self.name(whole.ref, name, True)
         if self._defs[rel].get(name) or self._imports[rel].get(name):
             return self.name(rel, name)  # CommonJS and forms the regexes miss
         return None

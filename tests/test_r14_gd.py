@@ -135,3 +135,24 @@ def test_destructured_require_reaches_an_object_property_function(
         "a.js": "const { f, h } = require('./m');\nfunction go() {\n  f();\n  h();\n}\n",
     }
     assert _calls(tmp_path, files, "a.js::go") == {"m.js::f": 1.0, "m.js::h": 1.0}
+
+
+@pytest.mark.parametrize(
+    "barrel",
+    [
+        "module.exports = require('./m');\n",
+        "module.exports = { ...require('./m') };\n",
+        "Object.assign(module.exports, require('./m'));\n",
+        "module.exports = { f: require('./m').f };\n",
+    ],
+)
+def test_commonjs_barrel_forwards_names(tmp_path: Path, barrel: str) -> None:
+    files = {
+        "lib/m.js": "function f() {}\nmodule.exports = { f };\n",
+        "lib/index.js": barrel,
+        "decoy/other.js": "function f() {}\nmodule.exports = { f };\n",
+        "a.js": "const { f } = require('./lib');\nconst r = require('./lib');\n"
+        "function destructured() {\n  f();\n}\nfunction member() {\n  r.f();\n}\n",
+    }
+    assert _calls(tmp_path, files, "a.js::destructured") == {"lib/m.js::f": 1.0}
+    assert _calls(tmp_path, files, "a.js::member") == {"lib/m.js::f": 1.0}

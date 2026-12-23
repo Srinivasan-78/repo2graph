@@ -68,6 +68,7 @@ makes keeping it current a release-blocking step rather than a good intention.
 - A method call on a parameter or local named like an imported module or a JavaScript global (`path`, `console`) keeps its link to the repository method instead of being called external.
 - TypeScript `import { type Foo }`, `export { type Foo } from` and `import type Foo from` bind `Foo`, so calls on it resolve, and a package's type is not matched to a repository class of the same name.
 - `const { f } = require('./m')` reaches `f: function () {}` and `f: () => {}` of an exported object again, instead of a same-named function elsewhere or nothing.
+- A CommonJS barrel (`module.exports = require(..)`, `{ ...require(..) }`, `Object.assign(module.exports, require(..))`, `{ f: require(..).f }`) passes its names on to destructured and member calls.
 - PHP and Ruby: a class's own method hides the inherited one on `$x->f()` and `C::f()`, instead of both becoming 0.5 guesses.
 - A call into an external package no longer counts as evidence for a same-named call beside it in the same function.
 - PHP calls on `(new A)` and on `$this->make()` take that type, and members assigned before `module.exports = obj` resolve.
