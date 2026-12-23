@@ -1485,20 +1485,45 @@ _RUST_LITERAL_RE = re.compile(r"""(["`]|'(?![A-Za-z_]\w*(?![\w'])))(?:\\.|(?!\1)
 _MIN_SCRUBBED = 8
 
 
+_NAME_RE = re.compile(r"[A-Za-z_]\w*")
+
+
+def _used_as_code(text: str, value: str) -> bool:
+    """The file also declares, reads as a member or calls `value`: it is one of its names."""
+    if not _NAME_RE.fullmatch(value):
+        return False
+    declared = (
+        r"(?:\b(?:def|class|function|func|fn|sub|interface|struct|type|enum|trait|module)[ \t]+|\.)"
+    )
+    quote = "[\\w'\"`]"
+    return (
+        re.search(rf"{declared}{value}(?!{quote})|(?<![\w'\"`.]){value}(?=[ \t]*\()", text)
+        is not None
+    )
+
+
 def _found_secrets(source: bytes, lang: str) -> list[str]:
     """What redacting the whole file takes out of it."""
     text = source.decode("utf-8", errors="replace")
     spans = scan_content_secrets(text, "x.tf" if lang == "hcl" else "")
     found = {text[a:b].strip().strip("\"'`") for _type, a, b in spans}
     # longest first: a secret inside another must not leave the rest behind
-    return sorted((v for v in found if len(v) >= _MIN_SCRUBBED), key=len, reverse=True)
+    return sorted(
+        (v for v in found if len(v) >= _MIN_SCRUBBED and not _used_as_code(text, v)),
+        key=len,
+        reverse=True,
+    )
 
 
 def _without(value: Any, secrets: list[str]) -> Any:
     """`value` (a string, or lists and dicts of them) with every one of `secrets` removed."""
     if isinstance(value, str):
         for secret in secrets:
-            if secret in value:
+            if secret not in value:
+                continue
+            if _NAME_RE.fullmatch(secret):  # not inside a longer name
+                value = re.sub(rf"(?<![A-Za-z0-9_]){secret}(?![A-Za-z0-9_])", "[REDACTED]", value)
+            else:
                 value = value.replace(secret, "[REDACTED]")
         return value
     if isinstance(value, list):
@@ -1512,6 +1537,9 @@ def _scrub_parsed(parsed: ParsedFile, source: bytes, redact: bool) -> ParsedFile
     """A fragment cut from its file has lost the context that marks a secret, so what the
     whole file's redaction found leaves every string that will be written."""
     secrets = _found_secrets(source, parsed.lang) if redact else []
+    # an imported path or name is already redacted in its own statement, and names an edge
+    imported = {v for d in parsed.import_details for v in (d.module, d.name, d.alias)}
+    secrets = [v for v in secrets if v not in imported]
     if not secrets:
         return parsed
     for sym in parsed.symbols:
