@@ -2849,7 +2849,7 @@ class _CallResolver:
         typed = (
             self._ruby_lexical(rel, sym, callee, sites, all_cands)
             or self._php_named(rel, sites, all_cands)
-            or self._type_qualified(rel, callee, sites, all_cands)
+            or self._type_qualified(rel, callee, sites, all_cands, sym)
         )
         return None if typed is None else (typed, "static_type", 0, False)
 
@@ -3982,7 +3982,7 @@ class _CallResolver:
             if cd.get("receiver") == "other"
             and _RUBY_CONSTANT_RE.fullmatch(str(cd.get("receiver_head") or ""))
         ]
-        found = list(self._ruby_constant("new", consts, all_cands) or ())
+        found = list(self._ruby_constant("new", consts, all_cands, sym) or ())
         if any(
             cd.get("receiver") != "other" or cd.get("receiver_head") == "self.class" for cd in sites
         ):
@@ -3992,7 +3992,12 @@ class _CallResolver:
         return list(dict.fromkeys(found))
 
     def _type_qualified(
-        self, rel: str, callee: str, sites: Sequence[Record], all_cands: list[str]
+        self,
+        rel: str,
+        callee: str,
+        sites: Sequence[Record],
+        all_cands: list[str],
+        sym: Symbol | None = None,
     ) -> list[str] | None:
         """`Response.success()` in Java/Kotlin/C# names its type: only that type's members
         qualify, never a same-named method of the caller's class or directory. None when the
@@ -4004,7 +4009,7 @@ class _CallResolver:
                 return std
             return self._cpp_qualified(sites, all_cands)
         if self.parsed[rel].lang == "ruby":
-            return self._ruby_constant(callee, sites, all_cands)
+            return self._ruby_constant(callee, sites, all_cands, sym)
         if self.parsed[rel].lang not in ("java", "kotlin", "csharp") or not sites:
             return None
         heads = {str(cd.get("receiver_head") or "") for cd in sites}
@@ -4105,7 +4110,11 @@ class _CallResolver:
         return [c for c in all_cands if self.g.nodes[c].get("qualname", "").startswith("std.")]
 
     def _ruby_constant(
-        self, callee: str, sites: Sequence[Record], all_cands: list[str]
+        self,
+        callee: str,
+        sites: Sequence[Record],
+        all_cands: list[str],
+        sym: Symbol | None = None,
     ) -> list[str] | None:
         """`IndifferentHash.new` names its class: only that constant's own or inherited methods,
         never an enclosing class's `self.new`. None when the receiver is no one constant."""
@@ -4139,6 +4148,18 @@ class _CallResolver:
             ]
             if not types and const.isupper():
                 return None  # `LOGGER.info`: a constant holding a value of unknown type
+            # The one Ruby's lookup means, when it has the method.
+            written = {str(cd.get("receiver_head") or "") for cd in sites}
+            seen = self._ruby_visible(sym, written.pop(), types) if len(written) == 1 else []
+            if seen:
+                full = {self._ruby_full(c) for c in seen}
+                picked = [c for c in all_cands if self._ruby_full(c).rpartition(".")[0] in full]
+                picked = picked or [
+                    m for c in seen for m in self._base_methods_with_uncertainty(c, callee)[0]
+                ]
+                if picked:
+                    targets.update(dict.fromkeys(picked))
+                    continue
             own = [
                 c
                 for c in all_cands
@@ -4147,8 +4168,30 @@ class _CallResolver:
             inherited = [
                 m for c in types for m in self._base_methods_with_uncertainty(c, callee)[0]
             ]
+            if seen and (own or inherited):
+                return None  # only a namesake has it: a guess, for the name tiers
             targets.update(dict.fromkeys(own or inherited))
         return list(targets)
+
+    def _ruby_full(self, nid: str) -> str:
+        return str(self.g.nodes[nid].get("qualname", "")).replace("::", ".")
+
+    def _ruby_visible(self, sym: Symbol | None, head: str, types: list[str]) -> list[str]:
+        """Those of `types` the constant written `head` means in `sym`: the innermost lexical
+        scope that has one, else the top-level one or one nested in the class's superclass."""
+        if sym is None:
+            return []
+        written = head.removeprefix("::").replace("::", ".")
+        scope = [] if head.startswith("::") else re.split(r"\.|::", sym.qualname)[:-1]
+        for depth in range(len(scope), 0, -1):
+            want = ".".join([*scope[:depth], written])
+            if found := [c for c in types if self._ruby_full(c) == want]:
+                return found
+        wanted = {written}
+        for cid in self.by_name.get(_last_segment(sym.parent or ""), ()):
+            for base in self.class_bases.get(cid, ("", []))[1]:
+                wanted.add(f"{base.removeprefix('::').replace('::', '.')}.{written}")
+        return [c for c in types if self._ruby_full(c) in wanted]
 
     def _names_own_class(self, rel: str, owner: str, cd: Record) -> bool:
         """Whether a receiver visibly is the class `owner`: `Owner.m()`, `new Owner().m()`,

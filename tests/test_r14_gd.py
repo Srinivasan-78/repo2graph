@@ -156,3 +156,42 @@ def test_commonjs_barrel_forwards_names(tmp_path: Path, barrel: str) -> None:
     }
     assert _calls(tmp_path, files, "a.js::destructured") == {"lib/m.js::f": 1.0}
     assert _calls(tmp_path, files, "a.js::member") == {"lib/m.js::f": 1.0}
+
+
+_RB_DECOY = "module Other\n  class K\n    def self.s; end\n  end\nend\n"
+
+
+@pytest.mark.parametrize(
+    ("lib", "target"),
+    [
+        ("class B\n  def self.s; end\nend\nclass K < B\nend\n", "lib/x.rb::B.s"),
+        ("module T\n  def s; end\nend\nclass K\n  extend T\nend\n", "lib/x.rb::T.s"),
+    ],
+)
+def test_ruby_constant_is_not_a_nested_namesake(tmp_path: Path, lib: str, target: str) -> None:
+    files = {
+        "lib/x.rb": lib,
+        "decoy/other.rb": _RB_DECOY,
+        "a.rb": "require_relative 'lib/x'\ndef go\n  K.s\nend\n",
+    }
+    assert _calls(tmp_path, files, "a.rb::go") == {target: 1.0}
+
+
+def test_ruby_method_only_a_namesake_has_is_a_guess(tmp_path: Path) -> None:
+    files = {
+        "lib/x.rb": "class Inner\n  def self.s; end\nend\nclass K\nend\n",
+        "decoy/other.rb": _RB_DECOY,
+        "a.rb": "require_relative 'lib/x'\ndef go\n  K.s\nend\n",
+    }
+    calls = _calls(tmp_path, files, "a.rb::go")
+    assert set(calls) == {"lib/x.rb::Inner.s", "decoy/other.rb::Other.K.s"}
+    assert max(calls.values()) < 1.0
+
+
+def test_ruby_constant_inside_a_module_is_the_nested_one(tmp_path: Path) -> None:
+    files = {
+        "lib/x.rb": "class K\n  def self.s; end\nend\n",
+        "a.rb": "module A\n  class B\n    def self.s; end\n  end\n  class K < B\n  end\n"
+        "  def self.go\n    K.s\n  end\nend\n",
+    }
+    assert _calls(tmp_path, files, "a.rb::A.go") == {"a.rb::A.B.s": 1.0}
