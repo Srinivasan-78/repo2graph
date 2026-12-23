@@ -58,6 +58,9 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- The MCP server no longer answers "foreign index", "build was interrupted" or "the index directory
+  is gone" when a call lands while a build is swapping the new index into place.
+- MCP `repo_find_symbol` hides a `--secret-dir` directory's own node, as the other tools do.
 - `diff --affected-tests` marks the selection incomplete when it reaches a Rust trait method that has
   no certain caller (`Display::fmt`, a visitor's `expecting`), instead of silently selecting nothing.
 - PHP `$this->m()` in a class whose base comes from a package keeps its guessed link to a

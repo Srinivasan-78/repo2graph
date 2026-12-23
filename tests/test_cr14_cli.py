@@ -1,0 +1,102 @@
+"""Regression tests for the last review of the CLI and MCP surface."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from repo2graph.lock import BuildLock
+from repo2graph.mcp import common, retrieval
+from repo2graph.mcp.server import run_tool
+from repo2graph.query import Index
+from repo2graph.tasks import build_index
+
+
+@pytest.fixture
+def served(tmp_path: Path):
+    """An auto-built index, its next generation, and a call the server has answered once."""
+    repo, later = tmp_path / "repo", tmp_path / "later"
+    repo.mkdir()
+    (repo / "m.py").write_text("def f():\n    return 1\n", encoding="utf8", newline="\n")
+    out = repo / ".r2g"
+
+    def call() -> str:
+        return str(run_tool(out, repo, "repo_find_symbol", {"name": "f"}))
+
+    assert "sym:m.py::f" in call()
+    build_index(repo, later)
+    return out, later, call
+
+
+def _during_publish(out: Path, call, breaker, finish) -> str:
+    """What `call` answers while a build holds the lock with the index half swapped."""
+    half_way = threading.Event()
+
+    def publish() -> None:
+        with BuildLock(out):
+            try:
+                breaker()
+            finally:
+                half_way.set()
+            time.sleep(0.5)
+            finish()
+
+    writer = threading.Thread(target=publish)
+    writer.start()
+    try:
+        assert half_way.wait(30)
+        return call()
+    finally:
+        writer.join()
+
+
+def test_a_half_swapped_index_is_not_called_foreign(served, tmp_path):
+    out, later, call = served
+
+    def new_agent() -> None:
+        os.rename(out / "agent", tmp_path / "old-agent")
+        shutil.copytree(later / "agent", out / "agent")
+
+    def new_local() -> None:
+        shutil.copy(later / "local.json", out / "local.json")
+
+    said = _during_publish(out, call, new_agent, new_local)
+    assert "sym:m.py::f" in said and "foreign" not in said
+
+
+def test_a_manifest_mid_swap_is_not_an_interrupted_build(served, tmp_path):
+    out, _later, call = served
+    manifest, aside = out / "agent" / "manifest.json", tmp_path / "manifest.json"
+    said = _during_publish(
+        out, call, lambda: os.rename(manifest, aside), lambda: os.rename(aside, manifest)
+    )
+    assert "sym:m.py::f" in said and "interrupted" not in said
+
+
+def test_an_index_being_swapped_is_not_reported_gone(served, tmp_path):
+    out, _later, call = served
+    aside = tmp_path / "aside"
+    said = _during_publish(out, call, lambda: os.rename(out, aside), lambda: os.rename(aside, out))
+    assert "sym:m.py::f" in said
+    assert "gone from disk" not in said and "refreshed while this call ran" in said
+
+
+def test_a_damaged_index_nobody_is_publishing_is_still_refused(served):
+    out, _later, call = served
+    (out / "local.json").unlink()
+    assert "foreign index" in call()
+
+
+def test_find_symbol_hides_a_secret_directory_node(tmp_path, monkeypatch):
+    repo, out = tmp_path / "repo", tmp_path / "idx"
+    (repo / "src" / "zephyr").mkdir(parents=True)
+    (repo / "src" / "zephyr" / "a.py").write_text("def f():\n    return 1\n", encoding="utf8")
+    build_index(repo, out)
+    assert "dir:src/zephyr" in retrieval.tool_repo_find_symbol(Index(out), "zephyr")
+    monkeypatch.setitem(common.SECRET_RULES, "dirs", ["zephyr"])
+    assert "zephyr" not in retrieval.tool_repo_find_symbol(Index(out), "zephyr")

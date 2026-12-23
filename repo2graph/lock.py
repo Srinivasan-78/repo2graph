@@ -139,6 +139,10 @@ class BuildLock:
         self._fell_back = True
         return True
 
+    def is_taken(self) -> bool:
+        """Whether a lock file is there; a killed build's also counts, until the next one."""
+        return self.lock_file.exists() or self._in_target_lock.exists()
+
     def acquire(self) -> None:
         """Acquire the build lock, retrying until timeout."""
         try:

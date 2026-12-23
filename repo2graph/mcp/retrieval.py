@@ -1103,7 +1103,7 @@ def tool_repo_find_symbol(
     for node_id in candidates:
         node = index.store.node(node_id) or {}
         node_path = node.get("path") or ""
-        if secret_path(node_path):
+        if _path_secret(index, node_id):
             continue
         if kind_filter and not _kind_fits(node, kind_filter):
             continue
