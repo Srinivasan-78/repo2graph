@@ -1166,7 +1166,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if os.environ.get("REPO2GRAPH_DEBUG"):
             raise
         diagnostic(f"repo2graph: error: {exc}")
-        return 1
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

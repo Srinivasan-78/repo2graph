@@ -17,17 +17,22 @@ from typing import IO, Any
 MAX_CONFIG_BYTES = 32 << 20
 
 
-def open_regular(path: Path | str) -> IO[bytes]:
-    """`open(path, "rb")` that raises OSError, never blocks, on anything but a regular file."""
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-    fd = os.open(path, flags)
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise OSError(f"{path} is not a regular file")
-        return os.fdopen(fd, "rb")
-    except BaseException:
+class NotRegularFileError(OSError, ValueError):
+    """Something other than a regular file is at the path. Both kinds of caller catch it."""
+
+
+def regular_opener(path: str, flags: int) -> int:
+    """An `open(..., opener=)` that never blocks and accepts only a regular file."""
+    fd = os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
         os.close(fd)
-        raise
+        raise NotRegularFileError(f"{path} is not a regular file")
+    return fd
+
+
+def open_regular(path: Path | str) -> IO[bytes]:
+    """`open(path, "rb")` through `regular_opener`."""
+    return open(path, "rb", opener=regular_opener)
 
 
 def read_regular(path: Path | str) -> bytes:

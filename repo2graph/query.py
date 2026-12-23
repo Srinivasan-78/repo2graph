@@ -536,7 +536,7 @@ def read_jsonl(path: Path) -> list[Record]:
     if p.is_symlink():
         raise ValueError(f"Refusing to read symlinked artifact: {p}")
     rows: list[Record] = []
-    with safeio.open_regular(p) as fh:
+    with open(p, "rb", opener=safeio.regular_opener) as fh:
         for lineno, raw in enumerate(_iter_raw_lines(fh, MAX_JSONL_LINE_BYTES, str(path)), 1):
             if len(raw) > MAX_JSONL_LINE_BYTES:
                 raise ValueError(

@@ -1070,6 +1070,9 @@ def _recorded(outdir: Path, key: str) -> tuple[dict[str, Any], dict[str, Any]]:
     return manifest, dict(noted["performance"])
 
 
+_read_regular = safeio.read_regular
+
+
 def _artifacts_intact(outdir: Path, manifest: dict[str, Any]) -> bool:
     """Every artifact the manifest lists is still the file that was checksummed."""
     known = {f"{section}/{name}" for name, sections in SECTIONS.items() for section in sections}
