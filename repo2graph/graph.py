@@ -2370,6 +2370,7 @@ class _CallResolver:
                 self.by_name_path[(n["name"], path)].append(nid)
                 self.by_name_dir[(n["name"], path.rpartition("/")[0])].append(nid)
                 self.sym_order[nid] = len(self.sym_order)
+        self._index_aliases(parsed)
         self.uncallable, self.rust_types = _uncallable_and_rust_types(g, parsed)
         # (file, name) -> whether a JS/TS function's name leaves its file.
         self._escapes: dict[tuple[str, str], bool] = {}
@@ -2424,6 +2425,19 @@ class _CallResolver:
             and n.get("kind") == "method"
             and n.get("lang") in ("javascript", "typescript", "tsx")
         )
+
+    def _index_aliases(self, parsed: dict[str, ParsedFile]) -> None:
+        """A function with two names, `res.set = res.header = function`, is found by both."""
+        for rel, pf in parsed.items():
+            for s_ in pf.symbols:
+                nid = f"sym:{rel}::{symbol_key(s_)}"
+                scope = self.scope_of(rel, s_.parent)
+                for name in s_.aliases if nid in self.sym_order else ():
+                    if scope is not None and nid in self.members[scope].get(s_.name, ()):
+                        self.members[scope][name].append(nid)
+                    self.by_name[name].append(nid)
+                    self.by_name_path[(name, rel)].append(nid)
+                    self.by_name_dir[(name, rel.rpartition("/")[0])].append(nid)
 
     def _cjs_export(self, nid: str) -> bool:
         """`exports.up = function ..`: no member of a type, an import binds it by name."""
@@ -2781,7 +2795,8 @@ class _CallResolver:
 
     def _outside_receiver(self, rel: str, cd: Record) -> bool:
         """`JSON.parse()`, `yaml.load()` from 'js-yaml', Go `json.Marshal()`: the runtime's or a package's."""
-        if cd.get("receiver") != "other":
+        # A parameter or local of the same name is that value, not the module it shadows.
+        if cd.get("receiver") != "other" or cd.get("shadowed"):
             return False
         if not cd.get("local") and self._bound_outside(rel, str(cd.get("receiver_head") or "")):
             return True
@@ -2876,7 +2891,7 @@ class _CallResolver:
         typed = (
             self._ruby_lexical(rel, sym, callee, sites, all_cands)
             or self._php_named(rel, sites, all_cands)
-            or self._type_qualified(rel, callee, sites, all_cands)
+            or self._type_qualified(rel, callee, sites, all_cands, sym)
         )
         return None if typed is None else (typed, "static_type", 0, False)
 
@@ -2921,8 +2936,10 @@ class _CallResolver:
         static = [str(cd.get("receiver_head") or "") for cd in sites]
         written = {str(cd.get("qualified") or cd.get("receiver_head") or "") for cd in sites}
         name = next(iter(written))
-        if len(written) != 1 or not re.fullmatch(r"\\?\w+(?:\\\w+)*", name) or "\\" not in name:
+        if len(written) != 1 or not re.fullmatch(r"\\?\w+(?:\\\w+)*", name):
             return []
+        if "\\" not in name:
+            return self._php_static_own(rel, name, sites, cands)
         text = self._file_text(rel) or ""
         head, _, rest = name.removeprefix("\\").partition("\\")
         imported = {
@@ -2947,6 +2964,23 @@ class _CallResolver:
             if (owner == leaf) if member else (node.get("name") == leaf and c not in self.methods):
                 found.append(c)
         return found
+
+    def _php_static_own(
+        self, rel: str, name: str, sites: Sequence[Record], cands: list[str]
+    ) -> list[str]:
+        """`C::f()` where the one class called `C` declares `f`: that one, not a parent's."""
+        if name in self.import_aliases.get(rel, {}) or not all(
+            cd.get("receiver_static") for cd in sites
+        ):
+            return []
+        classes = [
+            c
+            for c in self.by_name.get(name, ())
+            if self.g.nodes[c].get("lang") == "php" and self.g.nodes[c].get("kind") == "class"
+        ]
+        if len(classes) != 1:
+            return []
+        return [m for m in self._scope_methods(classes[0], str(sites[0]["name"])) if m in cands]
 
     def _ruby_lexical(
         self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record], cands: list[str]
@@ -3580,11 +3614,31 @@ class _CallResolver:
             for t in types
             for cid in self.by_name.get(t, ())
             if self.g.nodes[cid].get("kind") not in ("function", "method")
-            for m in self._base_methods_with_uncertainty(cid, callee)[0]
+            for m in self._unhidden(cid, callee)
         }
         return [
             c for c in cands if c in inherited or _owner_name(self.g.nodes[c]) in types | outside
         ]
+
+    def _unhidden(self, cid: str, callee: str) -> list[str]:
+        """The inherited `callee`s a value of class `cid` can still run: PHP and Ruby have no
+        overloads, so the class's own method hides them. Ruby keeps them where the text leaves
+        room: a `prepend` comes first, and `def self.x` is another method."""
+        inherited = self._base_methods_with_uncertainty(cid, callee)[0]
+        lang = self.g.nodes.get(cid, {}).get("lang")
+        if lang not in ("php", "ruby") or not (own := self._scope_methods(cid, callee)):
+            return inherited
+        if lang == "php":
+            return []
+
+        def plain(nid: str) -> bool:
+            node = self.g.nodes[nid]
+            text = self._file_text(str(node.get("path"))) or ""
+            return not re.search(r"\bprepend\b|<<[ \t]*self\b", text) and bool(
+                re.match(rf"\s*def[ \t]+{re.escape(callee)}(?![\w?!=.])", self._start_line(node))
+            )
+
+        return [m for m in inherited if not (all(map(plain, own)) and plain(m))]
 
     def _declared_target(
         self,
@@ -3971,7 +4025,7 @@ class _CallResolver:
             if cd.get("receiver") == "other"
             and _RUBY_CONSTANT_RE.fullmatch(str(cd.get("receiver_head") or ""))
         ]
-        found = list(self._ruby_constant("new", consts, all_cands) or ())
+        found = list(self._ruby_constant("new", consts, all_cands, sym) or ())
         if any(
             cd.get("receiver") != "other" or cd.get("receiver_head") == "self.class" for cd in sites
         ):
@@ -3986,7 +4040,12 @@ class _CallResolver:
         return list(dict.fromkeys(found))
 
     def _type_qualified(
-        self, rel: str, callee: str, sites: Sequence[Record], all_cands: list[str]
+        self,
+        rel: str,
+        callee: str,
+        sites: Sequence[Record],
+        all_cands: list[str],
+        sym: Symbol | None = None,
     ) -> list[str] | None:
         """`Response.success()` in Java/Kotlin/C# names its type: only that type's members
         qualify, never a same-named method of the caller's class or directory. None when the
@@ -3998,7 +4057,7 @@ class _CallResolver:
                 return std
             return self._cpp_qualified(sites, all_cands)
         if self.parsed[rel].lang == "ruby":
-            return self._ruby_constant(callee, sites, all_cands)
+            return self._ruby_constant(callee, sites, all_cands, sym)
         if self.parsed[rel].lang not in ("java", "kotlin", "csharp") or not sites:
             return None
         heads = {str(cd.get("receiver_head") or "") for cd in sites}
@@ -4099,7 +4158,11 @@ class _CallResolver:
         return [c for c in all_cands if self.g.nodes[c].get("qualname", "").startswith("std.")]
 
     def _ruby_constant(
-        self, callee: str, sites: Sequence[Record], all_cands: list[str]
+        self,
+        callee: str,
+        sites: Sequence[Record],
+        all_cands: list[str],
+        sym: Symbol | None = None,
     ) -> list[str] | None:
         """`IndifferentHash.new` names its class: only that constant's own or inherited methods,
         never an enclosing class's `self.new`. None when the receiver is no one constant."""
@@ -4133,6 +4196,18 @@ class _CallResolver:
             ]
             if not types and const.isupper():
                 return None  # `LOGGER.info`: a constant holding a value of unknown type
+            # The one Ruby's lookup means, when it has the method.
+            written = {str(cd.get("receiver_head") or "") for cd in sites}
+            seen = self._ruby_visible(sym, written.pop(), types) if len(written) == 1 else []
+            if seen:
+                full = {self._ruby_full(c) for c in seen}
+                picked = [c for c in all_cands if self._ruby_full(c).rpartition(".")[0] in full]
+                picked = picked or [
+                    m for c in seen for m in self._base_methods_with_uncertainty(c, callee)[0]
+                ]
+                if picked:
+                    targets.update(dict.fromkeys(picked))
+                    continue
             own = [
                 c
                 for c in all_cands
@@ -4141,8 +4216,30 @@ class _CallResolver:
             inherited = [
                 m for c in types for m in self._base_methods_with_uncertainty(c, callee)[0]
             ]
+            if seen and (own or inherited):
+                return None  # only a namesake has it: a guess, for the name tiers
             targets.update(dict.fromkeys(own or inherited))
         return list(targets)
+
+    def _ruby_full(self, nid: str) -> str:
+        return str(self.g.nodes[nid].get("qualname", "")).replace("::", ".")
+
+    def _ruby_visible(self, sym: Symbol | None, head: str, types: list[str]) -> list[str]:
+        """Those of `types` the constant written `head` means in `sym`: the innermost lexical
+        scope that has one, else the top-level one or one nested in the class's superclass."""
+        if sym is None:
+            return []
+        written = head.removeprefix("::").replace("::", ".")
+        scope = [] if head.startswith("::") else re.split(r"\.|::", sym.qualname)[:-1]
+        for depth in range(len(scope), 0, -1):
+            want = ".".join([*scope[:depth], written])
+            if found := [c for c in types if self._ruby_full(c) == want]:
+                return found
+        wanted = {written}
+        for cid in self.by_name.get(_last_segment(sym.parent or ""), ()):
+            for base in self.class_bases.get(cid, ("", []))[1]:
+                wanted.add(f"{base.removeprefix('::').replace('::', '.')}.{written}")
+        return [c for c in types if self._ruby_full(c) in wanted]
 
     def _names_own_class(self, rel: str, owner: str, cd: Record) -> bool:
         """Whether a receiver visibly is the class `owner`: `Owner.m()`, `new Owner().m()`,

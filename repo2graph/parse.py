@@ -721,6 +721,8 @@ class Symbol:
     name_line: int = 0
     # A Java, C# or C++ constructor: `new X()` is a call of `X`, never of it.
     ctor: bool = False
+    # JS: the other names of one function, `res.set = res.header = function`.
+    aliases: list[str] = field(default_factory=list)
 
 
 def symbol_key(sym: Symbol) -> str:
@@ -793,6 +795,18 @@ def _js_member_assignment(src: bytes, node: Node) -> tuple[str, str] | None:
     if not re.fullmatch(r"[\w$]+(?:\.[\w$]+)*", o) or o.split(".")[0] == "this":
         return None
     return o, _text(src, prop).strip()
+
+
+def _js_chain_names(src: bytes, node: Node) -> list[str]:
+    """`set` for the `res.header = function` of `res.set = res.header = function`."""
+    names = []
+    while (up := node.parent) is not None and up.type == "assignment_expression":
+        left = up.child_by_field_name("left")
+        if left is not None and left.type == "member_expression":
+            if prop := left.child_by_field_name("property"):
+                names.append(clean_identifier(_text(src, prop).strip()))
+        node = up
+    return names
 
 
 _C_NAMES = frozenset(
@@ -2225,7 +2239,9 @@ _JS_STRING_OR_COMMENT_RE = re.compile(
 # An unclosed `{` takes the rest (group 2 empty), so no later `{` rescans it.
 _JS_NAMED_RE = re.compile(r"\{([^}]+)(\}|\Z)")
 _JS_NAMESPACE_RE = re.compile(r"\*\s+as\s+(\w+)")
-_JS_DEFAULT_RE = re.compile(r"^import\s+(\w+)(?:\s*,|\s+from)")
+_JS_DEFAULT_RE = re.compile(r"^import\s+(?:type\s+(?=\w+(?:\s*,|\s+from\b)))?(\w+)(?:\s*,|\s+from)")
+# The `type` of one specifier, not a name called `type` (`{ type as t }`).
+_JS_TYPE_SPECIFIER_RE = re.compile(r"(^|,)\s*type(?:of)?\s+(?!as\b)(?=[\w$])")
 _JS_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?(?:\*/|\Z)", re.S)
 # The `export` statements that name another module.
 _JS_REEXPORT_RE = re.compile(r"export\s*(?:type\s*)?(?:\*|\{[^{}]*\}\s*from\b)|export\s+import\b")
@@ -2392,6 +2408,7 @@ def _js_import_details(raw: str) -> list[ImportDetail]:
     named = _JS_NAMED_RE.search(JS_ATTRIBUTES_RE.sub("", raw))
     named = named if named and named[2] else None
     names = _JS_COMMENT_RE.sub("", named.group(1)) if named else ""
+    names = _JS_TYPE_SPECIFIER_RE.sub(r"\1", names)  # `{ type Foo }` binds `Foo`
     head = uncommented.lstrip()
     if head.startswith("export") and not _JS_EXPORT_CLAUSE_RE.match(head):
         names = ""  # `export function run() { a.b(); }`: a body, not a list of names
@@ -3396,6 +3413,8 @@ def _new_symbol(
     line = _name_line(src, node, name)
     if line > start_line:
         sym.name_line = line
+    if ntype == "assignment_expression":
+        sym.aliases = _js_chain_names(src, node)
     if lang in BINDING_LANGS:
         ret = node.child_by_field_name("return_type")
         if ret is not None:
@@ -3672,7 +3691,7 @@ class ChunkedParsedFile(ParsedFile):
 # Also in 39: values holding the other quote, cmd `set "K=v"` and `curl -u` passwords are redacted
 # in literals; what redacting a whole file finds leaves every parsed string, and `has_secrets`
 # marks a file whose chunks are scrubbed; HCL block names take no strings from a block's body.
-PARSE_CACHE_FORMAT = 39  # 39: a JS `var x = require(m).y` is an import of `y`; a JS import attribute (`with {..}`) names no module; also constructors are marked, no CR in signatures and docstrings, Ruby block parameters bind in their block, route paths keep their quotes, no call name that is source text, HCL docstrings no longer cross an earlier attribute, shadowed and function-local-import receivers, Ruby super, no names from exported bodies, a long JS/TS import keeps its `from`, the line of a symbol's name when below its first line; Scala `new X()` is a call of `X`, Kotlin `import a.b as c` records its alias, PHP calls and JS `new` record a namespaced name as written, C# `a?.M()` records its receiver, Swift `.x()` is marked an implicit member, line-based redaction rules for config, data and document files, `local` on a call of a declared local (compiled languages), Rust turbofish qualifiers inside macros, redaction of C array secrets, Jenkins parameter and Jinja defaults, SDK SecureString, wrapped kubernetes_secret maps, secrets passed by position (password fields, hash, HMAC and account calls), vendor-prefixed tokens, pairs, paren-less calls, decorated literals, comparisons, annotations, column defaults and getter bodies; 38: redaction of dotted and XML qualified keys, kubernetes_secret maps, camelCase flags, more secret-store commands, commented JWT calls; 37: redaction of qualified key names, #define, Terraform secret blocks, JWT calls, secret-manager commands, test Stripe keys, DSN passwords with @; 36: redaction of any secret-named flag, XML name/value attributes, Windows setters, pipes into secret stores, more escapes; 35: structural secret redaction (defaults, YAML subtrees, escaped tokens); 34: Kotlin `object : X by y() {}` reparse; 33: Rust lifetimes are no literal when redacting; 32: C++ `new X()` is a call of `X`; 31: C macro end_line; 30: string literals emptied in receiver heads, bases and other call facts; tokens inside names redacted; 29: preprocessor-blanked reparse (Swift/C# #if, C/C++ export macros), no keyword names; 28: default exports, TS ambient, PHP ?->, Ruby bare calls/DSL, @overload; 27: review round 3 (Swift extension kind; Rust generic impl names, type/union/macro_rules; C macros, `a::b` namespaces; Go/TS/Rust method signatures; Go func vars; Scala type/given); 26: route paths redacted, more secret rules; 25: review round 2 extraction (C/C++ operators, includes, typedefs; C# ctors, enums, members; PHP traits, enums, grouped use, include; Ruby mixins; Bash source; Swift init, protocols, modules; Java/Kotlin/Scala imports, annotations, Scala defs, Lua assigned functions); 24: 23's restriction undone (it dropped `got.extend` and zod's `inst._zod.parse`); 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
+PARSE_CACHE_FORMAT = 39  # 39: a chained `a.x = a.y = function` answers to both names; TypeScript `{ type Foo }` and `import type Foo from` bind `Foo`; a JS `var x = require(m).y` is an import of `y`; a JS import attribute (`with {..}`) names no module; also constructors are marked, no CR in signatures and docstrings, Ruby block parameters bind in their block, route paths keep their quotes, no call name that is source text, HCL docstrings no longer cross an earlier attribute, shadowed and function-local-import receivers, Ruby super, no names from exported bodies, a long JS/TS import keeps its `from`, the line of a symbol's name when below its first line; Scala `new X()` is a call of `X`, Kotlin `import a.b as c` records its alias, PHP calls and JS `new` record a namespaced name as written, C# `a?.M()` records its receiver, Swift `.x()` is marked an implicit member, line-based redaction rules for config, data and document files, `local` on a call of a declared local (compiled languages), Rust turbofish qualifiers inside macros, redaction of C array secrets, Jenkins parameter and Jinja defaults, SDK SecureString, wrapped kubernetes_secret maps, secrets passed by position (password fields, hash, HMAC and account calls), vendor-prefixed tokens, pairs, paren-less calls, decorated literals, comparisons, annotations, column defaults and getter bodies; 38: redaction of dotted and XML qualified keys, kubernetes_secret maps, camelCase flags, more secret-store commands, commented JWT calls; 37: redaction of qualified key names, #define, Terraform secret blocks, JWT calls, secret-manager commands, test Stripe keys, DSN passwords with @; 36: redaction of any secret-named flag, XML name/value attributes, Windows setters, pipes into secret stores, more escapes; 35: structural secret redaction (defaults, YAML subtrees, escaped tokens); 34: Kotlin `object : X by y() {}` reparse; 33: Rust lifetimes are no literal when redacting; 32: C++ `new X()` is a call of `X`; 31: C macro end_line; 30: string literals emptied in receiver heads, bases and other call facts; tokens inside names redacted; 29: preprocessor-blanked reparse (Swift/C# #if, C/C++ export macros), no keyword names; 28: default exports, TS ambient, PHP ?->, Ruby bare calls/DSL, @overload; 27: review round 3 (Swift extension kind; Rust generic impl names, type/union/macro_rules; C macros, `a::b` namespaces; Go/TS/Rust method signatures; Go func vars; Scala type/given); 26: route paths redacted, more secret rules; 25: review round 2 extraction (C/C++ operators, includes, typedefs; C# ctors, enums, members; PHP traits, enums, grouped use, include; Ruby mixins; Bash source; Swift init, protocols, modules; Java/Kotlin/Scala imports, annotations, Scala defs, Lua assigned functions); 24: 23's restriction undone (it dropped `got.extend` and zod's `inst._zod.parse`); 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
 
 
 def cache_entry(
@@ -3712,7 +3731,16 @@ def cache_entry(
                 {
                     k: v
                     for k, v in asdict(s).items()
-                    if k not in ("refs", "frameworks", "returns", "attr_types", "name_line", "ctor")
+                    if k
+                    not in (
+                        "refs",
+                        "frameworks",
+                        "returns",
+                        "attr_types",
+                        "name_line",
+                        "ctor",
+                        "aliases",
+                    )
                     or v
                 }
                 for s in pf.symbols

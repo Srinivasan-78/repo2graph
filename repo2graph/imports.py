@@ -1075,6 +1075,10 @@ _CJS_CLASS_RE = re.compile(r"class\s+(?!extends\b)([\w$]+)")
 _CJS_NAME_RE = re.compile(r"(?!require\b)([\w$]+)[ \t\r]*(?:;|$)", re.M)
 _CJS_DOTTED_RE = re.compile(r"([\w$]+\.[\w$]+)[ \t\r]*(?:;|$)", re.M)
 _CJS_FORWARD_RE = re.compile(rf"{_REQUIRE}(?:\.([\w$]+))?[ \t\r]*(?:;|$)", re.M)
+# `Object.assign(module.exports, require('./m'))`: every name of `./m`, like `export *`.
+_CJS_ASSIGN_RE = re.compile(
+    rf"^Object\.assign\(\s*(?:module\.)?exports\s*,\s*{_REQUIRE}\s*\)", re.M
+)
 
 # A module-level `name = value`, at column 0; `{n}` is the escaped name.
 _PY_VALUE = (
@@ -1088,9 +1092,17 @@ _JS_VALUE = (
 )
 _JS_DEFAULT_VALUE = (
     r"^export[ \t]+default[ \t]+(?!(?:async[ \t]+)?function\b|(?:abstract[ \t]+)?class\b)"
-    r"(?=[\w$.]+[ \t]*\()"
+    r"(?=\(|[\w$.]+(?:[ \t]*<[^()=;]*>)?[ \t]*\(|[\w$]+[ \t]+(?:as|satisfies)\b)"
 )
 _JS_WHOLE_VALUE = r"^module\.exports[ \t]*=(?![=>])(?=[ \t]*[\w$.]+[ \t]*\()"
+# The first argument of a call, or what `(B)` and `B as T` hold; never an arrow's parameter.
+_JS_GIVEN_RE = re.compile(
+    r"(?:^\s*|\(\s*)([A-Za-z_$][\w$]*)\s*(?![^()]*\)\s*(?::[^=()]*)?=>)(?=[),]|\s(?:as|satisfies)\b)"
+)
+_JS_MODULE_VALUE_RE = re.compile(
+    r"^(?:export[ \t]+)?(?:const|let|var)[ \t]+([A-Za-z_$][\w$]*)", re.M
+)
+_JS_CALL_HEAD_RE = re.compile(r"\s*(?:(?:new|await)\s+)?([A-Za-z_$][\w$]*)(?:\.[\w$]*)*\s*\(")
 _QUOTED_RE = re.compile("'[^'\\n]*'|\"[^\"\\n]*\"")
 # A module that can make up names at run time.
 _DYNAMIC_PY = re.compile(r"\b__getattr__\b|\bglobals\(\)|\bsetattr\(|\bsys\.modules\b")
@@ -1232,7 +1244,11 @@ def _cjs_object(
 ) -> None:
     """What `module.exports = {..}` hands out: names, a required module's, its own methods."""
     for entry in entries:
-        if pair := re.fullmatch(r"([\w$]+)(?:\s*:\s*([\w$]+(?:\.[\w$]+)?))?", entry):
+        if spread := re.fullmatch(r"""\.\.\.\s*require\(\s*['"]([^'"\n]+)['"]\s*\)""", entry):
+            forwards["*"].append(ImportDetail("", spread[1], "*"))
+        elif taken := re.fullmatch(rf"([\w$]+)\s*:\s*{_REQUIRE}(?:\.([\w$]+))?", entry):
+            forwards[taken[1]].append(ImportDetail("", taken[2], taken[3] or "="))
+        elif pair := re.fullmatch(r"([\w$]+)(?:\s*:\s*([\w$]+(?:\.[\w$]+)?))?", entry):
             if through := member(pair[2] or ""):
                 forwards[pair[1]].append(through)
             else:
@@ -1241,7 +1257,11 @@ def _cjs_object(
             found[method[1]].add(method[1])
             if not defs.get(method[1]):
                 defs[method[1]].extend(
-                    s for s in symbols if s.qualname == method[1] and s.kind == "method"
+                    s
+                    for s in symbols
+                    # `{ f: function () {} }` is kind "function": no name of the module,
+                    # but the one `const { f } = require(..)` takes from this export.
+                    if s.qualname == method[1] and s.kind in ("method", "function")
                 )
 
 
@@ -1283,10 +1303,16 @@ def _load_commonjs(
             forwards[key].append(ImportDetail("", forward[1], forward[2] or "="))
         elif named := _CJS_CLASS_RE.match(code, at) or _CJS_NAME_RE.match(code, at):
             found[key].add(named[1])
+            # `const api = {..}; module.exports = api` hands out what the object holds.
+            held = rf"^(?:const|let|var)\s+{re.escape(named[1])}\s*=\s*(?=\{{)"
+            if key == "=" and (literal := re.search(held, code, re.M)):
+                entries = _object_members(code, literal.end())
+                _cjs_object(entries, member, symbols, defs, found, forwards)
         elif _CJS_FUNCTION_RE.match(code, at):
             found[key].add(lhs)
         elif key == "=" and code.startswith("{", at):
             _cjs_object(_object_members(code, at), member, symbols, defs, found, forwards)
+    forwards["*"] += [ImportDetail("", module, "*") for module in _CJS_ASSIGN_RE.findall(code)]
     aliases |= set(found.get("=", ()))  # .. or before `module.exports = api`
     for alias in aliases:  # `api.f = ..` after `const api = module.exports = {}`
         for m in re.finditer(rf"^{re.escape(alias)}\.([\w$]+)\s*=(?![=>])[ \t]*", code, re.M):
@@ -1417,6 +1443,7 @@ class ReceiverResolver:
         self._members: dict[tuple[str, str], Value | None] = {}
         self._depth = 0
         self._chains: dict[str, tuple[list[str], bool]] = {}
+        self._module_values: dict[str, set[str]] = {}  # JS/TS file -> its `const` names
         self._subs: dict[str, list[str]] | None = None
         self._sub_names: dict[str, set[str]] = {}
         self._subs_memo: dict[str, list[str]] = {}
@@ -1657,6 +1684,10 @@ class ReceiverResolver:
             return through.pop()
         if through:
             return None
+        if name != "=" and "=" in exports:  # `module.exports = require('./m')`: its names
+            whole = self.name(rel, "=", True)
+            if whole is not None and whole.kind == "mod":
+                return self.name(whole.ref, name, True)
         if self._defs[rel].get(name) or self._imports[rel].get(name):
             return self.name(rel, name)  # CommonJS and forms the regexes miss
         return None
@@ -1872,7 +1903,24 @@ class ReceiverResolver:
             bound = True
             # `f = wraps(other.f)` may hand out that very function.
             again = rf"(?<![\w$]){re.escape(name)}(?![\w$])|\brequire\(|\bimport\("
-            closed &= re.search(again, _QUOTED_RE.sub("", value)) is None
+            code = _QUOTED_RE.sub("", value)
+            closed &= re.search(again, code) is None
+            if not python:
+                head = _JS_CALL_HEAD_RE.match(code)
+                known = head is None or head[1] == "Object" or self._of_repo(rel, head[1])
+                package = not known and bool(head and self._imports[rel].get(head[1]))
+                # `const { f } = api`, `ok ? f : g`: made of the repository's own things,
+                # it may hand out any of them. A package's call (`axios.create({..})`) does not.
+                if name not in ("default", "=") and not package:
+                    words = set(re.findall(r"(?<![\w$.])[A-Za-z_$][\w$]*", code)) - {name}
+                    closed &= not any(self._of_repo(rel, w) for w in words)
+                # `export default memo(B)` hands out `B`, whatever it is imported as. A call
+                # of a name nothing binds says nothing.
+                if known or package:
+                    given = _JS_GIVEN_RE.findall(code.split(";", 1)[0])
+                    held = [g for g in given if self._defs[rel].get(g) or self._imports[rel].get(g)]
+                    if held and held[-1] != name:  # `memo(map)(B)`: the last one
+                        todo.append((rel, held[-1]))
         if not defs and not exports:
             stars = self._stars[rel] if python else self._exports[rel].get("*", [])
             for d in stars:
@@ -1887,6 +1935,16 @@ class ReceiverResolver:
             return False
         dynamic = _DYNAMIC_PY if python else _DYNAMIC_JS
         return closed and (bool(defs) or dynamic.search(text) is None)
+
+    def _of_repo(self, rel: str, name: str) -> bool:
+        """Whether the JS/TS module `rel` holds `name` as its own or another repository file's."""
+        if rel not in self._module_values:
+            self._module_values[rel] = set(_JS_MODULE_VALUE_RE.findall(self.text(rel) or ""))
+        return (
+            name in self._module_values[rel]
+            or bool(self._defs[rel].get(name))
+            or any(self._import_file(rel, d) for d in self._imports[rel].get(name, ()))
+        )
 
     # ---- expressions ----
     def step(self, value: Value, attr: str) -> Value | None:

@@ -161,6 +161,13 @@ makes keeping it current a release-blocking step rather than a good intention.
 - Java, C# and C++ constructors are told from methods and functions that only share the class or
   namespace name, and more declared targets resolve: Ruby superclasses and block parameters, C#
   receivers beside an external base, Lua nested functions, Rust inline-module re-exports.
+- JavaScript and TypeScript: calls resolve through wrapped default exports (`memo(B)`,
+  `connect(map)(B)`), CommonJS barrels, functions in an exported object, `import { type Foo }` and
+  chained names (`res.set = res.header = function`). A name made from the repository's own values
+  (`const { f } = api`) keeps a low-confidence link instead of being called external.
+- A call on a parameter or local named like an imported module (`path`, `console`) keeps its link. In
+  Ruby `K.s` never means another module's `K`, and in PHP and Ruby a class's own method hides the
+  inherited one.
 - Signatures and docstrings from CRLF files hold no carriage returns.
 
 #### Build, index and discovery
