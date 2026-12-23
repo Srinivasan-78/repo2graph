@@ -285,6 +285,22 @@ def test_only_the_exact_text_scanned_is_vouched_for():
     assert later.digests == first.digests  # and vouched for again next time
 
 
+def test_a_clean_text_is_scanned_again_under_another_extension():
+    """`.csv` and `.http` read as one kind of file, but only `.http` has the header rule."""
+    from types import SimpleNamespace
+
+    from repo2graph.chunks import _process_chunk_content
+
+    text = "Authorization: Basic admin " + "Zk39" + "dmXq"
+    first = SimpleNamespace(clean_texts=CleanTexts(), stats={"redacted_secret_chunks": 0})
+    assert _process_chunk_content(text, "n", "a.csv", "redact-match", first) == (text, 0)
+    later = SimpleNamespace(
+        clean_texts=CleanTexts(first.clean_texts.digests), stats={"redacted_secret_chunks": 0}
+    )
+    redacted, found = _process_chunk_content(text, "n", "a.http", "redact-match", later)
+    assert found == 1 and redacted and "Zk39" not in redacted
+
+
 # ---------- the index an MCP server builds ----------
 
 

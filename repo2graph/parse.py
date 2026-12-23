@@ -1602,7 +1602,8 @@ def _scrub_parsed(parsed: ParsedFile, source: bytes, redact: bool) -> ParsedFile
     parsed.has_secrets = True
     # an imported path or name is already redacted in its own statement, and names an edge
     imported = {v for d in parsed.import_details for v in (d.module, d.name, d.alias)}
-    named += [v for v in secrets if v in imported]
+    literals = named  # names in code elsewhere, but not in their strings and comments
+    named = named + [v for v in secrets if v in imported]
     secrets = [v for v in secrets if v not in imported]
     for sym in parsed.symbols:
         for name, value in vars(sym).items():
@@ -1610,12 +1611,12 @@ def _scrub_parsed(parsed: ParsedFile, source: bytes, redact: bool) -> ParsedFile
                 sym.docstring = _without(value, secrets + named, [])
             else:
                 setattr(sym, name, _without(value, secrets, named))
-    parsed.imports = _without(parsed.imports, secrets, [])
+    parsed.imports = _without(parsed.imports, secrets, literals)
     for detail in parsed.import_details:
-        detail.raw = _without(detail.raw, secrets, [])
-        detail.module = _without(detail.module, secrets, [])
-        detail.name = _without(detail.name, secrets, [])
-        detail.alias = _without(detail.alias, secrets, [])
+        detail.raw = _without(detail.raw, secrets, literals)
+        detail.module = _without(detail.module, secrets, literals)
+        detail.name = _without(detail.name, secrets, literals)
+        detail.alias = _without(detail.alias, secrets, literals)
     return parsed
 
 
@@ -2226,6 +2227,8 @@ _JS_NAMED_RE = re.compile(r"\{([^}]+)(\}|\Z)")
 _JS_NAMESPACE_RE = re.compile(r"\*\s+as\s+(\w+)")
 _JS_DEFAULT_RE = re.compile(r"^import\s+(\w+)(?:\s*,|\s+from)")
 _JS_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?(?:\*/|\Z)", re.S)
+# The `export` statements that name another module.
+_JS_REEXPORT_RE = re.compile(r"export\s*(?:type\s*)?(?:\*|\{[^{}]*\}\s*from\b)|export\s+import\b")
 # The `export` statements whose braces list names.
 _JS_EXPORT_CLAUSE_RE = re.compile(
     r"export\s*(?:type\s*)?[{*]|export\s*=|export\s+(?:import|default|const|let|var)\s*\{"
@@ -2392,6 +2395,8 @@ def _js_import_details(raw: str) -> list[ImportDetail]:
     head = uncommented.lstrip()
     if head.startswith("export") and not _JS_EXPORT_CLAUSE_RE.match(head):
         names = ""  # `export function run() { a.b(); }`: a body, not a list of names
+    if head.startswith("export") and not _JS_REEXPORT_RE.match(head):
+        module = ""  # a quoted string in an exported body is data, not a specifier
     if names and not raw.lstrip().startswith(("import", "export")):
         names = re.sub(r"(?<!\s)\s*:\s*", " as ", names)  # `{ add: plus } = require(...)`
     details = _named_imports(raw, names, module)
@@ -3662,6 +3667,8 @@ class ChunkedParsedFile(ParsedFile):
 # differ from a full one. The per-version history is in git.
 # Also in 39: a called function literal is no longer recorded as a call named by its body text.
 # Also in 39: imports and literals of malformed input (unclosed quotes and comments) are read once.
+# Also in 39: a JS/TS export without a `from` names no module, and import details drop quoted
+# copies of a secret that is also a name.
 # Also in 39: values holding the other quote, cmd `set "K=v"` and `curl -u` passwords are redacted
 # in literals; what redacting a whole file finds leaves every parsed string, and `has_secrets`
 # marks a file whose chunks are scrubbed; HCL block names take no strings from a block's body.

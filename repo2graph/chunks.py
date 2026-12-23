@@ -36,8 +36,9 @@ def _process_chunk_content(
     from .security import _file_kind, count_hidden_unicode
 
     clean = getattr(g, "clean_texts", None)
-    # Clean is per format: a `.py` line that scans clean may not in a `.yml`.
-    cache = "chunk:" + _file_kind(path)
+    # Clean is per format: a `.py` line that scans clean may not in a `.yml`, nor a
+    # `.csv` one in a `.http`, which read as one kind but have rules of their own.
+    cache = f"chunk:{_file_kind(path)}:{path.rpartition('.')[2].lower()}"
     if clean is not None and clean.knows(cache, text):
         return text, 0
     hidden = count_hidden_unicode(text)

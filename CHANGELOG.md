@@ -127,6 +127,14 @@ makes keeping it current a release-blocking step rather than a good intention.
   short random value in a `token` or `key` table column are redacted. `npmrc.example` and similar names
   are read as config files, a `sasl_passwd` file is skipped, and a quoted CSV cell holding newlines no
   longer ends the table.
+- A secret inside an exported JS or TS body no longer stays in `parse.cache.json`. The value a
+  secret-named getter returns is redacted below a docstring or earlier statements, and a password
+  argument or fallback is when the expression wraps onto more lines.
+- Also redacted: HubSpot and Figma tokens by their prefix, the secret passed to `cookieParser`,
+  `twilio` and `Net::SMTP.start`, passwords after a `b`, `r`, `u` or `@` string prefix, R `<-` and
+  Elixir `@name` assignments, and quoted secrets shaped like `$Name` or a dotted path.
+- A chunk an earlier build found clean is scanned again when the same text turns up under another file
+  extension, whose rules may differ.
 - `query` redacts both halves of a private key split across two chunks.
 
 #### Call graph and symbols
