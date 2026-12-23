@@ -32,6 +32,7 @@ from functools import lru_cache, partial
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from . import safeio
 from .edgemeta import (
     constructor_class,
     counts_as_call,
@@ -757,9 +758,8 @@ _WALKED_EDGE_TYPES = ("TESTS", "CALLS", "INHERITS", "ROUTES_TO", "USES_FIXTURE",
 def _read_json(index_dir: str | Path, name: str) -> dict[str, Any]:
     """An index artifact as a dict; {} when it is missing or unreadable."""
     try:
-        with open(artifact_path(index_dir, name), encoding="utf8") as fh:
-            data = json.load(fh)
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        data = safeio.loads(safeio.read_regular(artifact_path(index_dir, name)).decode("utf8"))
+    except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -1684,10 +1684,7 @@ def _uses_pytest_relaxed(root: str | Path | None) -> bool:
         "requirements-dev.txt",
         "requirements.txt",
     ):
-        try:
-            text = (Path(root or ".") / name).read_text("utf8", "replace")
-        except OSError:
-            continue
+        text = safeio.read_text(Path(root or ".") / name) or ""
         if re.search(r"pytest[-_]relaxed", text, re.IGNORECASE):
             return True
     return False
@@ -1754,7 +1751,7 @@ def _pytest_section(start: str | Path | None) -> dict[str, Any]:
                 continue
             try:
                 if name.endswith(".toml"):
-                    node: Any = tomllib.loads(f.read_text(encoding="utf-8"))
+                    node: Any = tomllib.loads(safeio.read_text(f) or "")
                     for key in (section,) if section else ("tool", "pytest"):
                         node = node.get(key) if isinstance(node, dict) else None
                     if not section and isinstance(node, dict):
@@ -1763,7 +1760,7 @@ def _pytest_section(start: str | Path | None) -> dict[str, Any]:
                         continue
                     return node
                 cp = configparser.ConfigParser(interpolation=None)
-                cp.read(f, encoding="utf-8")
+                cp.read_string(safeio.read_text(f) or "")
                 if not cp.has_section(section):
                     continue
                 # pytest stops at the first config that has the section, set or not.
@@ -2427,8 +2424,8 @@ def _holder_readers(index: Any, walk: _TestWalk, files: set[str]) -> set[str]:
 def _source(root: Any, path: str) -> str | None:
     """A file's text, read once per `find_affected_tests` run (which clears the cache)."""
     try:
-        return (Path(root or ".") / path).read_text("utf8", "replace")
-    except (OSError, TypeError):
+        return safeio.read_text(Path(root or ".") / path)
+    except TypeError:
         return None
 
 
@@ -2824,10 +2821,7 @@ def _defined_now(root: Any, rel: str, name: str, syms: list[Record], hit: list[s
 
 def _rspec_requires(root: Any) -> set[str]:
     """`spec/<name>.rb` for each `--require <name>` in the repo's `.rspec`."""
-    try:
-        text = (Path(root) / ".rspec").read_text("utf8", "replace") if root else ""
-    except OSError:
-        return set()
+    text = (safeio.read_text(Path(root) / ".rspec") or "") if root else ""
     return {f"spec/{name.removesuffix('.rb')}.rb" for name in _RSPEC_REQUIRE_RE.findall(text)}
 
 
@@ -3321,14 +3315,7 @@ class _TestWalk:
         (`bp` of `@bp.route`, `router` of `@router.get`)."""
         node = self.index.store.node(nid) or {}
         names = {str(node.get("name") or nid.rpartition(".")[2].rpartition("::")[2])}
-        try:
-            lines = (
-                (Path(self.root or ".") / self._path_of(nid))
-                .read_text("utf8", "replace")
-                .splitlines()
-            )
-        except (OSError, TypeError):
-            lines = []
+        lines = (_source(self.root, self._path_of(nid)) or "").splitlines()
         i = int(node.get("start_line") or 1) - 2
         while 0 <= i < len(lines) and lines[i].lstrip().startswith(("@", ")")):
             if m := re.match(r"\s*@([A-Za-z_]\w*)\.", lines[i]):
@@ -4248,7 +4235,7 @@ def _prev_commit_sha(outdir: str | Path) -> str | None:
     if not idx_path.exists():
         return None
     try:
-        data = json.loads(idx_path.read_text(encoding="utf8"))
+        data = safeio.loads(safeio.read_regular(idx_path).decode("utf8"))
     except (OSError, ValueError):
         return None
     sha = data.get("commit") if isinstance(data, dict) else None

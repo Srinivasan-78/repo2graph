@@ -1162,6 +1162,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise
         diagnostic(f"repo2graph: error: {exc}")
         return 1
+    except OSError as exc:  # a path that cannot be read or written: report it, no traceback
+        if os.environ.get("REPO2GRAPH_DEBUG"):
+            raise
+        diagnostic(f"repo2graph: error: {exc}")
+        return 1
 
 
 if __name__ == "__main__":

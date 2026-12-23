@@ -12,6 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from . import safeio
 from .events import diagnostic
 from .integrity import run_git
 from .parse import (
@@ -38,9 +39,8 @@ def _is_index_dir(d: Path) -> bool:
             return False
         import json
 
-        with open(manifest, encoding="utf8", errors="replace") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError):
+        data = json.loads(safeio.read_text(manifest) or "")
+    except (OSError, ValueError, RecursionError):
         return False
     return isinstance(data, dict) and str(data.get("format", "")).startswith(INDEX_MARKER_FORMAT)
 

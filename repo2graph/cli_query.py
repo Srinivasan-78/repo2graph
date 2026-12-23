@@ -10,6 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from . import safeio
 from .cli_common import (
     DefaultIndex,
     _effective_exclude,
@@ -599,7 +600,7 @@ def cmd_embed(args: argparse.Namespace) -> int | None:
     try:
         manifest_path = artifact_path(out, "manifest.json")
         if manifest_path.exists():
-            manifest = json.loads(manifest_path.read_text(encoding="utf8", errors="replace"))
+            manifest = safeio.loads(safeio.read_regular(manifest_path).decode("utf8", "replace"))
             if isinstance(manifest, dict):
                 build_id = manifest.get("build_id") or None
     except (OSError, ValueError):
@@ -861,11 +862,11 @@ def cmd_stats(args: argparse.Namespace) -> int | None:
     out = Path(args.out)
     path = _require_index(out, "stats.json")
     try:
-        raw = path.read_text(encoding="utf8")
-        data = json.loads(raw)
+        raw = safeio.read_regular(path).decode("utf8")
+        data = safeio.loads(raw)
         if not isinstance(data, dict):
             raise ValueError("stats.json is not a JSON object")
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         raise _corrupt_index(out, exc) from None
     if getattr(args, "json", False) or getattr(args, "format", "json") == "json":
         _emit(raw)

@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from . import safeio
 from .chunks import iter_chunks
 from .cli_common import PARSE_TIMEOUT_S, _effective_exclude, _emit, _with_repo_config, parse_formats
 from .events import diagnostic, shell_arg
@@ -106,9 +107,7 @@ def auto_build(args: argparse.Namespace, repo: Path, out: Path) -> None:
         from .tasks import AUTO_BUILD_GITIGNORE
 
         ignore = out / ".gitignore"
-        if not ignore.exists() or ignore.read_text(encoding="utf8", errors="replace") in (
-            LOCAL_GITIGNORES
-        ):
+        if not os.path.lexists(ignore) or safeio.read_text(ignore) in (LOCAL_GITIGNORES):
             with atomic_write(ignore, "w", encoding="utf8", newline="\n") as fh:
                 fh.write(AUTO_BUILD_GITIGNORE)
 

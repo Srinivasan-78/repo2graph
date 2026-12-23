@@ -58,6 +58,10 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- A directory, FIFO, device or deeply nested file under a manifest, config or index name
+  (`go.mod`, `Cargo.toml`, `tsconfig.json`, `agent/nodes.jsonl`, ...) no longer crashes or hangs
+  a build or a query; a `go.mod` with a bare `module` line, and an unparseable jest or vitest
+  JSON config during affected-test selection, no longer raise.
 - VS Code extension: rows for external modules are plain text instead of links that only warned, and a late reply no longer replaces the message for the file now in the editor. Docs and the CLI help now say Django `urlpatterns` routes get `ROUTES_TO` edges, and the environment variable table, the MCP `kind` filter and the module table are corrected.
 - `diff --affected-tests` no longer selects every reader of a class when only the inside of one of its methods changed, and it now follows a module-level call through a longer dotted path (`app.u.build_table()`) and a Rust associated constant initialised by a call. It also no longer misses the tests reading a field deleted beside an edited method, a PHP class constant read from the same namespace without a `use`, or an edited Rust associated constant.
 - Secrets passed by position are now redacted: passwords typed into password fields in UI tests, literals given to password hashing and verification calls, HMAC keys (Go, PHP, Ruby, Python, .NET, Rust), `create_user`, Firebase sign-in and LDAP bind passwords, and the .NET and Ruby forms of an SSM `SecureString` parameter.
