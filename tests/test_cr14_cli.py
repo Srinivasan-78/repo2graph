@@ -100,3 +100,24 @@ def test_find_symbol_hides_a_secret_directory_node(tmp_path, monkeypatch):
     assert "dir:src/zephyr" in retrieval.tool_repo_find_symbol(Index(out), "zephyr")
     monkeypatch.setitem(common.SECRET_RULES, "dirs", ["zephyr"])
     assert "zephyr" not in retrieval.tool_repo_find_symbol(Index(out), "zephyr")
+
+
+def test_a_class_left_out_for_its_packed_method_is_not_reported_as_cut_by_the_budget(tmp_path):
+    """No budget brings such a class back, so "raise --budget" would be false."""
+    repo, out = tmp_path / "repo", tmp_path / "idx"
+    repo.mkdir()
+    (repo / "m.py").write_text(
+        "class Store:\n"
+        "    def __init__(self):\n"
+        "        self.items = {}\n\n"
+        "    def put(self, key, value):\n"
+        "        self.items[key] = value\n\n\n"
+        "def run():\n"
+        "    store = Store()\n"
+        "    store.put(1, 2)\n",
+        encoding="utf8",
+    )
+    build_index(repo, out)
+    pack = Index(out).pack_context("run put", budget_chars=200_000)
+    assert "def put" in pack["markdown"] and "def __init__" not in pack["markdown"]
+    assert pack["omitted_chunk_count"] == 0 and not pack["budget_exhausted"]

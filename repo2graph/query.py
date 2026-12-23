@@ -445,7 +445,9 @@ def _shown_by(
     """Which packed chunk shows candidate *c*, or None when none does.
 
     Itself, a whole symbol holding it, a packed class of its file holding it,
-    or a copy of its code (`admitted` maps packed code to its chunk).
+    a method of it that was packed instead (`_fit_pack` then leaves the class
+    out at every budget), or a copy of its code (`admitted` maps packed code to
+    its chunk).
     """
     start, end = c.get("start_line") or 0, c.get("end_line") or 0
     for i, (p, _text) in enumerate(picked):
@@ -469,6 +471,8 @@ def _shown_by(
         code = " ".join((f.get("text") or "").split())
         if len(code) >= MIN_COPY_CHARS and code in admitted:
             return admitted[code]
+        if held := _held_by(f, picked):
+            return min(held)
     return None
 
 

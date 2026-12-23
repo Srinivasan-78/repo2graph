@@ -58,6 +58,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- `rag` no longer says matching blocks did not fit the budget, at any budget size, when a class was
+  left out only because its matching method is already in the pack.
 - The MCP server no longer answers "foreign index", "build was interrupted" or "the index directory
   is gone" when a call lands while a build is swapping the new index into place.
 - MCP `repo_find_symbol` hides a `--secret-dir` directory's own node, as the other tools do.
