@@ -317,6 +317,14 @@ def _after_parens(text: str, start: int) -> str:
     return ""
 
 
+def _signature_lines(lines: list[str]) -> int:
+    """How many of a function's lines its parameter list takes."""
+    if "(" not in lines[0]:
+        return 1
+    text = "\n".join(lines)
+    return text[: len(text) - len(_after_parens(text, text.index("(")))].rstrip().count("\n") + 1
+
+
 def _return_type(lang: str, signature: str, name: str) -> str:
     """The type a signature says `name` returns, or "": not written, several, or qualified."""
     m = re.search(rf"(?<![\w$]){re.escape(name)}[ \t]*(?:[<\[][^()]*[>\]])?[ \t]*\(", signature)
@@ -2085,7 +2093,7 @@ class _CallResolver:
         self._file_scans: dict[tuple[str, str, frozenset[str]], set[str]] = {}
         self._span_scans: dict[tuple[str, int, int, str, frozenset[str]], set[str]] = {}
         self._field_memo: dict[tuple[str, str, str, frozenset[str]], set[str]] = {}
-        self._class_bodies: dict[str, tuple[list[str], list[str]]] = {}  # class -> (kept, all)
+        self._class_bodies: dict[str, tuple[list[str], list[str], set[int]]] = {}  # per class
         self._spans: dict[str, list[tuple[int, int, str]]] = {}  # file -> its functions
         self.imported_files: dict[str, set[str]] = defaultdict(set)
         for e in g.edges:
@@ -2553,13 +2561,12 @@ class _CallResolver:
         """Declared types of `name` (`prefix` empty) or of the field `prefix.name`."""
         lang = self.parsed[rel].lang
         if prefix:
+            # A field is typed by its owner's declarations only, never by a function's local.
             if prefix in ("self", "this", "$this"):
                 owners = {_rust_owner(_last_segment(_untemplated(sym.parent or "")))} - {""}
-            else:
-                owners = self._receiver_types(rel, prefix, sym)
-            fields = [self._field_types(rel, o, name, keep) for o in owners]
-            if found := set().union(*(f for f in fields if f)):
-                return found
+            else:  # `Registry.pool`: an untyped prefix may be the class itself
+                owners = self._receiver_types(rel, prefix, sym) or {prefix}
+            return set().union(*(self._field_types(rel, o, name, keep) for o in owners))
         else:
             enclosing = [(a, b) for a, b, _ in self._functions(rel) if a <= sym.start_line <= b]
             implicit = lang in _IMPLICIT_FIELD_LANGS
@@ -2678,11 +2685,26 @@ class _CallResolver:
                 for a, b, fn in self._functions(rel)
                 if first <= a and b <= last and fn not in keep
             ]
+            built = {
+                n - first
+                for a, b, fn in self._functions(rel)
+                if first <= a and b <= last and fn in keep
+                for n in range(a + _signature_lines(lines[a - 1 : b]), b + 1)
+            }
             self._class_bodies[cid] = (
                 _blank_lines(lines, inner)[first - 1 : last],
                 lines[first - 1 : last],
+                built,
             )
-        kept, body = self._class_bodies[cid]
+        kept, body, built = self._class_bodies[cid]
+        lang = self.parsed[str(self.g.nodes[cid].get("path"))].lang
+        # A constructor's own local is no field: `Wrong db = ...`, `var db`, `db = X()`.
+        # A line with a modifier declares a field there (`public Level $level = x`).
+        pattern = _declaration_re(lang, name)
+        if lang in _TYPE_FIRST_LANGS:
+            pattern += rf"|[\w>\]*&][ \t]+[*&]?{re.escape(name)}[ \t]*[=;]"
+        local = re.compile(rf"(?!.*\b(?:public|private|protected|readonly)\b).*?(?:{pattern})")
+        kept = ["" if i in built and local.match(ln) else ln for i, ln in enumerate(kept)]
         assigned = re.compile(rf"(?:self|this)(?:\.|->){re.escape(name.lstrip('$'))}\s*[:=]")
         return "\n".join(kept + [ln for ln in body if assigned.search(ln)])
 
