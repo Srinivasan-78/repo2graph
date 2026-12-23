@@ -82,6 +82,7 @@ _LOCAL: dict[str, dict[str, tuple[str, str]]] = {
         "tuple": ("", "var (a, zz) = mk()\n zz()"),
         "second": ("", "let a = 1, zz = mk()\n zz()"),
         "if_let": ("", "if let zz = mk() { zz() }"),
+        "if_let_later_clause": ("", "if let zz = mk(), zz() {}"),
         "if_shorthand": ("", "if let zz { zz() }"),
         "guard": ("", "guard let zz = mk() else { return }\n zz()"),
         "while_let": ("", "while let zz = mk() { zz() }"),
@@ -220,6 +221,7 @@ _REPO: dict[str, dict[str, tuple[str, str]]] = {
         "string": ("", 'use("{ zz -> }")\n zz()'),
         "assignment": ("", "zz = mk()\n zz()"),
         "named_argument": ("", "use(zz = 1)\n zz()"),
+        "own_for": ("", "for (zz in zz()) { use(zz) }"),
     },
     "swift": {
         "function_type": ("f: (Zz) -> Void", "f(Zz())"),
@@ -236,6 +238,12 @@ _REPO: dict[str, dict[str, tuple[str, str]]] = {
         "comment": ("", "// let zz = 1\n zz()"),
         "string": ("", 'use("zz in")\n zz()'),
         "argument_label": ("", "use(zz: 1)\n zz()"),
+        "own_if_let": ("", "if let zz = zz() { use(zz) }"),
+        "own_guard": ("", "guard let zz = zz() else { return }"),
+        "own_while_let": ("", "while let zz = zz() { use(zz) }"),
+        "own_if_case": ("", "if case .some(let zz) = zz() { use(zz) }"),
+        "own_for": ("", "for zz in zz() { use(zz) }"),
+        "implicit_member": ("zz: Int", "use(kind: .zz(zz))"),
     },
     "scala": {
         "case_type": ("s: Any", "s match { case c: Zz => Zz() }"),
@@ -266,6 +274,7 @@ _REPO: dict[str, dict[str, tuple[str, str]]] = {
         "return": ("", "if (ok) return zz; zz();"),
     },
     "cpp": {
+        "global_scope": ("Callback zz", "::zz();"),
         "template_argument": ("", "std::vector<zz> v; zz();"),
         "std_function_signature": ("", "std::function<void(zz)> f = mk(); zz();"),
         "static_cast": ("", "auto a = static_cast<zz>(b); zz();"),
@@ -391,6 +400,12 @@ def test_a_qualified_trait_path_in_a_macro_is_still_recorded() -> None:
         ("make", ""),
         ("d", "a::b::c"),
     }
+
+
+def test_a_local_does_not_take_a_macro_of_its_name() -> None:
+    code = b"fn t() { let zz = 1; zz!(); }"
+    calls = parse_source(code, "rust").symbols[0].call_details
+    assert [c.get("local") for c in calls] == [None]
 
 
 def _cpu(root: Path, names: int) -> float:

@@ -1688,8 +1688,11 @@ def _kotlin_names(node: Node) -> Iterator[_Binding]:
     t, end = node.type, node.end_byte
     if t in ("property_declaration", "when_subject", "lambda_parameters"):
         yield from ((n, end) for n in _kotlin_declared(node))
-    elif t == "for_statement":
-        yield from ((n, node.start_byte) for n in _kotlin_declared(node))
+    elif t == "for_statement":  # `for (x in x())` calls the outer `x`
+        parts = node.children
+        head = next((i for i, c in enumerate(parts) if c.type == ")"), 0)
+        after = parts[head].end_byte if head else node.start_byte
+        yield from ((n, after) for n in _kotlin_declared(node))
     elif t in ("function_declaration", "anonymous_function", "secondary_constructor"):
         for params in node.named_children:
             if params.type == "function_value_parameters":
@@ -1734,19 +1737,28 @@ def _swift_names(node: Node) -> Iterator[_Binding]:
         binding = t in ("property_declaration", "for_statement")
         for c in node.named_children:
             if c.type == "pattern":
-                after = {"for_statement": node.start_byte, "property_declaration": end}.get(
-                    t, c.end_byte
-                )
+                after = end if t == "property_declaration" else c.end_byte
+                if t == "for_statement":  # `for x in x()` calls the outer `x`
+                    of = node.child_by_field_name("collection")
+                    after = (of or c).end_byte
                 yield from ((n, after) for n in _swift_pattern(c, binding))
     elif t in ("if_statement", "guard_statement", "while_statement"):
-        binding = False
+        binding = value_next = False
+        waiting: list[Node] = []  # bound names whose `= value` has not been passed
         for i, c in enumerate(node.children):
             binding = binding or c.type == "value_binding_pattern"
-            after = end if t == "guard_statement" else c.end_byte
-            if node.field_name_for_child(i) == "bound_identifier" and c.is_named:
-                yield c, after
+            if c.type == "=":
+                value_next = True
+            elif value_next and c.is_named:  # `if let x = x()` calls the outer `x`
+                yield from ((n, end if t == "guard_statement" else c.end_byte) for n in waiting)
+                waiting, value_next = [], False
+            elif node.field_name_for_child(i) == "bound_identifier" and c.is_named:
+                waiting.append(c)
             elif c.type == "pattern":
-                yield from ((n, after) for n in _swift_pattern(c, binding))
+                waiting += _swift_pattern(c, binding)
+            elif c.type in (",", "{") and waiting:  # `if let x {`: no value
+                yield from ((n, end if t == "guard_statement" else c.start_byte) for n in waiting)
+                waiting = []
 
 
 def _scala_pattern(node: Node, constants: bool) -> Iterator[Node]:
@@ -1838,6 +1850,8 @@ def _csharp_names(node: Node) -> Iterator[_Binding]:
             yield from ((n, end) for n in _idents(first, ("identifier",)))
     elif t in ("declaration_expression", "declaration_pattern", "var_pattern"):
         yield from ((n, end) for n in _fields(node, "name"))
+    elif t == "parenthesized_variable_designation":  # `var (a, b) = f();`
+        yield from ((n, end) for n in _idents(node, ("identifier",)))
     elif t in ("recursive_pattern", "catch_declaration", "from_clause"):
         yield from ((n, end) for n in _fields(node, "name"))
     elif t == "let_clause" and node.named_children:
