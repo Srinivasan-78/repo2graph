@@ -26,6 +26,7 @@ LEAKS = [
     ("a.sh", f"PASSWORD=\\\n{X}{T}\n"),
     (".envrc", f"export API_KEY={X}&{T}\n"),
     ("a.fish", f"set -gx API_KEY {S}\n"),
+    ("a.fish", f'set -x API_KEY "{S}"\n'),
     ("Dockerfile", f"ENV PASSWORD \\\n    {X}{T}\n"),
     # registry and login files under another name
     ("npmrc.example", f"_password={X}&{T}\n"),

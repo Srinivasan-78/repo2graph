@@ -5640,7 +5640,7 @@ _PROSE_ENTRY_RE = re.compile(
 #: `setx NAME value` (cmd) and `set -gx NAME value` (fish).
 _SHELL_SET_RE = re.compile(
     r"(?im)^[ \t]*+(?:setx(?:[ \t]+/m)?|set(?:[ \t]+-[a-z]++){1,3})[ \t]+"
-    r"(?P<name>[A-Za-z_]\w{0,80}+)[ \t]+(?=[^\s\"'-])"
+    r"(?P<name>[A-Za-z_]\w{0,80}+)[ \t]+(?=[^\s-])"
 )
 #: A value the shell fills in (`$TOKEN`, `$(cmd)`, `%1`, `!VAR!`). cmd never expands `$`.
 _SHELL_EXPANSION_RE = re.compile(r"[$`(\[{<]|%[^%\s]++%|%~?\d|%%|![^!\s]++!")
