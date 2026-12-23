@@ -748,7 +748,8 @@ def format_status(report: dict[str, Any]) -> str:
     fresh = report["freshness"]
 
     mark = {"current": "[CURRENT]", "stale": "[STALE]", "unknown": "[UNKNOWN]"}[fresh["status"]]
-    mark = mark if idx.get("intact", True) else "[CORRUPT] run `repo2graph doctor`"
+    doctor = f"[CORRUPT] run `repo2graph doctor {shell_arg(idx['path'])}`"
+    mark = mark if idx.get("intact", True) else doctor
     if idx.get("incomplete"):
         mark += " [INCOMPLETE]"
     lines = [
