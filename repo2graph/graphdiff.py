@@ -1595,7 +1595,9 @@ def pytest_python_files(start: str | Path | None) -> tuple[str, ...]:
 
 
 def _ini_list(value: Any) -> tuple[str, ...]:
-    return tuple(value.split() if isinstance(value, str) else map(str, value or ()))
+    if isinstance(value, str):
+        return tuple(value.split())
+    return tuple(map(str, value)) if isinstance(value, list) else ()
 
 
 @lru_cache(maxsize=4096)

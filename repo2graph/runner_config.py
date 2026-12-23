@@ -126,7 +126,7 @@ def _addopts(root: Any, files: list[str]) -> Iterator[tuple[str, list[str]]]:
                 value = shlex.split(value)
             except ValueError:
                 value = value.split()
-        yield folder, [str(v) for v in value]
+        yield folder, [str(v) for v in value] if isinstance(value, list) else []
 
 
 def _option_values(args: list[str], flag: str) -> Iterator[str]:
@@ -589,8 +589,9 @@ def _angular_refs(root: Any, rel: str) -> list[str]:
     projects = _load_json(root, rel).get("projects")
     for project in projects.values() if isinstance(projects, dict) else ():
         if isinstance(project, dict):
-            targets = project.get("architect") or project.get("targets") or {}
-            out += _strings((targets.get("test") or {}).get("options"))
+            targets = project.get("architect") or project.get("targets")
+            test = targets.get("test") if isinstance(targets, dict) else None
+            out += _strings(test.get("options") if isinstance(test, dict) else None)
     return out
 
 

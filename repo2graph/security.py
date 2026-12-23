@@ -2817,6 +2817,8 @@ _VALUE_AFTER_RE = re.compile(r"[=!]==?|\.(?:equals|to_string|into|toCharArray)\b
 _FIELD_BEFORE_RE = re.compile(
     r"""(?<![\w"'])(?:["']([A-Za-z_]\w*)["']\s*:\s*|([A-Za-z_]\w*)(?::\s*|=))$"""
 )
+#: `f($token = "a", $channel = "b")`: a later item of a list is assigned to its own name.
+_NEXT_ASSIGNED_RE = re.compile(r"[(,;]\s*(?:[\w\\?|]+\s+)?\$?([A-Za-z_]\w*)\s*=\s*$")
 _COMMENT_LINE_RE = re.compile(r"[ \t]*(?:#|//|/\*|\*)")
 #: One letter case, separated words, none of them long: a name (`tiktoken:cl100k_base`).
 _CONTEXT_NAME_VALUE_RE = re.compile(
@@ -2889,8 +2891,8 @@ def _context_literal(text: str, m: re.Match[str]) -> tuple[int, int] | None:
     rx = _BACKTICK_BEFORE_RE if group == "b" else _VALUE_BEFORE_RE
     if not (rx.search(before) or _VALUE_AFTER_RE.match(after)):
         return None
-    field = _FIELD_BEFORE_RE.search(before)
-    name = field and (field[1] or field[2])
+    field = _FIELD_BEFORE_RE.search(before) or _NEXT_ASSIGNED_RE.search(before)
+    name = field and field[field.lastindex or 0]
     if name and name not in ("value", "default") and not _CONTEXT_NAME_RE.search(name):
         return None
     return None if _CONTEXT_MESSAGE_RE.search(before) else m.span(group)
