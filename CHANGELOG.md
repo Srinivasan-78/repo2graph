@@ -178,7 +178,7 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 #### Build, index and discovery
 
-- Builds are linear on large and minified files. `--parse-timeout` counts CPU time (a parse stuck
+- Builds are linear on large, minified and deeply nested files, and spend less time resolving calls. `--parse-timeout` counts CPU time (a parse stuck
   without using the CPU is stopped after 30 times the budget, at least 60 s), a parser that crashes
   is counted and warned about, git calls no longer give up after 5 s on a busy machine, and a killed
   build leaves no parse workers or staging folders.

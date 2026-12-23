@@ -291,6 +291,40 @@ _CALLABLE_KINDS = frozenset({"function", "method"})
 _TYPE_FIRST_LANGS = frozenset({"java", "csharp", "cpp", "c"})
 
 
+# The patterns built around a name outnumber `re`'s own cache, which then recompiles
+# them, and every other pattern, over and over.
+_compiled = lru_cache(maxsize=4096)(re.compile)
+
+
+def _line_hits(pattern: str, text: str, literal: str) -> Iterator[re.Match[str]]:
+    """`finditer` for a pattern that needs `literal` and never matches across a newline:
+    only the lines holding `literal` are tried."""
+    found = _compiled(pattern)
+    if not literal:
+        yield from found.finditer(text)
+        return
+    at = text.find(literal)
+    while at >= 0:
+        end = text.find("\n", at)
+        end = len(text) if end < 0 else end
+        yield from found.finditer(text, text.rfind("\n", 0, at) + 1, end)
+        at = text.find(literal, end)
+
+
+@lru_cache(maxsize=1 << 16)  # asked of a candidate at every call of its name
+def _modifiers(signature: str, name: str) -> tuple[str, str]:
+    """(signature without annotations, the part of it before the name): a class's signature
+    runs on into its body."""
+    signature = re.sub(r"@[\w.]+(\([^()]*\))?", "", signature)
+    return signature, re.split(rf"(?<![\w.]){re.escape(name)}(?![\w])|\{{", signature)[0]
+
+
+def _scopes(sym: Symbol) -> set[str]:
+    """The qualified names of `sym` and each of its enclosing scopes."""
+    parts = sym.qualname.split(".")
+    return {".".join(parts[:i]) for i in range(1, len(parts) + 1)}
+
+
 def _declaration_re(lang: str, name: str) -> str:
     """What makes `name` a local of the function it is found in, typed or not."""
     h = re.escape(name.lstrip("$"))
@@ -689,6 +723,16 @@ def _object_literals(text: str, names: Iterable[str]) -> Iterator[str]:
             elif not depth:
                 own.append(ch)
         yield "".join(own)
+
+
+@lru_cache(maxsize=256)  # asked again for every `head.x()` that may name the same literals
+def _literal_bodies(text: str, names: frozenset[str]) -> tuple[str, ...]:
+    return tuple(_object_literals(text, names))
+
+
+@lru_cache(maxsize=256)
+def _default_exports(text: str) -> tuple[str, ...]:
+    return tuple(re.findall(r"\bexport\s+default\s+([\w$]+)\s*;?\s*$", text, re.M))
 
 
 def _in_module(path: str, module: str) -> bool:
@@ -2865,11 +2909,13 @@ class _CallResolver:
             if head.isidentifier():
                 text = self._file_text(rel) or ""
                 h = re.escape(head)
-                for a, b, c in re.findall(
+                for m in _line_hits(
                     rf"\b([A-Z]\w*)[ \t]*(?:<[^;(){{}}=\n]{{0,200}}>)?[ \t]+{h}[ \t]*[=;,)]"
                     rf"|\b{h}[ \t]*:[ \t]*([A-Z]\w*)|\b{h}[ \t]*=[ \t]*new[ \t]+([A-Z]\w*)",
                     text,
+                    head,
                 ):
+                    a, b, c = m.groups("")
                     types.add(a or b or c)
             self._head_types[key] = types
         return self._head_types[key]
@@ -3241,9 +3287,8 @@ class _CallResolver:
     def _declares(self, rel: str, first: int, last: int, name: str) -> bool:
         """Whether the function on those lines declares `name` itself."""
         text = "\n".join(self._file_lines(rel)[first - 1 : last])
-        return name.lstrip("$@") in text and bool(
-            re.search(_declaration_re(self.parsed[rel].lang, name), text)
-        )
+        pattern = _declaration_re(self.parsed[rel].lang, name)
+        return any(_line_hits(pattern, text, name.lstrip("$@")))
 
     def _file_scan(self, rel: str, name: str, keep: frozenset[str]) -> set[str]:
         """`_scan` of the whole file."""
@@ -3337,10 +3382,14 @@ class _CallResolver:
         pattern = _declaration_re(lang, name)
         if lang in _TYPE_FIRST_LANGS:
             pattern += rf"|[\w>\]*&][ \t]+[*&]?{re.escape(name)}[ \t]*[=;]"
-        local = re.compile(rf"(?!.*\b(?:public|private|protected|readonly)\b).*?(?:{pattern})")
-        kept = ["" if i in built and local.match(ln) else ln for i, ln in enumerate(kept)]
-        assigned = re.compile(rf"(?:self|this)(?:\.|->){re.escape(name.lstrip('$'))}\s*[:=]")
-        return "\n".join(kept + [ln for ln in body if assigned.search(ln)])
+        local = _compiled(rf"(?!.*\b(?:public|private|protected|readonly)\b).*?(?:{pattern})")
+        literal = name.lstrip("$")  # both patterns need it, and most lines lack it
+        kept = [
+            "" if i in built and literal in ln and local.match(ln) else ln
+            for i, ln in enumerate(kept)
+        ]
+        assigned = _compiled(rf"(?:self|this)(?:\.|->){re.escape(literal)}\s*[:=]")
+        return "\n".join(kept + [ln for ln in body if literal in ln and assigned.search(ln)])
 
     def _scan(
         self, rel: str, text: str, name: str, keep: frozenset[str], span: tuple[int, int]
@@ -3404,15 +3453,22 @@ class _CallResolver:
         # `p, q *DB`, `var a, b T`: every name of a Go group has the type (not `a, b := f()`).
         group = r"(?:(?:[ \t]*,[ \t]*\w+)+(?=[ \t]+[*&\[\w]))?" if lang == "go" else ""
         types: set[str] = set()
-        for m in re.finditer(
+        pattern = (
             rf"\b(?<!\w\.)(?<!\w::)((?:\w+(?:\.|::))*)((?:\w+[ \t]*\|[ \t]*){{0,50}}\w+)(?:<[^;(){{}}=\n]{{0,200}}>)?"
             rf"[ \t&*?\[\]]+(?={var}(?![\w$]|[ \t]*(?:\.|->)))"  # `T x`, never `&& x.m()`
             rf"|(?<![\w$@]){var}(?![\w$]){group}[ \t]*(?::[ \t]*|:?=[ \t]*|[ \t](?=[*&])){sep}"
             rf"((?:(?:new|mut)[ \t]+|[&*])*)((?:\w+(?:\.(?!new\b)|::(?!new\b)))*)(\w+)(?!\w|->|\.(?!new\b)|::(?!new\b))"
             # `T::new()` is a `T`; `T::new().build()` is whatever `build` returns.
-            rf"(?!::new\((?:[^()]|\([^()]*\))*\)\s*\.)",
-            text,
-        ):
+            rf"(?!::new\((?:[^()]|\([^()]*\))*\)\s*\.)"
+        )
+        literal = name.removeprefix("$") if lang == "php" else name
+        # Only the `T::new(..)` lookahead reads past the line.
+        hits = (
+            _compiled(pattern).finditer(text)
+            if "::new(" in text and literal in text
+            else _line_hits(pattern, text, literal)
+        )
+        for m in hits:
             q1, a, prefix, q2, b = m.groups("")
             qualifier, names = (q1, a.split("|")) if a else (q2, [b])
             if self._external_qualifier(rel, qualifier):
@@ -4321,11 +4377,13 @@ class _CallResolver:
         if not head.isidentifier():
             return False
         h = re.escape(head)
-        return bool(
-            re.search(
+        text = self._file_text(rel) or ""
+        return owner in text and any(
+            _line_hits(
                 rf"\b{o}(?:<[^;(){{}}=\n]{{0,200}}>)?[ \t&*?\[\]]+{h}\b"
                 rf"|\b{h}[ \t]*(?:(?::=?|=)[ \t]*)?(?:new[ \t]+|mut[ \t]+|[&*])*{o}\b",
-                self._file_text(rel) or "",
+                text,
+                head,
             )
         )
 
@@ -4674,10 +4732,6 @@ class _CallResolver:
             path, lang = str(node.get("path") or ""), node.get("lang")
             if path == rel or (lang != self.parsed[rel].lang and lang not in ("c", "cpp")):
                 continue
-            signature = re.sub(r"@[\w.]+(\([^()]*\))?", "", str(node.get("signature") or ""))
-            # Before the name only: a class's signature runs on into its body.
-            name = str(node.get("name") or "")
-            modifiers = re.split(rf"(?<![\w.]){re.escape(name)}(?![\w])|\{{", signature)[0]
             if lang == "go":
                 if path.rpartition("/")[0] != rel.rpartition("/")[0] and (
                     node.get("name", "")[:1].islower()
@@ -4685,7 +4739,13 @@ class _CallResolver:
                     or (bare and path not in self.imported_files.get(rel, ()))
                 ):
                     hidden.add(c)
-            elif lang in ("c", "cpp"):
+                continue
+            if lang not in ("c", "cpp", "rust", "swift", "java", "kotlin", "scala"):
+                continue  # no modifier hides it
+            signature, modifiers = _modifiers(
+                str(node.get("signature") or ""), str(node.get("name") or "")
+            )
+            if lang in ("c", "cpp"):
                 if (
                     self.parsed[rel].lang in ("c", "cpp", "objc")
                     and path.lower().endswith(_C_SOURCES)
@@ -5445,8 +5505,7 @@ class _CallResolver:
 
     def _in_scope(self, sym: Symbol, cands: Iterable[str]) -> list[str]:
         """Those of `cands` defined directly in `sym` or one of its enclosing scopes."""
-        parts = sym.qualname.split(".")
-        scopes = {".".join(parts[:i]) for i in range(1, len(parts) + 1)}
+        scopes = _scopes(sym)
         return [
             c for c in cands if self.g.nodes[c].get("qualname", "").rpartition(".")[0] in scopes
         ]
@@ -5642,12 +5701,16 @@ class _CallResolver:
             or not all(cd.get("receiver") == "none" for cd in sites)
         ):
             return set()
+        nodes, scopes = self.g.nodes, _scopes(sym)  # once, not once per candidate
         hidden = {
             c
             for c in cands
-            if self.g.nodes[c].get("kind") == "function"
+            if nodes[c].get("kind") == "function"
             and self._nested_in_function(c)
-            and not (self.g.nodes[c].get("path") == rel and self._in_scope(sym, [c]))
+            and not (
+                nodes[c].get("path") == rel
+                and nodes[c].get("qualname", "").rpartition(".")[0] in scopes
+            )
         }
         if self.parsed[rel].lang in _JS_LANGS:
             own = f"sym:{rel}::{symbol_key(sym)}"
@@ -6072,10 +6135,13 @@ class _CallResolver:
             if f != node.get("path") and node.get("path") not in self.imported_files.get(f, ()):
                 continue
             text = self._file_text(f) or ""
+            if name not in text:
+                continue  # no literal of it holds the property
             # `const api = {..}; export default api;`
-            exported = re.findall(r"\bexport\s+default\s+([\w$]+)\s*;?\s*$", text, re.M)
-            bound = names | set(exported if f != rel and "default" in names else ())
-            if any(member.search(body) for body in _object_literals(text, bound)):
+            bound = names
+            if f != rel and "default" in names:
+                bound = names | set(_default_exports(text))
+            if any(member.search(body) for body in _literal_bodies(text, frozenset(bound))):
                 return True
         return False
 
@@ -6187,11 +6253,15 @@ class _CallResolver:
                 h = re.escape(head)
                 # Every declaration of the name in the file, since scope is not tracked;
                 # an inferred one (`val x =`, `var x =`) is unknown.
-                decls = re.findall(
-                    rf"\b([A-Z]\w*)[ \t]*(?:<[^;(){{}}=\n]{{0,200}}>)?[ \t]*(?:\[[ \t]*\])?[ \t]+{h}[ \t]*[=;,)]"
-                    rf"|\b{h}[ \t]*:[ \t]*([A-Z]\w*)|\b(?:val|var|let|auto|dynamic)[ \t]+({h})[ \t]*=",
-                    text,
-                )
+                decls = [
+                    m.groups("")
+                    for m in _line_hits(
+                        rf"\b([A-Z]\w*)[ \t]*(?:<[^;(){{}}=\n]{{0,200}}>)?[ \t]*(?:\[[ \t]*\])?[ \t]+{h}[ \t]*[=;,)]"
+                        rf"|\b{h}[ \t]*:[ \t]*([A-Z]\w*)|\b(?:val|var|let|auto|dynamic)[ \t]+({h})[ \t]*=",
+                        text,
+                        head,
+                    )
+                ]
                 types = {a or b or "" for a, b, inferred in decls if not inferred}
                 known = bool(decls) and all(not inferred for _, _, inferred in decls)
                 self._declared_types[key] = (
