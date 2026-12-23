@@ -472,7 +472,7 @@ before it can call `repo_neighbours`, `repo_read`, `repo_path_between` or
 | Parameter | Type | Meaning |
 |---|---|---|
 | `name` | string | Symbol or file name to look up (e.g. `"validate_token"`), a qualified name (`"Index.pack_context"`), a node id or a repo-relative file path. Required unless `path` and `line` are given. |
-| `kind` | string (optional) | Node `kind` filter (e.g. `"function"`, `"class"`, `"method"`), case-insensitive. Parsers differ on methods (Python's and TypeScript's are `method`; some others index methods as `function`), so `"function"` also admits methods, and `"method"` also admits a `function` whose qualname is dotted (`User.login`). |
+| `kind` | string (optional) | Node `kind` filter (e.g. `"function"`, `"class"`, `"method"`), case-insensitive. Methods are `method` in every language but Lua; `"function"` also admits methods, and `"method"` also admits a `function` whose qualname is dotted (`User.login`). |
 | `path_prefix` | string (optional) | Only node ids whose path starts with this prefix (a leading `./` and `\` separators are normalised). |
 | `path` | string (optional) | Only nodes in exactly this repo-relative file (a leading `./` and `\` separators are normalised). |
 | `line` | integer (optional) | With `path`: only the nodes whose span contains this 1-based line. |

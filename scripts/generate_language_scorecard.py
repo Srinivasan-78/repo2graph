@@ -447,20 +447,17 @@ def evaluate_language(
     # language to the capture moves this score with it.
     #
     # It is capped below full marks on purpose, and the cap is the honest part:
-    # only *decorator*-declared routing is read. Express/Hono/Koa and Django's
-    # `urlpatterns` register routes with a call, and `CONFIGURES` does not
-    # exist at all, so a language with route and DI edges still has real
+    # only decorator routing and Django's `urlpatterns` are read. Express/Hono/Koa
+    # register routes with a call, and `CONFIGURES` does not exist at all, so a language with route and DI edges still has real
     # framework structure this pipeline cannot see.
     framework_score = 0
     framework_notes = []
     if lang in FRAMEWORK_LANGS:
         framework_score += 50
         framework_notes.append(
-            "ROUTES_TO from decorator-declared routes, INJECTS and MODELS (build --framework-edges)"
+            "ROUTES_TO from decorators and Django urlpatterns, INJECTS and MODELS (build --framework-edges)"
         )
-        framework_notes.append(
-            "Not covered: call-registered routes (Express/Hono, Django urlpatterns) and CONFIGURES"
-        )
+        framework_notes.append("Not covered: call-registered routes (Express/Hono) and CONFIGURES")
     else:
         framework_notes.append(
             "No framework capture: ROUTES_TO / INJECTS / MODELS are Python and JS/TS only"
@@ -545,9 +542,7 @@ def evaluate_language(
         actions.append(f"Add ecosystem extraction for major {lang} web and ORM frameworks")
     elif framework_score < 100:
         gaps.append("Call-registered routes and CONFIGURES are not extracted")
-        actions.append(
-            f"Resolve call-registered routes for {lang} (Express/Hono, Django urlpatterns)"
-        )
+        actions.append(f"Resolve call-registered routes for {lang} (Express/Hono)")
     if test_info.get("funcs_count", 0) < 3:
         gaps.append(
             f"Sparse test coverage in repository ({test_info.get('funcs_count', 0)} dedicated unit tests)"
