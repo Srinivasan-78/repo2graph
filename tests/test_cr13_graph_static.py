@@ -825,3 +825,12 @@ def test_kotlin_inherited_call_means_the_actual_of_its_own_source_set(tmp_path: 
     assert {(dst, conf) for _, dst, conf in edges if dst.endswith(".exists")} == {
         ("jvm/a/FS.kt::FS.exists", 1.0)
     }
+
+
+def test_a_called_function_literal_is_no_call_named_by_its_body(tmp_path: Path) -> None:
+    (tmp_path / "m.go").write_bytes(
+        b"package m\r\nfunc run() {\r\n\tdefer func() {\r\n\t\tjson.API = old\r\n\t}()\r\n"
+        b"\tfunc() {\r\n\t\ta.b = 1\r\n\t\tstop()\r\n\t}()\r\n}\r\n"
+    )
+    names = [e["dst"] for e in build(tmp_path, jobs=1).edges if e["type"] == "CALLS_EXTERNAL"]
+    assert not [n for n in names if "}" in n or "\n" in n]
