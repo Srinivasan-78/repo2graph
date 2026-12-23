@@ -6,6 +6,7 @@ import base64
 import errno
 import functools
 import hashlib
+import http.client
 import io
 import json
 import math
@@ -29,7 +30,8 @@ from typing import IO, TYPE_CHECKING, Any
 
 from .edgemeta import EDGE_SCHEMA_VERSION, METHOD_SCIP, counts_as_call, is_test_path
 from .events import diagnostic
-from .security import escape_hidden_unicode, sanitize_url
+from .integrity import hide_userinfo
+from .security import escape_hidden_unicode
 from .viz import (
     EDGE_TYPES,
     FRAMEWORK_EDGE_TYPES,
@@ -74,9 +76,10 @@ def endpoint(uri: str, database: str) -> str:
     if parts.scheme not in ("http", "https") or not parts.netloc:
         raise ValueError(
             "--neo4j-uri must be an http(s) URL such as http://localhost:7474, "
-            f"got {sanitize_url(uri)!r}"
+            f"got {hide_userinfo(uri)!r}"
         )
-    if parts.username or parts.password:
+    # The raw text: a password holding "/" or "#" hides the "@" from urlsplit.
+    if "@" in uri:
         raise ValueError(
             "--neo4j-uri must not carry credentials; set NEO4J_USER and NEO4J_PASSWORD"
         )
@@ -164,8 +167,18 @@ def push(
             continue
         try:
             _post(url, headers, chunk)
-        except (PushError, urllib.error.URLError, OSError, ValueError) as exc:
+        except (
+            PushError,
+            urllib.error.URLError,
+            http.client.HTTPException,
+            OSError,
+            ValueError,
+            RecursionError,
+        ) as exc:
             reason = getattr(exc, "reason", None) or exc
+            if isinstance(exc, http.client.HTTPException):
+                # It quotes what the server sent: keep it short and printable.
+                reason = f"{type(exc).__name__}: {str(exc)[:200]!r}"
             if isinstance(exc, urllib.error.HTTPError):
                 reason = f"HTTP {exc.code}"
             raise PushError(
