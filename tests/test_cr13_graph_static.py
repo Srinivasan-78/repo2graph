@@ -595,3 +595,24 @@ def test_js_external_import_namesake(tmp_path: Path, src: str) -> None:
     files = {"lib/z.js": "export class Client { static build() {} }\n", "app/u.js": src}
     assert not sure(calls(tmp_path, files))
     assert not calls(tmp_path, files, "INHERITS")
+
+
+def test_csharp_conditional_call_keeps_its_receiver(tmp_path: Path) -> None:
+    files = {
+        "a/Log.cs": "namespace A { class Log { public void Persist(){} public Log Next() => this; } }\n",
+        "a/U.cs": "namespace A { class U { Log log; void M() { log?.Persist(); } } }\n",
+        "a/V.cs": "namespace A { class V { Log log; void M() { log?.Next()?.Persist(); } } }\n",
+    }
+    edges = calls(tmp_path, files)
+    assert ("a/U.cs", "a/Log.cs::Log.Persist", 1.0) in edges
+    assert any(src == "a/V.cs" and dst.endswith("Log.Persist") for src, dst, _ in edges)
+
+
+def test_inherited_from_same_named_generic_classes_is_one_call(tmp_path: Path) -> None:
+    files = {
+        "a/Database.cs": "class Database {\n  public class Table<T, TId> {\n"
+        "    public void Names(){}\n  }\n  public class Table<T> : Table<T, int> {}\n}\n",
+        "a/Compact.cs": "class Compact : Database {\n  public class Small<T> : Table<T> {\n"
+        "    void M() { Names(); }\n  }\n}\n",
+    }
+    assert [conf for _, dst, conf in calls(tmp_path, files) if dst.endswith("Names")] == [1.0]

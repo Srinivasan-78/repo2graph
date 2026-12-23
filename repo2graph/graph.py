@@ -5358,6 +5358,7 @@ class _CallResolver:
         if choice is None:
             choice = self._choose(rel, sym, sid, callee, facts, all_cands, in_type)
         chosen, res_kind, scope_dist, uncertain_base = choice
+        chosen = list(dict.fromkeys(chosen))  # same-named classes share a method's id
         borrowed = False
         fan_out = res_kind in ("unique_global_name", "ambiguous_global_name")
         if fan_out or res_kind in (
