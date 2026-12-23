@@ -12,7 +12,6 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import hmac
-import json
 import os
 import re
 import secrets
@@ -603,10 +602,7 @@ def get_source_provenance(root: str | Path) -> dict[str, Any]:
 def _read_json_object(path: Path, what: str) -> dict[str, Any]:
     """A bounded metadata file parsed as a JSON object; ValueError otherwise."""
     raw = read_bounded(path, MAX_METADATA_BYTES, what=what).decode("utf8", "replace")
-    try:
-        data = json.loads(raw)
-    except RecursionError:
-        raise ValueError(f"{what} is nested too deeply") from None
+    data = safeio.loads(raw)
     if not isinstance(data, dict):
         raise ValueError(f"{what} is not a JSON object")
     return data
@@ -869,9 +865,9 @@ def is_foreign_index(outdir: str | Path) -> bool:
         return True
     try:
         with open(local_path, encoding="utf8") as fh:
-            local_data = json.load(fh)
+            local_data = safeio.loads(fh.read())
         with open(manifest_path, encoding="utf8") as fh:
-            manifest_data = json.load(fh)
+            manifest_data = safeio.loads(fh.read())
         if not isinstance(local_data, dict) or not isinstance(manifest_data, dict):
             return True
         marker = local_data.get("machine_marker")

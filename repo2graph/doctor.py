@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import safeio
+
 
 @dataclass
 class CheckResult:
@@ -686,8 +688,8 @@ def _edge_quality(out: Path) -> dict[str, Any]:
                 if not line.strip():
                     continue
                 try:
-                    e = json.loads(line)
-                except (json.JSONDecodeError, RecursionError):
+                    e = safeio.loads(line)
+                except ValueError:
                     continue  # a damaged (or absurdly nested) record is not the report's end
                 if not isinstance(e, dict):
                     continue

@@ -41,12 +41,41 @@ def read_regular(path: Path | str) -> bytes:
         return fh.read()
 
 
+#: Levels a JSON document may nest. No file read here comes near it.
+MAX_JSON_DEPTH = 500
+
+
+_CONTAINERS = frozenset((dict, list))
+
+
+def _too_deep(data: Any) -> bool:
+    level = [data]
+    for _ in range(MAX_JSON_DEPTH):
+        level = [
+            v
+            for c in level
+            for v in (c.values() if type(c) is dict else c)
+            if type(v) in _CONTAINERS
+        ]
+        if not level:
+            return False
+    return True
+
+
 def loads(text: str | bytes) -> Any:
-    """`json.loads` whose only failure is ValueError, however deep the document nests."""
+    """`json.loads` whose only failure is ValueError, however deep the document nests.
+
+    The limit is ours, not the interpreter's: Python 3.14 parses 100,000 levels when
+    the stack is large, and writing them back with an indent takes 10 GB.
+    """
     try:
-        return json.loads(text)
+        data = json.loads(text)
     except RecursionError:
         raise ValueError("JSON is nested too deeply") from None
+    # Each level takes two characters, so a shorter text cannot nest too deeply.
+    if len(text) > 2 * MAX_JSON_DEPTH and type(data) in _CONTAINERS and _too_deep(data):
+        raise ValueError("JSON is nested too deeply")
+    return data
 
 
 def read_bytes(path: Path | str, limit: int = MAX_CONFIG_BYTES) -> bytes | None:

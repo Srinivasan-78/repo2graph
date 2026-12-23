@@ -104,7 +104,7 @@ def _post(url: str, headers: dict[str, str], statements: list[str]) -> None:
     body = json.dumps({"statements": [{"statement": s} for s in statements]}).encode("utf8")
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")  # noqa: S310 - scheme checked by the caller
     with _OPENER.open(req, timeout=TIMEOUT) as resp:
-        reply = json.loads(resp.read(8 << 20) or b"{}")
+        reply = safeio.loads(resp.read(8 << 20) or b"{}")
     if (
         not isinstance(reply, dict)
         or not isinstance(reply.get("results"), list)

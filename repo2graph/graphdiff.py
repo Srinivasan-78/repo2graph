@@ -22,7 +22,6 @@ from __future__ import annotations
 import ast
 import fnmatch
 import hashlib
-import json
 import posixpath
 import re
 import shlex
@@ -1151,7 +1150,7 @@ def _custom_js_matchers(root: Any, spans: Any) -> list[str]:
             stem = name.split(".")[0]
             if name == "package.json":
                 try:
-                    jest = json.loads(_source(root, rel) or "{}").get("jest")
+                    jest = safeio.loads(_source(root, rel) or "{}").get("jest")
                 except (ValueError, AttributeError, RecursionError):
                     continue
                 custom = isinstance(jest, dict) and bool({"testMatch", "testRegex"} & set(jest))

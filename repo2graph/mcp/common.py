@@ -15,6 +15,7 @@ import weakref
 from pathlib import Path
 from typing import Any
 
+from .. import safeio
 from ..cache import ResultCache
 from ..cli_common import _require_graph_index
 from ..edgemeta import cite as edge_cite
@@ -542,7 +543,7 @@ def _index_build_id(out_path: Path) -> str | None:
         with os.fdopen(fd, "r", encoding="utf8") as fh:
             if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
                 return None
-            data = json.load(fh)
+            data = safeio.loads(fh.read())
     except (OSError, ValueError):
         return None
     val = data.get("build_id") if isinstance(data, dict) else None
@@ -584,7 +585,7 @@ def _manifest_problem(out_path: Path) -> str | None:
         )
     try:
         if manifest.is_file():
-            data = json.loads(read_bounded(manifest, MAX_METADATA_BYTES, what="manifest.json"))
+            data = safeio.loads(read_bounded(manifest, MAX_METADATA_BYTES, what="manifest.json"))
             if isinstance(data, dict) and data.get("build_id"):
                 return None
         return _corrupt(out_path, "manifest.json is not a JSON object with a build_id")

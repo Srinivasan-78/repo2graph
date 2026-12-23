@@ -687,7 +687,7 @@ def _add_mcp_server(file: Path, key: str, folder: str, launcher: tuple[str, list
     config: Any = {}
     if file.exists():
         try:
-            config = json.loads(file.read_text(encoding="utf-8-sig").strip() or "{}")
+            config = safeio.loads(file.read_text(encoding="utf-8-sig").strip() or "{}")
         except (OSError, ValueError, RecursionError):
             return "skipped: not plain JSON, so add repo2graph to it by hand"
     servers = config.setdefault(key, {}) if isinstance(config, dict) else None

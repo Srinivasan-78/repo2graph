@@ -37,9 +37,8 @@ def _is_index_dir(d: Path) -> bool:
         has_data = any((d / "agent" / name).is_file() for name in ("nodes.jsonl", "chunks.jsonl"))
         if not manifest.is_file() or not has_data or manifest.stat().st_size > 5_000_000:
             return False
-        import json
 
-        data = json.loads(safeio.read_text(manifest) or "")
+        data = safeio.loads(safeio.read_text(manifest) or "")
     except (OSError, ValueError, RecursionError):
         return False
     return isinstance(data, dict) and str(data.get("format", "")).startswith(INDEX_MARKER_FORMAT)

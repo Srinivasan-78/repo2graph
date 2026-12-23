@@ -19,6 +19,7 @@ import urllib.request
 from collections.abc import Callable, Iterator
 from typing import Any
 
+from . import safeio
 from .config import render as limitations_block
 from .events import diagnostic
 from .integrity import hide_userinfo
@@ -386,7 +387,7 @@ def _delta(name: str, raw: bytes) -> str:
     if not line or line == "[DONE]":
         return ""
     try:
-        d = json.loads(line)
+        d = safeio.loads(line)
     except ValueError:
         return ""  # keep-alives and comment lines are not fatal
     try:
@@ -431,7 +432,7 @@ class _Ending:
         if line.startswith("data:"):
             line = line[len("data:") :].strip()
         try:
-            d = json.loads(line)
+            d = safeio.loads(line)
         except (ValueError, RecursionError):
             return False
         if not isinstance(d, dict):
@@ -646,7 +647,7 @@ def _ollama_model_hint(spec: dict[str, str]) -> str:
     try:
         req = urllib.request.Request(_ollama_base(spec["value"]) + "/api/tags", method="GET")
         with _OPENER.open(req, timeout=OLLAMA_TAGS_TIMEOUT) as resp:
-            tags = json.loads(resp.read(ERROR_BODY_BYTES))
+            tags = safeio.loads(resp.read(ERROR_BODY_BYTES))
         names = [str(m["name"]) for m in tags.get("models", []) if isinstance(m, dict)]
     except (*_REQUEST_ERRORS, KeyError, TypeError, AttributeError, SystemExit):
         return hint
@@ -668,7 +669,7 @@ def _empty_answer(spec: dict[str, str], raw_tail: list[bytes]) -> str:
         if line.startswith("data:"):
             line = line[len("data:") :].strip()
         try:
-            d = json.loads(line)
+            d = safeio.loads(line)
         except ValueError:
             continue
         err = d.get("error") if isinstance(d, dict) else None

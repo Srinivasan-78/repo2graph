@@ -11,7 +11,6 @@ from __future__ import annotations
 import ast
 import configparser
 import fnmatch
-import json
 import posixpath
 import re
 import shlex
@@ -22,6 +21,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from . import safeio
 from .graphdiff import (
     _JS_SOURCE_EXTS,
     _JUNIT_RE,
@@ -348,7 +348,7 @@ class _JsConfig:
                 # Mocha reads its JSON config as JSONC.
                 if posixpath.basename(rel).startswith(".mocharc"):
                     src = _js_uncomment(src)
-                self.data = json.loads(src)
+                self.data = safeio.loads(src)
             except (ValueError, RecursionError):
                 return
             if posixpath.basename(rel) == "package.json":
@@ -496,7 +496,7 @@ def _declared_packages(files: list[str], root: Any) -> set[str]:
         if posixpath.basename(f) != "package.json" or "node_modules" in f.split("/"):
             continue
         try:
-            data = json.loads(_source(root, f) or "{}")
+            data = safeio.loads(_source(root, f) or "{}")
         except (ValueError, RecursionError):
             continue
         for key, value in data.items() if isinstance(data, dict) else ():
@@ -632,7 +632,7 @@ def _strings(data: Any, skip: frozenset[str] = _NOT_LOADED_KEYS) -> Iterator[str
 
 def _load_json(root: Any, rel: str) -> dict[str, Any]:
     try:
-        data = json.loads(_source(root, rel) or "{}")
+        data = safeio.loads(_source(root, rel) or "{}")
     except (ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
@@ -857,7 +857,7 @@ def _file_commands(name: str, text: str) -> tuple[tuple[str, list[str], list[str
     if name not in _COMMAND_FILES:
         return tuple(_script_commands(_recipe_lines(name, text)))
     try:
-        data = json.loads(text or "{}")
+        data = safeio.loads(text or "{}")
     except (ValueError, RecursionError):
         return ()
     scripts = data.get("scripts") if isinstance(data, dict) else None

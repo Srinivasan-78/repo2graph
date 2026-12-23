@@ -16,6 +16,8 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any, TextIO
 
+from . import safeio
+
 DEFAULT_LOCK_TIMEOUT = 60.0
 DEFAULT_STALE_THRESHOLD = 3600.0  # 1 hour
 LOCK_RETRY_INTERVAL = 0.1
@@ -326,13 +328,10 @@ class BuildLock:
     def _read_holder_metadata(self) -> dict[str, Any]:
         """Read owner metadata from lock file if readable."""
         try:
-            if self.lock_file.exists():
-                text = self.lock_file.read_text(encoding="utf8", errors="replace").strip()
-                if text:
-                    parsed = json.loads(text)
-                    if isinstance(parsed, dict):
-                        return parsed
-        except (OSError, ValueError):
+            parsed = safeio.loads(safeio.read_text(self.lock_file) or "null")
+            if isinstance(parsed, dict):
+                return parsed
+        except ValueError:
             pass
         return {"file": str(self.lock_file)}
 

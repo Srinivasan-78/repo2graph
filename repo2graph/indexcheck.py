@@ -9,12 +9,12 @@ runs while reads succeed.
 
 from __future__ import annotations
 
-import json
 import os
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from . import safeio
 from .export import path as artifact_path
 
 #: What reading a malformed index can raise. A programming error raises these too,
@@ -90,7 +90,7 @@ def _problems(out: Path) -> Iterator[str]:
                         if not raw.strip():
                             continue
                         try:
-                            why = _record_problem(json.loads(raw), name)
+                            why = _record_problem(safeio.loads(raw), name)
                         except (ValueError, RecursionError):
                             why = "is not valid JSON"
                         if why:
@@ -98,7 +98,7 @@ def _problems(out: Path) -> Iterator[str]:
                             break
             elif name in _OBJECTS:
                 try:
-                    if not isinstance(json.loads(p.read_bytes()), dict):
+                    if not isinstance(safeio.loads(p.read_bytes()), dict):
                         yield f"{name} is not a JSON object"
                 except (ValueError, RecursionError):
                     yield f"{name} is not valid JSON"

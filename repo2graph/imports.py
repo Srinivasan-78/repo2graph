@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import builtins
-import json
 import os
 import posixpath
 import re
@@ -337,7 +336,7 @@ def _read_jsonc(path: Path) -> Any:
     # JSONC: drop comments outside strings, then trailing commas.
     text = _JSONC_RE.sub(lambda m: m.group(1) or "", text)
     try:
-        return json.loads(re.sub(r",(\s*[}\]])", r"\1", text))
+        return safeio.loads(re.sub(r",(\s*[}\]])", r"\1", text))
     except (ValueError, RecursionError):
         return None
 
@@ -826,7 +825,7 @@ def package_manifests(root: Path, files: Iterable[str]) -> list[tuple[str, dict[
     for rel in files:
         if rel == "package.json" or rel.endswith("/package.json"):
             try:
-                data = json.loads(safeio.read_text(root / rel) or "")
+                data = safeio.loads(safeio.read_text(root / rel) or "")
             except (ValueError, RecursionError):
                 continue
             if isinstance(data, dict):

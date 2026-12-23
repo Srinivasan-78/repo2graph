@@ -248,7 +248,7 @@ class SqliteGraphStore(_ClosingContext):
     def node(self, node_id: str) -> Record | None:
         with self._lock:
             row = self._db.execute("SELECT rec FROM nodes WHERE id = ?", (node_id,)).fetchone()
-        return None if row is None else json.loads(row[0])
+        return None if row is None else safeio.loads(row[0])
 
     def has(self, node_id: str) -> bool:
         with self._lock:
@@ -265,19 +265,19 @@ class SqliteGraphStore(_ClosingContext):
                 ") ORDER BY seq, side",
                 (node_id, node_id),
             ).fetchall()
-        return [(other, etype, d, json.loads(rec)) for other, etype, d, rec in rows]
+        return [(other, etype, d, safeio.loads(rec)) for other, etype, d, rec in rows]
 
     def iter_nodes(self) -> Iterator[Record]:
         with self._lock:
             rows = self._db.execute("SELECT rec FROM nodes ORDER BY seq").fetchall()
         for (rec,) in rows:
-            yield json.loads(rec)
+            yield safeio.loads(rec)
 
     def iter_edges(self) -> Iterator[Record]:
         with self._lock:
             rows = self._db.execute("SELECT rec FROM edges ORDER BY seq").fetchall()
         for (rec,) in rows:
-            yield json.loads(rec)
+            yield safeio.loads(rec)
 
     def node_count(self) -> int:
         with self._lock:
@@ -304,12 +304,12 @@ class SqliteGraphStore(_ClosingContext):
             rows = self._db.execute(
                 "SELECT rec FROM chunks WHERE node_id = ? ORDER BY seq", (node_id,)
             ).fetchall()
-        return [json.loads(rec) for (rec,) in rows]
+        return [safeio.loads(rec) for (rec,) in rows]
 
     def get_chunk_by_seq(self, seq: int) -> Record | None:
         with self._lock:
             row = self._db.execute("SELECT rec FROM chunks WHERE seq = ?", (seq + 1,)).fetchone()
-        return None if row is None else json.loads(row[0])
+        return None if row is None else safeio.loads(row[0])
 
     def chunk_positions(self) -> dict[str, int]:
         """Chunk id -> its zero-based position in `chunks.jsonl`."""
@@ -348,7 +348,7 @@ class SqliteGraphStore(_ClosingContext):
         with self._lock:
             rows = self._db.execute("SELECT rec FROM chunks ORDER BY seq").fetchall()
         for (rec,) in rows:
-            yield json.loads(rec)
+            yield safeio.loads(rec)
 
 
 @contextmanager

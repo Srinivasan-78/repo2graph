@@ -171,3 +171,27 @@ def test_shared_reader_reads_only_regular_files(tmp_path: Path) -> None:
     assert safeio.read_text(tmp_path / "crlf") == "module a\n"
     assert safeio.read_text(tmp_path / "missing") is None
     assert safeio.read_bytes(tmp_path / "crlf", limit=3) is None
+
+
+@pytest.mark.parametrize("opening, closing", [("[", "]"), ('{"a":', "}")])
+def test_json_that_nests_too_deeply_is_refused_on_every_python(opening: str, closing: str) -> None:
+    """3.14 parsed 100,000 levels, and writing them back indented took 10 GB."""
+
+    def nested(levels: int) -> str:
+        return opening * levels + "1" + closing * levels
+
+    safeio.loads(nested(safeio.MAX_JSON_DEPTH))
+    for levels in (safeio.MAX_JSON_DEPTH + 1, 100_000):
+        with pytest.raises(ValueError, match="nested too deeply"):
+            safeio.loads(nested(levels))
+
+
+def test_no_module_reads_json_around_the_depth_limit() -> None:
+    package = Path(safeio.__file__).parent
+    direct = {
+        path.relative_to(package).as_posix()
+        for path in package.rglob("*.py")
+        if "json.load" in path.read_text(encoding="utf-8")
+    }
+    # parse.py reads one JSON string; mcp/common.py reads a cursor this server signed.
+    assert direct == {"safeio.py", "parse.py", "mcp/common.py"}

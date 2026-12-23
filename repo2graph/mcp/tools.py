@@ -13,6 +13,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from .. import safeio
 from ..cache import CACHEABLE_TOOLS, ResultCache, make_key
 from ..events import shell_arg
 from ..export import path as artifact_path
@@ -137,7 +138,7 @@ def _hide_secrets(index: Any, text: str) -> str:
     """stats.json / manifest.json without the hubs and entry points the server hides.
 
     Both were written at build time, before the server's --secret-dir/--secret-keyword."""
-    doc = json.loads(text)
+    doc = safeio.loads(text)
     if not isinstance(doc, dict):
         raise ValueError("is not a JSON object")
     if isinstance(doc.get("top_hub_nodes"), list):
