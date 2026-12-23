@@ -4456,20 +4456,46 @@ def _extra_spans(text: str, folded: str) -> list[tuple[int, int]]:
 
 #: A line between a getter's head and its body: a lone brace (Allman) or a comment.
 _SKIPPED_LINE_RE = re.compile(r"[ \t]*(?:\{|//[^\n]*|#[^\n]*|/\*[^\n]*)?[ \t]*\r?")
+#: A block a `return` can sit in inside a getter.
+_BLOCK_LINE_RE = re.compile(
+    r"[ \t]*(?:\}[ \t]*)?(?:(?:if|elif|else|try|except|finally|catch|switch|case|default|when|guard"
+    r"|unless|begin|rescue|for|while)\b|\}?[ \t]*\r?$)"
+)
+
+
+def _indent(text: str, at: int) -> int:
+    """The blanks that open the line starting at `at`, 200 at most."""
+    head = text[at : at + 200]
+    return len(head) - len(head.lstrip(" \t"))
 
 
 def _getter_head(text: str, at: int) -> re.Match[str] | None:
-    """The getter head above the line starting at `at`."""
-    for _ in range(5):
+    """The getter head above the line starting at `at`: directly, or past the earlier
+    statements and the docstring of its body."""
+    body, direct = _indent(text, at), True
+    for _ in range(12):
         end = at - 1
         if end <= 0:
             return None
-        start = _line_start(text, end, 200)
-        if head := _GETTER_HEAD_RE.search(text, start, end):
+        at = start = _line_start(text, end, 200)
+        if _SKIPPED_LINE_RE.fullmatch(text, start, end):
+            continue
+        line = text[start:end].strip()
+        if line.endswith(('"""', "'''")):
+            if not (len(line) >= 6 and line.startswith(line[-3:])):  # its closing line
+                opening = text.rfind(line[-3:], max(0, start - 2000), start)
+                if opening < 0:
+                    return None
+                at = _line_start(text, opening, 200)
+            continue
+        shallower = _indent(text, start) < body
+        if shallower and _BLOCK_LINE_RE.match(text, start, end):
+            body = _indent(text, start)  # `} catch (e) {`: the head is further up
+        elif (direct or shallower) and (head := _GETTER_HEAD_RE.search(text, start, end)):
             return head
-        if not _SKIPPED_LINE_RE.fullmatch(text, start, end):
+        elif shallower:
             return None
-        at = start
+        direct = False
     return None
 
 

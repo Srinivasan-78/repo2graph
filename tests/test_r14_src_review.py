@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from conftest import assert_linear
 
 from repo2graph.cli import main
 from repo2graph.security import redact_content
@@ -121,3 +122,44 @@ def test_wrapped_and_positional_secrets(path: str, source: str) -> None:
 def test_a_wrapped_statement_takes_no_literal_of_the_next_one() -> None:
     source = 'if password == expected:\n    mode = "Strict9Checking"\n'
     assert redact_content(source, path="a.py") == (source, 0)
+
+
+@pytest.mark.parametrize(
+    ("path", "source"),
+    [
+        ("a.py", f'def get_api_key() -> str:\n    """Return the key."""\n    return "{X}"\n'),
+        ("a.py", f'def get_api_key():\n    """The key.\n\n    More.\n    """\n    return "{X}"\n'),
+        (
+            "a.py",
+            f'def get_secret():\n    v = load()\n    if v:\n        return v\n    return "{X}"\n',
+        ),
+        (
+            "a.go",
+            f'func getPassword() string {{\n\tif v != "" {{\n\t\treturn v\n\t}}\n\treturn "{X}"\n}}\n',
+        ),
+        (
+            "a.js",
+            f'function getToken() {{\n  try {{\n    f();\n  }} catch (e) {{\n    return "{X}";\n  }}\n}}\n',
+        ),
+    ],
+)
+def test_a_getter_fallback_below_other_statements(path: str, source: str) -> None:
+    assert X not in redact_content(source, path=path)[0]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        f'def get_secret():\n    return load()\n\ndef version():\n    return "{X}"\n',
+        f'def get_secret():\n    pass\n\nprint(\n    "{X}"\n)\n',
+    ],
+)
+def test_a_getter_does_not_reach_past_its_own_body(source: str) -> None:
+    assert redact_content(source, path="a.py") == (source, 0)
+
+
+def test_the_getter_walk_stays_linear() -> None:
+    def scan(size: int) -> None:
+        redact_content(('    x = 1\n    "Qz7a-token"\n' * size)[: size * 20], path="a.py")
+
+    assert_linear(scan, 16_000)
