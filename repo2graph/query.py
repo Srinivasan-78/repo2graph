@@ -787,6 +787,7 @@ def read_bm25(
             return None
 
         postings: Postings = defaultdict(list)
+        seen = [0] * n  # terms per chunk, checked against `lengths` below
         for _lineno, rec in iter_jsonl_bounded(bm25_p):
             if not isinstance(rec, dict):
                 continue
@@ -802,7 +803,14 @@ def read_bm25(
                 if type(idx) is not int or type(cnt) is not int or not 0 <= idx < n or cnt <= 0:
                     return None
                 pairs.append((idx, cnt))
+                seen[idx] += cnt
             postings[term] = pairs
+        # A file cut at a line boundary, or one whose lines are not postings, parses
+        # cleanly and would answer "no matches". A chunk with no terms has length 1.
+        if any(
+            got != want and (got, want) != (0, 1) for got, want in zip(seen, lengths, strict=True)
+        ):
+            return None
         return postings, list(lengths), float(avgdl)
     except (OSError, ValueError, KeyError, TypeError):
         return None

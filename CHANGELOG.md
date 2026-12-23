@@ -109,6 +109,12 @@ makes keeping it current a release-blocking step rather than a good intention.
   the index, and a build's own lock file no longer counts as a skipped dotfile.
 - On a busy or slow machine, local git calls no longer give up after 5 seconds and report an unreadable git config, no provenance or an unknown index state.
 - Files with Windows line ends no longer lose the type of a Ruby memoising reader, and a file with thousands of Kotlin, Java or Scala imports builds in linear time.
+- An output name the filesystem rejects (such as `a<b` on Windows) is reported at once instead of
+  timing out as a build lock held by someone else.
+
+- A `bm25.jsonl` that is empty, cut short or not made of postings is recomputed from the chunks
+  instead of answering "no matches".
+
 - `repo_read` no longer redacts its own cite header for files named like secrets (`password.py:120-124`).
 - MCP reports an index lacking `nodes.jsonl` or `edges.jsonl`, or holding damaged files, with the rebuild
   command instead of a traceback or an internal error. A missing or damaged manifest is no longer called
