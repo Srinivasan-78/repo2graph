@@ -239,12 +239,47 @@ _WRAPPER_RE = re.compile(
     r"(?<![\w$.:])(?:\w+(?:::|\.))*(\w+)[ \t]*<[ \t]*(?:dyn[ \t]+)?"
     r"((?:[^<>;{}=\n]|<[^<>;{}\n]{0,100}>)*?)[ \t]*>"
 )
-_WRAPPERS = frozenset(
-    "unique_ptr shared_ptr weak_ptr Arc Rc Box RefCell Cell Mutex RwLock Option Optional Lazy"
-    " LazyLock OnceCell OnceLock Readonly".split()
-)
-#: Methods the wrapper itself has: `ptr.reset()` is not the pointee's `reset`.
-_WRAPPER_METHODS = frozenset("get reset release swap clone lock unwrap borrow take".split())
+#: Each wrapper's own API: `weak_ptr.expired()` is not the pointee's `expired`. Rust's
+#: `Arc`/`Rc`/`Box` keep most of theirs as `Arc::f(&a)`, so `a.f()` is the pointee's.
+_WRAPPER_API = {
+    wrapper: frozenset(methods.split())
+    for wrapper, methods in {
+        "unique_ptr": "get release reset swap get_deleter",
+        "shared_ptr": "get reset swap use_count unique owner_before owner_hash owner_equal",
+        "weak_ptr": "lock expired use_count reset swap owner_before owner_hash owner_equal",
+        "Arc": "clone as_ref borrow downcast to_owned",
+        "Rc": "clone as_ref borrow downcast to_owned",
+        "Box": "clone as_ref as_mut borrow borrow_mut downcast to_owned",
+        "RefCell": "borrow borrow_mut try_borrow try_borrow_mut try_borrow_unguarded into_inner"
+        " replace replace_with swap take get_mut as_ptr undo_leak clone",
+        "Cell": "get set swap replace take into_inner get_mut as_ptr update as_slice_of_cells clone",
+        "Mutex": "lock try_lock unlock into_inner get_mut is_poisoned clear_poison",
+        "RwLock": "read write try_read try_write into_inner get_mut is_poisoned clear_poison",
+        "Option": "is_some is_some_and is_none is_none_or as_ref as_mut as_pin_ref as_pin_mut"
+        " as_slice as_mut_slice as_deref as_deref_mut expect unwrap unwrap_or unwrap_or_else"
+        " unwrap_or_default unwrap_unchecked map map_or map_or_else inspect ok_or ok_or_else iter"
+        " iter_mut and and_then filter or or_else xor insert get_or_insert get_or_insert_default"
+        " get_or_insert_with take take_if replace zip zip_with unzip copied cloned transpose"
+        " flatten clone isEmpty isDefined nonEmpty get getOrElse orElse orNull foreach flatMap"
+        " fold exists forall contains toList filterNot collect",
+        "Optional": "isPresent isEmpty get orElse orElseGet orElseThrow ifPresent ifPresentOrElse"
+        " map flatMap filter or stream equals hashCode toString",
+        "Lazy": "value isInitialized getValue force force_mut get get_mut into_value",
+        "LazyLock": "force force_mut get get_mut",
+        "OnceCell": "get set get_or_init get_or_try_init get_mut take into_inner try_insert wait"
+        " clone",
+        "OnceLock": "get set get_or_init get_or_try_init get_mut take into_inner try_insert wait"
+        " clone",
+        "Readonly": "",  # a TypeScript type: no methods of its own
+    }.items()
+}
+
+
+def _wrappers_owning(method: str) -> frozenset[str]:
+    """The wrappers not to unwrap for a call of `method`: it is their own."""
+    return frozenset(w for w, api in _WRAPPER_API.items() if method in api)
+
+
 _RUST_UNWRAPPING_RE = re.compile(
     r"(?:\.(?:lock|unwrap|borrow|borrow_mut|as_ref|as_mut|expect)\((?:\"\"|'')?\)|\?|\.await)+$"
 )
@@ -1989,8 +2024,16 @@ class _CallResolver:
         self.ctx = ctx
         self._declared_types: dict[tuple[str, str], str | None] = {}  # (file, receiver) -> type
         self._head_types: dict[tuple[str, str], set[str]] = {}  # (file, receiver) -> its types
-        # The same, scoped to the calling symbol: (file, receiver, its line, unwrap).
-        self._receiver_memo: dict[tuple[str, str, int, bool], set[str]] = {}
+        # The same, scoped to the calling symbol: (file, receiver, its key, wrappers kept).
+        self._receiver_memo: dict[tuple[str, str, str, frozenset[str]], set[str]] = {}
+        # Receiver typing reads each file once per build, not once per calling function.
+        # One cache per kind of scope, so their keys cannot collide.
+        self._lines: dict[str, list[str]] = {}
+        self._prepared: dict[tuple[str, frozenset[str]], str] = {}  # whole files
+        self._file_scans: dict[tuple[str, str, frozenset[str]], set[str]] = {}
+        self._span_scans: dict[tuple[str, int, int, str, frozenset[str]], set[str]] = {}
+        self._field_memo: dict[tuple[str, str, str, frozenset[str]], set[str]] = {}
+        self._class_bodies: dict[str, tuple[list[str], list[str]]] = {}  # class -> (kept, all)
         self._spans: dict[str, list[tuple[int, int, str]]] = {}  # file -> its functions
         self.imported_files: dict[str, set[str]] = defaultdict(set)
         for e in g.edges:
@@ -2431,23 +2474,30 @@ class _CallResolver:
         typed = self._type_qualified(rel, callee, sites, all_cands)
         return None if typed is None else (typed, "static_type", 0, False)
 
-    def _receiver_types(self, rel: str, head: str, sym: Symbol, unwrap: bool = True) -> set[str]:
+    def _receiver_types(
+        self, rel: str, head: str, sym: Symbol, keep: frozenset[str] = frozenset()
+    ) -> set[str]:
         """Names the receiver `head` of a call in `sym` is declared, assigned or constructed
         as: `Pool p`, `p: Pool`, `p = new Pool()`, `p := &pkg.Pool{}`, `new Pool().m()`.
+        `keep` names the wrappers that are themselves the receiver's type.
 
         shortcut: textual; a scope is the enclosing functions, then the class's fields
         (in any file), then the whole file. No block scopes."""
-        key = (rel, head, sym.start_line, unwrap)
+        key = (rel, head, symbol_key(sym), keep)
         if key not in self._receiver_memo:
             types = {_constructed_type(head)}
             if self.parsed[rel].lang == "rust":
-                head = _RUST_UNWRAPPING_RE.sub("", head)
+                head, unwrapped = _RUST_UNWRAPPING_RE.subn("", head)
+                if unwrapped:  # `m.lock().unwrap().get_mut()` is past the wrapper
+                    keep = frozenset()
             if m := re.fullmatch(r"((?:[$@]?\w+(?:\.|->))*)([$@]?\w+)(?:!!)?", head):
-                types |= self._name_types(rel, m[1].rstrip("->."), m[2], sym, unwrap)
+                types |= self._name_types(rel, m[1].rstrip("->."), m[2], sym, keep)
             self._receiver_memo[key] = types - {""}
         return self._receiver_memo[key]
 
-    def _name_types(self, rel: str, prefix: str, name: str, sym: Symbol, unwrap: bool) -> set[str]:
+    def _name_types(
+        self, rel: str, prefix: str, name: str, sym: Symbol, keep: frozenset[str]
+    ) -> set[str]:
         """Declared types of `name` (`prefix` empty) or of the field `prefix.name`."""
         lang = self.parsed[rel].lang
         if prefix:
@@ -2455,16 +2505,15 @@ class _CallResolver:
                 owners = {_rust_owner(_last_segment(_untemplated(sym.parent or "")))} - {""}
             else:
                 owners = self._receiver_types(rel, prefix, sym)
-            fields = [self._field_types(rel, o, name, unwrap) for o in owners]
+            fields = [self._field_types(rel, o, name, keep) for o in owners]
             if found := set().union(*(f for f in fields if f)):
                 return found
         else:
-            lines = (self._file_text(rel) or "").split("\n")
             enclosing = [(a, b) for a, b, _ in self._functions(rel) if a <= sym.start_line <= b]
             implicit = lang in _IMPLICIT_FIELD_LANGS
             local: set[str] = set()
             for a, b in sorted(enclosing, key=lambda s: s[1] - s[0]):
-                if local := self._scan(rel, "\n".join(lines[a - 1 : b]), name, unwrap):
+                if local := self._span_scan(rel, a, b, name, keep):
                     break
             # `node_ = x;` declares nothing where a bare name may be a field: the field's
             # type then says, unless the function itself names a repo or external type.
@@ -2472,12 +2521,40 @@ class _CallResolver:
                 return local
             if implicit:
                 for owner in reversed(re.split(r"\.|::", _untemplated(sym.qualname))[:-1]):
-                    if found := self._field_types(rel, owner, name, unwrap):
+                    if found := self._field_types(rel, owner, name, keep):
                         return found
             if local:
                 return local
         # Nothing in scope says: a fixture or a call result, typed as elsewhere in the file.
-        return self._scan(rel, self._file_text(rel) or "", name, unwrap)
+        return self._file_scan(rel, name, keep)
+
+    def _file_lines(self, rel: str) -> list[str]:
+        if rel not in self._lines:
+            self._lines[rel] = (self._file_text(rel) or "").split("\n")
+        return self._lines[rel]
+
+    def _span_scan(
+        self, rel: str, first: int, last: int, name: str, keep: frozenset[str]
+    ) -> set[str]:
+        """`_scan` of one function's lines."""
+        key = (rel, first, last, name, keep)
+        if key not in self._span_scans:
+            text = "\n".join(self._file_lines(rel)[first - 1 : last])
+            self._span_scans[key] = self._scan(rel, text, name, keep)
+        return self._span_scans[key]
+
+    def _file_scan(self, rel: str, name: str, keep: frozenset[str]) -> set[str]:
+        """`_scan` of the whole file."""
+        key = (rel, name, keep)
+        if key not in self._file_scans:
+            text = self._file_text(rel) or ""
+            found: set[str] = set()
+            if name.lstrip("$@") in text:
+                if (rel, keep) not in self._prepared:
+                    self._prepared[rel, keep] = self._prepare(rel, text, keep)
+                found = self._declarations(rel, self._prepared[rel, keep], name)
+            self._file_scans[key] = found
+        return self._file_scans[key]
 
     def _functions(self, rel: str) -> list[tuple[int, int, str]]:
         """(first line, last line, name) of every function and method in `rel`."""
@@ -2501,59 +2578,84 @@ class _CallResolver:
             return [c for c in ids if str(self.g.nodes[c].get("path")).rpartition("/")[0] == home]
         return [c for c in ids if self.g.nodes[c].get("path") == rel] or ids
 
-    def _field_types(self, rel: str, owner: str, name: str, unwrap: bool) -> set[str]:
+    def _field_types(self, rel: str, owner: str, name: str, keep: frozenset[str]) -> set[str]:
         """Declared types of the field `name` of `owner` or its bases, wherever those are
         declared (a C++ header, another Go file, a Rust struct)."""
-        todo, seen = [owner], set()
-        while todo:
-            cls = todo.pop()
-            if cls in seen:
-                continue
-            seen.add(cls)
+        key = (rel, owner, name, keep)
+        if key not in self._field_memo:
+            todo, seen = [owner], set()
             found: set[str] = set()
-            for cid in self._class_ids(rel, cls):
-                found |= self._scan(rel, self._class_text(cid, name), name, unwrap)
-                todo += [
-                    _last_segment(re.split(r"[<(\[]", b)[0].strip())
-                    for b in self.class_bases.get(cid, ("", []))[1]
-                ]
-            if found:
-                return found
-        return set()
+            while todo and not found:
+                cls = todo.pop()
+                if cls in seen:
+                    continue
+                seen.add(cls)
+                for cid in self._class_ids(rel, cls):
+                    found |= self._scan(rel, self._class_text(cid, name), name, keep)
+                    todo += [
+                        _last_segment(re.split(r"[<(\[]", b)[0].strip())
+                        for b in self.class_bases.get(cid, ("", []))[1]
+                    ]
+            self._field_memo[key] = found
+        return self._field_memo[key]
 
     def _class_text(self, cid: str, name: str) -> str:
         """The class's declaration without its methods' bodies (constructors kept), plus
         every `self.name =` in it."""
-        node = self.g.nodes[cid]
-        rel = str(node.get("path"))
-        first, last = int(node.get("start_line") or 1), int(node.get("end_line") or 0)
-        lines = (self._file_text(rel) or "").split("\n")
-        keep = _CONSTRUCTORS | {str(node.get("name"))}
-        inner = [
-            (a, b)
-            for a, b, fn in self._functions(rel)
-            if first <= a and b <= last and fn not in keep
-        ]
+        if cid not in self._class_bodies:
+            node = self.g.nodes[cid]
+            rel = str(node.get("path"))
+            first, last = int(node.get("start_line") or 1), int(node.get("end_line") or 0)
+            lines = self._file_lines(rel)
+            keep = _CONSTRUCTORS | {str(node.get("name"))}
+            inner = [
+                (a, b)
+                for a, b, fn in self._functions(rel)
+                if first <= a and b <= last and fn not in keep
+            ]
+            self._class_bodies[cid] = (
+                _blank_lines(lines, inner)[first - 1 : last],
+                lines[first - 1 : last],
+            )
+        kept, body = self._class_bodies[cid]
         assigned = re.compile(rf"(?:self|this)(?:\.|->){re.escape(name.lstrip('$'))}\s*[:=]")
-        return "\n".join(
-            _blank_lines(lines, inner)[first - 1 : last]
-            + [ln for ln in lines[first - 1 : last] if assigned.search(ln)]
-        )
+        return "\n".join(kept + [ln for ln in body if assigned.search(ln)])
 
-    def _scan(self, rel: str, text: str, name: str, unwrap: bool) -> set[str]:
+    def _scan(self, rel: str, text: str, name: str, keep: frozenset[str]) -> set[str]:
         """Types `name` is declared or built with in `text`. A package-qualified external
         type (`strings.Builder`) yields "": declared, but no repo type."""
-        lang = self.parsed[rel].lang
         if name.lstrip("$@") not in text:
             return set()
+        return self._declarations(rel, self._prepare(rel, text, keep), name)
+
+    def _prepare(self, rel: str, text: str, keep: frozenset[str]) -> str:
+        """`text` without what hides a declared type: `const`, lifetimes, wrappers."""
+        lang = self.parsed[rel].lang
         if lang == "cpp":
             text = re.sub(r"\bconst\b", " ", text)
         elif lang == "rust":
             text = re.sub(r"&[ \t]*'\w+", "&", text)
-        while unwrap and "<" in text:  # innermost wrappers first, until none is left
-            text, before = _WRAPPER_RE.sub(self._unwrap, text), text
+
+        def unwrap(m: re.Match[str]) -> str:
+            """`Arc<Repo>` -> `Repo`, unless the repo declares its own `Arc`."""
+            known = m[1] in _WRAPPER_API and m[1] not in self.by_name
+            return m[2] if known and m[1] not in keep else m[0]
+
+        while "<" in text:  # innermost wrappers first, until none is left
+            text, before = _WRAPPER_RE.sub(unwrap, text), text
             if text == before:
                 break
+        return text
+
+    def _call_result(self, name: str) -> bool:
+        """Whether `x = name()` leaves `x` untyped: a repo function's result. A class is a
+        construction; an unknown name may be one, and still shadows the file's other `x`."""
+        kinds = {self.g.nodes[c].get("kind") for c in self.by_name.get(name, ())}
+        return bool(kinds) and kinds <= {"function", "method", "impl", "extension"}
+
+    def _declarations(self, rel: str, text: str, name: str) -> set[str]:
+        """The type names declaring or building `name` in prepared `text`."""
+        lang = self.parsed[rel].lang
         h = re.escape(name.removeprefix("$")) if lang == "php" else re.escape(name)
         var = rf"\$?{h}" if lang == "php" else h
         # Go writes `p Pool` with nothing between; elsewhere that is prose.
@@ -2561,25 +2663,24 @@ class _CallResolver:
         # `p, q *DB`, `var a, b T`: every name of a Go group has the type (not `a, b := f()`).
         group = r"(?:(?:[ \t]*,[ \t]*\w+)+(?=[ \t]+[*&\[\w]))?" if lang == "go" else ""
         types: set[str] = set()
-        for q1, a, q2, b in re.findall(
+        for m in re.finditer(
             rf"\b((?:\w+(?:\.|::))*)((?:\w+[ \t]*\|[ \t]*)*\w+)(?:<[^;(){{}}=\n]{{0,200}}>)?"
             rf"[ \t&*?\[\]]+(?={var}(?![\w$]|[ \t]*(?:\.|->)))"  # `T x`, never `&& x.m()`
             rf"|(?<![\w$@]){var}(?![\w$]){group}[ \t]*(?::[ \t]*|:?=[ \t]*|[ \t](?=[*&])){sep}"
-            rf"(?:(?:new|mut)[ \t]+|[&*])*((?:\w+(?:\.(?!new\b)|::(?!new\b)))*)(\w+)(?!\w|->|\.(?!new\b)|::(?!new\b))"
+            rf"((?:(?:new|mut)[ \t]+|[&*])*)((?:\w+(?:\.(?!new\b)|::(?!new\b)))*)(\w+)(?!\w|->|\.(?!new\b)|::(?!new\b))"
             # `T::new()` is a `T`; `T::new().build()` is whatever `build` returns.
             rf"(?!::new\((?:[^()]|\([^()]*\))*\)\s*\.)",
             text,
         ):
+            q1, a, prefix, q2, b = m.groups("")
             qualifier, names = (q1, a.split("|")) if a else (q2, [b])
             if self._external_qualifier(rel, qualifier):
                 types.add("")
-            else:
+            elif not (
+                b and "new" not in prefix and text.startswith("(", m.end()) and self._call_result(b)
+            ):
                 types.update({t.strip() for t in names} - _NOT_TYPES)
         return types
-
-    def _unwrap(self, m: re.Match[str]) -> str:
-        """`Arc<Repo>` -> `Repo`, unless the repo declares its own `Arc`."""
-        return m[2] if m[1] in _WRAPPERS and m[1] not in self.by_name else m[0]
 
     def _external_qualifier(self, rel: str, qualifier: str) -> bool:
         """`strings.` in a Go file, `std::` in C++, another crate's path in Rust."""
@@ -2627,7 +2728,7 @@ class _CallResolver:
             or not (_constructed_type(head) or re.fullmatch(r"\$?\w+", head))
         ):
             return []
-        types = self._receiver_types(rel, head, sym, callee not in _WRAPPER_METHODS)
+        types = self._receiver_types(rel, head, sym, _wrappers_owning(callee))
         typed = self._members_of(types, callee, all_cands)
         if not typed or any(c in typed or self._is_subtype_member(c, types) for c in chosen):
             return []
@@ -2659,7 +2760,7 @@ class _CallResolver:
         if head in _OWN_CLASS_HEADS:
             return True
         hint = str(cd.get("receiver_type") or "").partition(":")[2].rpartition(".")[2]
-        types = self._receiver_types(rel, head, sym, callee not in _WRAPPER_METHODS)
+        types = self._receiver_types(rel, head, sym, _wrappers_owning(callee))
         types = types | ({hint} - {""})
         # `class Index(View)` inside a function, then `Index.as_view()`: the head is a class.
         if any(

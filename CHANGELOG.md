@@ -55,6 +55,7 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 - `index-status -r` with a path that does not exist is an error instead of reporting every indexed file as removed.
 - Call resolution by receiver type: field types are read from the class or struct wherever it is declared (C++ headers, other Go files in the package, Rust structs, base classes); PHP typed and promoted constructor properties; smart pointers and wrappers (`unique_ptr`, `Arc`, `Mutex`, `Option`, `T* const`, `.lock().unwrap()`); Go grouped declarations; a variable typed in another function no longer outranks the enclosing function and class fields; an external type such as `strings.Builder` no longer binds a repo type of the same name.
+- Receiver typing reads each file and class once per build instead of once per calling function, so large files build as fast as before. `v = New()` with a repo function no longer counts as a declared type, and a wrapper's own methods (`Lazy.isInitialized`, `weak_ptr.expired`, `Mutex.into_inner`) no longer resolve to the wrapped type.
 - `diff --affected-tests` tolerates runner configs of any JSON shape (a list where an object was expected, wrong-typed `addopts` or `python_files`) instead of crashing.
 - `build` and `diff` no longer crash with a `RecursionError` on a deeply nested `package.json`,
   `tsconfig.json` or runner config.
