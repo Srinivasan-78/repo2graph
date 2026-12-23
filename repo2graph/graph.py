@@ -2753,7 +2753,8 @@ class _CallResolver:
 
     def _outside_receiver(self, rel: str, cd: Record) -> bool:
         """`JSON.parse()`, `yaml.load()` from 'js-yaml', Go `json.Marshal()`: the runtime's or a package's."""
-        if cd.get("receiver") != "other":
+        # A parameter or local of the same name is that value, not the module it shadows.
+        if cd.get("receiver") != "other" or cd.get("shadowed"):
             return False
         if not cd.get("local") and self._bound_outside(rel, str(cd.get("receiver_head") or "")):
             return True
@@ -2892,8 +2893,10 @@ class _CallResolver:
         static = [str(cd.get("receiver_head") or "") for cd in sites]
         written = {str(cd.get("qualified") or cd.get("receiver_head") or "") for cd in sites}
         name = next(iter(written))
-        if len(written) != 1 or not re.fullmatch(r"\\?\w+(?:\\\w+)*", name) or "\\" not in name:
+        if len(written) != 1 or not re.fullmatch(r"\\?\w+(?:\\\w+)*", name):
             return []
+        if "\\" not in name:
+            return self._php_static_own(rel, name, sites, cands)
         text = self._file_text(rel) or ""
         head, _, rest = name.removeprefix("\\").partition("\\")
         imported = {
@@ -2918,6 +2921,23 @@ class _CallResolver:
             if (owner == leaf) if member else (node.get("name") == leaf and c not in self.methods):
                 found.append(c)
         return found
+
+    def _php_static_own(
+        self, rel: str, name: str, sites: Sequence[Record], cands: list[str]
+    ) -> list[str]:
+        """`C::f()` where the one class called `C` declares `f`: that one, not a parent's."""
+        if name in self.import_aliases.get(rel, {}) or not all(
+            cd.get("receiver_static") for cd in sites
+        ):
+            return []
+        classes = [
+            c
+            for c in self.by_name.get(name, ())
+            if self.g.nodes[c].get("lang") == "php" and self.g.nodes[c].get("kind") == "class"
+        ]
+        if len(classes) != 1:
+            return []
+        return [m for m in self._scope_methods(classes[0], str(sites[0]["name"])) if m in cands]
 
     def _ruby_lexical(
         self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record], cands: list[str]
@@ -3551,11 +3571,31 @@ class _CallResolver:
             for t in types
             for cid in self.by_name.get(t, ())
             if self.g.nodes[cid].get("kind") not in ("function", "method")
-            for m in self._base_methods_with_uncertainty(cid, callee)[0]
+            for m in self._unhidden(cid, callee)
         }
         return [
             c for c in cands if c in inherited or _owner_name(self.g.nodes[c]) in types | outside
         ]
+
+    def _unhidden(self, cid: str, callee: str) -> list[str]:
+        """The inherited `callee`s a value of class `cid` can still run: PHP and Ruby have no
+        overloads, so the class's own method hides them. Ruby keeps them where the text leaves
+        room: a `prepend` comes first, and `def self.x` is another method."""
+        inherited = self._base_methods_with_uncertainty(cid, callee)[0]
+        lang = self.g.nodes.get(cid, {}).get("lang")
+        if lang not in ("php", "ruby") or not (own := self._scope_methods(cid, callee)):
+            return inherited
+        if lang == "php":
+            return []
+
+        def plain(nid: str) -> bool:
+            node = self.g.nodes[nid]
+            text = self._file_text(str(node.get("path"))) or ""
+            return not re.search(r"\bprepend\b|<<[ \t]*self\b", text) and bool(
+                re.match(rf"\s*def[ \t]+{re.escape(callee)}(?![\w?!=.])", self._start_line(node))
+            )
+
+        return [m for m in inherited if not (all(map(plain, own)) and plain(m))]
 
     def _declared_target(
         self,

@@ -1,0 +1,119 @@
+"""Call links of the last review round: shadowed receivers and TypeScript type imports."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from repo2graph.graph import build
+
+
+def _calls(tmp_path: Path, files: dict[str, str], caller: str) -> dict[str, float]:
+    """CALLS targets of `caller` (`file::qualname`) -> confidence."""
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf8")
+    g = build(str(tmp_path), jobs=1)
+    return {
+        e["dst"][4:]: e["confidence"]
+        for e in g.edges
+        if e["type"] == "CALLS" and e["src"] == f"sym:{caller}"
+    }
+
+
+@pytest.mark.parametrize(
+    ("imports", "body"),
+    [
+        ("from os import path", "def go(path):\n    path.m()\n"),
+        ("import re", "def go(items):\n    for re in items:\n        re.m()\n"),
+    ],
+)
+def test_local_named_like_an_external_import_keeps_the_link(
+    tmp_path: Path, imports: str, body: str
+) -> None:
+    files = {"k.py": "class K:\n    def m(self):\n        pass\n", "a.py": f"{imports}\n\n{body}"}
+    assert "k.py::K.m" in _calls(tmp_path, files, "a.py::go")
+
+
+@pytest.mark.parametrize("name", ["path", "console"])
+def test_js_parameter_named_like_a_module_or_global_keeps_the_link(
+    tmp_path: Path, name: str
+) -> None:
+    files = {
+        "k.mjs": "export class K {\n  join() {}\n}\n",
+        "a.mjs": f"import path from 'node:path';\nexport function go({name}) {{ {name}.join(); }}\n",
+    }
+    assert "k.mjs::K.join" in _calls(tmp_path, files, "a.mjs::go")
+
+
+_RES = "export class Response {\n  json(): void {}\n}\nexport default class Other {}\n"
+
+
+@pytest.mark.parametrize(
+    "imports",
+    [
+        "import { type Response } from './res';",
+        "import type Response from './res';",
+        "import { type Response as R } from './res';",
+        "import { Response } from './barrel';",
+    ],
+)
+def test_type_specifier_import_binds_its_name(tmp_path: Path, imports: str) -> None:
+    typ = "R" if " as R" in imports else "Response"
+    res, cls = _RES, "Response"
+    if imports.startswith("import type Response"):  # the default export has another name
+        res, cls = "export default class Request {\n  json(): void {}\n}\n", "Request"
+    files = {
+        "res.ts": res,
+        "barrel.ts": "export { type Response } from './res';\n",
+        "a.ts": f"{imports}\nexport function go(res: {typ}) {{ res.json(); }}\n",
+    }
+    assert _calls(tmp_path, files, "a.ts::go") == {f"res.ts::{cls}.json": 1.0}
+
+
+@pytest.mark.parametrize(
+    "imports",
+    ["import { type Response } from 'express';", "import type Response from 'express';"],
+)
+def test_type_import_of_a_package_is_not_a_repo_class(tmp_path: Path, imports: str) -> None:
+    files = {
+        "res.ts": _RES,
+        "a.ts": f"{imports}\nexport function go(res: Response) {{ res.json(); }}\n",
+    }
+    assert _calls(tmp_path, files, "a.ts::go") == {}
+
+
+_PHP_P = "<?php\ntrait T {\n    protected function f() {}\n}\nabstract class P {\n    use T;\n}\n"
+_PHP_C = "<?php\nclass C extends P {\n    public function f() {}\n}\n"
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["$x = new C(); $x->f();", "(new C())->f();", "C::f();"],
+)
+def test_php_override_hides_the_inherited_method(tmp_path: Path, body: str) -> None:
+    files = {"p.php": _PHP_P, "c.php": _PHP_C, "a.php": f"<?php\nfunction go() {{ {body} }}\n"}
+    assert _calls(tmp_path, files, "a.php::go")["c.php::C.f"] == 1.0
+    assert "p.php::T.f" not in _calls(tmp_path, files, "a.php::go")
+
+
+@pytest.mark.parametrize(
+    ("child", "certain"),
+    [
+        ("class C < P\n  def f; end\nend\n", True),
+        ("class C < P\n  prepend M\n  def f; end\nend\n", False),
+        ("class C < P\n  class << self\n    def f; end\n  end\nend\n", False),
+    ],
+)
+def test_ruby_override_hides_the_inherited_method_only_when_sure(
+    tmp_path: Path, child: str, certain: bool
+) -> None:
+    files = {
+        "p.rb": "class P\n  def f; end\nend\n",
+        "c.rb": "require_relative 'p'\n" + child,
+        "a.rb": "require_relative 'c'\ndef go\n  C.new.f\nend\n",
+    }
+    calls = _calls(tmp_path, files, "a.rb::go")
+    assert ("p.rb::P.f" not in calls) is certain
+    assert "c.rb::C.f" in calls
