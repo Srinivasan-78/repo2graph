@@ -147,6 +147,10 @@ and JS/TS only:
 | `MODELS` | model class -> a related model class, from an ORM relation field |
 | `USES_FIXTURE` | pytest test or fixture -> a fixture it receives (Python only) |
 
+Retrieval follows `ROUTES_TO`, `INJECTS` and `MODELS` by default, but not `USES_FIXTURE`: like
+`TESTS` it is test wiring, so pass it in `edge_types` (`rag --edge-type USES_FIXTURE`).
+`repo_neighbours` lists it.
+
 | Node | Meaning |
 | --- | --- |
 | `route` | an HTTP endpoint, id `route:<METHOD> <path>`, with the mount prefix already joined on |
@@ -630,6 +634,7 @@ Built-in functions (`merge`, `cidrsubnet`) are external calls.
 | `demo.py` | The bundled demo repository and its five starter questions. |
 | `status.py` | `repo2graph index-status` and the shared freshness computation. Also: Whether `build --incremental` would reproduce the index already on disk, and may therefore skip. |
 | `integrity.py` | Output path hardening, artifact checksums, provenance, index verification (`valid` / `corrupt` / `stale` / `incompatible` / `partial`). |
+| `indexcheck.py` | After a read of an index has failed, tells a malformed index from a bug. |
 | `doctor.py` | Environment and artifact diagnostics. Also: The redacted diagnostic bundle. |
 | `fetch.py` | `repo2graph github` — clone, build, clean up. |
 | `embed.py` | Vectors, and a stdlib-only `.npy` reader/writer. Also: `--rerank`: opt-in cross-encoder reordering of the first-stage candidates, before any budget is spent. |

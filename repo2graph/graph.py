@@ -5024,6 +5024,21 @@ class _CallResolver:
             and not self._in_scope(sym, self.by_name_path.get((callee, rel), ()))
         )
 
+    def _imports_in_body(self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record]) -> bool:
+        """`def pager(): from ._impl import pager; return pager()` calls the import."""
+        if self.parsed[rel].lang != "python" or not sites:
+            return False
+        if not all(cd.get("receiver") == "none" for cd in sites):
+            return False
+        lines = (self._file_text(rel) or "").split("\n")[sym.start_line - 1 : sym.end_line]
+        return bool(
+            re.search(
+                rf"(?m)^[ \t]+from[ \t]+[.\w]+[ \t]+import[ \t]+(?:\([^)]*?|[^\n(]*?)"
+                rf"(?<![\w.]){re.escape(callee)}\b(?![ \t]+as\b)",
+                "\n".join(lines),
+            )
+        )
+
     def _choose(
         self,
         rel: str,
@@ -5047,6 +5062,7 @@ class _CallResolver:
         bare_methods = self._uncallable_bare(rel, sites, all_cands)
         excluded |= bare_methods
         recurse_ok = recurse_ok and sid not in bare_methods
+        recurse_ok = recurse_ok and not self._imports_in_body(rel, sym, callee, sites)
         all_cands = [c for c in all_cands if c not in excluded or c == sid]
         pool: Container[str] = _AllExcept(excluded if recurse_ok else {sid, *excluded})
         # Bare, and not through a local alias, so never one of a type's methods.

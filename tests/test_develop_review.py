@@ -477,8 +477,7 @@ def test_a_failed_ann_write_leaves_the_index_valid(
         raise OSError("disk full")
 
     monkeypatch.setattr(embed, "write_ann_index", full_disk)
-    with pytest.raises((OSError, SystemExit)):
-        main(["embed", "-o", str(mini_index)])
+    assert main(["embed", "-o", str(mini_index)]) == 1  # said in one line, no traceback
     assert verify_artifacts(mini_index).status == "valid"
 
 

@@ -12,6 +12,11 @@ export interface IndexStatusReport {
     age_seconds: number | null;
     size_human?: string;
     tool_version?: string | null;
+    /** False when an artifact no longer matches the manifest (exit code 1). */
+    intact?: boolean;
+    /** The build hit a limit, so the graph is partial. */
+    incomplete?: boolean;
+    limits_hit?: Record<string, unknown>;
   };
   source: { path: string; commit: string | null; short_commit: string | null; branch?: string | null };
   contents: { files_parsed: number; symbols: number; nodes: number; edges: number };
@@ -30,6 +35,8 @@ export interface StatusSummary {
   commit: string | null;
   reasons: string[];
   notes: string[];
+  /** The notification should be a warning: stale, incomplete or damaged. */
+  warn: boolean;
   /** One line for a notification. */
   headline: string;
 }
@@ -61,8 +68,18 @@ export function summarizeStatus(report: IndexStatusReport): StatusSummary {
   const contents = report.contents;
   const what = `${contents.symbols} symbols in ${contents.files_parsed} files`;
   const at = commit ? ` at ${commit}` : "";
+  const damaged = report.index.intact === false;
+  const incomplete = report.index.incomplete === true;
+  const limits = Object.entries(report.index.limits_hit ?? {})
+    .map(([name, value]) => `${name}=${value}`)
+    .join(", ");
   let headline: string;
-  if (status === "current") {
+  if (damaged) {
+    headline = `repo2graph index is damaged, rebuild it: built ${age}${at}. "Show report" has the details.`;
+  } else if (incomplete) {
+    const state = status === "unknown" ? "freshness could not be checked" : status;
+    headline = `repo2graph index is incomplete${limits ? ` (${limits})` : ""} and ${state}: built ${age}${at}, ${what}.`;
+  } else if (status === "current") {
     headline = `repo2graph index is current: built ${age}${at}, ${what}.`;
   } else if (status === "stale") {
     headline = `repo2graph index is stale (${report.freshness.reasons.join("; ") || "the tree moved"}): built ${age}${at}.`;
@@ -76,6 +93,7 @@ export function summarizeStatus(report: IndexStatusReport): StatusSummary {
     commit,
     reasons: report.freshness.reasons,
     notes: report.freshness.notes,
+    warn: damaged || incomplete || status === "stale",
     headline,
   };
 }

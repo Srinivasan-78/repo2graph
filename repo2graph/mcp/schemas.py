@@ -108,9 +108,9 @@ TOOL_DESCRIPTIONS = {
         "when asking how X gets to Y; for one hop use repo_neighbours, otherwise repo_search."
     ),
     "repo_blast_radius": (
-        "Everything that depends on a symbol, directly or not, as JSON: callers, subclasses, "
-        "importers, co-edited files. Read-only. Use when about to change it. repo_read shows "
-        "its code; repo_search finds it."
+        "What depends on a symbol, as JSON: callers, subclasses, importers, tests, fixture "
+        "users and more, plus co-edited files. Read-only. Use when about to change it. "
+        "repo_read shows its code; repo_search finds it."
     ),
     "repo_cache_stats": (
         "Result-cache counters, as JSON. Read-only. Use when debugging this server; to look "
