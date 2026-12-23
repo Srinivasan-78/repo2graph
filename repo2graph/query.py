@@ -68,6 +68,15 @@ __all__ = [
 SUPPORTED_INDEX_FORMATS = frozenset({"repo2graph/1"})
 
 
+def check_index_format(manifest: dict[str, Any]) -> None:
+    """ValueError when this version cannot read the index `manifest` describes."""
+    fmt = manifest.get("format")
+    if fmt and fmt not in SUPPORTED_INDEX_FORMATS:
+        raise ValueError(
+            f"Unsupported index format: '{fmt}'. Expected one of: {sorted(SUPPORTED_INDEX_FORMATS)}"
+        )
+
+
 # A JSONL record as read off disk. The files are hand-editable, so values are
 # whatever the file holds -- hence `.get(...) or <default>` throughout.
 Record = dict[str, Any]
@@ -1148,11 +1157,7 @@ class Index:
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             return {}
         if isinstance(data, dict):
-            fmt = data.get("format")
-            if fmt and fmt not in SUPPORTED_INDEX_FORMATS:
-                raise ValueError(
-                    f"Unsupported index format: '{fmt}'. Expected one of: {sorted(SUPPORTED_INDEX_FORMATS)}"
-                )
+            check_index_format(data)
             return data
         return {}
 

@@ -592,6 +592,13 @@ def index_status(out: Path | str, repo: Path | str | None = None) -> dict[str, A
 
     old_format = _parse_cache_format(agent / "parse.cache.json")
     from .parse import PARSE_CACHE_FORMAT  # late: `query`/`rag` import this module
+    from .query import check_index_format
+
+    try:
+        check_index_format(manifest)
+    except ValueError as exc:
+        fresh.status = "stale"
+        fresh.reasons.append(f"{exc}; rebuild")
 
     if old_format is not None and old_format != PARSE_CACHE_FORMAT:
         fresh.status = "stale"

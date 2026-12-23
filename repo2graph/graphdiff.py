@@ -2887,6 +2887,13 @@ class _TestWalk:
             or _annotated_java_test(self.root, path)
         )
 
+    def _test_sink(self, path: str) -> bool:
+        """A test file nothing imports: the only kind whose dependents need no walk. One
+        classified as a test wrongly (or a helper) still has code resting on it."""
+        return self._test_like(path) and not any(
+            e.get("type") == "IMPORTS" for e in self.reverse_edges.get(f"file:{path}", ())
+        )
+
     def _name(self, nid: str) -> str:
         n = self.index.store.node(nid) or {}
         return str(n.get("name") or nid.rsplit("::", 1)[-1].rsplit(".", 1)[-1])
@@ -3048,7 +3055,7 @@ class _TestWalk:
                 src = str(e.get("src") or "").removeprefix("file:").replace("\\", "/")
                 if e.get("type") == "IMPORTS" and src and src not in self.has_symbols:
                     self.note_test_importers(src)
-                    if not self._test_like(src):
+                    if not self._test_sink(src):
                         files.append(src)
 
     def _registered_handler(self, nid: str) -> bool:
@@ -3057,7 +3064,7 @@ class _TestWalk:
         return (
             nid in self.decorated
             and (self.index.store.node(nid) or {}).get("kind") == "function"
-            and not self._test_like(self._path_of(nid))
+            and not self._test_sink(self._path_of(nid))
         )
 
     def _has_code_caller(self, nid: str) -> bool:
@@ -3085,7 +3092,7 @@ class _TestWalk:
         return (
             node.get("kind") == "class"
             and external
-            and not self._test_like(self._path_of(nid))
+            and not self._test_sink(self._path_of(nid))
             and not self._has_code_caller(nid)
             and not self.factories(nid)
             # A base class is reached through its subclasses' users instead.
@@ -3168,7 +3175,8 @@ class _TestWalk:
             imp_path = imp_path.replace("\\", "/")
             if imp_path and self._test_like(imp_path):
                 self.record_test_path(imp_path)
-                if imp_path not in self.tests and imp_src not in self.visited:
+                # Walked even when recorded: what imports a "test" depends on it.
+                if imp_src not in self.visited:
                     # A helper (`spec/spec_helper.rb`, `test/helpers.ts`): the tests that load it.
                     self.note_test_importers(imp_path)
                     if imp_path in self.rspec_requires:  # `.rspec`: `--require spec_helper`
@@ -3645,7 +3653,7 @@ def find_affected_tests(
         files = {u.removeprefix("file:") for u in users if u.startswith("file:")}
         for f in [f for f in files if walk._test_like(f)]:
             walk.record_test_path(f)  # a test's own module code: the test file itself
-            files.discard(f)
+        files -= {f for f in files if walk._test_sink(f)}
         if files:
             reasons_early.append(
                 f"{len(files)} module(s) hold an edited function in a module-level value "

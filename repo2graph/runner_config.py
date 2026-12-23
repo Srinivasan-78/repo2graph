@@ -72,6 +72,7 @@ def config_reasons(index: Any, walk: _TestWalk, spans: Any, root: Any) -> list[s
     _doctest_globs(walk, changed, reached, files, root)
     reasons += _referenced_files(index, walk, changed, reached, files, root)
     reasons += _load_tests(index, changed, reached, files, root)
+    reasons += _karma_globals(index, walk, changed, files, root)
     if any(p.endswith(_JS_SOURCE_EXTS) for p in reached):
         reasons += _js_configs(index, walk, changed, reached, files, root)
     return reasons
@@ -500,9 +501,6 @@ _RUNNER_CONFIG_RE = re.compile(
     r"(?:jest|vitest|vite|playwright|cypress)\.(?:config|workspace)\.[\w.]+"
     r"|\.mocharc(?:\.\w+)?|karma\.conf\.\w+"
 )
-_RUNNER_COMMAND_RE = re.compile(
-    r"\b(?:jest|vitest|mocha|playwright|cypress|karma|ava|react-scripts test|node\b.*--test)\b"
-)
 #: Keys naming the tests themselves or the code built, not what every test loads.
 _NOT_LOADED_KEYS = frozenset(
     "spec testMatch testRegex include exclude coverage collectCoverageFrom alias build "
@@ -570,20 +568,88 @@ def _yaml_words(text: str) -> list[str]:
     return [w for w in re.findall(r"[^\s'\",\[\]{}:]+", text) if w != "-"]
 
 
-def _script_commands(data: dict[str, Any]) -> Iterator[str]:
-    """The commands of a package.json's scripts that start a test runner."""
+_RUNNERS = {"mocha": "mocha", "_mocha": "mocha", "ts-mocha": "mocha", "electron-mocha": "mocha"}
+_RUNNERS |= {r: r for r in ("jest", "vitest", "playwright", "cypress", "karma", "ava")}
+#: Words that run the command after them.
+_WRAPPERS = frozenset(
+    "npx pnpm yarn bun exec dlx cross-env cross-env-shell env env-cmd dotenv nyc c8 istanbul "
+    "cover node ts-node tsx babel-node time xvfb-run xvfb-maybe".split()
+)
+
+
+def _segments(command: str) -> list[list[str]]:
+    """The words of each command in a script line: split on the shell operators outside
+    quotes, redirections dropped. ValueError on an unbalanced quote."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split, lexer.commenters = True, ""
+    out: list[list[str]] = [[]]
+    redirect = False
+    for word in lexer:
+        if redirect:
+            redirect = False
+        elif word.startswith("#"):
+            break
+        elif not set(word) <= set("();<>|&"):
+            out[-1].append(word)
+        elif "<" in word or ">" in word:
+            if out[-1] and out[-1][-1].isdigit():
+                out[-1].pop()  # the `2` of `2>&1`
+            redirect = True
+        else:
+            out.append([])
+    return out
+
+
+def _runner_of(words: list[str]) -> tuple[str, list[str]]:
+    """(runner, its arguments) when a runner is the command word, past env assignments and
+    wrappers; a runner named elsewhere (`eslint --env mocha`) is not run.
+
+    shortcut: a wrapper not in `_WRAPPERS` hides its runner; add it there."""
+    wrapped = flagged = False
+    for i, word in enumerate(words):
+        stem = re.sub(r"\.(?:[cm]?js|cmd)$", "", posixpath.basename(word))
+        rest = words[i + 1 :]
+        if re.match(r"\w+=", word):
+            continue
+        if stem in _RUNNERS:
+            return _RUNNERS[stem], rest
+        if stem == "react-scripts" and rest[:1] == ["test"]:
+            return stem, rest[1:]
+        if stem == "node" and "--test" in rest:
+            return stem, rest
+        if stem in _WRAPPERS:
+            wrapped, flagged = True, False
+        elif wrapped and word.startswith("-"):
+            flagged = "=" not in word
+        elif flagged:
+            flagged = False  # a wrapper flag's value: `nyc --reporter lcov mocha`
+        else:
+            break
+    return "", []
+
+
+def _script_commands(data: dict[str, Any]) -> Iterator[tuple[str, list[str]]]:
+    """(runner, arguments) of each command in a package.json's scripts that starts a test
+    runner; ("", [script]) for a script naming one that cannot be read."""
     scripts = data.get("scripts")
     for command in _strings(scripts if isinstance(scripts, dict) else {}):
-        for part in re.split(r"&&|\|\||[;|]", command):
-            if _RUNNER_COMMAND_RE.search(part):
-                yield part
+        try:
+            segments = _segments(command)
+        except ValueError:
+            if re.search(r"\b(?:jest|vitest|mocha)\b", command):
+                yield "", [command]
+            continue
+        for words in segments:
+            runner, args = _runner_of(words)
+            if runner:
+                yield runner, args
 
 
 def _package_refs(root: Any, rel: str) -> list[str]:
     data = _load_json(root, rel)
     out = list(_strings([data.get("jest"), data.get("mocha")]))
-    for part in _script_commands(data):
-        out += [w.strip("'\"") for w in re.split(r"[\s=]+", part)]
+    for _, args in _script_commands(data):
+        out += [part for word in args for part in re.split(r"[\s=]+", word)]
     if "react-scripts" in _declared_packages([rel], root):  # CRA's setup file, no config
         out += [f"src/setupTests.{e}" for e in ("js", "ts", "jsx", "tsx")]
     return out
@@ -821,57 +887,90 @@ def _apply_glob(base: str, glob: str, sources: list[str]) -> set[str] | None:
 
 # --- runner arguments in package.json scripts
 
-_SCRIPT_RUNNERS = {"mocha": "mocha", "_mocha": "mocha", "jest": "jest", "vitest": "vitest"}
+_SCRIPT_RUNNERS = frozenset({"mocha", "jest", "vitest"})
+#: Node's own: a module loaded before the tests, never a test path.
+_NODE_VALUE_FLAGS = frozenset("-r --require --import --loader --experimental-loader".split())
 #: Flags whose next word is not a test path.
 _VALUE_FLAGS = {
     "mocha": frozenset(
-        "-r --require -R --reporter -t --timeout -g --grep -f --fgrep -u --ui -s --slow -n "
+        "-R --reporter -t --timeout -g --grep -f --fgrep -u --ui -s --slow -n "
         "--node-option -j --jobs -O --reporter-option --reporter-options --extension "
         "--ignore --exclude --package --retries --watch-files --watch-ignore --global".split()
     ),
     "jest": frozenset(
         "-t --testNamePattern -w --maxWorkers --env --testEnvironment --reporters "
         "--testPathPattern --testPathPatterns --testPathIgnorePatterns --coverageDirectory "
+        "--collectCoverageFrom --coveragePathIgnorePatterns --coverageReporters "
+        "--coverageProvider --coverageThreshold --changedSince --ignoreProjects "
         "--rootDir --selectProjects --shard --testTimeout".split()
     ),
     "vitest": frozenset(
         "-t --testNamePattern -r --root --dir --environment --reporter --pool --project "
-        "--exclude --shard --testTimeout --outputFile".split()
+        "--exclude --shard --testTimeout --outputFile --mode".split()
+    ),
+}
+#: Flags that take no value, so the word after them is a test path. Any flag in neither
+#: list is taken to have one.
+_BOOL_FLAGS = {
+    "mocha": frozenset(
+        "--exit -b --bail --recursive -w --watch -c --colors --color -S --sort -p --parallel "
+        "--forbid-only --forbid-pending --check-leaks --full-trace --inline-diffs --diff "
+        "--dry-run --allow-uncaught -A --async-only --delay --growl -G -i --invert "
+        "--trace-warnings --trace-deprecation --enable-source-maps --inspect --inspect-brk "
+        "--expose-gc --list-files".split()
+    ),
+    "jest": frozenset(
+        "--coverage --ci --watch --watchAll -i --runInBand --verbose --silent -b --bail "
+        "--detectOpenHandles --forceExit --passWithNoTests --clearCache --colors "
+        "-u --updateSnapshot -o --onlyChanged --lastFailed --json --useStderr --debug "
+        "-e --expand --noStackTrace --logHeapUsage --errorOnDeprecated --detectLeaks --cache "
+        "--listTests --showConfig --injectGlobals --runTestsByPath --findRelatedTests --all "
+        "--notify".split()
+    ),
+    "vitest": frozenset(
+        "--coverage --watch -w --run --ui --globals --silent --passWithNoTests -u --update "
+        "--threads --typecheck --isolate --allowOnly --clearScreen --open "
+        "--hideSkippedTests --logHeapUsage".split()
     ),
 }
 _ARG_KEYS = {
     "-c": "config",
     "--config": "config",
+    "--spec": "path",
     "--testMatch": "testMatch",
     "--testRegex": "testRegex",
 }
 
 
-def _script_args(command: str) -> Iterator[tuple[str, str, str]]:
-    """(runner, "path" | "config" | "testMatch" | "testRegex" | "unread", value)."""
-    try:
-        words = shlex.split(command)
-    except ValueError:
-        yield "jest", "unread", command
+def _flag_kind(runner: str, flag: str) -> str:
+    """What the word after `flag` is; "" for none, "lost" for an unknown flag's value."""
+    if flag == "--" or flag.startswith("--no-") or flag in _BOOL_FLAGS[runner]:
+        return ""
+    if kind := _ARG_KEYS.get(flag):
+        return kind
+    skipped = flag in _VALUE_FLAGS[runner] or flag in _NODE_VALUE_FLAGS
+    return "skip" if skipped or flag.startswith("--coverage.") else "lost"
+
+
+def _script_args(runner: str, words: list[str]) -> Iterator[tuple[str, str, str]]:
+    """(runner, "path" | "config" | "testMatch" | "testRegex" | "lost" | "unread", value).
+    "lost" is a word an unknown flag may have taken."""
+    if not runner:
+        yield "jest", "unread", words[0]
+    if runner not in _SCRIPT_RUNNERS:
         return
-    runner, pending = "", ""
+    pending = ""
     for word in words:
-        if not runner:
-            stem = re.sub(r"\.(?:[cm]?js|cmd)$", "", posixpath.basename(word))
-            runner = _SCRIPT_RUNNERS.get(stem, "")
-        elif word.startswith((">", "<", "2>", "&", "#")):
-            return
+        if word.startswith("-"):
+            flag, eq, value = word.partition("=")
+            kind = _flag_kind(runner, flag)
+            pending = "" if eq else kind
+            if eq and kind not in ("", "skip", "lost"):
+                yield runner, kind, value
         elif pending:
             if pending != "skip":
                 yield runner, pending, word
             pending = ""
-        elif word.startswith("-"):
-            flag, eq, value = word.partition("=")
-            kind = _ARG_KEYS.get(flag) or ("skip" if flag in _VALUE_FLAGS[runner] else "")
-            if not eq:
-                pending = kind
-            elif kind not in ("", "skip"):
-                yield runner, kind, value
         elif not (runner == "vitest" and word in ("run", "watch", "dev", "related", "list")):
             yield runner, "path", word
 
@@ -946,7 +1045,7 @@ def _followed_configs(files: list[str], root: Any) -> Iterator[str]:
         if posixpath.basename(rel) != "package.json" or "node_modules" in rel.split("/"):
             continue
         for command in _script_commands(_load_json(root, rel)):
-            for _, kind, value in _script_args(command):
+            for _, kind, value in _script_args(*command):
                 found = _JsConfig.join(posixpath.dirname(rel), value)
                 if kind == "config" and found in listed:
                     yield found
@@ -961,10 +1060,14 @@ def _script_patterns(rel: str, root: Any, files: list[str]) -> tuple[set[str], l
     found: set[str] = set()
     unread: list[str] = []
     for command in _script_commands(_load_json(root, rel)):
-        for runner, kind, value in _script_args(command):
+        for runner, kind, value in _script_args(*command):
             matched: set[str] | None = None
             unsure = False
-            if kind == "path":
+            if kind == "lost":
+                # Only a word that could name tests matters; it is not selected on a guess.
+                unsure = _script_path(runner, folder, value, sources) != set()
+                matched = set()
+            elif kind == "path":
                 matched = _script_path(runner, folder, value, sources)
             elif kind == "config":
                 config = _JsConfig.join(folder, value)
@@ -982,24 +1085,43 @@ def _script_patterns(rel: str, root: Any, files: list[str]) -> tuple[set[str], l
 
 _SRC_DIR_RE = re.compile(r"\bsrcDirs?\b(.*)")
 _BLOCK_RE = re.compile(
-    r"""(?:(?:create|named|register|getByName|maybeCreate)\s*\(\s*["'](\w+)["']\s*\)|\b(\w+))\s*\{"""
+    r"""(?:(?:create|named|register|getByName|maybeCreate)\s*\(\s*["'](\w+)["']\s*\)"""
+    r"""|\b(\w+)\s+by\s+(?:getting|creating|registering)(?:\s*\([^)]*\))?|\b(\w+))\s*\{"""
 )
+_SUITES_RE = re.compile(r"\bsuites\s*\{")
 _NOT_SET_NAMES = frozenset("java kotlin groovy scala resources proto aidl sourceSets".split())
 
 
+def _suite_names(text: str) -> set[str]:
+    """Every word inside `testing { suites { ... } }`: the declared test suites among them."""
+    names: set[str] = set()
+    for m in _SUITES_RE.finditer(text):
+        i, depth = m.end(), 1
+        while i < len(text) and depth:
+            depth += {"{": 1, "}": -1}.get(text[i], 0)
+            i += 1
+        names |= set(re.findall(r"\w+", text[m.end() : i]))
+    return names
+
+
 def _gradle_patterns(rel: str, root: Any, files: list[str]) -> tuple[set[str], bool]:
-    """The files under source directories a build declares for a set other than `main`,
-    and whether some directory is not a literal."""
+    """The files under source directories a build declares for a test set (named `*test*`
+    or a declared suite; `commonMain`, `debug` are not), and whether some directory is not
+    a literal."""
     text = re.sub(r"(?m)^\s*//.*$", "", _source(root, rel) or "")
     if "sourceSets" not in text:
         return set(), False
     found: set[str] = set()
     unsure = False
+    suites = _suite_names(text)
     for m in _SRC_DIR_RE.finditer(text):
-        line = text[text.rfind("\n", 0, m.start()) + 1 : m.end()]
-        names = [a or b for a, b in _BLOCK_RE.findall(text[: m.start()])]
+        start = text.rfind("\n", 0, m.start()) + 1
+        line, prefix = text[start : m.end()], text[start : m.start()]
+        names = [a or b or c for a, b, c in _BLOCK_RE.findall(text[: m.start()])]
         owner = next((n for n in reversed(names) if n not in _NOT_SET_NAMES), "")
-        if owner == "main" or re.search(r"\bmain\b|\bresources\b", line):
+        if re.search(r"\bmain\b|\bresources\b", line):
+            continue
+        if not (owner in suites or "test" in f"{owner} {prefix}".lower()):
             continue
         dirs = [s[1] for s in _STRING_RE.findall(m[1])]
         unsure |= not dirs or any("$" in d for d in dirs)
@@ -1026,15 +1148,46 @@ def _php_patterns(rel: str, root: Any, files: list[str]) -> set[str]:
     """The test files of PHPUnit `<directory suffix="...">` and testsuite `<file>` entries."""
     found: set[str] = set()
     text = _source(root, rel) or ""
-    # `<file>` outside a testsuite is coverage configuration.
+    # `<file>` and `<directory>` outside a testsuite are coverage configuration.
     for suite in re.findall(r"<testsuite\b[^>]*>(.*?)</testsuite>", text, re.S):
         for name in re.findall(r"<file\b[^>]*>\s*([^<]*?)\s*</file>", suite):
             found.add(_JsConfig.join(posixpath.dirname(rel), name))
-    for attrs, folder in re.findall(r"<directory\b([^>]*)>\s*([^<]*?)\s*</directory>", text):
-        if m := re.search(r"""\bsuffix\s*=\s*["']([^"']+)""", attrs):
-            base = _JsConfig.join(posixpath.dirname(rel), folder)
-            found |= {f for f in files if _under(f, base) and f.endswith(m[1])}
+        for attrs, folder in re.findall(r"<directory\b([^>]*)>\s*([^<]*?)\s*</directory>", suite):
+            if m := re.search(r"""\bsuffix\s*=\s*["']([^"']+)""", attrs):
+                base = _JsConfig.join(posixpath.dirname(rel), folder)
+                found |= {f for f in files if _under(f, base) and f.endswith(m[1])}
     return found
+
+
+def _karma_globals(
+    index: Any, walk: _TestWalk, changed: set[str], files: list[str], root: Any
+) -> list[str]:
+    """Karma concatenates its `files`: a source listed there that nothing imports is a
+    global, which its specs use with no edge to follow."""
+    imported = set().union(*_imports(index).values())
+    sources = [f for f in changed if f.endswith(_JS_SOURCE_EXTS) and f not in imported]
+    sources = [f for f in sources if not walk._test_like(f)]
+    hits: set[str] = set()
+    for rel in files if sources else ():
+        if not posixpath.basename(rel).startswith("karma.conf.") or "node_modules" in rel:
+            continue
+        config = _JsConfig(rel, root)
+        entries, dynamic = config.values("files")
+        base = posixpath.dirname(rel)
+        for path in config.values("basePath")[0][:1]:
+            base = config.join(base, path)
+        for entry in entries:
+            matched = _apply_glob(base, entry.removeprefix("./"), sources)
+            dynamic |= matched is None
+            hits |= matched or set()
+        if dynamic:
+            hits |= set(sources)
+    if not hits:
+        return []
+    return [
+        f"karma loads {', '.join(sorted(hits)[:5])} as a global script, so the tests using "
+        "it cannot be told"
+    ]
 
 
 def custom_tests(spans: Any, root: Any) -> tuple[set[str], list[str]]:
