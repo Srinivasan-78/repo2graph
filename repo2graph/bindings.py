@@ -13,12 +13,17 @@ annotates every call on something other than `self`:
 Neither key means the name is free: the file's imports and definitions decide.
 Flow-insensitive on purpose: two bindings that disagree cancel out to `local`.
 Languages: Python and JavaScript/TypeScript.
+
+`LocalNames` answers only `local`, for the compiled languages that call a variable the way
+they call a function.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from bisect import bisect_right
+from collections.abc import Callable, Iterator
+from itertools import accumulate
 from typing import TYPE_CHECKING, Any
 
 from tree_sitter import Node
@@ -1512,3 +1517,375 @@ def extract_pytest_facts(src: bytes) -> dict[str, Any]:
             in_func = True
         stack.extend((child, enclosing, in_func) for child in reversed(node.named_children))
     return {"fixtures": fixtures, "tests": tests, "classes": classes}
+
+
+# --- Declared locals, for the languages that call a variable like a function.
+
+# language -> (function-like nodes, other nodes that end a declaration's visibility)
+_LOCAL_SCOPES = {
+    lang: (frozenset(functions.split()), frozenset(blocks.split()))
+    for lang, functions, blocks in (
+        (
+            "go",
+            "function_declaration method_declaration func_literal",
+            "block if_statement for_statement expression_switch_statement type_switch_statement"
+            " select_statement expression_case type_case communication_case default_case",
+        ),
+        (
+            "rust",
+            "function_item closure_expression",
+            "block match_arm for_expression if_expression while_expression declaration_list",
+        ),
+        (
+            "kotlin",
+            "function_declaration anonymous_function lambda_literal secondary_constructor"
+            " anonymous_initializer getter setter",
+            "statements control_structure_body for_statement when_expression when_entry"
+            " catch_block class_body if_expression",
+        ),
+        (
+            "swift",
+            "function_declaration init_declaration deinit_declaration lambda_literal"
+            " computed_property",
+            "statements if_statement for_statement while_statement switch_entry catch_block"
+            " class_body",
+        ),
+        (
+            "scala",
+            "function_definition lambda_expression case_block",
+            "block indented_block template_body case_clause for_expression",
+        ),
+        (
+            "c",
+            "function_definition",
+            "compound_statement for_statement if_statement while_statement switch_statement"
+            " field_declaration_list",
+        ),
+        (
+            "cpp",
+            "function_definition lambda_expression",
+            "compound_statement for_statement for_range_loop if_statement while_statement"
+            " switch_statement catch_clause field_declaration_list",
+        ),
+        (
+            # No `if_statement`: `if (!(o is X x)) return;` leaves `x` bound after it.
+            "csharp",
+            "method_declaration local_function_statement constructor_declaration"
+            " destructor_declaration operator_declaration conversion_operator_declaration"
+            " accessor_declaration lambda_expression anonymous_method_expression",
+            "block for_statement foreach_statement using_statement while_statement"
+            " fixed_statement catch_clause switch_section switch_expression_arm"
+            " declaration_list query_expression",
+        ),
+    )
+}
+LOCAL_CALL_LANGS = frozenset(_LOCAL_SCOPES)
+_Binding = tuple[Node, int]  # the declared name, and the byte it is visible from
+
+
+def _fields(node: Node, field: str) -> list[Node]:
+    return node.children_by_field_name(field)
+
+
+def _idents(node: Node, kinds: tuple[str, ...], stop: tuple[str, ...] = ()) -> Iterator[Node]:
+    """The names a pattern binds: never its `type`, its guard or a qualified constant."""
+    stack = [node]
+    while stack:
+        n = stack.pop()
+        if n.type in kinds:
+            yield n
+        elif n.type not in stop:
+            stack += [
+                c
+                for i, c in enumerate(n.children)
+                if c.is_named and n.field_name_for_child(i) not in ("type", "condition")
+            ]
+
+
+def _go_names(node: Node) -> Iterator[_Binding]:
+    t, end = node.type, node.end_byte
+    if t in ("function_declaration", "method_declaration", "func_literal"):
+        # Here, not at `parameter_declaration`: `f func(x T)` declares no `x`.
+        for part in ("receiver", "parameters", "result"):
+            for params in _fields(node, part):
+                for p in params.named_children:
+                    yield from ((n, node.start_byte) for n in _fields(p, "name"))
+    elif t in ("var_spec", "const_spec"):
+        yield from ((n, end) for n in _fields(node, "name"))
+    elif t in ("short_var_declaration", "range_clause", "receive_statement"):
+        left = node.child_by_field_name("left")
+        if left is not None and any(c.type == ":=" for c in node.children):
+            yield from ((n, end) for n in left.named_children if n.type == "identifier")
+    elif t == "type_switch_statement":
+        alias = node.child_by_field_name("alias")
+        if alias is not None:
+            yield from ((n, alias.end_byte) for n in alias.named_children)
+
+
+def _rust_pattern(node: Node) -> Iterator[Node]:
+    kinds = ("identifier", "shorthand_field_identifier")
+    for n in _idents(node, kinds, ("scoped_identifier", "range_pattern")):
+        if not (n.text or b"")[:1].isupper():  # `None`, `MAX`: a variant or a constant
+            yield n
+
+
+def _rust_macro_names(tree: Node) -> Iterator[_Binding]:
+    """`|a, (b, c): T|` and `let x` in a macro's unparsed tokens."""
+    toks, i = tree.children, 0
+    while i < len(toks):
+        if toks[i].type == "let":
+            for tok in toks[i + 1 : i + 3]:
+                if tok.type == "identifier":
+                    yield tok, tok.end_byte
+        elif toks[i].type == "|" and i and toks[i - 1].type in ("(", ",", "=", "=>", "move"):
+            typed = False
+            while (i := i + 1) < len(toks) and toks[i].type != "|":
+                typed = toks[i].type == ":" or (typed and toks[i].type != ",")
+                if not typed:
+                    yield from ((n, n.end_byte) for n in _idents(toks[i], ("identifier",)))
+        i += 1
+
+
+def _rust_names(node: Node) -> Iterator[_Binding]:
+    t, end = node.type, node.end_byte
+    if t == "function_item":
+        for params in _fields(node, "parameters"):
+            for p in params.named_children:
+                for arg in _fields(p, "pattern"):
+                    yield from ((n, node.start_byte) for n in _rust_pattern(arg))
+    elif t == "closure_parameters":
+        for p in node.named_children:
+            bound = p.child_by_field_name("pattern") if p.type == "parameter" else p
+            if bound is not None:
+                yield from ((n, end) for n in _rust_pattern(bound))
+    elif t in ("let_declaration", "let_condition", "for_expression", "match_arm"):
+        pattern = node.child_by_field_name("pattern")
+        value = node.child_by_field_name("value")
+        if pattern is None:
+            return
+        after = end
+        if t == "match_arm":
+            after = pattern.end_byte
+        elif t == "for_expression" and value is not None:
+            after = value.end_byte
+        yield from ((n, after) for n in _rust_pattern(pattern))
+    elif t == "const_item":
+        yield from ((n, end) for n in _fields(node, "name"))
+    elif t == "token_tree":
+        yield from _rust_macro_names(node)
+
+
+def _kotlin_declared(node: Node) -> Iterator[Node]:
+    """The names of `x`, `x: T` or `(x, y)` under a declaration, loop or lambda head."""
+    for c in node.named_children:
+        if c.type == "multi_variable_declaration":
+            yield from _kotlin_declared(c)
+        elif c.type == "variable_declaration" and c.named_children:
+            yield c.named_children[0]
+
+
+def _kotlin_names(node: Node) -> Iterator[_Binding]:
+    t, end = node.type, node.end_byte
+    if t in ("property_declaration", "when_subject", "lambda_parameters"):
+        yield from ((n, end) for n in _kotlin_declared(node))
+    elif t == "for_statement":
+        yield from ((n, node.start_byte) for n in _kotlin_declared(node))
+    elif t in ("function_declaration", "anonymous_function", "secondary_constructor"):
+        for params in node.named_children:
+            if params.type == "function_value_parameters":
+                for p in params.named_children:
+                    if p.type == "parameter" and p.named_children:
+                        yield p.named_children[0], node.start_byte
+    elif t in ("catch_block", "parameter_with_optional_type"):
+        for c in node.named_children:
+            if c.type == "simple_identifier":
+                yield c, c.end_byte
+                break
+    elif t == "lambda_literal":  # `{ (a, b): Pair<A, B> -> }` does not parse
+        for c in node.named_children:
+            if c.type == "ERROR":
+                yield from ((n, c.end_byte) for n in _kotlin_declared(c))
+
+
+def _swift_pattern(node: Node, binding: bool) -> Iterator[Node]:
+    kids = node.named_children
+    binding = binding or any(k.type == "value_binding_pattern" for k in kids)
+    patterns = [i for i, k in enumerate(kids) if k.type == "pattern"]
+    last = patterns[-1] if patterns else -1
+    named = [(node.field_name_for_child(i), c) for i, c in enumerate(node.children) if c.is_named]
+    for i, (field, k) in enumerate(named):
+        if field == "bound_identifier":
+            yield k
+        elif k.type == "pattern":
+            yield from _swift_pattern(k, binding)
+        elif k.type == "simple_identifier" and binding and i > last:  # not `.some(..)`
+            yield k
+
+
+def _swift_names(node: Node) -> Iterator[_Binding]:
+    t, end = node.type, node.end_byte
+    if t in ("parameter", "lambda_parameter"):
+        names = [c for c in node.named_children if c.type == "simple_identifier"]
+        if names:
+            yield names[-1], node.start_byte
+    elif t == "capture_list_item":
+        yield from ((n, end) for n in _fields(node, "name"))
+    elif t in ("property_declaration", "for_statement", "switch_pattern", "catch_block"):
+        binding = t in ("property_declaration", "for_statement")
+        for c in node.named_children:
+            if c.type == "pattern":
+                after = {"for_statement": node.start_byte, "property_declaration": end}.get(
+                    t, c.end_byte
+                )
+                yield from ((n, after) for n in _swift_pattern(c, binding))
+    elif t in ("if_statement", "guard_statement", "while_statement"):
+        binding = False
+        for i, c in enumerate(node.children):
+            binding = binding or c.type == "value_binding_pattern"
+            after = end if t == "guard_statement" else c.end_byte
+            if node.field_name_for_child(i) == "bound_identifier" and c.is_named:
+                yield c, after
+            elif c.type == "pattern":
+                yield from ((n, after) for n in _swift_pattern(c, binding))
+
+
+def _scala_pattern(node: Node, constants: bool) -> Iterator[Node]:
+    stop = ("field_expression", "stable_identifier", "stable_type_identifier")
+    for n in _idents(node, ("identifier",), stop):
+        text = n.text or b""
+        # In a pattern, `Red` and `` `x` `` compare against a value already there.
+        if not (constants and (text[:1].isupper() or text[:1] == b"`")):
+            yield n
+
+
+def _scala_names(node: Node) -> Iterator[_Binding]:
+    t, end = node.type, node.end_byte
+    if t in ("function_definition", "lambda_expression"):
+        for params in _fields(node, "parameters"):
+            if params.type == "identifier":
+                yield params, params.end_byte
+            for p in params.named_children:
+                yield from ((n, node.start_byte) for n in _fields(p, "name"))
+    elif t in ("val_definition", "var_definition"):
+        for pattern in _fields(node, "pattern"):
+            yield from ((n, end) for n in _scala_pattern(pattern, pattern.type != "identifier"))
+    elif t == "case_clause":
+        for pattern in _fields(node, "pattern"):
+            yield from ((n, pattern.end_byte) for n in _scala_pattern(pattern, True))
+    elif t == "enumerator" and any(c.type in ("<-", "=") for c in node.children):
+        yield from ((n, end) for n in _scala_pattern(node.named_children[0], False))
+
+
+def _c_declared(node: Node | None) -> Iterator[Node]:
+    """The variable a C/C++ declarator declares; none for a prototype `void f(void);`."""
+    called = pointer = False
+    while node is not None:
+        if node.type == "identifier":
+            if pointer or not called:
+                yield node
+            return
+        if node.type == "structured_binding_declarator":
+            yield from node.named_children
+            return
+        called = called or node.type == "function_declarator"
+        pointer = pointer or node.type == "parenthesized_declarator"
+        inner = node.child_by_field_name("declarator")
+        if inner is None and node.named_child_count:
+            inner = node.named_children[-1]
+        node = inner
+
+
+def _c_names(node: Node) -> Iterator[_Binding]:
+    t, end = node.type, node.end_byte
+    if t in ("function_definition", "lambda_expression"):
+        decl = node.child_by_field_name("declarator")
+        while decl is not None and decl.child_by_field_name("parameters") is None:
+            decl = decl.child_by_field_name("declarator") or next(
+                (c for c in decl.named_children if c.type.endswith("declarator")), None
+            )
+        params = None if decl is None else decl.child_by_field_name("parameters")
+        for p in [] if params is None else params.named_children:
+            for d in _fields(p, "declarator"):
+                yield from ((n, node.start_byte) for n in _c_declared(d))
+    elif t == "declaration":
+        waits = node.child_by_field_name("value") is not None  # `while (T* x = f())`
+        for d in _fields(node, "declarator"):
+            yield from ((n, end if waits else d.end_byte) for n in _c_declared(d))
+    elif t == "for_range_loop":
+        right = node.child_by_field_name("right")
+        for d in _fields(node, "declarator"):
+            yield from ((n, (right or d).end_byte) for n in _c_declared(d))
+    elif t == "catch_clause":
+        for params in _fields(node, "parameters"):
+            for p in params.named_children:
+                for d in _fields(p, "declarator"):
+                    yield from ((n, d.end_byte) for n in _c_declared(d))
+    elif t == "lambda_capture_initializer":
+        yield from ((n, end) for n in _fields(node, "left"))
+
+
+def _csharp_names(node: Node) -> Iterator[_Binding]:
+    t, end = node.type, node.end_byte
+    for params in _fields(node, "parameters"):
+        if params.type == "implicit_parameter":
+            yield params, node.start_byte
+        yield from ((n, node.start_byte) for n in _fields(params, "name"))  # `params int[] x`
+        for p in params.named_children:
+            yield from ((n, node.start_byte) for n in _fields(p, "name"))
+    if t == "variable_declarator" and node.named_children:
+        first = node.child_by_field_name("name") or node.named_children[0]
+        if first.type in ("identifier", "tuple_pattern"):
+            yield from ((n, end) for n in _idents(first, ("identifier",)))
+    elif t in ("declaration_expression", "declaration_pattern", "var_pattern"):
+        yield from ((n, end) for n in _fields(node, "name"))
+    elif t in ("recursive_pattern", "catch_declaration", "from_clause"):
+        yield from ((n, end) for n in _fields(node, "name"))
+    elif t == "let_clause" and node.named_children:
+        yield node.named_children[0], end
+    elif t == "foreach_statement":
+        left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
+        if left is not None and right is not None:
+            yield from ((n, right.end_byte) for n in _idents(left, ("identifier",)))
+
+
+_LOCAL_NAMES: dict[str, Callable[[Node], Iterator[_Binding]]] = {
+    "go": _go_names,
+    "rust": _rust_names,
+    "kotlin": _kotlin_names,
+    "swift": _swift_names,
+    "scala": _scala_names,
+    "c": _c_names,
+    "cpp": _c_names,
+    "csharp": _csharp_names,
+}
+
+
+class LocalNames:
+    """Where each name a function declares is visible, read off the tree in one pass."""
+
+    def __init__(self, root: Node, lang: str) -> None:
+        ranges: dict[str, list[tuple[int, int]]] = {}
+        if lang in LOCAL_CALL_LANGS:
+            functions, blocks = _LOCAL_SCOPES[lang]
+            names = _LOCAL_NAMES[lang]
+            # (node, where a declaration in it stops being visible; None outside functions)
+            stack: list[tuple[Node, int | None]] = [(root, None)]
+            while stack:
+                node, until = stack.pop()
+                if node.type in functions or (until is not None and node.type in blocks):
+                    until = node.end_byte
+                if until is not None:
+                    for name, start in names(node):
+                        text = (name.text or b"").decode("utf8", "replace")
+                        ranges.setdefault(text, []).append((start, until))
+                stack += [(c, until) for c in node.named_children]
+        self._at = {
+            name: ([a for a, _ in sorted(r)], list(accumulate((b for _, b in sorted(r)), max)))
+            for name, r in ranges.items()
+        }
+
+    def covers(self, name: str, pos: int) -> bool:
+        """Whether a declaration of `name` is visible at byte `pos`."""
+        starts, ends = self._at.get(name, ([], []))
+        i = bisect_right(starts, pos)
+        return bool(i) and ends[i - 1] > pos

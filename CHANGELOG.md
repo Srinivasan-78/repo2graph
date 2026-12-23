@@ -72,6 +72,11 @@ makes keeping it current a release-blocking step rather than a good intention.
   `Billing::Invoice.build`) now picks the one it names, the parts of a C# `partial` class are one
   class, a Kotlin explicit import beats a wildcard, and Ruby `JSON.parse` or `YAML.generate` reach
   no repository method.
+- Which names a function declares (Go, Rust, Kotlin, Swift, Scala, C, C++, C#) is now read off
+  the syntax tree at parse time instead of its text, so a type named in a pattern or function type
+  (`is Circle -> Circle(..)`, `(Item) -> Unit`) keeps its constructor edge, a `for`/`if` header
+  binding ends with its block, and large functions no longer take quadratic time. A Rust turbofish
+  call inside a macro (`Stack::<u8>::new()`) keeps its type.
 - A PHP `use A\B\Model as BaseModel` base is found by the namespace its file declares, so PSR-4
   layouts keep certain `$this->` calls. A Rust `self.m()` sees the trait defaults of the type's other
   `impl` blocks. Without go.mod, an in-repo import such as `myproj/util` links its package again,
