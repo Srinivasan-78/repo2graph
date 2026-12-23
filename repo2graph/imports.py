@@ -1651,12 +1651,20 @@ class ReceiverResolver:
             return self.name(rel, name)  # CommonJS and forms the regexes miss
         return None
 
+    def _in_function(self, rel: str, d: ImportDetail) -> bool:
+        """A Python import inside a function binds no module name: `def pager():
+        from ._impl import pager` leaves the module's `pager` the function."""
+        pf = self.parsed[rel]
+        return pf.lang == "python" and any(
+            s.kind in _FUNC_KINDS and s.start_line < (d.line or 0) <= s.end_line for s in pf.symbols
+        )
+
     def _find_name(self, rel: str, name: str) -> Value | None:
         self._load(rel)
         defs = self._defs[rel].get(name, [])
         imports = self._imports[rel].get(name, [])
         if defs:
-            if imports or len(defs) > 1:
+            if len(defs) > 1 or any(not self._in_function(rel, d) for d in imports):
                 return None  # a fallback or a conditional definition: either one
             sid = f"sym:{rel}::{symbol_key(defs[0])}"
             if defs[0].kind in CLASS_KINDS:

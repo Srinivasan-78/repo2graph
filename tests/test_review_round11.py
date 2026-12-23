@@ -23,7 +23,6 @@ def test_rag_edge_type_choices_cover_every_edge_type():
         *EDGE_TYPES,
         *REFERENCE_EDGE_TYPES,
         *FRAMEWORK_EDGE_TYPES,
-        "USES_FIXTURE",
     }
 
 

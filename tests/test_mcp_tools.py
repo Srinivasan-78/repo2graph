@@ -834,5 +834,8 @@ def test_neighbours_keeps_a_sure_call_over_a_guess_the_other_way(tmp_path):
     out = tmp_path / "idx"
     main(["build", str(repo), "-o", str(out)])
     text = tool_repo_neighbours(Index(out), "sym:client.py::Client.send")
-    row = next(line for line in text.splitlines() if "_handle_auth" in line)
-    assert row.startswith("- CALLS out:") and "client.py:4" in row, text
+    rows = [line for line in text.splitlines() if "_handle_auth" in line]
+    sure = [r for r in rows if r.startswith("- CALLS out:")]
+    assert sure and "client.py:4" in sure[0] and "AMBIGUOUS" not in sure[0], text
+    # The guess the other way has its own row, marked as one.
+    assert all("AMBIGUOUS" in r for r in rows if r.startswith("- CALLS in:")), text

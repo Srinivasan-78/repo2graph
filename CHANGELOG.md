@@ -85,6 +85,53 @@ makes keeping it current a release-blocking step rather than a good intention.
   `require`, now resolve.
 - A bare call no longer resolves to a function nested in another function, or to a module-level definition
   that a function-local Python import replaces.
+- `repo_read` no longer redacts its own cite header for files named like secrets (`password.py:120-124`).
+- MCP reports an index lacking `nodes.jsonl` or `edges.jsonl`, or holding damaged files, with the rebuild
+  command instead of a traceback or an internal error. A missing or damaged manifest is no longer called
+  a foreign index.
+- Unreadable or over-long paths, and index files holding the wrong JSON shape, give a one-line error
+  instead of a traceback.
+- `repo_neighbours` shows both directions of a mutual call, and paged replies label rows as unpaged ones do.
+- `diff --affected-tests` with a mistyped index directory is an error.
+- `repo_blast_radius` also lists tests, pytest fixture users, injectors, routes, readers, writers, type
+  references and related models, and gives each row's confidence.
+- Redaction now catches many more secrets written in source code: vendor tokens recognised by
+  their own prefix with no name beside them; `"password" to`/`->` pairs; UUID secrets in
+  comparisons and arguments; calls without parentheses; raw, triple-quoted and other decorated
+  literals; comparisons and assertions; annotation values, column defaults and getter bodies; and
+  names such as `aes_key` or `mnemonic`. Tokenizer settings and dotted reads like
+  `settings.API_KEY_V2` are no longer redacted.
+- Redaction now reads config, infrastructure, data and document files by their format. An unquoted
+  value in a line-based file runs to the next space, so a password holding `;`, `&`, parentheses or
+  quotes is no longer cut or missed (shell scripts and code are unchanged). Quoted keys with unquoted
+  values, `curl -u` passwords containing `@`, separator-less directives, CSV, `COPY`, column
+  `DEFAULT` and RST table values, children of a `credentials:` mapping, digit-only passwords and more
+  secret names are covered, and vault password, API key, token, `shadow` and `.yarnrc` files are no
+  longer indexed. Secret-store references, relative paths and `%env()%` placeholders are now left as
+  written. A `routing_key` is redacted only when it is one random token, so AMQP topic names
+  stay visible. `Procfile` commands, a password shaped like a call in documents, random values that
+  look like camelCase names and `"password" to` pairs split over lines are covered, and a redacted
+  value in a `{...}` or `[...]` list no longer takes the closing bracket with it.
+- GitHub Action: a set input is passed to the CLI even at its default, so it beats the repo's
+  config file, and `limit-policy: fail` (the default) now fails on a truncated index. `git-history`,
+  `secret-policy` and `max-call-candidates` default to blank; blank `secret-policy` still redacts
+  unless the config file asks for the stricter `exclude-file`.
+- GitHub Action: `incremental: true` with `repo:` no longer fails the build; it is ignored with a notice.
+- VS Code extension: build and status commands act on the folder the view shows; unsaved edits are
+  noted; a removed workspace folder's server is stopped; Index Status reports an incomplete or
+  damaged index.
+- `USES_FIXTURE` edges are listed in `manifest.json`, followed by `repo_path_between` when named, and
+  shown by `repo_neighbours`. Both MCP tools now cover the reference and framework edge types too.
+  Default retrieval still does not follow `USES_FIXTURE`.
+- The npm launcher's README states its version pin.
+- `diff --affected-tests` no longer silently misses tests for code run through a value, an instance
+  or an attribute: a callback or class held where nothing calls it by name (decorator arguments,
+  lists of classes, module-level instances, class bodies) is followed until a caller is found, an
+  edited class attribute selects the code reading it, and an edited protocol method such as
+  `__repr__` marks the selection incomplete. More selections are marked incomplete and more test
+  files are selected than before.
+- A Python function-local import with the enclosing function's name (`def pager(): from ._impl
+  import pager`) now links the call to the import, and no longer breaks calls to `pkg.pager()`.
 - VS Code extension: rows for external modules are plain text instead of links that only warned, and a late reply no longer replaces the message for the file now in the editor. Docs and the CLI help now say Django `urlpatterns` routes get `ROUTES_TO` edges, and the environment variable table, the MCP `kind` filter and the module table are corrected.
 - `diff --affected-tests` no longer selects every reader of a class when only the inside of one of its methods changed, and it now follows a module-level call through a longer dotted path (`app.u.build_table()`) and a Rust associated constant initialised by a call. It also no longer misses the tests reading a field deleted beside an edited method, a PHP class constant read from the same namespace without a `use`, or an edited Rust associated constant.
 - A name now binds only what the source can reach. A bare call no longer links to a method or nested type of an unrelated class, to another file's `static`, `private` or unexported symbol, or to a repository symbol that shares its name with an explicitly imported external one (Java, Kotlin, Scala, C#, Rust, C++, PHP, JS/TS and Ruby `Ext::X`); where an unseen base or import could still provide it, the edge is kept at low confidence. A declared receiver type now picks its own method over same-named ones, inherited calls resolve under bases with common names such as `Base` in C#, Scala and Swift, and Scala `new X()` and Kotlin `import a.b as c` calls now have edges.
