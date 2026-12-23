@@ -2451,7 +2451,15 @@ class _CallResolver:
             return imp_base[:1], base_cands
         if clean_base not in COMMON_STDLIB_BASES:
             return base_cands[: self.max_call_candidates], base_cands
-        return self._same_package(rel, base_cands)[:1], base_cands
+        near = self._same_package(rel, base_cands)
+        if base.split("<")[0].strip() == clean_base:
+            # Another file's nested type is not what a bare `Error` or `Base` names.
+            near = [
+                c
+                for c in near
+                if not (owner := _owner_name(self.g.nodes[c])) or not self._is_type(owner)
+            ]
+        return near[:1], base_cands
 
     @cached_property
     def _ruby_by_leaf(self) -> dict[str, list[tuple[str, str]]]:
