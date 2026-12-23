@@ -9,6 +9,7 @@ from test_cr13_graph_static import calls, sure
 
 from repo2graph.cli import main
 from repo2graph.graphdiff import find_affected_tests
+from repo2graph.parse import parse_source
 from repo2graph.query import Index
 
 KT = "src/main/kotlin/a/"
@@ -229,3 +230,24 @@ def test_builtin_named_extension_of_a_library_type_keeps_a_link(tmp_path: Path) 
     }
     got = {(src, dst) for src, dst, _ in calls(tmp_path, files)}
     assert got == {("C.cs", "E.cs::E.AddRange")}
+
+
+# C++ whose `#if` splits what tree-sitter needs whole: the symbols after it were lost or
+# filed under the wrong owner, so editing them selected no test.
+CONDITIONAL_CPP = {
+    "initializer-list": "class L {\n public:\n  L(int n)\n      :\n#ifndef NDEBUG\n        max_(n),\n"
+    "#endif\n        left_(n) {\n  }\n};\n",
+    "parameters": "class L {\n  void L2(int a\n#if !defined(NDEBUG)\n           , int b\n#endif\n"
+    "  ) {\n  }\n};\n",
+    "two-openings": "#ifndef STRICT\nint check(int x) {\n#else\nint check(long x) {\n#endif\n"
+    "  return 1;\n}\n",
+    "continued-condition": "#if defined(A) || \\\n    defined(B)\nint check(int a) {\n#else\n"
+    "int check(long a) {\n#endif\n  return 1;\n}\n",
+}
+
+
+@pytest.mark.parametrize("case", CONDITIONAL_CPP)
+def test_cpp_conditional_does_not_swallow_symbols(case: str) -> None:
+    source = "namespace a {\n" + CONDITIONAL_CPP[case] + "void Env::Run() {\n}\n}  // namespace a\n"
+    names = {s.qualname for s in parse_source(source.encode(), "cpp").symbols}
+    assert {"a.Env.Run", "a.L.L2" if case == "parameters" else "a.Env.Run"} <= names

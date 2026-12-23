@@ -58,6 +58,7 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- A C or C++ file that does not parse is also read without its `#if` lines, so a `#if` inside a class or a function no longer hides or misnames the symbols after it and their tests are selected.
 - A C# or Kotlin extension function with a common name (`AddRange`) called on a variable of the library type it extends is a guessed link, not dropped.
 - Go `s.Lock()` on a struct that embeds a type from outside the repository (`sync.Mutex`) is a 0.5 guess, no longer a certain link to another type's `Lock`.
 - An edit to an override now selects the tests that reach it through the base class in C++ (out-of-line or pure virtual), C# `partial` classes, Swift extensions and Rust `impl` blocks.
