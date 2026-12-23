@@ -262,7 +262,7 @@ the installed version. Grouped by what they change:
 | `repo_find_symbol` | `name`, or `path` and `line`; optional `kind`, `path_prefix`, `limit` | Name -> `node_id`(s), or the symbols enclosing a file position: JSON array of `{node_id, name, qualname, kind, path, start_line, end_line, lang}`. `name` may be qualified (`Index.pack_context`), a node id or a file path, as `repo_neighbours` takes it. |
 | `repo_read` | `path`, optional `start_line`, `end_line`, `context` | A widened `[cite: path:start-end]` citation window, read from the index rather than the filesystem. Any span another tool cites can be widened, a file's module-level lines (imports, constants) included, unless they total under 40 characters (one `import click`): those are not indexed, and the refusal says so. |
 | `repo_path_between` | `from_id`, `to_id`, optional `max_hops`, `edge_types`, `max_paths` | Bounded, bidirectional path(s) between two node_ids, with per-edge and minimum confidence. |
-| `repo_blast_radius` | `node_id`, optional `max_hops`, `include_cochange`, `limit` | Reverse reachability from a node_id: callers, subclasses, importers and co-changed files, by hop distance. |
+| `repo_blast_radius` | `node_id`, optional `max_hops`, `include_cochange`, `limit` | Reverse reachability from a node_id: callers, subclasses, importers, tests, fixture users, other dependents and co-changed files, by hop distance. |
 | `repo_cache_stats` | none | JSON object with cache metrics (hits, misses, size, etc.). |
 | `repo_build_status` | `task_id` | JSON object with build task status, progress, and error details ([below](#repo_build_status)). |
 
@@ -383,7 +383,7 @@ runs of non-Latin script) can still exceed it.
 | `max_paths` | `repo_path_between` | 3 | 1 | 10 |
 | nodes visited | `repo_path_between` | — | — | 4 000 (both frontiers combined) |
 | `max_hops` | `repo_blast_radius` | 3 | 1 | 6 |
-| nodes visited | `repo_blast_radius` | — | — | 4 000 per section (callers/subclasses/importers) |
+| nodes visited | `repo_blast_radius` | — | — | 4 000 per section |
 | `query` (length) | `repo_search` | — | — | 4 000 chars |
 | `node_id` (length) | `repo_neighbours`, `repo_path_between`, `repo_blast_radius` | — | — | 2 000 chars |
 | `path` (length) | `repo_read` | — | — | 2 000 chars |
@@ -635,13 +635,24 @@ reverse *closure*, by hop distance.
 
 | Field | Meaning |
 |---|---|
-| `callers` | Reverse `CALLS` closure -- callers, callers of callers, etc. -- each `{node_id, path, start_line, end_line, hop}`. |
+| `callers` | Reverse `CALLS` closure -- callers, callers of callers, etc. -- each `{node_id, path, start_line, end_line, hop, confidence}`. `confidence` is that of the weakest edge on the way: below 1.0 the row is a guess. |
 | `subclasses` | Reverse `INHERITS` closure: subclasses, and their subclasses. |
 | `importers` | Reverse `IMPORTS` closure on the node's *containing file*: files that import it, directly or transitively. |
+| `tests` | Tests with a `TESTS` edge to the node: they reach it through at most 2 calls. Reachability, not assertion. |
+| `fixture_users` | pytest tests and fixtures that receive or name the node (`USES_FIXTURE`, `--framework-edges`), or a fixture among its callers and subclasses; followed through fixtures that use fixtures. |
+| `injected_by` | Symbols that declare the node, or one of its callers or subclasses, as a dependency (`INJECTS`), transitively. |
+| `routes` | Routes served by the node or by one of its callers (`ROUTES_TO`). |
+| `readers`, `writers` | Symbols that read, or assign, the node itself (`READS`/`WRITES`, `--reference-edges`). Their own callers are not followed. |
+| `referenced_by` | Symbols naming the node in a type annotation (`REFERENCES`); direct only. |
+| `models` | Model classes with a relation to the node (`MODELS`); direct only. |
 | `cochange` | Files historically edited alongside this one, `{path, count}`, sorted by count. Omitted (`[]`) when `include_cochange` is `false`. Kept visually separate from the sections above because it is correlation the AST cannot see, never a call/definition/import edge. |
 | `summary` | `{files_affected, symbols_affected, max_hop_reached, truncated}`. |
 
-Each of `callers`/`subclasses`/`importers` is its own bounded reverse walk (up
+The sections from `tests` to `models` are present only when they hold a row, and
+each of their rows also has `via`, the node it depends through. `symbols_affected`
+and `files_affected` count every section.
+
+Every section is its own bounded reverse walk (up
 to 4 000 visited nodes and `limit` rows), so a hub symbol that would reach
 most of the graph reports `summary.truncated: true` rather than a partial set
 presented as complete. `exclude_secrets` is unconditional, as everywhere else.

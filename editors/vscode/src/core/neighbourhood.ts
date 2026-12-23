@@ -72,9 +72,22 @@ export interface ImpactRow {
   start_line: number | null;
   end_line: number | null;
   hop: number;
+  confidence?: number | null;
 }
 
-export interface Impact {
+/** Sections a reply carries only when they hold a row. */
+export const EXTRA_IMPACT = [
+  ["tests", "Tests"],
+  ["fixture_users", "Fixture users"],
+  ["injected_by", "Injected by"],
+  ["routes", "Routes"],
+  ["readers", "Readers"],
+  ["writers", "Writers"],
+  ["referenced_by", "Referenced by"],
+  ["models", "Related models"],
+] as const;
+
+export interface Impact extends Partial<Record<(typeof EXTRA_IMPACT)[number][0], ImpactRow[]>> {
   node_id: string;
   callers: ImpactRow[];
   subclasses: ImpactRow[];

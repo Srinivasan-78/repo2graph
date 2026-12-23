@@ -66,6 +66,8 @@ makes keeping it current a release-blocking step rather than a good intention.
   instead of a traceback.
 - `repo_neighbours` shows both directions of a mutual call, and paged replies label rows as unpaged ones do.
 - `diff --affected-tests` with a mistyped index directory is an error.
+- `repo_blast_radius` also lists tests, pytest fixture users, injectors, routes, readers, writers, type
+  references and related models, and gives each row's confidence.
 - Redaction now catches many more secrets written in source code: vendor tokens recognised by
   their own prefix with no name beside them; `"password" to`/`->` pairs; UUID secrets in
   comparisons and arguments; calls without parentheses; raw, triple-quoted and other decorated

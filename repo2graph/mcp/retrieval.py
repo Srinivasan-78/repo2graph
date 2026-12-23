@@ -1520,37 +1520,70 @@ def tool_repo_path_between(
     )
 
 
+#: The sections of `repo_blast_radius`: name -> (edge type, followed transitively,
+#: the sections whose nodes it also starts from). Every edge points from the
+#: dependent to what it depends on, so each is walked backwards. DEFINES and
+#: CONTAINS are structure, not dependence; CO_CHANGE has a section of its own.
+_IMPACT_SECTIONS: dict[str, tuple[str, bool, tuple[str, ...]]] = {
+    "callers": ("CALLS", True, ()),
+    "subclasses": ("INHERITS", True, ()),
+    "tests": ("TESTS", False, ()),
+    "fixture_users": ("USES_FIXTURE", True, ("callers", "subclasses")),
+    "injected_by": ("INJECTS", True, ("callers", "subclasses")),
+    "routes": ("ROUTES_TO", False, ("callers",)),
+    "readers": ("READS", False, ()),
+    "writers": ("WRITES", False, ()),
+    "referenced_by": ("REFERENCES", False, ()),
+    "models": ("MODELS", False, ()),
+}
+#: Always in the reply; the others only when they hold something.
+_ALWAYS_SHOWN = ("callers", "subclasses")
+
+#: node id -> (hops from the root, confidence of the weakest edge on the way, the
+#: node it depends through)
+_Reached = dict[str, tuple[int, float, str]]
+
+
 def _reverse_closure(
-    index: Index, seed: str, etype: str, max_hops: int, visited_cap: int
-) -> tuple[dict[str, int], bool]:
-    dist: dict[str, int] = {}
-    seen = {seed}
-    frontier = [seed]
+    index: Index,
+    root: str,
+    etype: str,
+    max_hops: int,
+    visited_cap: int,
+    starts: _Reached | None = None,
+    transitive: bool = True,
+) -> tuple[_Reached, bool]:
+    """What depends, through `etype` edges, on `root` or on any node in `starts`."""
+    reached: _Reached = {}
+    levels: dict[int, dict[str, float]] = defaultdict(dict)
+    levels[0][root] = 1.0
+    for nid, (hop, conf, _via) in (starts or {}).items():
+        levels[hop][nid] = conf
     truncated = False
-    hop = 0
-    while frontier and hop < max_hops:
-        hop += 1
-        nxt: list[str] = []
-        for nid in frontier:
+    for hop in range(max_hops):
+        found: _Reached = {}
+        for nid, so_far in levels.get(hop, {}).items():
             cls = constructor_class(nid, index.store.node) if etype == "CALLS" else None
             # `Client()` is a call edge to `Client`: its callers are the constructor's callers.
             edges = [e for s in ([nid, cls] if cls else [nid]) for e in index.store.neighbours(s)]
-            for dst, et, direction, _edge in edges:
-                if et != etype or direction != "in" or dst in seen:
+            for dst, et, direction, edge in edges:
+                if et != etype or direction != "in" or dst == root or dst in reached:
                     continue
                 if _path_secret(index, dst):
                     continue
-                seen.add(dst)
-                dist[dst] = hop
-                nxt.append(dst)
-                if len(seen) > visited_cap:
-                    truncated = True
-                    nxt = []
-                    break
-            if truncated:
+                conf = min(so_far, _min_confidence(edge.get("confidence", 1.0)))
+                if dst not in found or conf > found[dst][1]:
+                    found[dst] = (hop + 1, conf, nid)
+        for dst, row in found.items():
+            if len(reached) >= visited_cap:
+                truncated = True
                 break
-        frontier = nxt
-    return dist, truncated
+            reached[dst] = row
+            if transitive:
+                levels[hop + 1][dst] = max(row[1], levels[hop + 1].get(dst, 0.0))
+        if truncated:
+            break
+    return reached, truncated
 
 
 def _bool_arg(value: Any) -> bool | None:
@@ -1590,34 +1623,42 @@ def tool_repo_blast_radius(
         )
         want_cochange = True
 
-    def _rows(dist: dict[str, int]) -> list[dict[str, Any]]:
+    def _rows(reached: _Reached, via: bool = False) -> list[dict[str, Any]]:
         rows = []
-        for nid, hop in sorted(dist.items(), key=lambda kv: (kv[1], kv[0]))[:lim]:
+        order = sorted(reached.items(), key=lambda kv: (kv[1][0], -kv[1][1], kv[0]))
+        for nid, (hop, conf, parent) in order[:lim]:
             node = index.store.node(nid) or {}
-            rows.append(
-                {
-                    "node_id": nid,
-                    "path": node.get("path") or "",
-                    "start_line": node.get("start_line"),
-                    "end_line": node.get("end_line"),
-                    "hop": hop,
-                }
-            )
+            row = {
+                "node_id": nid,
+                "path": node.get("path") or "",
+                "start_line": node.get("start_line"),
+                "end_line": node.get("end_line"),
+                "hop": hop,
+                "confidence": conf,
+            }
+            if via:
+                row["via"] = parent
+            rows.append(row)
         return rows
 
-    callers_dist, callers_trunc = _reverse_closure(
-        index, node_id, "CALLS", hops, MCP_MAX_IMPACT_VISITED
-    )
-    subclasses_dist, subclasses_trunc = _reverse_closure(
-        index, node_id, "INHERITS", hops, MCP_MAX_IMPACT_VISITED
-    )
+    sections: dict[str, _Reached] = {}
+    section_trunc = False
+    for name, (etype, transitive, also) in _IMPACT_SECTIONS.items():
+        starts: _Reached = {}
+        for other in also:
+            starts.update(sections[other])
+        sections[name], cut = _reverse_closure(
+            index, node_id, etype, hops, MCP_MAX_IMPACT_VISITED, starts, transitive
+        )
+        section_trunc = section_trunc or cut
+
     file_id = _containing_file(index, node_id)
-    importers_dist: dict[str, int] = {}
-    importers_trunc = False
+    sections["importers"] = {}
     if file_id is not None:
-        importers_dist, importers_trunc = _reverse_closure(
+        sections["importers"], cut = _reverse_closure(
             index, file_id, "IMPORTS", hops, MCP_MAX_IMPACT_VISITED
         )
+        section_trunc = section_trunc or cut
 
     cochange_rows: list[dict[str, Any]] = []
     cochange_paths: set[str] = set()  # every co-edited file, not only the displayed rows
@@ -1634,35 +1675,28 @@ def tool_repo_blast_radius(
                 }
             )
 
-    callers_rows = _rows(callers_dist)
-    subclasses_rows = _rows(subclasses_dist)
-    importers_rows = _rows(importers_dist)
-
-    affected_nodes = set(callers_dist) | set(subclasses_dist) | set(importers_dist)
+    affected_nodes = {nid for reached in sections.values() for nid in reached}
     affected_files = {(index.store.node(nid) or {}).get("path") for nid in affected_nodes}
     affected_files |= cochange_paths
     affected_files.discard(None)
     affected_files.discard("")
 
     truncated = (
-        callers_trunc
-        or subclasses_trunc
-        or importers_trunc
-        or cochange_trunc
-        or len(callers_dist) > lim
-        or len(subclasses_dist) > lim
-        or len(importers_dist) > lim
+        section_trunc or cochange_trunc or any(len(reached) > lim for reached in sections.values())
     )
-    max_hop_reached = max(
-        [0, *callers_dist.values(), *subclasses_dist.values(), *importers_dist.values()]
-    )
+    max_hop_reached = max([0, *(row[0] for r in sections.values() for row in r.values())])
 
+    shown = (*_ALWAYS_SHOWN, "importers")
+    extra = {
+        name: _rows(sections[name], via=True)
+        for name in _IMPACT_SECTIONS
+        if name not in _ALWAYS_SHOWN and sections[name]
+    }
     return note + dumps(
         {
             "node_id": node_id,
-            "callers": callers_rows,
-            "subclasses": subclasses_rows,
-            "importers": importers_rows,
+            **{name: _rows(sections[name]) for name in shown},
+            **extra,
             "cochange": cochange_rows,
             "summary": {
                 "files_affected": len(affected_files),

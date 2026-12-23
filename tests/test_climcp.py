@@ -7,7 +7,12 @@ import pytest
 
 from repo2graph import cli, cli_query
 from repo2graph.mcp.common import open_index
-from repo2graph.mcp.retrieval import _cited_text, tool_repo_neighbours, tool_repo_read
+from repo2graph.mcp.retrieval import (
+    _cited_text,
+    tool_repo_blast_radius,
+    tool_repo_neighbours,
+    tool_repo_read,
+)
 from repo2graph.query import Index
 
 
@@ -215,3 +220,41 @@ def test_affected_tests_refuses_a_mistyped_index(dirs, built, tmp_path):
     dirs = [str(built) if d == "IDX" else str(tmp_path / d) for d in dirs]
     with pytest.raises(SystemExit, match="no index at"):
         cli.main(["diff", *dirs, "--affected-tests", "--repo", str(built.parent)])
+
+
+def test_blast_radius_lists_the_tests_of_a_fixture(tmp_path):
+    files = {
+        "app.py": "def make():\n    return 1\n",
+        "tests/conftest.py": (
+            "import pytest\n\nfrom app import make\n\n\n"
+            "@pytest.fixture\ndef thing():\n    return make()\n\n\n"
+            "@pytest.fixture\ndef wrapper(thing):\n    return thing\n"
+        ),
+        "tests/test_app.py": "def test_it(wrapper):\n    assert wrapper\n",
+    }
+    idx = Index(_build(tmp_path, files, "--framework-edges"))
+    out = json.loads(tool_repo_blast_radius(idx, "thing"))
+    users = {r["node_id"].split("::")[1]: r for r in out["fixture_users"]}
+    assert users["wrapper"]["hop"] == 1 and users["test_it"]["hop"] == 2
+    assert users["test_it"]["via"].endswith("::wrapper")
+    assert users["test_it"]["confidence"] == 1.0
+    assert out["summary"]["symbols_affected"] >= 2 and not out["summary"]["truncated"]
+    # A change to what a fixture calls reaches the fixture's users too.
+    deeper = json.loads(tool_repo_blast_radius(idx, "make"))
+    assert "test_it" in str(deeper["fixture_users"]) and "test_it" in str(deeper["fixture_users"])
+    cut = json.loads(tool_repo_blast_radius(idx, "thing", limit=1))
+    assert len(cut["fixture_users"]) == 1 and cut["summary"]["truncated"]
+
+
+def test_blast_radius_lists_readers_and_writers(tmp_path):
+    files = {
+        "m.py": (
+            "LIMIT = 3\n\n\ndef read():\n    return LIMIT\n\n\n"
+            "def write():\n    global LIMIT\n    LIMIT = 4\n"
+        )
+    }
+    idx = Index(_build(tmp_path, files, "--reference-edges"))
+    out = json.loads(tool_repo_blast_radius(idx, "LIMIT"))
+    assert [r["node_id"] for r in out["readers"]] == ["sym:m.py::read"]
+    assert [r["node_id"] for r in out["writers"]] == ["sym:m.py::write"]
+    assert "routes" not in out and out["callers"] == []
