@@ -28,6 +28,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
+from . import safeio
 from .edgemeta import EDGE_SCHEMA_VERSION, METHOD_SCIP, counts_as_call, is_test_path
 from .events import diagnostic
 from .integrity import hide_userinfo
@@ -1378,8 +1379,7 @@ def _mark_has_vectors(outdir: Path | str) -> bool:
     """Flip stats.json's has_vectors to True after `embed`. Best-effort, like register_written."""
     target = path(outdir, "stats.json")
     try:
-        with open(target, encoding="utf8", newline="\n") as fh:
-            stats = json.load(fh)
+        stats = safeio.loads(safeio.read_regular(target).decode("utf8"))
     except (OSError, UnicodeDecodeError, ValueError):
         return False
     if not isinstance(stats, dict):
@@ -1401,8 +1401,7 @@ def register_written(outdir: Path | str, names: Iterable[str]) -> bool:
         name_list.append(rel("stats.json"))  # rewritten, so its checksum is too
     target = path(outdir, "manifest.json")
     try:
-        with open(target, encoding="utf8", newline="\n") as fh:
-            manifest = json.load(fh)
+        manifest = safeio.loads(safeio.read_regular(target).decode("utf8"))
     except (OSError, UnicodeDecodeError, ValueError):
         return False
     if not isinstance(manifest, dict):
@@ -1532,7 +1531,7 @@ def load_parse_cache_report(outdir: Path, config: Any = None) -> tuple[dict[str,
         with os.fdopen(fd, "r", encoding="utf8") as fh:
             if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
                 return {}, "parse.cache.json is not a regular file"
-            data = json.load(fh)
+            data = safeio.loads(fh.read())
     except (OSError, ValueError, KeyError) as exc:
         return {}, f"parse.cache.json is unreadable ({type(exc).__name__})"
     if not isinstance(data, dict):
@@ -1754,10 +1753,7 @@ def write_local(g: Any, index_root: Path, auto_built: bool = False) -> None:
     with atomic_write(index_root / LOCAL_FILE, "w", encoding="utf8", newline="\n") as fh:
         fh.write(json.dumps(local, indent=2) + "\n")
     ignore = index_root / ".gitignore"
-    if (
-        not ignore.exists()
-        or ignore.read_text(encoding="utf8", errors="replace") in LOCAL_GITIGNORES
-    ):
+    if not os.path.lexists(ignore) or safeio.read_text(ignore) in LOCAL_GITIGNORES:
         with atomic_write(ignore, "w", encoding="utf8", newline="\n") as fh:
             fh.write(_LOCAL_GITIGNORE)
 
@@ -1828,7 +1824,7 @@ def _preserve_into(outdir: Path, staging_dir: Path) -> None:
         return
     for preserved in _PRESERVE_ACROSS_BUILDS:
         src = outdir / preserved
-        if src.exists():
+        if src.is_file():  # a directory or FIFO there is nobody's output
             dst = staging_dir / preserved
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
@@ -1913,7 +1909,7 @@ def _is_own_index(target: Path) -> bool:
     if (target / AGENT_DIR / "nodes.jsonl").is_file():
         return True
     for manifest in (target / AGENT_DIR / "manifest.json", target / "manifest.json"):
-        with suppress(OSError), open(manifest, "rb") as fh:
+        with suppress(OSError), safeio.open_regular(manifest) as fh:
             if b'"format": "repo2graph/' in fh.read(4096):
                 return True
     return False

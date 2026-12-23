@@ -7,7 +7,7 @@ import sys
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Container, Iterable, Iterator, Sequence
-from functools import cached_property
+from functools import cached_property, lru_cache
 from pathlib import Path
 from typing import IO, Any, NamedTuple, TypeVar
 
@@ -380,7 +380,12 @@ def _blank_lines(lines: list[str], spans: Iterable[tuple[int, int]]) -> list[str
 
 def _owner_name(node: Record) -> str:
     """The simple name of the class (or module) that declares `node`; "" for a free one."""
-    parts = re.split(r"\.|::", str(node.get("qualname") or ""))
+    return _qualname_owner(str(node.get("qualname") or ""))
+
+
+@lru_cache(maxsize=1 << 18)  # asked of every candidate at every call of its name
+def _qualname_owner(qualname: str) -> str:
+    parts = re.split(r"\.|::", qualname)
     return parts[-2] if len(parts) > 1 else ""
 
 
@@ -1432,9 +1437,9 @@ def parse_all(
             results = [None] * len(items)
     for i, item in enumerate(results):
         if item is None:
-            started = time.monotonic()
+            started = time.thread_time()  # CPU, as the workers count it
             res = _read_and_parse(items[i])
-            results[i] = _settle(items[i], (res, time.monotonic() - started), timeout)
+            results[i] = _settle(items[i], (res, time.thread_time() - started), timeout)
     if config is not None and config.parse_policy == "strict":
         for rel, _lang, read in results:
             if read is not None and read[2] is not None and read[2].parse_skipped:
@@ -1458,7 +1463,7 @@ def _settle(
 ) -> ReadResult:
     """`parse_all`'s result for one file, from what its parse came back with.
 
-    `outcome` is `(result, seconds)` or parsepool's TIMEOUT / CRASH marker. A
+    `outcome` is `(result, CPU seconds)` or parsepool's TIMEOUT / CRASH marker. A
     parse that finished but over budget is discarded the same as one that had
     to be killed, so where the deadline is noticed never changes the output.
     """
@@ -2249,6 +2254,10 @@ class _CallResolver:
         self.by_name: dict[str, list[str]] = defaultdict(list)
         # class id -> (file, raw base names), for `super().m()` resolution.
         self.class_bases: dict[str, tuple[str, list[str]]] = {}
+        self._last_subtypes: tuple[frozenset[str], set[str]] = (frozenset(), set())
+        self._nested: dict[str, bool] = {}
+        self._kotlin_packages: dict[str, str | None] = {}
+        self._kotlin_imports: dict[str, tuple[dict[str, set[str]], set[str]]] = {}
         for rel, pf in parsed.items():
             for s_ in pf.symbols:
                 if s_.bases:
@@ -2347,6 +2356,12 @@ class _CallResolver:
 
     def _nested_in_function(self, nid: str) -> bool:
         """Whether `nid` is a `def` inside a function or method body."""
+        found = self._nested.get(nid)
+        if found is None:
+            found = self._nested[nid] = self._inside_function(nid)
+        return found
+
+    def _inside_function(self, nid: str) -> bool:
         node = self.g.nodes[nid]
         parent = node.get("qualname", "").rpartition(".")[0]
         if not parent:
@@ -3494,17 +3509,31 @@ class _CallResolver:
 
     def _is_subtype_member(self, nid: str, types: set[str]) -> bool:
         """Whether `nid`'s class extends or implements one of `types`, at any depth."""
-        todo, seen = [_owner_name(self.g.nodes[nid])], set()
-        while todo:
-            for cid in self.by_name.get(todo.pop(), ()):
-                for base in self.class_bases.get(cid, ("", []))[1]:
-                    name = _last_segment(re.split(r"[<(\[]", base)[0].strip())
-                    if name in types:
-                        return True
-                    if name not in seen:
-                        seen.add(name)
+        return _owner_name(self.g.nodes[nid]) in self._subtype_names(frozenset(types))
+
+    def _subtype_names(self, types: frozenset[str]) -> set[str]:
+        """The names of the classes below `types`. Walked down from `types`, once per run of
+        asks: walking up from every same-named method is cubic in a deep hierarchy."""
+        if types != self._last_subtypes[0]:
+            todo, found = list(types), set[str]()
+            while todo:
+                for name in self._subclasses.get(todo.pop(), ()):
+                    if name not in found:
+                        found.add(name)
                         todo.append(name)
-        return False
+            self._last_subtypes = (types, found)
+        return self._last_subtypes[1]
+
+    @cached_property
+    def _subclasses(self) -> dict[str, list[str]]:
+        """Base name -> the names of the classes that list it."""
+        found: dict[str, list[str]] = defaultdict(list)
+        for cid, (_rel, bases) in self.class_bases.items():
+            for base in bases:
+                found[_last_segment(re.split(r"[<(\[]", base)[0].strip())].append(
+                    str(self.g.nodes[cid].get("name"))
+                )
+        return found
 
     def _typed_receiver(
         self, rel: str, sym: Symbol, callee: str, cd: Record, cands: list[str]
@@ -3683,10 +3712,30 @@ class _CallResolver:
         }
 
     def _kotlin_package(self, rel: str) -> str | None:
-        if (text := self._file_text(rel)) is None:
-            return None
-        m = re.search(r"^[ \t]*package[ \t]+([\w.`]+)", text, re.M)
-        return m[1] if m else ""
+        if rel not in self._kotlin_packages:  # once a file: every bare call asks
+            found = None
+            if (text := self._file_text(rel)) is not None:
+                m = re.search(r"^[ \t]*package[ \t]+([\w.`]+)", text, re.M)
+                found = m[1] if m else ""
+            self._kotlin_packages[rel] = found
+        return self._kotlin_packages[rel]
+
+    def _kotlin_import_table(self, rel: str) -> tuple[dict[str, set[str]], set[str]]:
+        """What the file's imports name, worked out once: simple name -> the packages it is
+        imported from, and every dotted prefix of an imported path (`a`, `a.b`, `a.b.*`)."""
+        table = self._kotlin_imports.get(rel)
+        if table is None:
+            named: dict[str, set[str]] = defaultdict(set)
+            prefixes: set[str] = set()
+            lines = "\n".join(self.parsed[rel].imports)
+            for path in re.findall(r"\bimport\s+([\w.]+\*?)", lines):
+                head, _, last = path.rpartition(".")
+                if head and last not in ("", "*"):
+                    named[last].add(head)
+                parts = path.split(".")
+                prefixes.update(".".join(parts[: i + 1]) for i in range(len(parts)))
+            table = self._kotlin_imports[rel] = (named, prefixes)
+        return table
 
     def _kotlin_unimported(
         self, rel: str, callee: str, sites: Sequence[Record], all_cands: list[str]
@@ -3698,10 +3747,9 @@ class _CallResolver:
             or not all(cd.get("receiver") == "none" for cd in sites)
         ):
             return set()
-        imports = "\n".join(self.parsed[rel].imports)
+        named, imported = self._kotlin_import_table(rel)
         # `import a.load` beats `import b.*`, and a same-package `load`.
-        named = rf"\bimport\s+([\w.]+)\.{re.escape(callee)}(?![\w.])"
-        if packages := set(re.findall(named, imports)):
+        if packages := named.get(callee, set()):
             tops = {
                 c: self._kotlin_package(str(self.g.nodes[c].get("path")))
                 for c in all_cands
@@ -3720,8 +3768,8 @@ class _CallResolver:
             pkg = self._kotlin_package(str(node.get("path")))
             if pkg is None or pkg == own:
                 continue
-            prefix = re.escape(f"{pkg}." if pkg else "")
-            if not re.search(rf"\bimport\s+{prefix}(?:\*|{re.escape(callee)}\b)", imports):
+            prefix = f"{pkg}." if pkg else ""
+            if f"{prefix}*" not in imported and f"{prefix}{callee}" not in imported:
                 out.add(c)
         return out
 

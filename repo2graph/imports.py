@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import builtins
 import json
+import os
 import posixpath
 import re
 import sys
@@ -12,7 +13,9 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from . import safeio
 from .bindings import BINDING_LANGS, SELF_NAMES
+from .events import diagnostic
 from .parse import (
     _JS_STRING_OR_COMMENT_RE,
     JAVA_IMPORT_RE,
@@ -313,9 +316,8 @@ def js_alias_paths(target: str, ctx: dict[str, Any] | None) -> list[str]:
 
 
 def _read_jsonc(path: Path) -> Any:
-    try:
-        text = path.read_text("utf8", "replace")
-    except OSError:
+    text = safeio.read_text(path)
+    if text is None:
         return None
     # JSONC: drop comments outside strings, then trailing commas.
     text = _JSONC_RE.sub(lambda m: m.group(1) or "", text)
@@ -809,8 +811,8 @@ def package_manifests(root: Path, files: Iterable[str]) -> list[tuple[str, dict[
     for rel in files:
         if rel == "package.json" or rel.endswith("/package.json"):
             try:
-                data = json.loads((root / rel).read_text(encoding="utf-8"))
-            except (OSError, ValueError, RecursionError):
+                data = json.loads(safeio.read_text(root / rel) or "")
+            except (ValueError, RecursionError):
                 continue
             if isinstance(data, dict):
                 out.append((posixpath.dirname(rel), data))
@@ -959,19 +961,25 @@ def _js_alias_tables(
         ctx["js_paths"] = sorted(js_paths, key=lambda row: -len(row[0]))
 
 
+def _manifest_text(path: Path) -> str:
+    """The text of a root manifest, "" when there is none; says so if one cannot be read."""
+    text = safeio.read_text(path)
+    if text is None and os.path.lexists(path):
+        diagnostic(f"warning: {path.name} is not a readable file; its settings are not used")
+    return text or ""
+
+
 def repo_context(root: Path, files: Iterable[str] = ("package.json",)) -> dict[str, Any]:
     """Repo-level facts used to resolve imports (Go module path, Rust crate name, JS aliases)."""
     ctx: dict[str, Any] = {}
-    gomod = root / "go.mod"
-    if gomod.exists():
-        for line in gomod.read_text("utf8", "replace").split("\n"):
-            if line.startswith("module "):
-                ctx["go_module"] = line.split(None, 1)[1].strip()
-                break
-    cargo = root / "Cargo.toml"
-    if cargo.exists():
+    for line in _manifest_text(root / "go.mod").split("\n"):
+        parts = line.split(None, 1)
+        if line.startswith("module ") and len(parts) == 2:
+            ctx["go_module"] = parts[1].strip()
+            break
+    if cargo := _manifest_text(root / "Cargo.toml"):
         in_pkg = False
-        for line in cargo.read_text("utf8", "replace").split("\n"):
+        for line in cargo.split("\n"):
             stripped = line.strip()
             if stripped.startswith("[") and stripped.endswith("]"):
                 in_pkg = stripped == "[package]"
@@ -990,10 +998,7 @@ def repo_context(root: Path, files: Iterable[str] = ("package.json",)) -> dict[s
     crates = {}
     for f in files:
         if posixpath.basename(f) == "Cargo.toml":
-            try:
-                toml = (root / f).read_text("utf8", "replace")
-            except OSError:
-                continue
+            toml = safeio.read_text(root / f) or ""
             m = re.search(r"^\[package\][^\[]*?^\s*name\s*=\s*[\"']([^\"']+)", toml, re.M | re.S)
             if m:
                 crates[m.group(1).replace("-", "_")] = posixpath.dirname(f)

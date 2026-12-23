@@ -23,6 +23,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
+from . import safeio
 from .export import atomic_write
 from .integrity import hide_userinfo
 from .security import redact_content
@@ -370,7 +371,7 @@ def load_vectors(path: str | Path) -> tuple[dict[str, list[float]], dict[str, An
         raise ValueError(f"Refusing to load symlinked vectors artifact: {path}")
 
     # Bounded: the sidecar is read before the (also bounded) array.
-    meta = json.loads(
+    meta = safeio.loads(
         read_bounded(meta_path(path), MAX_METADATA_BYTES, what="vectors.meta.json").decode(
             "utf8", "replace"
         )

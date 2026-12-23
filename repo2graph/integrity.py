@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 from typing import IO, Any
 
+from . import safeio
 from .security import sanitize_url
 
 
@@ -169,7 +170,7 @@ def read_bounded(path: Path | str, limit: int, *, what: str = "file") -> bytes:
     Raises:
         ValueError: When the file is larger than `limit`.
     """
-    with open(path, "rb") as fh:
+    with safeio.open_regular(path) as fh:
         size = os.fstat(fh.fileno()).st_size
         if size > limit:
             raise ValueError(f"{path}: {what} is {size} bytes, over the {limit}-byte limit")
@@ -244,7 +245,7 @@ def iter_jsonl_bounded(
         line is not valid JSON. Never lets a lower-level exception escape.
     """
     total = 0
-    with open(path, "rb") as fh:
+    with safeio.open_regular(path) as fh:
         for lineno, raw in enumerate(_iter_raw_lines(fh, max_line_bytes, str(path)), 1):
             total += len(raw)
             if len(raw) > max_line_bytes:
@@ -261,8 +262,8 @@ def iter_jsonl_bounded(
             if not line.strip():
                 continue
             try:
-                rec = json.loads(line)
-            except json.JSONDecodeError as e:
+                rec = safeio.loads(line)
+            except ValueError as e:
                 raise ValueError(f"{path}: line {lineno} is not valid JSON: {e}") from None
             yield lineno, rec
 
@@ -271,7 +272,7 @@ def compute_file_checksum(path: Path | str) -> str:
     """Compute sha256 checksum of a file formatted as 'sha256:<hex>'."""
     p = Path(path)
     hasher = hashlib.sha256()
-    with open(p, "rb") as fh:
+    with safeio.open_regular(p) as fh:
         while chunk := fh.read(65536):
             hasher.update(chunk)
     return f"sha256:{hasher.hexdigest()}"

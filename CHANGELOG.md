@@ -123,6 +123,16 @@ makes keeping it current a release-blocking step rather than a good intention.
 - A Python function-local import with the enclosing function's name (`def pager(): from ._impl
   import pager`) now links the call to the import, and no longer breaks calls to `pkg.pager()`.
 
+- The per-file parse budget (`--parse-timeout`) now counts CPU time, so a loaded machine no longer
+  drops ordinary files and builds a different graph; a parse stuck without using the CPU is
+  still stopped after 30 times the budget (at least 60 s).
+- Large files build much faster where many methods share a name, where classes form a deep
+  hierarchy, in Kotlin files with many imports and in Terraform `locals` blocks. A Terraform
+  local no longer takes the comment written above an earlier local.
+- A directory, FIFO, device or deeply nested file under a manifest, config or index name
+  (`go.mod`, `Cargo.toml`, `tsconfig.json`, `agent/nodes.jsonl`, ...) no longer crashes or hangs
+  a build or a query; a `go.mod` with a bare `module` line, and an unparseable jest or vitest
+  JSON config during affected-test selection, no longer raise.
 - VS Code extension: rows for external modules are plain text instead of links that only warned, and a late reply no longer replaces the message for the file now in the editor. Docs and the CLI help now say Django `urlpatterns` routes get `ROUTES_TO` edges, and the environment variable table, the MCP `kind` filter and the module table are corrected.
 - `diff --affected-tests` no longer selects every reader of a class when only the inside of one of its methods changed, and it now follows a module-level call through a longer dotted path (`app.u.build_table()`) and a Rust associated constant initialised by a call. It also no longer misses the tests reading a field deleted beside an edited method, a PHP class constant read from the same namespace without a `use`, or an edited Rust associated constant.
 - A name now binds only what the source can reach. A bare call no longer links to a method or nested type of an unrelated class, to another file's `static`, `private` or unexported symbol, or to a repository symbol that shares its name with an explicitly imported external one (Java, Kotlin, Scala, C#, Rust, C++, PHP, JS/TS and Ruby `Ext::X`); where an unseen base or import could still provide it, the edge is kept at low confidence. A declared receiver type now picks its own method over same-named ones, inherited calls resolve under bases with common names such as `Base` in C#, Scala and Swift, and Scala `new X()` and Kotlin `import a.b as c` calls now have edges.
