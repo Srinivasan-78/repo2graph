@@ -10,6 +10,7 @@ from repo2graph.graphdiff import (
     _spans_to_check,
     diff_graphs,
     get_git_diff_spans,
+    pytest_options,
     pytest_python_files,
     render_pr_summary_text,
 )
@@ -103,4 +104,5 @@ def test_gd9_non_table_pytest_config_is_ignored(tmp_path):
     (tmp_path / ".git").mkdir()
     for text in ("[tool.pytest]\nini_options = 1\n", "[tool]\npytest = 1\n"):
         (tmp_path / "pyproject.toml").write_text(text)
+        pytest_options.cache_clear()  # else the second text is answered from the first
         assert pytest_python_files(tmp_path) == ()

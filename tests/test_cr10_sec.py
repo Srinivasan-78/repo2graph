@@ -3,9 +3,8 @@ maps, #define names, camelCase flags, comments inside a JWT call."""
 
 from __future__ import annotations
 
-import time
-
 import pytest
+from conftest import assert_linear
 
 from repo2graph.security import redact_content
 
@@ -113,6 +112,5 @@ ADVERSARIAL = {
 
 @pytest.mark.parametrize("name", ADVERSARIAL)
 def test_adversarial_input_is_linear(name: str) -> None:
-    started = time.perf_counter()
-    redact_content(ADVERSARIAL[name])
-    assert time.perf_counter() - started < 30
+    text = ADVERSARIAL[name]
+    assert_linear(lambda n: redact_content(text[:n]), len(text))

@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 import yaml
-from conftest import MINI_QUERY, REPO_ROOT
+from conftest import MINI_QUERY, REPO_ROOT, assert_linear
 
 from repo2graph import answer, fetch, graphdiff, integrity, scip
 from repo2graph import export as neo4j
@@ -999,20 +999,19 @@ def test_url_redaction_stops_at_the_end_of_its_url(text: str, kept: str) -> None
 
 
 @pytest.mark.parametrize(
-    "text",
+    ("head", "unit", "tail"),
     [
-        "https://u:p" + "@" * 200_000,
-        "postgres://u:p" + "@a" * 100_000,
-        "postgres://u:p" + "@" * 200_000 + '"',
-        "redis://:" + ":@" * 100_000,
+        ("https://u:p", "@", ""),
+        ("postgres://u:p", "@a", ""),
+        ("postgres://u:p", "@", '"'),
+        ("redis://:", ":@", ""),
     ],
-    ids=["at-signs", "at-a", "at-quote", "colon-at"],  # the text itself is too long for an id
 )
-def test_url_patterns_stay_linear(text: str) -> None:
-    started = time.perf_counter()
-    scan_content_secrets(text)
-    # Quadratic takes minutes at this size; linear takes well under a second.
-    assert time.perf_counter() - started < 20
+def test_url_patterns_stay_linear(head: str, unit: str, tail: str) -> None:
+    def scan(size: int) -> None:
+        scan_content_secrets(head + unit * (size // len(unit)) + tail)
+
+    assert_linear(scan, 200_000)
 
 
 def test_sanitize_url_keeps_the_host() -> None:
@@ -1177,8 +1176,8 @@ def test_changelog_hotspot_ids_are_escaped(tmp_path: Path) -> None:
     g.edges = edges  # type: ignore[assignment]
     md = build_changelog_markdown(g, [], [], None, None, "2026-01-01")
     hotspots = md[md.index("### New hotspots") :]
-    assert "x'\\|y" in hotspots
-    assert "`" not in hotspots
+    # A code span longer than any backtick run inside, so the id cannot close it.
+    assert "- ``sym:a.py::x`|y``  (was 0, now 3)" in hotspots
 
 
 # --- config -------------------------------------------------------------------

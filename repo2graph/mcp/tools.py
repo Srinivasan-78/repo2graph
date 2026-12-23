@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from ..cache import CACHEABLE_TOOLS, ResultCache, make_key
+from ..events import shell_arg
 from ..export import path as artifact_path
 from ..query import Index
 from .common import (
@@ -112,29 +113,41 @@ def read_resource(index: Any, uri: str) -> tuple[str, str]:
     if artifact is None:
         return str(dispatch(index, "repo_map", {})), mime
     path = artifact_path(index.dir, artifact)
+
+    def corrupt(why: str) -> ValueError:
+        return ValueError(
+            f"corrupt index at {index.dir}: {artifact} {why}\n"
+            f"rebuild it with `repo2graph build <repo> -o {shell_arg(index.dir)}`"
+        )
+
+    if path.exists() and not path.is_file():
+        raise corrupt("is not a regular file")
     if not path.is_file():
         raise ValueError(f"{uri}: this index has no {artifact}")
     text = path.read_text(encoding="utf8", errors="replace")
-    return (
-        _hide_secrets(index, text) if artifact in ("stats.json", "manifest.json") else text
-    ), mime
+    if artifact in ("stats.json", "manifest.json"):
+        try:
+            text = _hide_secrets(index, text)
+        except (ValueError, RecursionError) as exc:
+            raise corrupt(f"cannot be read ({exc})") from None
+    return text, mime
 
 
 def _hide_secrets(index: Any, text: str) -> str:
     """stats.json / manifest.json without the hubs and entry points the server hides.
 
     Both were written at build time, before the server's --secret-dir/--secret-keyword."""
-    try:
-        doc = json.loads(text)
-    except ValueError:
-        return text
+    doc = json.loads(text)
     if not isinstance(doc, dict):
-        return text
+        raise ValueError("is not a JSON object")
     if isinstance(doc.get("top_hub_nodes"), list):
         doc["top_hub_nodes"] = [
             h
             for h in doc["top_hub_nodes"]
-            if not (isinstance(h, dict) and _path_secret(index, str(h.get("node_id") or "")))
+            # A node the held graph does not have (a rebuild in between) cannot be classified.
+            if isinstance(h, dict)
+            and index.store.has(str(h.get("node_id") or ""))
+            and not _path_secret(index, str(h["node_id"]))
         ]
     if isinstance(doc.get("entrypoints"), list):
         doc["entrypoints"] = [

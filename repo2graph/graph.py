@@ -7,12 +7,12 @@ import sys
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Container, Iterable, Iterator, Sequence
-from functools import cached_property
+from functools import cached_property, lru_cache
 from pathlib import Path
 from typing import IO, Any, NamedTuple, TypeVar
 
 # Re-exported so `from repo2graph.graph import X` keeps working.
-from .bindings import BINDING_LANGS
+from .bindings import BINDING_LANGS, LOCAL_CALL_LANGS
 from .cochange import (  # noqa: F401
     COCHANGE_TIMEOUT,
     MAX_COCHANGE_BYTES,
@@ -231,7 +231,9 @@ _NEVER_CALLED = frozenset({"property", "extension", "method_signature", "macro"}
 
 
 # Languages whose receivers no binding analysis types: a declaration in the file does.
-_DECLARED_TYPE_LANGS = frozenset({"java", "csharp", "kotlin", "go", "swift", "scala", "cpp", "php"})
+_DECLARED_TYPE_LANGS = frozenset(
+    {"java", "csharp", "kotlin", "go", "swift", "scala", "cpp", "php", "rust", "ruby"}
+)
 
 
 # Wrappers whose type argument is what `x.m()` / `x->m()` calls on.
@@ -293,131 +295,50 @@ def _declaration_re(lang: str, name: str) -> str:
         return rf"\${h}(?![\w$])[ \t]*=(?![=>])|(?:\bas|=>)[ \t]*&?\${h}(?![\w$])"
     v = rf"(?<![\w$@.]){re.escape(name)}(?![\w$])"
     alts = [
-        rf"\b(?:var|val|let|const|auto)\b[ \t*&]*(?:mut[ \t]+)?(?:[\w$]+[ \t]*,[ \t]*)*{v}",
-        rf"\b(?:var|val|let|const|auto)\b[ \t*&]*[(\[{{][^=;\n]*{v}",
-        rf"\bfor\b[ \t]*\(?[^;\n=]*?{v}[^;\n=]*?\b(?:in|of)\b",
+        rf"\b(?:var|val|let|const|auto)\b[ \t*&]*(?:mut[ \t]+)?(?:[\w$]{{1,100}}[ \t]*,[ \t]*){{0,50}}{v}",
+        rf"\b(?:var|val|let|const|auto)\b[ \t*&]*[(\[{{][^=;\n]{{0,500}}{v}",
+        rf"\bfor\b[ \t]*\(?[^;\n=]{{0,500}}?{v}[^;\n=]{{0,500}}?\b(?:in|of)\b",
     ]
     if lang == "go":
-        alts.append(rf"{v}(?:[ \t]*,[ \t]*\w+)*[ \t]*:=")
+        alts.append(rf"{v}(?:[ \t]*,[ \t]*\w+){{0,50}}[ \t]*:=")
     if lang in _ARROW_LANGS:
-        alts.append(rf"{v}(?:[ \t]*,[ \t]*\w+)*[ \t]*\)?[ \t]*(?:->|=>|<-)")
+        alts.append(rf"{v}(?:[ \t]*,[ \t]*\w+){{0,50}}[ \t]*\)?[ \t]*(?:->|=>|<-)")
     if lang in ("python", "ruby"):
-        alts.append(rf"(?m:^)[ \t]*(?:\w+[ \t]*,[ \t]*)*{v}(?:[ \t]*,[ \t]*\w+)*[ \t]*=(?!=)")
+        alts.append(
+            rf"(?m:^)[ \t]*(?:\w+[ \t]*,[ \t]*){{0,50}}{v}(?:[ \t]*,[ \t]*\w+){{0,50}}[ \t]*=(?!=)"
+        )
         alts.append(rf"\bas[ \t]+{v}")
     return "|".join(alts)
 
 
-#: Languages where calling a local or parameter is written like calling a function, and
-#: `bindings` records none. Java methods and Ruby/PHP functions live apart from variables.
-_LOCAL_CALL_LANGS = frozenset({"c", "cpp", "csharp", "go", "kotlin", "rust", "scala", "swift"})
-_COMMENT_OR_STRING_RE = re.compile(
-    r"//[^\n]*|/\*[\s\S]*?\*/|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])'"
-)
 #: Rust prelude names callable bare: another file's `struct Some;` needs a `use` to be meant.
 _RUST_PRELUDE_CALLS = frozenset({"Some", "Ok", "Err", "drop"})
+_BLOCK_OR_LINE_RE = re.compile(r"/\*[\s\S]*?(?:\*/|(?P<open>\Z))|(?<![:\\])//[^\n]*")
+_LINE_ONLY_RE = re.compile(r"(?<![:\\])//[^\n]*")
+_BLOCK_OR_TEMPLATE_RE = re.compile(r"/\*[\s\S]*?(?:\*/|(?P<open>\Z))|`[^`]*`")
+_TEMPLATE_RE = re.compile(r"`[^`]*`")
+
+
+def _sub_comments(
+    pattern: re.Pattern[str],
+    rest: re.Pattern[str],
+    repl: Callable[[re.Match[str]], str],
+    text: str,
+) -> str:
+    """`pattern.sub(repl, text)`, where `pattern` has a `/*..*/` branch with an `open` group,
+    reading each character once. No comment after an unclosed `/*` can be closed either,
+    so what follows it is left to `rest`, the other branches, rather than searching for
+    `*/` again from every later `/*`."""
+
+    def one(m: re.Match[str]) -> str:
+        if m["open"] is None:
+            return repl(m)
+        return "/*" + rest.sub(repl, m[0][2:])
+
+    return pattern.sub(one, text)
+
+
 _CS_NAMESPACE_RE = re.compile(r"^[ \t]*namespace[ \t]+([\w.]+)", re.M)
-
-
-def _local_declaration_re(lang: str, name: str) -> str:
-    """`_declaration_re` plus the binding forms only a called local needs."""
-    v = rf"(?<![\w$@.]){re.escape(name)}(?![\w$])"
-    alts = [_declaration_re(lang, name)]
-    if lang == "go":  # a func literal's parameter: `func(run func()) {`
-        alts.append(rf"\bfunc\b[ \t]*\((?:[^()\n]|\([^()\n]*\))*?{v}[ \t]+[\w*\[]")
-    elif lang == "rust":
-        alts.append(rf"\blet\b[^=;\n]*?{v}")
-        alts.append(rf"\([ \t]*(?:(?:ref|mut)[ \t]+)*{v}[ \t]*\)[ \t]*=>")
-        alts.append(rf"\|[ \t\w,&:]*?{v}[ \t\w,&:<>]*\|")
-    elif lang == "swift":
-        alts.append(rf"{v}(?:[ \t]*,[ \t]*\w+)*[ \t]*\)?[ \t]+in\b")
-    elif lang in ("c", "cpp", "csharp"):  # `Callback run = x;`, `void (*run)();`
-        alts.append(
-            rf"(?m:^|[;{{(])[ \t]*(?!(?:return|delete|throw|goto|case|else|new|co_return|co_await"
-            rf"|co_yield|await|yield)\b)(?:[\w:]+(?:<[^;()=\n]*>)?(?:\[\])?[*&? \t]+)+{v}"
-            rf"[ \t]*(?:=(?!=)|;)"
-        )
-        alts.append(rf"\([ \t]*[*^&][ \t]*{v}[ \t]*\)[ \t]*\(")
-    return "|".join(alts)
-
-
-def _declared_ends(lang: str, name: str, code: str) -> list[int]:
-    """Where each local declaration of `name` in `code` has just written the name."""
-    # `const Slice& key`, `let x: Foo = Foo(..)`, `if let Some(f)` declare no `Slice`/`Foo`/`Some`.
-    after = (
-        r"[ \t]*(?:[=;,)\[{:]|$)" if lang in ("c", "cpp", "csharp") else r"(?![ \t]*(?:\(|::|\.))"
-    )
-    ends = []
-    for m in re.finditer(_local_declaration_re(lang, name), code):
-        if name not in m[0]:
-            continue
-        end = m.start() + m[0].rfind(name) + len(name)
-        if re.compile(after, re.M).match(code, end):
-            ends.append(end)
-    return ends
-
-
-def _in_scope_at(lang: str, code: str, end: int, pos: int) -> bool:
-    """Whether a name declared at `end` is still bound at `pos`: its block has not closed, and
-    a Rust closure parameter (`|m|`) lives only as long as the closure's body."""
-    closure = lang == "rust" and re.compile(r"[ \t\w,&:<>]*\|").match(code, end)
-    if closure and re.search(r"\|[^|\n]*$", code[:end]):
-        body = re.compile(r"\s*(?:->[^{\n]*)?").match(code, closure.end())
-        start = body.end() if body else closure.end()
-        braced = code.startswith("{", start)
-        depth = 0
-        for i in range(start, pos):
-            depth += 1 if code[i] in "([{" else -1 if code[i] in ")]}" else 0
-            if depth < 0 or (not depth and (code[i] == "}" if braced else code[i] in ",;")):
-                return False
-        return True
-    depth = 0
-    for c in code[end:pos]:
-        depth += 1 if c == "{" else -1 if c == "}" else 0
-        if depth < 0:
-            return False
-    return True
-
-
-def _parameter_names(lang: str, header: str, function: str) -> set[str]:
-    """The names `function`'s parameter list binds, read from its (comment-free) text."""
-    m = re.search(rf"(?<![\w$]){re.escape(function)}[ \t]*(?:[<\[][^()]*[>\]])?[ \t]*\(", header)
-    if not m:
-        return set()
-    pieces, depth, piece = [], 0, ""
-    for ch in header[m.end() :].replace("->", "  ").replace("=>", "  "):
-        depth += 1 if ch in "([{<" else -1 if ch in ")]}>" else 0
-        if depth < 0:
-            break
-        if ch == "," and not depth:
-            pieces.append(piece)
-            piece = ""
-        else:
-            piece += ch
-    names: set[str] = set()
-    for p in [*pieces, piece]:
-        if lang == "go":
-            names |= set(re.findall(r"^\s*(\w+)", p))
-        elif lang in ("c", "cpp", "csharp"):
-            p = p.split("=")[0].strip()  # `TEST_F(Suite, Name)`: one word is no parameter
-            if found := re.search(r"\(\s*[*&^]\s*(\w+)", p):
-                names.add(found[1])
-            elif found := re.search(r"[\s*&>\]](\w+)\s*(?:\[[^\]]*\])?$", p):
-                names.add(found[1])
-        elif ":" in p:
-            before = re.findall(r"\w+", p.split(":")[0])
-            names |= set(before if lang == "rust" else before[-1:])
-    return names
-
-
-def _in_initialiser(gap: str) -> bool:
-    """Whether a call that follows a declared name by `gap` is in that name's own initialiser
-    (`let has = has(x)`), which runs before the name is bound.
-
-    shortcut: a `{` or `;` ends the statement, so `let f = unsafe { f() };` reads as a local."""
-    if not re.search(r":=|(?<![=!<>+\-*/|&])=(?![=>])", gap) or re.search(r"[;{}]", gap):
-        return False
-    gap = re.sub(r"[ \t]+\n", "\n", gap)
-    return not re.search(r"(?<![=(\[,+\-*/&|.\n])\n(?!\s*[.?)\]&|+])", gap)
 
 
 def _after_parens(text: str, start: int) -> str:
@@ -440,7 +361,9 @@ def _signature_lines(lines: list[str]) -> int:
 
 def _return_type(lang: str, signature: str, name: str) -> str:
     """The type a signature says `name` returns, or "": not written, several, or qualified."""
-    m = re.search(rf"(?<![\w$]){re.escape(name)}[ \t]*(?:[<\[][^()]*[>\]])?[ \t]*\(", signature)
+    m = re.search(
+        rf"(?<![\w$]){re.escape(name)}[ \t]*(?:[<\[][^()]{{0,200}}[>\]][ \t]*)?\(", signature
+    )
     if not m:
         return ""
     if lang in _TYPE_FIRST_LANGS:
@@ -486,12 +409,19 @@ def _blank_lines(lines: list[str], spans: Iterable[tuple[int, int]]) -> list[str
 
 def _owner_name(node: Record) -> str:
     """The simple name of the class (or module) that declares `node`; "" for a free one."""
-    parts = re.split(r"\.|::", str(node.get("qualname") or ""))
+    return _qualname_owner(str(node.get("qualname") or ""))
+
+
+@lru_cache(maxsize=1 << 18)  # asked of every candidate at every call of its name
+def _qualname_owner(qualname: str) -> str:
+    parts = re.split(r"\.|::", qualname)
     return parts[-2] if len(parts) > 1 else ""
 
 
 def _constructed_type(head: str) -> str:
     """The class a receiver expression visibly constructs: `new A<T>(x)`, `A{}`, `A.new`."""
+    if head.startswith("(new "):  # PHP, Java: `(new A())->m()`
+        head = head[1:-1]
     flat, n = head, 1
     while n:  # empty every argument list, innermost first
         flat, n = re.subn(
@@ -577,6 +507,14 @@ def _external_names(
         if pf.lang in ("java", "kotlin")
         for s in pf.symbols
     }
+    # A Kotlin `fun T.name()` is imported as a top-level `name`.
+    jvm_defs |= {
+        ("", s.name)
+        for pf in parsed.values()
+        if pf.lang == "kotlin"
+        for s in pf.symbols
+        if re.search(rf"\bfun\b[^{{=(]*\.{re.escape(s.name)}\b", s.signature)
+    }
     for rel, pf in parsed.items():
         if pf.lang == "go":
             # `encoding/json` binds `json`; `gopkg.in/yaml.v3` `yaml`; `.../cobra/v2` `cobra`;
@@ -611,7 +549,39 @@ def _external_names(
             bound = imp.alias or (imp.name if imp.name not in (None, "*", "default") else None)
             if bound and imp.module in external_specs.get(rel, ()):
                 names[rel].add(bound)
+        names[rel] |= _required_names(Path(g.root) / rel, pf, external_specs.get(rel, ()))
     return names
+
+
+_GO_DOT_IMPORT_RE = re.compile(r'(?:^|[\s(;])\.\s+["`]([^"`\n]+)["`]')
+_CPP_USING_NAME_RE = re.compile(
+    r"\busing\s+(?:namespace\s+)?(?:\w+::)*?(\w+)(?=\s*(?:;|::\w+\s*;))"
+)
+
+
+def _swift_module(path: str) -> str:
+    """The SwiftPM target a file is in (`Sources/X/`, `Tests/X/`), else its directory."""
+    found = re.match(r"(?:.*?/)?(?:Sources|Tests)/[^/]+/", path)
+    return found[0] if found else path.rpartition("/")[0]
+
+
+def _required_names(path: Path, pf: Any, external_specs: Iterable[str]) -> set[str]:
+    """`const Client = require('pg')`: names a whole external module is bound to."""
+    wanted = set(external_specs)
+    if not wanted or not any("require" in r for r in pf.imports):
+        return set()
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return set()
+    return {
+        m[1]
+        for m in re.finditer(
+            r"\b(?:const|let|var)[ \t]+([\w$]+)[ \t]*=[ \t]*require[ \t]*\([ \t]*['\"]([^'\"\n]+)['\"]",
+            text,
+        )
+        if m[2] in wanted
+    }
 
 
 def _python_external_names(pf: Any, external_specs: Iterable[str]) -> set[str]:
@@ -646,7 +616,7 @@ def _rust_use_module(prefix: str) -> str:
                     prefix = prefix[:i].rstrip()
                     break
                 depth -= 1
-    m = re.search(r"(\w+)\s*::$", prefix)
+    m = re.search(r"(?<!\w)(\w+)\s*::$", prefix)
     return m[1] if m else ""
 
 
@@ -678,7 +648,7 @@ def _rust_aliases(
 def _object_literals(text: str, names: Iterable[str]) -> Iterator[str]:
     """The own-level text of each object literal bound to one of `names` (`default` also
     covers `module.exports`): brackets and everything nested in them dropped."""
-    text = re.sub(r"(?s)/\*.*?\*/|(?<![:\\])//[^\n]*", "", text)
+    text = _sub_comments(_BLOCK_OR_LINE_RE, _LINE_ONLY_RE, lambda m: "", text)
     heads = [
         rf"\b(?:const|let|var)\s+{re.escape(n)}\s*(?::[^=;]+)?=|\bexports\.{re.escape(n)}\s*="
         for n in names
@@ -1117,6 +1087,8 @@ def _chunk_and_parse(
             for sym in pf.symbols:
                 sym.start_line += line_offset
                 sym.end_line += line_offset
+                if sym.name_line:
+                    sym.name_line += line_offset
             slice_symbols.append(pf.symbols)
 
             all_imports.extend(pf.imports)
@@ -1494,9 +1466,9 @@ def parse_all(
             results = [None] * len(items)
     for i, item in enumerate(results):
         if item is None:
-            started = time.monotonic()
+            started = time.thread_time()  # CPU, as the workers count it
             res = _read_and_parse(items[i])
-            results[i] = _settle(items[i], (res, time.monotonic() - started), timeout)
+            results[i] = _settle(items[i], (res, time.thread_time() - started), timeout)
     if config is not None and config.parse_policy == "strict":
         for rel, _lang, read in results:
             if read is not None and read[2] is not None and read[2].parse_skipped:
@@ -1520,7 +1492,7 @@ def _settle(
 ) -> ReadResult:
     """`parse_all`'s result for one file, from what its parse came back with.
 
-    `outcome` is `(result, seconds)` or parsepool's TIMEOUT / CRASH marker. A
+    `outcome` is `(result, CPU seconds)` or parsepool's TIMEOUT / CRASH marker. A
     parse that finished but over budget is discarded the same as one that had
     to be killed, so where the deadline is noticed never changes the output.
     """
@@ -2135,7 +2107,8 @@ _JS_DEF_BEFORE_RE = re.compile(
 # A JS string (kept: `obj["read"]` is a use) or a comment (dropped: prose is not).
 _JS_TEXT_OR_COMMENT_RE = re.compile(
     # Unterminated template or comment runs to the end, so it is scanned once.
-    r"(\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*(?:`|\Z))|//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)"
+    r"((?<!\\)\"(?:\\.|[^\"\\\n])*\"|(?<!\\)'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*(?:`|\\?\Z))"
+    r"|//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)"
 )
 
 
@@ -2166,6 +2139,37 @@ def _name_escapes(text: str | None, idents: dict[str, list[re.Match[str]]], name
 
 
 _LUA_STDLIB = frozenset({"table", "string", "math", "os", "io", "coroutine", "utf8", "debug"})
+
+
+#: Languages where a bare name inside a type may mean a member of it or of its bases.
+_MEMBER_SCOPE_LANGS = frozenset({"java", "csharp", "kotlin", "scala", "swift", "cpp"})
+#: Symbol kinds that are no type to own a member.
+_NOT_OWNER_KINDS = frozenset({"function", "method", "namespace", "module"})
+_C_SOURCES = (".c", ".cc", ".cpp", ".cxx", ".m", ".mm")
+_ANON_NAMESPACE_RE = re.compile(r"\bnamespace\s*\{")
+#: A quote after a `\` opens no literal: unclosed, `"\"\"..` rescanned the line per quote.
+_LINE_COMMENT_OR_STRING = r"//[^\n]*|(?<!\\)\"(?:\\.|[^\"\\\n])*\"|(?<!\\)'(?:\\.|[^'\\\n])'"
+_COMMENT_OR_STRING_RE = re.compile(rf"/\*[\s\S]*?(?:\*/|(?P<open>\Z))|{_LINE_COMMENT_OR_STRING}")
+_NO_BLOCK_OR_STRING_RE = re.compile(_LINE_COMMENT_OR_STRING)
+# `new Base(x) {`, `object : Base() {`, a Scala self type, `extension P where Self: Base`:
+# a bare call in that file may name a member of `Base`.
+_IMPLICIT_BASE_RE = {
+    "anonymous": re.compile(
+        r"\bnew\s+([\w.]+)\s*(?:<[^;{}()]*>)?\s*(?:\((?:[^(){};]|\([^(){};]*\))*\))?\s*"
+        r"(?:with\s+[\w.\[\]]+\s*)*\{"
+    ),
+    "kotlin": re.compile(r"\bobject\s*:\s*([\w.]+)"),
+    "scala": re.compile(r"\{\s*\w+\s*:\s*([A-Z][\w.]*)[^={}]*=>"),
+    "swift": re.compile(r"\bSelf\s*(?::|==)\s*([\w.]+)"),
+}
+_PACKAGE_RE = re.compile(r"^[ \t]*package[ \t]+(?!object\b)([\w.`]+)", re.M)
+_QUALIFIED_NAME_RE = {
+    "php": re.compile(r"(?<![\w\\$])(?:\\\w+|\w+(?:\\\w+)+)(?:\\\w+)*"),
+    "ruby": re.compile(r"(?<![\w:])(?:::)?[A-Z]\w*(?:::[A-Z]\w*)+"),
+}
+_PHP_NAMESPACE_RE = re.compile(r"^[ \t]*(?:<\?php[ \t]+)?namespace[ \t]+([\w\\]+)", re.M)
+_CPP_USING_RE = re.compile(r"^[ \t]*using[ \t]+(?:::)?((?:\w+::)+)(\w+)[ \t]*;", re.M)
+_RUST_PATH_ATTR_RE = re.compile(r'''(?:#\[path\s*=|\binclude!\s*\()\s*"([^"]+)"''')
 
 
 #: Types every class extends: a call on one may dispatch to any repo override.
@@ -2218,6 +2222,11 @@ class _CallResolver:
         self.g, self.parsed, self.max_call_candidates = g, parsed, max_call_candidates
         self.ctx = ctx
         self._declared_types: dict[tuple[str, str], str | None] = {}  # (file, receiver) -> type
+        self._implicit: dict[str, set[str]] = {}  # file -> types it may name members of
+        self._include_closure: dict[str, set[str]] = {}
+        self._anon_spans: dict[str, list[tuple[int, int]]] = {}  # C++ `namespace {`
+        self._claims: dict[str, set[str]] = {}  # file -> names bound to external imports
+        self._doubtful: set[str] = set()  # candidates of the call in hand, reachable only maybe
         self._head_types: dict[tuple[str, str], set[str]] = {}  # (file, receiver) -> its types
         # The same, scoped to the calling symbol: (file, receiver, its key, wrappers kept).
         self._receiver_memo: dict[tuple[str, str, str, frozenset[str]], tuple[set[str], bool]] = {}
@@ -2225,10 +2234,6 @@ class _CallResolver:
         self._callees: dict[tuple[str, str, str, tuple[int, int]], str | None] = {}
         self._resolving = 0
         self._module_texts: dict[str, str] = {}
-        # (file, first line, last line) -> the function's text, comments and strings blanked
-        self._code: dict[tuple[str, int, int], str] = {}
-        # (file, first, last, name) -> (whether a parameter, where the body declares it)
-        self._bound: dict[tuple[str, int, int, str], tuple[bool, list[int]]] = {}
         self._module_scans: dict[tuple[str, str, frozenset[str]], set[str]] = {}
         self._pytest: dict[str, dict[str, Any]] = {}
         # file -> callee -> (calling symbol, its parent, its calls of that name)
@@ -2280,6 +2285,10 @@ class _CallResolver:
         self.by_name: dict[str, list[str]] = defaultdict(list)
         # class id -> (file, raw base names), for `super().m()` resolution.
         self.class_bases: dict[str, tuple[str, list[str]]] = {}
+        self._last_subtypes: tuple[frozenset[str], set[str]] = (frozenset(), set())
+        self._nested: dict[str, bool] = {}
+        self._kotlin_packages: dict[str, str | None] = {}
+        self._kotlin_imports: dict[str, tuple[dict[str, set[str]], set[str]]] = {}
         for rel, pf in parsed.items():
             for s_ in pf.symbols:
                 if s_.bases:
@@ -2327,6 +2336,9 @@ class _CallResolver:
         # Per-build file text, read once through the hash-checked reader (None: unreadable).
         self._reader = _reread_as_parsed(g, Path(g.root))
         self._texts: dict[str, str | None] = {}
+        self._pkg_names: dict[str, list[str]] = {}
+        self._written: dict[str, dict[str, set[str]]] = {}
+        self._import_lists: dict[str, list[tuple[set[str], list[str]]]] = {}
         self._stripped: dict[str, tuple[str | None, dict[str, list[re.Match[str]]]]] = {}
         # target -> the ambiguous CALLS edge to it from the symbol being resolved.
         self._maybes: dict[str, Record] = {}
@@ -2374,6 +2386,12 @@ class _CallResolver:
 
     def _nested_in_function(self, nid: str) -> bool:
         """Whether `nid` is a `def` inside a function or method body."""
+        found = self._nested.get(nid)
+        if found is None:
+            found = self._nested[nid] = self._inside_function(nid)
+        return found
+
+    def _inside_function(self, nid: str) -> bool:
         node = self.g.nodes[nid]
         parent = node.get("qualname", "").rpartition(".")[0]
         if not parent:
@@ -2424,6 +2442,8 @@ class _CallResolver:
         # `urllib.request.Request` names the package's class, never a repo `Request`.
         head, dot, _ = base.partition(".")
         if dot and head in self.external_names.get(rel, ()):
+            return [], base_cands
+        if self._bound_outside(rel, base.strip()):
             return [], base_cands
         if scope and (pf := self.parsed.get(rel)) is not None and pf.lang == "python":
             text = base.split("[", 1)[0].strip()
@@ -2481,8 +2501,35 @@ class _CallResolver:
         return exact or [nid for full, nid in named if full.endswith(f"::{want}")]
 
     def _same_package(self, rel: str, cands: list[str]) -> list[str]:
-        """Java/Kotlin see their own package with no import, whatever the class is called."""
-        if (pf := self.parsed.get(rel)) is None or pf.lang not in ("java", "kotlin"):
+        """Java/Kotlin/C#/Scala/Swift see their own package (namespace, module) with no
+        import, whatever the class is called."""
+        if (pf := self.parsed.get(rel)) is None:
+            return []
+        if pf.lang == "csharp":
+            spaces = {
+                *_CS_NAMESPACE_RE.findall(self._file_text(rel) or ""),
+                *(i.module for i in getattr(pf, "import_details", [])),
+            }
+            return [
+                c
+                for c in cands
+                if (ns := self._cs_namespace(c)) in spaces
+                or any(s.startswith(f"{ns}.") for s in spaces)
+                or not ns
+            ]
+        if pf.lang == "swift":
+            found = re.match(r".*?Sources/[^/]+/", rel)
+            module = found[0] if found else rel.rpartition("/")[0]
+            return [c for c in cands if str(self.g.nodes[c].get("path")).startswith(module)]
+        if pf.lang == "scala":
+            own_names = set(_PACKAGE_RE.findall(self._file_text(rel) or ""))
+            return [
+                c
+                for c in cands
+                if set(_PACKAGE_RE.findall(self._file_text(str(self.g.nodes[c].get("path"))) or ""))
+                == own_names
+            ]
+        if pf.lang not in ("java", "kotlin"):
             return []
         own = _jvm_package(rel)
         return [c for c in cands if _jvm_package(str(self.g.nodes[c].get("path") or "")) == own]
@@ -2598,6 +2645,8 @@ class _CallResolver:
         """`JSON.parse()`, `yaml.load()` from 'js-yaml', Go `json.Marshal()`: the runtime's or a package's."""
         if cd.get("receiver") != "other":
             return False
+        if not cd.get("local") and self._bound_outside(rel, str(cd.get("receiver_head") or "")):
+            return True
         m = _RECEIVER_ROOT_RE.match(cd.get("receiver_head", ""))
         if not m or m.group(1) in self.by_name:  # the repository defines that name itself
             return False
@@ -2684,7 +2733,11 @@ class _CallResolver:
             return made, "static_type" if made else "", 0, False
         if self._stays_external(rel, callee, sites, free_only):
             return [], "", 0, False
-        typed = self._type_qualified(rel, callee, sites, all_cands)
+        typed = (
+            self._ruby_lexical(rel, sym, callee, sites, all_cands)
+            or self._php_named(rel, sites, all_cands)
+            or self._type_qualified(rel, callee, sites, all_cands)
+        )
         return None if typed is None else (typed, "static_type", 0, False)
 
     def _receiver_types(
@@ -2698,7 +2751,12 @@ class _CallResolver:
 
         shortcut: textual; a scope is the enclosing functions, then the class's fields
         (in any file), then, borrowed, the whole file. No block scopes."""
+        if self.parsed[rel].lang == "php":
+            head = self._php_leaves(rel, head)
         key = (rel, head, symbol_key(sym), keep)
+        if key not in self._receiver_memo and self.parsed[rel].lang == "ruby":
+            if held := self._ruby_held(rel, head, sym):
+                self._receiver_memo[key] = held, False
         if key not in self._receiver_memo:
             types, borrowed = {_constructed_type(head)}, False
             if self.parsed[rel].lang == "rust":
@@ -2710,6 +2768,98 @@ class _CallResolver:
                 types |= named
             self._receiver_memo[key] = types - {""}, borrowed
         return self._receiver_memo[key]
+
+    def _php_named(self, rel: str, sites: Sequence[Record], cands: list[str]) -> list[str]:
+        """`\\App\\Lib\\f()`, `new Lib\\A()`, `Lib\\A::s()`: the candidates the written namespace
+        holds. Empty when the call writes none, or no candidate is there."""
+        if self.parsed[rel].lang != "php" or not sites:
+            return []
+        static = [str(cd.get("receiver_head") or "") for cd in sites]
+        written = {str(cd.get("qualified") or cd.get("receiver_head") or "") for cd in sites}
+        name = next(iter(written))
+        if len(written) != 1 or not re.fullmatch(r"\\?\w+(?:\\\w+)*", name) or "\\" not in name:
+            return []
+        text = self._file_text(rel) or ""
+        head, _, rest = name.removeprefix("\\").partition("\\")
+        imported = {
+            imp.alias or imp.module.strip("\\").rpartition("\\")[2]: imp.module.strip("\\")
+            for imp in getattr(self.parsed[rel], "import_details", [])
+        }
+        if not name.startswith("\\"):
+            space = _PHP_NAMESPACE_RE.findall(text)
+            if head in imported:
+                head = imported[head]
+            elif space:
+                head = f"{space[0]}\\{head}"
+        fqn = f"{head}\\{rest}" if rest else head
+        space_of, _, leaf = fqn.rpartition("\\")
+        member = any(static) and not any(cd.get("qualified") for cd in sites)
+        found = []
+        for c in cands:
+            node = self.g.nodes[c]
+            if self._php_namespace(str(node.get("path"))) != space_of:
+                continue
+            owner = _owner_name(node)
+            if (owner == leaf) if member else (node.get("name") == leaf and c not in self.methods):
+                found.append(c)
+        return found
+
+    def _ruby_lexical(
+        self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record], cands: list[str]
+    ) -> list[str]:
+        """`A.s` inside `module P`: Ruby looks `A` up in the lexical scope first, so `P::A`."""
+        if self.parsed[rel].lang != "ruby" or callee == "new":
+            return []
+        heads = {str(cd.get("receiver_head") or "") for cd in sites}
+        head = next(iter(heads), "")
+        if len(heads) != 1 or not re.fullmatch(r"[A-Z]\w*", head):
+            return []
+        scope = re.split(r"\.|::", sym.qualname)[:-1]
+        for depth in range(len(scope), 0, -1):
+            want = ".".join([*scope[:depth], head, callee])
+            if found := [c for c in cands if self.g.nodes[c].get("qualname") == want]:
+                return found
+        return []
+
+    def _ruby_held(self, rel: str, head: str, sym: Symbol) -> set[str]:
+        """The class a Ruby receiver surely holds: `self.class`; `@x`, a constant or a
+        memoising reader that is only ever assigned `A.new` (or nil); else nothing."""
+        if head == "self.class":
+            return {_last_segment(sym.parent)} if sym.parent else set()
+        span = 1, len(self._file_lines(rel))
+        for cid in self.by_name.get(_last_segment(sym.parent or ""), ()):
+            node = self.g.nodes[cid]
+            if node.get("path") == rel and node.get("start_line", 0) <= sym.start_line:
+                span = int(node.get("start_line") or 1), int(node.get("end_line") or 0)
+        lines = self._file_lines(rel)
+        if head.isidentifier() and head[:1].islower():  # `def a; @a ||= A.new; end`
+            if any(self._declares(rel, a, b, head) for a, b in self._enclosing(rel, sym)) or not (
+                reader := re.search(
+                    rf"^[ \t]*def[ \t]+{head}[ \t]*(?:\(\))?[ \t]*\n\s*(@\w+)[ \t]*\|\|=[^\n]*\n[ \t]*end\b",
+                    "\n".join(lines[span[0] - 1 : span[1]]),
+                    re.M,
+                )
+            ):
+                return set()
+            head = reader[1]
+        if not re.fullmatch(r"@\w+|[A-Z]\w*", head):
+            return set()
+        text = self._prepare(rel, "\n".join(lines[span[0] - 1 : span[1]]), frozenset())
+        values = re.findall(
+            rf"(?<![\w@$.:]){re.escape(head)}[ \t]*(?:\|\||&&)?=(?![=~>])[ \t]*([^\n#;]*)", text
+        )
+        found: set[str] = set()
+        for value in values:
+            made = re.fullmatch(
+                r"(?:[A-Z]\w*::)*([A-Z]\w*)\.new(?:[ \t]*\((?:[^()]|\([^()]*\))*\))?[ \t]*"
+                r"(?:(?:if|unless)\b.*)?",
+                value.strip(),
+            )
+            if made:
+                found.add(made[1])
+            elif value.strip() != "nil":
+                return set()
+        return found
 
     def _enclosing(self, rel: str, sym: Symbol) -> list[tuple[int, int]]:
         """The lines of the functions `sym` is, or is nested in, innermost first."""
@@ -2805,13 +2955,12 @@ class _CallResolver:
         if rel not in self._module_texts:
             spans = [(a, b) for a, b, _ in self._functions(rel)]
             text = "\n".join(_blank_lines(self._file_lines(rel), spans))
-            quoted = (
-                r"(\"\"\"|''')[\s\S]*?\1"
-                if self.parsed[rel].lang == "python"
-                else r"/\*[\s\S]*?\*/|`[^`]*`"
-            )
+            if self.parsed[rel].lang == "python":
+                text = re.sub(r"(\"\"\"|''')[\s\S]*?\1", "", text)
+            else:
+                text = _sub_comments(_BLOCK_OR_TEMPLATE_RE, _TEMPLATE_RE, lambda m: "", text)
             kept, block = [], False
-            for line in re.sub(quoted, "", text).split("\n"):
+            for line in text.split("\n"):
                 if block or not line[:1].isspace():
                     kept.append(line)
                 block = (
@@ -2848,9 +2997,9 @@ class _CallResolver:
                 decorators = "\n".join(lines[max(0, a - 12) : b]).split(f"def {fn}")[0]
                 if re.search(  # a nested parameter or an assignment rebinds it
                     rf"(?:\bdef[ \t]+\w+[ \t]*\(|\blambda\b)[^\n]*\b{h}\b"
-                    rf"|(?m:^)[ \t]*\(?[\w \t,*]*\b{h}\b[\w \t,*)]*=(?!=)",
+                    rf"|(?m:^)(?:[ \t]*\()?[\w \t,*]{{0,200}}\b{h}\b[\w \t,*)]{{0,200}}=(?!=)",
                     body,
-                ) or re.search(rf"parametrize\(\s*\(?\s*[\"'][^\"']*\b{h}\b", decorators):
+                ) or re.search(rf"parametrize\(\s*(?:\(\s*)?[\"'][^\"']*\b{h}\b", decorators):
                     return set()
                 return self._fixture_value(rel, name, test["parent"], keep)
         return set()
@@ -2876,7 +3025,10 @@ class _CallResolver:
                 continue
             body = "\n".join(self._file_lines(path)[a - 1 : b])
             made = _return_type("python", body, fn)
-            returns = re.findall(r"(?m)^[ \t]*(?:return|yield)\b[ \t]*(.*?)[ \t\r]*$", body)
+            returns = [
+                r.rstrip(" \t\r")
+                for r in re.findall(r"(?m)^[ \t]*(?:return|yield)\b[ \t]*(.*)$", body)
+            ]
             if not made and len(returns) == 1:
                 call = re.match(r"((?:\w+\.)*)([A-Z]\w*)\(", returns[0])
                 if call and not _after_parens(returns[0], call.end() - 1):
@@ -2904,55 +3056,6 @@ class _CallResolver:
             text = "\n".join(self._file_lines(rel)[first - 1 : last])
             self._span_scans[key] = self._scan(rel, text, name, keep, (first, last))
         return self._span_scans[key]
-
-    def _mark_locals(self, rel: str, sym: Symbol, sites: list[Record]) -> list[Record]:
-        """`sites` with `local` set on each bare call of a parameter or earlier local of an
-        enclosing function: it calls that value, whatever else in the repo has the name."""
-        if self.parsed[rel].lang not in _LOCAL_CALL_LANGS:
-            return sites
-        return [
-            {**cd, "local": True}
-            if cd.get("receiver") == "none"
-            and not cd.get("macro")
-            and self._calls_local(rel, sym, cd["name"], int(cd.get("line") or 0))
-            else cd
-            for cd in sites
-        ]
-
-    def _calls_local(self, rel: str, sym: Symbol, name: str, line: int) -> bool:
-        lang = self.parsed[rel].lang
-        for first, last in self._enclosing(rel, sym):
-            if not first <= line <= last:
-                continue
-            span = (rel, first, last)
-            if span not in self._code:
-                self._code[span] = _COMMENT_OR_STRING_RE.sub(
-                    lambda m: re.sub(r"[^\n]", " ", m[0]),
-                    "\n".join(self._file_lines(rel)[first - 1 : last]),
-                )
-            code = self._code[span]
-            if code.count(name) < 2:  # the binding and the call
-                continue
-            key = (*span, name)
-            if key not in self._bound:
-                function = next(f for a, b, f in self._functions(rel) if (a, b) == (first, last))
-                ends = _declared_ends(lang, name, code)
-                self._bound[key] = name in _parameter_names(lang, code, function), ends
-            param, ends = self._bound[key]
-            start = 0
-            for _ in range(line - first):
-                start = code.find("\n", start) + 1
-            stop = code.find("\n", start)
-            call = rf"(?<![\w$.]){re.escape(name)}(?![\w$])[ \t]*(?:(?:::)?<[^()\n]*>)?[ \t]*[({{]"
-            for m in re.compile(call).finditer(code, start, len(code) if stop < 0 else stop):
-                if param or any(
-                    e <= m.start()
-                    and not _in_initialiser(code[e : m.start()])
-                    and _in_scope_at(lang, code, e, m.start())
-                    for e in ends
-                ):
-                    return True
-        return False
 
     def _declares(self, rel: str, first: int, last: int, name: str) -> bool:
         """Whether the function on those lines declares `name` itself."""
@@ -3075,6 +3178,13 @@ class _CallResolver:
         elif lang == "rust":
             text = re.sub(r"&[ \t]*'\w+", "&", text)
 
+        if lang == "ruby":  # `Ext::Client.new`: no repo class
+            text = _QUALIFIED_NAME_RE[lang].sub(
+                lambda m: "ExternalType__" if self._bound_outside(rel, m[0]) else m[0], text
+            )
+        elif lang == "php":
+            text = self._php_leaves(rel, text)
+
         def unwrap(m: re.Match[str]) -> str:
             """`Arc<Repo>` -> `Repo`, unless the repo declares its own `Arc`."""
             known = m[1] in _WRAPPER_API and m[1] not in self.by_name
@@ -3085,6 +3195,15 @@ class _CallResolver:
             if text == before:
                 break
         return text
+
+    def _php_leaves(self, rel: str, text: str) -> str:
+        """`Lib\\A $x` declares an `A`; `\\Vendor\\A $x` declares no repository class."""
+        return _QUALIFIED_NAME_RE["php"].sub(
+            lambda m: (
+                "ExternalType__" if self._bound_outside(rel, m[0]) else m[0].rpartition("\\")[2]
+            ),
+            text,
+        )
 
     def _call_result(self, name: str) -> bool:
         """Whether `x = name()` leaves `x` untyped: a repo function's result. A class is a
@@ -3105,7 +3224,7 @@ class _CallResolver:
         group = r"(?:(?:[ \t]*,[ \t]*\w+)+(?=[ \t]+[*&\[\w]))?" if lang == "go" else ""
         types: set[str] = set()
         for m in re.finditer(
-            rf"\b((?:\w+(?:\.|::))*)((?:\w+[ \t]*\|[ \t]*)*\w+)(?:<[^;(){{}}=\n]{{0,200}}>)?"
+            rf"\b(?<!\w\.)(?<!\w::)((?:\w+(?:\.|::))*)((?:\w+[ \t]*\|[ \t]*){{0,50}}\w+)(?:<[^;(){{}}=\n]{{0,200}}>)?"
             rf"[ \t&*?\[\]]+(?={var}(?![\w$]|[ \t]*(?:\.|->)))"  # `T x`, never `&& x.m()`
             rf"|(?<![\w$@]){var}(?![\w$]){group}[ \t]*(?::[ \t]*|:?=[ \t]*|[ \t](?=[*&])){sep}"
             rf"((?:(?:new|mut)[ \t]+|[&*])*)((?:\w+(?:\.(?!new\b)|::(?!new\b)))*)(\w+)(?!\w|->|\.(?!new\b)|::(?!new\b))"
@@ -3142,8 +3261,8 @@ class _CallResolver:
         found: set[str] = set()
         call = ""
         if lang == "go":
-            lhs = rf"(?<![\w.])(?<!, ){var}"
-            call = rf"{lhs}(?:[ \t]*,[ \t]*\w+)+[ \t]*:?=[ \t]*((?:\w+\.)?)(\w+)(?=\()"
+            lhs = rf"(?<![\w.,])(?<!, ){var}"
+            call = rf"{lhs}(?:[ \t]*,[ \t]*\w+){{1,50}}[ \t]*:?=[ \t]*((?:\w+\.)?)(\w+)(?=\()"
             asserted = rf"{lhs}(?:[ \t]*,[ \t]*\w+)?[ \t]*:?=[ \t]*[\w.]+\.\(\*?(\w+)\)"
             found = set(re.findall(asserted, text)) - _NOT_TYPES
         elif lang == "php":
@@ -3195,7 +3314,7 @@ class _CallResolver:
                 cd
                 for cd in calls
                 if span[0] <= (cd.get("line") or 0) <= span[1]
-                and str(cd.get("receiver_head") or "").lstrip("$") == head
+                and str(cd.get("receiver_head") or "").rpartition("\\")[2].lstrip("$") == head
             ]
             if sites:
                 found.add(self._sure_target(rel, sym, parent, name, sites))
@@ -3236,7 +3355,6 @@ class _CallResolver:
             in_type = bool(sym.parent) and not (
                 parent is not None and parent.kind in ("function", "method")
             )
-            sites = self._mark_locals(rel, sym, sites)
             facts = _call_facts(sites, parent, in_type, lang in IMPLICIT_THIS_LANGS)
             sid = f"sym:{rel}::{symbol_key(sym)}"
             d = self._decide(rel, sym, sid, name, facts, in_type)
@@ -3273,8 +3391,19 @@ class _CallResolver:
             return self._rust_external_path(rel, f"{qualifier}_")
         return root in self.external_names.get(rel, ())
 
-    def _members_of(self, types: set[str], callee: str, cands: list[str]) -> list[str]:
+    def _members_of(
+        self, types: set[str], callee: str, cands: list[str], rel: str = ""
+    ) -> list[str]:
         """`cands` that a value of one of `types` has: declared there or inherited."""
+        outside: set[str] = set()
+        if rel:
+            # An external type has no repo members, but the repo may extend it.
+            outside = {t for t in types if self._bound_outside(rel, t) and not self._is_type(t)}
+            types = {t for t in types if not self._bound_outside(rel, t)}
+            aliases = self.import_aliases.get(rel, {})
+            types |= {  # `use a.Client as Base`: a `Base` here is a `Client`
+                aliases[t][1] or "" for t in types if t in aliases and t not in self.by_name
+            }
         inherited = {
             m
             for t in types
@@ -3282,7 +3411,9 @@ class _CallResolver:
             if self.g.nodes[cid].get("kind") not in ("function", "method")
             for m in self._base_methods_with_uncertainty(cid, callee)[0]
         }
-        return [c for c in cands if c in inherited or _owner_name(self.g.nodes[c]) in types]
+        return [
+            c for c in cands if c in inherited or _owner_name(self.g.nodes[c]) in types | outside
+        ]
 
     def _declared_target(
         self,
@@ -3300,33 +3431,109 @@ class _CallResolver:
         if self.parsed[rel].lang not in _DECLARED_TYPE_LANGS or not sites:
             return [], False
         heads = {str(cd.get("receiver_head") or "") for cd in sites}
-        head = next(iter(heads))
-        if (
-            len(heads) != 1
-            or head[:1].isupper()
-            or not all(cd.get("receiver") == "other" for cd in sites)
-            or not (_constructed_type(head) or re.fullmatch(r"\$?\w+", head))
-        ):
+        if not all(cd.get("receiver") == "other" for cd in sites):
             return [], False
-        types, borrowed = self._receiver_types(rel, head, sym, _wrappers_owning(callee))
-        typed = self._members_of(types, callee, all_cands)
-        if not typed or any(c in typed or self._is_subtype_member(c, types) for c in chosen):
+        ruby = self.parsed[rel].lang == "ruby"
+        types: set[str] = set()
+        borrowed = False
+        guards = False
+        for head in sorted(heads):  # `x.m(); y.m()`: every receiver must say its type
+            if self.parsed[rel].lang == "php":
+                head = self._php_leaves(rel, head)
+            if (
+                head[:1].isupper() and not _constructed_type(head) and not ruby  # Ruby `X = A.new`
+            ) or not (
+                _constructed_type(head)
+                or (ruby and head == "self.class")
+                or re.fullmatch(r"(?:[$@]?\w+(?:\.|->))?[$@]?\w+", head)
+            ):
+                return [], False
+            found, far = self._receiver_types(rel, head, sym, _wrappers_owning(callee))
+            if guarded := self._php_instanceof(rel, head, sym, sites):
+                found, far, guards = (set() if far else found) | guarded, False, True
+            if not found:
+                return [], False
+            types |= found
+            borrowed = borrowed or far
+        typed = self._members_of(types, callee, all_cands, rel)
+        if not typed:
             return [], False
-        return typed, borrowed
+        fits = [c for c in chosen if c in typed or self._is_subtype_member(c, types)]
+        # A Go interface's implementations declare no base: any match keeps them all.
+        structural = self.parsed[rel].lang == "go" and any(
+            self.g.nodes[c].get("kind") == "interface"
+            for t in types
+            for c in self.by_name.get(t, ())
+        )
+        # A guard types the call for this question only: say so even when nothing narrows.
+        # A borrowed type is a hint: it never takes a candidate away.
+        if fits and (structural or borrowed or (len(fits) == len(chosen) and not guards)):
+            return [], False
+        return list(dict.fromkeys([*typed, *fits])), borrowed
+
+    def _php_instanceof(
+        self, rel: str, head: str, sym: Symbol, sites: Sequence[Record]
+    ) -> set[str]:
+        """The classes `if ($x instanceof A) { .. }`, `assert(..)` or a returning guard make
+        `$x` hold at every one of `sites`; else nothing."""
+        if self.parsed[rel].lang != "php" or not re.fullmatch(r"\$\w+", head):
+            return set()
+        lines = self._file_lines(rel)[sym.start_line - 1 : sym.end_line]
+        text = self._php_leaves(rel, "\n".join(lines))
+        if "instanceof" not in text:
+            return set()
+        test = rf"{re.escape(head)}[ \t]+instanceof[ \t]+(\w+)"
+        spans: list[tuple[str, int, int]] = []  # (class, first line, last line) of the body
+        for m in re.finditer(rf"\bif\s*\(\s*{test}(?![^{{]*\|\|)[^{{;]*\{{", text):
+            depth, end = 1, len(text)
+            for brace in re.finditer(r"[{}]", text[m.end() :]):
+                depth += 1 if brace[0] == "{" else -1
+                if not depth:
+                    end = m.end() + brace.start()
+                    break
+            spans.append((m[1], text.count("\n", 0, m.end()), text.count("\n", 0, end)))
+        guard = (
+            rf"\bassert\s*\(\s*{test}\s*\)"
+            rf"|\bif\s*\(\s*!\s*\(?\s*{test}\s*\)?\s*\)\s*\{{?\s*(?:return|throw|continue)\b"
+        )
+        for m in re.finditer(guard, text):
+            spans.append((m[1] or m[2], text.count("\n", 0, m.end()), len(lines)))
+        found: set[str] = set()
+        for cd in sites:
+            line = int(cd.get("line") or 0) - sym.start_line
+            holding = {name for name, first, last in spans if first <= line <= last}
+            if not holding:
+                return set()
+            found |= holding
+        return found
 
     def _is_subtype_member(self, nid: str, types: set[str]) -> bool:
         """Whether `nid`'s class extends or implements one of `types`, at any depth."""
-        todo, seen = [_owner_name(self.g.nodes[nid])], set()
-        while todo:
-            for cid in self.by_name.get(todo.pop(), ()):
-                for base in self.class_bases.get(cid, ("", []))[1]:
-                    name = _last_segment(re.split(r"[<(\[]", base)[0].strip())
-                    if name in types:
-                        return True
-                    if name not in seen:
-                        seen.add(name)
+        return _owner_name(self.g.nodes[nid]) in self._subtype_names(frozenset(types))
+
+    def _subtype_names(self, types: frozenset[str]) -> set[str]:
+        """The names of the classes below `types`. Walked down from `types`, once per run of
+        asks: walking up from every same-named method is cubic in a deep hierarchy."""
+        if types != self._last_subtypes[0]:
+            todo, found = list(types), set[str]()
+            while todo:
+                for name in self._subclasses.get(todo.pop(), ()):
+                    if name not in found:
+                        found.add(name)
                         todo.append(name)
-        return False
+            self._last_subtypes = (types, found)
+        return self._last_subtypes[1]
+
+    @cached_property
+    def _subclasses(self) -> dict[str, list[str]]:
+        """Base name -> the names of the classes that list it."""
+        found: dict[str, list[str]] = defaultdict(list)
+        for cid, (_rel, bases) in self.class_bases.items():
+            for base in bases:
+                found[_last_segment(re.split(r"[<(\[]", base)[0].strip())].append(
+                    str(self.g.nodes[cid].get("name"))
+                )
+        return found
 
     def _typed_receiver(
         self, rel: str, sym: Symbol, callee: str, cd: Record, cands: list[str]
@@ -3349,7 +3556,7 @@ class _CallResolver:
             for c in self.by_name_path.get((head, rel), ())
         ):
             types.add(head)
-        if self._members_of(types, callee, cands):
+        if self._members_of(types, callee, cands, rel):
             return True
         return self.parsed[rel].lang in _JS_LANGS and any(
             self._js_object_member(rel, self.g.nodes[c], cd) for c in cands
@@ -3387,6 +3594,11 @@ class _CallResolver:
             and self.g.nodes[target].get("kind") in _CALLABLE_KINDS  # not `new X()`
             and callee not in self.import_bound.get(rel, {})  # a static import names it
         )
+        # `self.class.m` and `U.m` inside `U` ask the same chain as `self.m`.
+        own_class = ("self.class", _last_segment(_untemplated(sym.parent or "")) or "self.class")
+        receivers = {
+            "self" if cd.get("receiver_head") in own_class else cd.get("receiver") for cd in sites
+        }
         if receivers != {"self"} and not bare_member:
             return False
         cls_id = f"sym:{rel}::{symbol_parent_key(sym)}"
@@ -3436,6 +3648,8 @@ class _CallResolver:
     def _php_base(self, rel: str, base: str, matched: list[str], named: list[str]) -> list[str]:
         """A PHP base for lineage: `use A\\B\\Model as Eloquent;` names its file, and a name
         with no alias is first its own namespace's (directory's) class."""
+        if self._bound_outside(rel, base.strip()):
+            return []
         if alias := self.import_aliases.get(rel, {}).get(base):
             fqn = str(alias[0]).strip("\\")
             tail = "/".join(fqn.split("\\")[-2:]) + ".php"
@@ -3466,8 +3680,12 @@ class _CallResolver:
             r"(?m)^[ \t]+(?:use|include|extend|prepend)[ \t]+((?:[\\\w:]+[ \t]*,\s*)*[\\\w:]+)",
             "\n".join(body),
         )
+        rel = str(node.get("path"))
         return {
-            _last_segment(n.strip().rpartition("\\")[2]) for m in found for n in m.split(",")
+            _last_segment(n.strip().rpartition("\\")[2])
+            for m in found
+            for n in m.split(",")
+            if not self._bound_outside(rel, n.strip())  # `include Ext::M` is no repo `M`
         } - {""}
 
     def _not_a_member(self, rel: str, cands: list[str], sites: Sequence[Record]) -> set[str]:
@@ -3489,10 +3707,30 @@ class _CallResolver:
         }
 
     def _kotlin_package(self, rel: str) -> str | None:
-        if (text := self._file_text(rel)) is None:
-            return None
-        m = re.search(r"^[ \t]*package[ \t]+([\w.`]+)", text, re.M)
-        return m[1] if m else ""
+        if rel not in self._kotlin_packages:  # once a file: every bare call asks
+            found = None
+            if (text := self._file_text(rel)) is not None:
+                m = re.search(r"^[ \t]*package[ \t]+([\w.`]+)", text, re.M)
+                found = m[1] if m else ""
+            self._kotlin_packages[rel] = found
+        return self._kotlin_packages[rel]
+
+    def _kotlin_import_table(self, rel: str) -> tuple[dict[str, set[str]], set[str]]:
+        """What the file's imports name, worked out once: simple name -> the packages it is
+        imported from, and every dotted prefix of an imported path (`a`, `a.b`, `a.b.*`)."""
+        table = self._kotlin_imports.get(rel)
+        if table is None:
+            named: dict[str, set[str]] = defaultdict(set)
+            prefixes: set[str] = set()
+            lines = "\n".join(self.parsed[rel].imports)
+            for path in re.findall(r"\bimport\s+([\w.]+\*?)", lines):
+                head, _, last = path.rpartition(".")
+                if head and last not in ("", "*"):
+                    named[last].add(head)
+                parts = path.split(".")
+                prefixes.update(".".join(parts[: i + 1]) for i in range(len(parts)))
+            table = self._kotlin_imports[rel] = (named, prefixes)
+        return table
 
     def _kotlin_unimported(
         self, rel: str, callee: str, sites: Sequence[Record], all_cands: list[str]
@@ -3504,10 +3742,9 @@ class _CallResolver:
             or not all(cd.get("receiver") == "none" for cd in sites)
         ):
             return set()
-        imports = "\n".join(self.parsed[rel].imports)
+        named, imported = self._kotlin_import_table(rel)
         # `import a.load` beats `import b.*`, and a same-package `load`.
-        named = rf"\bimport\s+([\w.]+)\.{re.escape(callee)}(?![\w.])"
-        if packages := set(re.findall(named, imports)):
+        if packages := named.get(callee, set()):
             tops = {
                 c: self._kotlin_package(str(self.g.nodes[c].get("path")))
                 for c in all_cands
@@ -3526,8 +3763,8 @@ class _CallResolver:
             pkg = self._kotlin_package(str(node.get("path")))
             if pkg is None or pkg == own:
                 continue
-            prefix = re.escape(f"{pkg}." if pkg else "")
-            if not re.search(rf"\bimport\s+{prefix}(?:\*|{re.escape(callee)}\b)", imports):
+            prefix = f"{pkg}." if pkg else ""
+            if f"{prefix}*" not in imported and f"{prefix}{callee}" not in imported:
                 out.add(c)
         return out
 
@@ -3573,6 +3810,8 @@ class _CallResolver:
         if len(heads) != 1 or not all(cd.get("receiver") == "other" for cd in sites):
             return None
         head = heads.pop()
+        if self.parsed[rel].lang == "kotlin" and head not in self.by_name:  # `import a.B as C`
+            head = self.import_aliases.get(rel, {}).get(head, ("", None))[1] or head
         if self.parsed[rel].lang == "csharp" and (
             m := re.fullmatch(r"([A-Z][\w.]*)\.([A-Z]\w*)", head)
         ):
@@ -3586,7 +3825,7 @@ class _CallResolver:
         if not re.fullmatch(r"[A-Z]\w*", head) or head not in self.by_name:
             return None
         if own := [c for c in all_cands if head in self._cand_home(c)]:
-            return own
+            return self._own_package_first(rel, head, own)
         # `Child.parentStatic()`: a member `Child` inherits from a repo base.
         types = [
             cid
@@ -3725,7 +3964,7 @@ class _CallResolver:
         return bool(
             re.search(
                 rf"\b{o}(?:<[^;(){{}}=\n]{{0,200}}>)?[ \t&*?\[\]]+{h}\b"
-                rf"|\b{h}[ \t]*:?=?[ \t]*(?:new[ \t]+|mut[ \t]+|[&*])*{o}\b",
+                rf"|\b{h}[ \t]*(?:(?::=?|=)[ \t]*)?(?:new[ \t]+|mut[ \t]+|[&*])*{o}\b",
                 self._file_text(rel) or "",
             )
         )
@@ -3796,33 +4035,443 @@ class _CallResolver:
         fluent = all(h.startswith(("$this->", "this.", "self.")) and h.endswith(")") for h in heads)
         return fluent or all(c in scope_members or c not in pool for c in all_cands)
 
-    def _kotlin_unreachable(
+    def _closure(self, names: Iterable[str]) -> tuple[set[str], bool]:
+        """`names` and every base of the types so named; whether one of those bases is not
+        a type of the repository."""
+        todo, seen, unresolved = list(names), set(names), False
+        while todo:
+            for cid in self.by_name.get(todo.pop(), ()):
+                for base in self.class_bases.get(cid, ("", []))[1]:
+                    head = re.split(r"[<(\[]", base)[0].strip()
+                    name = re.split(r"\.|::", head)[-1]
+                    if not self._is_type(name) and name not in _TOP_TYPES:
+                        unresolved = True
+                    if name not in seen:
+                        seen.add(name)
+                        todo.append(name)
+        return seen, unresolved
+
+    def _is_type(self, name: str) -> bool:
+        """Whether the repository declares a type called `name` (an alias is not one)."""
+        return any(
+            self.g.nodes[c].get("kind") not in _NOT_OWNER_KINDS | {"type"}
+            for c in self.by_name.get(name, ())
+        )
+
+    def _implicit_bases(self, rel: str) -> set[str]:
+        """Types whose members `rel` may name bare without a named subclass of them."""
+        if rel not in self._implicit:
+            lang, text = self.parsed[rel].lang, self._file_text(rel) or ""
+            found = []
+            if lang in ("java", "csharp", "scala"):
+                found += _IMPLICIT_BASE_RE["anonymous"].findall(text)
+            if lang in _IMPLICIT_BASE_RE:
+                found += _IMPLICIT_BASE_RE[lang].findall(text)
+            self._implicit[rel] = {f.rpartition(".")[2] for f in found}
+        return self._implicit[rel]
+
+    @cached_property
+    def _cs_global_statics(self) -> list[str]:
+        return [
+            raw
+            for pf in self.parsed.values()
+            if pf.lang == "csharp"
+            for raw in pf.imports
+            if re.match(r"global\s+using\s+static\b", raw.lstrip())
+        ]
+
+    def _packages_in(self, rel: str) -> list[str]:
+        """The `package` clauses of `rel`, read once per build."""
+        if rel not in self._pkg_names:
+            self._pkg_names[rel] = _PACKAGE_RE.findall(self._file_text(rel) or "")
+        return self._pkg_names[rel]
+
+    def _written_qualifiers(self, rel: str) -> dict[str, set[str]]:
+        """name -> everything `rel` writes it after (`Outer.name`, `Outer<T>::name`), read
+        once per build."""
+        if rel not in self._written:
+            text = self._file_text(rel) or ""
+            if self.parsed[rel].lang == "kotlin":
+                text = re.sub(r"\bfun\b[^\n(=]*\(", "(", text)  # `fun T.name(`: declared, not used
+            found: dict[str, set[str]] = {}
+            for q, name in re.findall(r"\b(\w+)(?:<[^<>()]*>)?(?:\.|::)(?=(\w+))", text):
+                found.setdefault(name, set()).add(q)
+            self._written[rel] = found
+        return self._written[rel]
+
+    def _imported_owners(self, rel: str, callee: str) -> tuple[set[str], bool]:
+        """Types an import of `rel` makes `callee` a bare name from (`import static a.B.m`,
+        `using static B`, `import a.Obj._`); whether a wildcard names no type we can see."""
+        lang = self.parsed[rel].lang
+        if lang not in ("java", "kotlin", "scala", "csharp"):
+            return set(), False
+        if rel not in self._import_lists:
+            raws = list(self.parsed[rel].imports)
+            if lang == "csharp":
+                raws = [*raws, *self._cs_global_statics]
+                raws = [r for r in raws if re.search(r"\bstatic\b|=", r)]
+            read = []
+            for raw in raws:
+                alias = re.search(r"\b(\w+)\s*=|\bas\s+(\w+)|=>\s*(\w+)", raw)
+                named = {g for g in alias.groups() if g} if alias else set()
+                read.append((named, import_targets(raw, lang)))
+            self._import_lists[rel] = read
+        owners: set[str] = set()
+        unsure = False
+        for named, targets in self._import_lists[rel]:
+            for target in targets:
+                parts = target.split(".")
+                if parts[-1] in ("*", "_"):
+                    owners.update(parts[:-1])
+                    # `import ctx.universe._`: a value's members, of a type not named here.
+                    if lang == "scala" and len(parts) > 1 and parts[-2][:1].islower():
+                        unsure = unsure or parts[-2] not in self._package_parts
+                elif lang == "csharp" or parts[-1] == callee or callee in named:
+                    owners.update(parts)
+        return owners, unsure
+
+    def _unreachable_members(
         self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record], all_cands: list[str]
-    ) -> set[str]:
-        """Methods a bare Kotlin call cannot name: those of no enclosing class or its bases.
-        `check()` / `require()` are the stdlib's, not another class's method."""
-        if (
-            self.parsed[rel].lang != "kotlin"
-            or not sites
-            or callee in self.import_bound.get(rel, {})
-            or not all(cd.get("receiver") == "none" and not cd.get("local") for cd in sites)
-        ):
-            return set()
-        enclosing = set(sym.qualname.split("."))  # a class initializer is its own caller
-        classes = [cid for name in enclosing for cid in self.by_name.get(name, ())]
-        if any(self._has_unresolved_base(cid) for cid in classes):
-            return set()  # it may be inherited from there: guess, never call it external
-        reachable = {
-            m for cid in classes for m in self._base_methods_with_uncertainty(cid, callee)[0]
-        }
+    ) -> tuple[set[str], set[str]]:
+        """Members and nested types a name cannot mean from `sym`: a bare one reaches those of
+        the enclosing types, their bases and imports only; `H.m()` not those of a type `H`
+        nested in an unrelated type. (hidden, doubtful): doubtful when a base or an import
+        the graph cannot see into may provide them."""
+        none: tuple[set[str], set[str]] = (set(), set())
+        if self.parsed[rel].lang not in _MEMBER_SCOPE_LANGS or not sites:
+            return none
+        bare = all(
+            cd.get("receiver") == "none" and not cd.get("local") and not cd.get("implicit_member")
+            for cd in sites
+        )
+        heads = {str(cd.get("receiver_head") or "") for cd in sites}
+        head = next(iter(heads))
+        qualified = (
+            len(heads) == 1
+            and head[:1].isupper()
+            and head.isidentifier()
+            and all(cd.get("receiver") == "other" for cd in sites)
+        )
+        if not bare and not qualified:
+            return none
+        parts = [re.sub(r"<.*", "", p) for p in re.split(r"\.|::", sym.qualname)]
+        enclosing = set(parts)  # a class initializer is its own caller
+        reach, unresolved = self._closure(enclosing | self._implicit_bases(rel))
+        imported, unsure = self._imported_owners(rel, callee if bare else head)
+        reach |= imported
+        if qualified:
+            # `Result.Ok()`: only where every `Result` is nested in a type out of reach.
+            types = [
+                self.g.nodes[c]
+                for c in self.by_name.get(head, ())
+                if self.g.nodes[c].get("kind") not in _NOT_OWNER_KINDS
+            ]
+            if not types or not all(
+                (owner := _owner_name(n)) and self._is_type(owner) and owner not in reach
+                for n in types
+            ):
+                return none
+        # `new Outer.Item()` is recorded bare: a name the file writes qualified reaches.
+        reach |= self._written_qualifiers(rel).get(callee, set())
+        out = set()
+        for c in all_cands:
+            if c not in self.methods:
+                continue
+            node = self.g.nodes[c]
+            owner = _owner_name(node)
+            # A C++ namespace's or a Scala package object's, not a class's.
+            if owner == "`package`" or not owner or not self._is_type(owner):
+                continue
+            if self.parsed[rel].lang == "scala" and self._in_package_object(rel, node, owner):
+                continue
+            if self.parsed[rel].lang == "kotlin":
+                visible = self._kotlin_extension(rel, node)
+                if visible == "imported":
+                    continue
+                if visible == "hidden" and bare:
+                    out.add(c)
+                    continue
+            if qualified:
+                if owner == head:
+                    out.add(c)
+            elif (
+                owner not in reach
+                and not enclosing & set(node.get("qualname", "").split(".")[:-1])
+                and not str(node.get("signature", "")).startswith("friend")
+            ):
+                out.add(c)
+        return (set(), out) if unresolved or unsure else (out, set())
+
+    def _in_package_object(self, rel: str, node: Record, owner: str) -> bool:
+        """Whether `node` is in `package object owner`, whose members `rel` names bare
+        because it is in that package or one below."""
+        path = str(node.get("path"))
+        text = self._file_text(path) or ""
+        if not re.search(rf"\bpackage[ \t]+object[ \t]+{re.escape(owner)}\b", text):
+            return False
+        home = ".".join([*self._packages_in(path), owner])
+        here = ".".join(self._packages_in(rel))
+        return f"{here}.".startswith(f"{home}.")
+
+    def _kotlin_extension(self, rel: str, node: Record) -> str:
+        """How `rel` sees `node`, a Kotlin `fun T.name()`: "imported" by name (a `this` of
+        type `T` calls it bare, so it is no member of `T`), "hidden" when it is another
+        package's and nothing imports it, else "" (also when it is no extension)."""
+        name = str(node.get("name") or "")
+        if not re.search(rf"\bfun\b[^{{=(]*\.{re.escape(name)}\b", str(node.get("signature"))):
+            return ""
+        if name in self.import_bound.get(rel, {}):
+            return "imported"
+        there = self._packages_in(str(node.get("path")))[:1]
+        if there == self._packages_in(rel)[:1]:
+            return ""
+        wildcard = rf"\b{re.escape(there[0])}\.\*" if there else r"(?!)"
+        return "" if re.search(wildcard, " ".join(self.parsed[rel].imports)) else "hidden"
+
+    def _includes(self, rel: str) -> set[str]:
+        """Every file `rel` includes, at any depth."""
+        if rel not in self._include_closure:
+            seen, todo = {rel}, [rel]
+            while todo:
+                new = self.imported_files.get(todo.pop(), set()) - seen
+                seen |= new
+                todo += new
+            self._include_closure[rel] = seen
+        return self._include_closure[rel]
+
+    def _in_anonymous_namespace(self, path: str, line: int) -> bool:
+        if path not in self._anon_spans:
+            text = _sub_comments(
+                _COMMENT_OR_STRING_RE,
+                _NO_BLOCK_OR_STRING_RE,
+                lambda m: "\n" * m[0].count("\n"),
+                self._file_text(path) or "",
+            )
+            spans = []
+            for m in _ANON_NAMESPACE_RE.finditer(text):
+                depth, end = 1, m.end()
+                for brace in re.finditer(r"[{}]", text[m.end() :]):
+                    depth += 1 if brace[0] == "{" else -1
+                    if not depth:
+                        end = m.end() + brace.end()
+                        break
+                spans.append((text.count("\n", 0, m.start()) + 1, text.count("\n", 0, end) + 1))
+            self._anon_spans[path] = spans
+        return any(a <= line <= b for a, b in self._anon_spans[path])
+
+    @cached_property
+    def _rust_path_files(self) -> set[str]:
+        """File names a `#[path]` or `include!` places somewhere else in the module tree."""
         return {
-            c
-            for c in all_cands
-            if c in self.methods
-            and self.g.nodes[c].get("kind") in ("function", "method")  # not a nested class
-            and c not in reachable
-            and not enclosing & set(self.g.nodes[c].get("qualname", "").split(".")[:-1])
+            m.rpartition("/")[2]
+            for rel, pf in self.parsed.items()
+            if pf.lang == "rust"
+            for m in _RUST_PATH_ATTR_RE.findall(self._file_text(rel) or "")
         }
+
+    def _invisible(
+        self, rel: str, sites: Sequence[Record], all_cands: list[str]
+    ) -> tuple[set[str], set[str]]:
+        """(hidden, doubtful): candidates of another file that are private to it, to their
+        module (Rust) or to their package (Go)."""
+        hidden: set[str] = set()
+        doubtful: set[str] = set()
+        bare = bool(sites) and all(cd.get("receiver") == "none" for cd in sites)
+        for c in all_cands:
+            node = self.g.nodes[c]
+            path, lang = str(node.get("path") or ""), node.get("lang")
+            if path == rel or (lang != self.parsed[rel].lang and lang not in ("c", "cpp")):
+                continue
+            signature = re.sub(r"@[\w.]+(\([^()]*\))?", "", str(node.get("signature") or ""))
+            # Before the name only: a class's signature runs on into its body.
+            name = str(node.get("name") or "")
+            modifiers = re.split(rf"(?<![\w.]){re.escape(name)}(?![\w])|\{{", signature)[0]
+            if lang == "go":
+                if path.rpartition("/")[0] != rel.rpartition("/")[0] and (
+                    node.get("name", "")[:1].islower()
+                    # A bare name of another package needs a dot import of it.
+                    or (bare and path not in self.imported_files.get(rel, ()))
+                ):
+                    hidden.add(c)
+            elif lang in ("c", "cpp"):
+                if (
+                    self.parsed[rel].lang in ("c", "cpp", "objc")
+                    and path.lower().endswith(_C_SOURCES)
+                    and c not in self.methods
+                    and (
+                        re.search(r"\bstatic\b", modifiers)
+                        or (
+                            lang == "cpp"
+                            and self._in_anonymous_namespace(path, node.get("start_line", 0))
+                        )
+                    )
+                    and path not in self._includes(rel)
+                    and rel not in self._includes(path)
+                ):
+                    hidden.add(c)
+            elif lang == "rust":
+                if (
+                    node.get("kind") == "function"
+                    and c not in self.methods
+                    and re.search(r"\bfn\b", signature)
+                    and not re.search(r"\bpub\b", modifiers)
+                ):
+                    p = Path(path)
+                    top = p.parent if p.stem in ("mod", "lib", "main") else p.parent / p.stem
+                    if top.as_posix() == "." or rel.startswith(f"{top.as_posix()}/"):
+                        continue
+                    moved = {p.name, rel.rpartition("/")[2]} & self._rust_path_files
+                    (doubtful if moved else hidden).add(c)
+            elif lang == "swift":
+                if re.search(r"\b(?:file)?private\b(?!\s*\()", modifiers):
+                    hidden.add(c)
+            elif lang in ("java", "kotlin", "scala") and re.search(
+                r"\bprivate\b(?!\s*[\[(])", modifiers
+            ):
+                hidden.add(c)
+        return hidden, doubtful
+
+    @cached_property
+    def _packages(self) -> set[str]:
+        """Every package the repository's JVM files declare."""
+        found: set[str] = set()
+        for rel, pf in self.parsed.items():
+            if pf.lang not in ("java", "kotlin", "scala"):
+                continue
+            names = [n.replace("`", "") for n in _PACKAGE_RE.findall(self._file_text(rel) or "")]
+            # Scala `package a` then `package b` is `a.b`.
+            found.update(".".join(names[: i + 1]) for i in range(len(names)))
+            found.update(names)
+        return found
+
+    @cached_property
+    def _package_parts(self) -> set[str]:
+        return {part for p in self._packages for part in p.split(".")}
+
+    @cached_property
+    def _namespace_roots(self) -> set[str]:
+        """First segment of every C# / C++ namespace the repository declares."""
+        return {
+            m.split(".")[0]
+            for rel, pf in self.parsed.items()
+            if pf.lang in ("csharp", "cpp")
+            for m in _CS_NAMESPACE_RE.findall(self._file_text(rel) or "")
+        }
+
+    def _claimed(self, rel: str) -> set[str]:
+        """Names an explicit single-name import of `rel` binds to something outside the
+        repository: no repository symbol is meant by one. (JS/TS, Python and Go module
+        names are `external_names`.)"""
+        if rel not in self._claims:
+            pf = self.parsed[rel]
+            found: set[str] = set()
+            details = getattr(pf, "import_details", [])
+            if pf.lang in ("java", "kotlin", "scala"):
+                for imp in details:
+                    if not imp.name or imp.name in ("*", "_"):
+                        continue
+                    parts = [*imp.module.split("."), imp.name]
+                    cut = next((i for i, p in enumerate(parts) if p[:1].isupper()), len(parts) - 1)
+                    package = ".".join(parts[:cut])
+                    if (
+                        package
+                        and parts[0] not in self._repo_names
+                        and not any(f".{p}".endswith(f".{package}") for p in self._packages)
+                    ):
+                        found.add(imp.alias or imp.name)
+            elif pf.lang == "rust":
+                for imp in details:
+                    path = f"{imp.module}::{imp.name}" if imp.name else imp.module
+                    if imp.name != "*" and self._rust_external_path(rel, path):
+                        found.add(imp.alias or imp.name or imp.module.rpartition("::")[2])
+            elif pf.lang == "csharp":
+                for imp in details:
+                    root = imp.module.split(".")[0]
+                    if (
+                        imp.alias
+                        and "." in imp.module
+                        and root not in self._namespace_roots
+                        and root not in self._repo_names
+                    ):
+                        found.add(imp.alias)
+            elif pf.lang == "php":
+                for imp in details:
+                    module = imp.module.strip("\\")
+                    if (
+                        "\\" in module
+                        and module not in self._php_namespaces
+                        and module.rpartition("\\")[0] not in self._php_namespaces
+                    ):
+                        found.add(imp.alias or module.rpartition("\\")[2])
+            elif pf.lang == "cpp":
+                for head, name in _CPP_USING_RE.findall(self._file_text(rel) or ""):
+                    root = head.split("::")[0]
+                    if root == "std" or (
+                        root not in self._namespace_roots and root not in self._repo_names
+                    ):
+                        found.add(name)
+            self._claims[rel] = found
+        return self._claims[rel]
+
+    @cached_property
+    def _php_namespaces(self) -> set[str]:
+        """Every namespace the repository's PHP files declare, and each of its parents."""
+        found: set[str] = set()
+        for rel, pf in self.parsed.items():
+            if pf.lang == "php":
+                for ns in _PHP_NAMESPACE_RE.findall(self._file_text(rel) or ""):
+                    parts = ns.strip("\\").split("\\")
+                    found.update("\\".join(parts[: i + 1]) for i in range(len(parts)))
+        return found
+
+    @cached_property
+    def _ruby_names(self) -> set[str]:
+        """Every segment of every Ruby class and module name (`class A::B` names both)."""
+        return {
+            part
+            for n in self.g.nodes.values()
+            if n.get("lang") == "ruby" and n.get("kind") in ("class", "module")
+            for part in str(n.get("qualname", "")).replace("::", ".").split(".")
+        }
+
+    def _bound_outside(self, rel: str, written: str) -> bool:
+        """Whether the name `written` in `rel` (possibly qualified) means something outside
+        the repository: an import from there, a PHP name in a namespace no file declares, or
+        a Ruby `Ext::X` under a module the repository never opens. No name match may follow.
+        A definition of the root name in `rel` itself wins."""
+        if not written or (pf := self.parsed.get(rel)) is None:
+            return False
+        if pf.lang == "php" and written.startswith("\\"):
+            namespace = written.strip("\\").rpartition("\\")[0]
+            if namespace:
+                return namespace not in self._php_namespaces
+            # `\A` is the global namespace's `A`, never `App\Lib\A`.
+            return not any(
+                self._php_namespace(str(self.g.nodes[c].get("path"))) == ""
+                for c in self.by_name.get(written.strip("\\"), ())
+            )
+        root = re.split(r"\.|::|\\|<|\(", written.removeprefix("new ").removeprefix("::"))[0]
+        if pf.lang == "ruby":
+            qualified = "::" in written and root[:1].isupper()
+            return qualified and root not in self._ruby_names
+        names = self._claimed(rel)
+        if pf.lang in _JS_LANGS:
+            names = names | self.external_names.get(rel, set())
+        return root in names and not self.by_name_path.get((root, rel))
+
+    def _claimed_call(self, rel: str, callee: str, sites: Sequence[Record]) -> bool:
+        """Whether every site names, bare or as the receiver's root, something bound outside
+        the repository."""
+        return bool(sites) and all(
+            not cd.get("local")
+            and self._bound_outside(
+                rel,
+                str(cd.get("qualified") or callee)
+                if cd.get("receiver") == "none"
+                else str(cd.get("receiver_head") or ""),
+            )
+            for cd in sites
+        )
 
     def _go_types_on_attr(self, rel: str, cands: list[str], sites: Sequence[Record]) -> set[str]:
         """Go types a member call names no home for: `r.Context()` never calls a `Context`."""
@@ -3976,11 +4625,18 @@ class _CallResolver:
         scope_id = self.scope_of(rel, sym.parent) or ""
         cls_id = f"sym:{rel}::{symbol_parent_key(sym)}"
         return (
-            self.parsed[rel].lang in ("java", "kotlin", "csharp")
+            self.parsed[rel].lang in ("java", "kotlin", "csharp", "php")
             and bool(sites)
-            and all(cd.get("receiver_head") == "this" for cd in sites)
+            and all(cd.get("receiver_head") in ("this", "$this") for cd in sites)
             and callee not in self.declared_members.get(scope_id, ())
             and self._has_unresolved_base(cls_id)
+            # PHP aliases hide a repo base from `match_bases`: ask for an external one.
+            and (
+                self.parsed[rel].lang != "php"
+                or any(
+                    self._bound_outside(rel, b) for b in self.class_bases.get(cls_id, ("", []))[1]
+                )
+            )
             and not self._base_methods_with_uncertainty(cls_id, callee)[0]
         )
 
@@ -4071,7 +4727,6 @@ class _CallResolver:
             self._externals.clear()
             if typed:
                 details = self._settle(rel, sym, details, settled, scip)
-            details = self._mark_locals(rel, sym, details)
             facts = _call_facts(details, parent_sym, in_type, implicit_this)
             for callee, count in Counter(sym.calls).items():
                 exact: dict[str, Record] = {}
@@ -4330,7 +4985,7 @@ class _CallResolver:
         # A called local or parameter is that value: only a nested function can be it. Python
         # and JS/TS are answered after the class tier (`load = self.load` may be the method).
         if all(cd.get("local") for cd in sites):
-            if self.parsed[rel].lang not in _LOCAL_CALL_LANGS:
+            if self.parsed[rel].lang not in LOCAL_CALL_LANGS:
                 return None
             here = [
                 c for c in self._in_scope(sym, same_file) if c in cands and c not in self.methods
@@ -4355,6 +5010,121 @@ class _CallResolver:
             return set()
         return {c for c in cands if self.g.nodes[c].get("kind") == "method"}
 
+    def _out_of_reach(
+        self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record], all_cands: list[str]
+    ) -> set[str]:
+        """Candidates these sites cannot name; `_doubtful` keeps those they only maybe can."""
+        hidden, doubtful = self._unreachable_members(rel, sym, callee, sites, all_cands)
+        private, moved = self._invisible(rel, sites, all_cands)
+        self._doubtful = doubtful | moved
+        return hidden | private | self._shadowed_by_own(rel, sym, callee, sites, all_cands)
+
+    def _shadowed_by_own(
+        self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record], all_cands: list[str]
+    ) -> set[str]:
+        """Candidates an import cannot put ahead of the caller's own package: a bare Go name
+        is its package's, a dot import's or a builtin; a Swift module's and a C++ namespace's
+        own declaration wins over an imported or included one."""
+        lang = self.parsed[rel].lang
+        if lang not in ("go", "swift", "cpp") or not sites:
+            return set()
+        bare = all(cd.get("receiver") == "none" for cd in sites)
+        if lang == "go":
+            if not bare:
+                return set()
+            home = rel.rpartition("/")[0]
+            homes = {home, *self._go_dot_dirs(rel)}
+            return {
+                c
+                for c in all_cands
+                if str(self.g.nodes[c].get("path")).rpartition("/")[0] not in homes
+            }
+        if lang == "swift":
+            if not bare and not all(
+                str(cd.get("receiver_head") or "")[:1].isupper() for cd in sites
+            ):
+                return set()
+            module = _swift_module(rel)
+            own = {
+                c for c in all_cands if _swift_module(str(self.g.nodes[c].get("path"))) == module
+            }
+            return set(all_cands) - own if own else set()
+        if not bare:
+            return set()
+        # Unqualified lookup stops at the innermost enclosing namespace declaring the name.
+        around = sym.qualname.split(".")[:-1]
+        spaces = {
+            c: str(self.g.nodes[c].get("qualname", "")).split(".")[:-1]
+            for c in all_cands
+            if c not in self.methods or not self._is_type(_owner_name(self.g.nodes[c]))
+        }
+        near = [ns for ns in spaces.values() if ns and ns == around[: len(ns)]]
+        if not near:
+            return set()
+        used = set(_CPP_USING_NAME_RE.findall(self._file_text(rel) or ""))
+        return {
+            c
+            for c, ns in spaces.items()
+            if ns and ns != around[: len(ns)] and not used.intersection(ns)
+        }
+
+    def _go_dot_dirs(self, rel: str) -> set[str]:
+        """Directories `rel` dot-imports, whose names it writes bare."""
+        specs = [m for raw in self.parsed[rel].imports for m in _GO_DOT_IMPORT_RE.findall(raw)]
+        if not specs:
+            return set()
+        dirs = {f.rpartition("/")[0] for f in self.imported_files.get(rel, ())}
+        return {d for d in dirs if any(not d or f"{spec}/".endswith(f"/{d}/") for spec in specs)}
+
+    def _own_package_first(self, rel: str, head: str, cands: list[str]) -> list[str]:
+        """`Foo.go()` where several packages declare `Foo`: the one `rel` imports by name,
+        else its own package's (C#: namespace), ahead of any wildcard import."""
+        if len(cands) < 2:
+            return cands
+        lang = self.parsed[rel].lang
+
+        def space(c: str) -> str:
+            if lang == "csharp":
+                return self._cs_namespace(c)
+            return "".join(self._packages_in(str(self.g.nodes[c].get("path")))[:1])
+
+        imports = "\n".join(self.parsed[rel].imports)
+        if lang == "csharp":
+            own = set(_CS_NAMESPACE_RE.findall(self._file_text(rel) or ""))
+            named = set(re.findall(rf"\b{re.escape(head)}\s*=\s*([\w.]+)\.\w+", imports))
+        else:
+            own = {"".join(self._packages_in(rel)[:1])}
+            named = set(re.findall(rf"\bimport\s+([\w.]+)\.{re.escape(head)}(?![\w.])", imports))
+        return [c for c in cands if space(c) in (named or own)] or cands
+
+    def _may_inherit(self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record]) -> bool:
+        """Whether every site is a `self.m()`, or a bare `m()` where members need no `this.`
+        and no nested function takes the name."""
+        if not sites:
+            return False
+        if all(cd.get("receiver") == "self" for cd in sites):
+            return True
+        return (
+            self.parsed[rel].lang in _MEMBER_SCOPE_LANGS
+            and all(cd.get("receiver") == "none" and not cd.get("local") for cd in sites)
+            and not self._in_scope(sym, self.by_name_path.get((callee, rel), ()))
+        )
+
+    def _imports_in_body(self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record]) -> bool:
+        """`def pager(): from ._impl import pager; return pager()` calls the import."""
+        if self.parsed[rel].lang != "python" or not sites:
+            return False
+        if not all(cd.get("receiver") == "none" for cd in sites):
+            return False
+        lines = (self._file_text(rel) or "").split("\n")[sym.start_line - 1 : sym.end_line]
+        return bool(
+            re.search(
+                rf"(?m)^[ \t]+from[ \t]+[.\w]+[ \t]+import[ \t]+(?:\([^)]*?|[^\n(]*?)"
+                rf"(?<![\w.]){re.escape(callee)}\b(?![ \t]+as\b)",
+                "\n".join(lines),
+            )
+        )
+
     def _choose(
         self,
         rel: str,
@@ -4371,13 +5141,14 @@ class _CallResolver:
         # The caller is a candidate only when one of its calls can be a self-call.
         sites = facts.details.get(callee, ())
         excluded = self._go_types_on_attr(rel, all_cands, sites)
-        excluded |= self._kotlin_unreachable(rel, sym, callee, sites, all_cands)
+        excluded |= self._out_of_reach(rel, sym, callee, sites, all_cands)
         excluded |= self._kotlin_unimported(rel, callee, sites, all_cands)
         excluded |= self._not_a_member(rel, all_cands, sites)
         excluded |= self.uncallable
         bare_methods = self._uncallable_bare(rel, sites, all_cands)
         excluded |= bare_methods
         recurse_ok = recurse_ok and sid not in bare_methods
+        recurse_ok = recurse_ok and not self._imports_in_body(rel, sym, callee, sites)
         all_cands = [c for c in all_cands if c not in excluded or c == sid]
         pool: Container[str] = _AllExcept(excluded if recurse_ok else {sid, *excluded})
         # Bare, and not through a local alias, so never one of a type's methods.
@@ -4413,8 +5184,7 @@ class _CallResolver:
                 return tier1, "same_class", 0, False
         elif (
             in_type
-            and sites
-            and all(cd.get("receiver") == "self" for cd in sites)
+            and self._may_inherit(rel, sym, callee, sites)
             and callee not in self.declared_members.get(scope_id or "", ())
         ):
             # `self.m()` where the class inherits `m`.
@@ -4576,7 +5346,9 @@ class _CallResolver:
             return path not in self.imported_files.get(rel, ()) and all(
                 cd.get("receiver") == "self" for cd in sites
             )
-        declared = re.search(rf"(?:\bfunction\s*\*?|\b(?:const|let|var))\s*{n}(?![\w$])", line)
+        declared = re.search(
+            rf"(?:\bfunction\s*(?:\*\s*)?|\b(?:const|let|var)\s*){n}(?![\w$])", line
+        )
         return bool(declared) and not re.search(rf"\.{n}\s*=", line)
 
     def _js_object_member(self, rel: str, node: Record, cd: Record) -> bool:
@@ -4834,16 +5606,32 @@ class _CallResolver:
             all_cands, choice = self._rust_choice(
                 rel, callee, facts.details.get(callee, []), all_cands
             )
+        elif not all_cands and getattr(self.parsed.get(rel), "lang", None) == "kotlin":
+            # `import a.b as c` then `c()`: the alias names `b` of the imported file.
+            original = self.import_aliases.get(rel, {}).get(callee, ("", None))[1]
+            all_cands = self.by_name.get(original or "", [])
+            if named := self.named_in(original or "", self.imported_files.get(rel) or ()):
+                choice = list(named), "import_alias", 0, False
+        if self._claimed_call(rel, callee, facts.details.get(callee, [])):
+            choice = [], "", 0, False  # bound outside the repository: no name may match
         if choice is None:
             choice = self._choose(rel, sym, sid, callee, facts, all_cands, in_type)
         chosen, res_kind, scope_dist, uncertain_base = choice
+        chosen = list(dict.fromkeys(chosen))  # same-named classes share a method's id
         borrowed = False
-        # Only the location tiers: a repo-wide fan-out may rightly hold the implementations.
-        if res_kind in ("same_file", "same_class", "same_module"):
+        fan_out = res_kind in ("unique_global_name", "ambiguous_global_name")
+        if fan_out or res_kind in (
+            "same_file",
+            "same_class",
+            "same_module",
+            *IMPORT_RESOLUTION_KINDS,
+        ):
             typed, from_elsewhere = self._declared_target(
                 rel, sym, callee, chosen, facts.details.get(callee, []), all_cands
             )
-            if typed:
+            # A fan-out keeps every candidate unless the source itself names the type
+            # (implementations of it are kept by `_declared_target`).
+            if typed and not (fan_out and from_elsewhere):
                 chosen, res_kind, scope_dist = typed, "static_type", 0
                 borrowed = from_elsewhere
         if getattr(self.parsed.get(rel), "lang", None) == "lua":
@@ -4863,6 +5651,7 @@ class _CallResolver:
             and not guessed_call
             and (
                 borrowed
+                or chosen[0] in self._doubtful
                 or self._past_external_base(
                     rel, sym, callee, chosen[0], facts.details.get(callee, [])
                 )

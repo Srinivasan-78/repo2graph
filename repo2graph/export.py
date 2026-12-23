@@ -6,6 +6,7 @@ import base64
 import errno
 import functools
 import hashlib
+import http.client
 import io
 import json
 import math
@@ -27,9 +28,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
+from . import safeio
 from .edgemeta import EDGE_SCHEMA_VERSION, METHOD_SCIP, counts_as_call, is_test_path
 from .events import diagnostic
-from .security import escape_hidden_unicode, sanitize_url
+from .integrity import hide_userinfo
+from .security import escape_hidden_unicode
 from .viz import (
     EDGE_TYPES,
     FRAMEWORK_EDGE_TYPES,
@@ -74,9 +77,10 @@ def endpoint(uri: str, database: str) -> str:
     if parts.scheme not in ("http", "https") or not parts.netloc:
         raise ValueError(
             "--neo4j-uri must be an http(s) URL such as http://localhost:7474, "
-            f"got {sanitize_url(uri)!r}"
+            f"got {hide_userinfo(uri)!r}"
         )
-    if parts.username or parts.password:
+    # The raw text: a password holding "/" or "#" hides the "@" from urlsplit.
+    if "@" in uri:
         raise ValueError(
             "--neo4j-uri must not carry credentials; set NEO4J_USER and NEO4J_PASSWORD"
         )
@@ -164,8 +168,18 @@ def push(
             continue
         try:
             _post(url, headers, chunk)
-        except (PushError, urllib.error.URLError, OSError, ValueError) as exc:
+        except (
+            PushError,
+            urllib.error.URLError,
+            http.client.HTTPException,
+            OSError,
+            ValueError,
+            RecursionError,
+        ) as exc:
             reason = getattr(exc, "reason", None) or exc
+            if isinstance(exc, http.client.HTTPException):
+                # It quotes what the server sent: keep it short and printable.
+                reason = f"{type(exc).__name__}: {str(exc)[:200]!r}"
             if isinstance(exc, urllib.error.HTTPError):
                 reason = f"HTTP {exc.code}"
             raise PushError(
@@ -769,6 +783,28 @@ def write_cypher(g: Graph, path: Path) -> None:
         fh.write("\n".join(lines) + "\n")
 
 
+# Text Markdown shows as written: no emphasis, link, HTML, entity, table or list
+# syntax. `_` is safe between letters and digits only (`__init__` is bold).
+_MD_PLAIN = re.compile(r"(?!\d+[.)](?: |$))(?:[^\W_]|(?<=[^\W_])_+(?=[^\W_])|[ ./():,=@+-])+")
+
+
+def md_name(text: Any, *, cell: bool = False) -> str:
+    """A file or symbol name as Markdown that renders as the name itself.
+
+    Plain names are left alone; anything else becomes a code span. `cell`
+    escapes `|`, which would split a table row even inside one.
+    """
+    name = " ".join(str(text).splitlines())
+    if not (_MD_PLAIN.fullmatch(name) and name[:1] not in ("-", "+", " ") and name[-1:] != " "):
+        fence = "`"
+        while re.search(f"(?<!`){fence}(?!`)", name):
+            fence += "`"
+        # A span holding only spaces keeps them all; any other drops one pair.
+        pad = " " if "`" in (name[:1], name[-1:]) or (name[:1] == name[-1:] == " ") else ""
+        name = f"{fence}{pad}{name}{pad}{fence}"
+    return name.replace("|", "\\|") if cell else name
+
+
 def write_overview(g: Graph, path: Path, top: int = 25) -> None:
     """Write agent/overview.md: languages, the `top` hub files and most-called symbols."""
     indeg: Counter[str] = Counter()
@@ -790,7 +826,7 @@ def write_overview(g: Graph, path: Path, top: int = 25) -> None:
         :top
     ]
     out = [
-        f"# Repo map: {g.name}",
+        f"# Repo map: {md_name(g.name)}",
         "",
         f"files: {len(files)}  nodes: {len(g.nodes)}  edges: {len(g.edges)}",
         "languages: " + ", ".join(f"{k}={v}" for k, v in langs.most_common(12) if k),
@@ -804,11 +840,11 @@ def write_overview(g: Graph, path: Path, top: int = 25) -> None:
         "",
         "## Most depended-on files",
     ]
-    out += [f"- {n['path']} (in={indeg[n['id']]})" for n in hubs if indeg[n["id"]]]
+    out += [f"- {md_name(n['path'])} (in={indeg[n['id']]})" for n in hubs if indeg[n["id"]]]
     out += ["", "## Most called symbols"]
     out += [
         # The id minus `sym:`, so two overloads (`...@L<line>`) never share a label.
-        f"- {n['id'].removeprefix('sym:')} ({n['kind']}, in={indeg[n['id']]})"
+        f"- {md_name(n['id'].removeprefix('sym:'))} ({n['kind']}, in={indeg[n['id']]})"
         for n in key_syms
         if indeg[n["id"]]
     ]
@@ -863,7 +899,7 @@ def write_overview_human(g: Graph, path: Path, top: int = 25, *, sha: str | None
             indeg[dst] += 1
             dominant[dst][e["type"]] += 1
 
-    out = [f"# Repo overview: {g.name}", ""]
+    out = [f"# Repo overview: {md_name(g.name)}", ""]
 
     out += ["## At a glance", "", "| Metric | Value |", "| --- | --- |"]
     out.append(f"| Files indexed | {len(files)} |")
@@ -886,7 +922,8 @@ def write_overview_human(g: Graph, path: Path, top: int = 25, *, sha: str | None
         out += ["| Rank | File | In-degree | Dominant edge type |", "| --- | --- | --- | --- |"]
         for i, n in enumerate(hubs, 1):
             dom_type, _ = dominant[n["id"]].most_common(1)[0]
-            out.append(f"| {i} | {n['path']} | {indeg[n['id']]} | {dom_type} |")
+            where = md_name(n["path"], cell=True)
+            out.append(f"| {i} | {where} | {indeg[n['id']]} | {dom_type} |")
     else:
         out.append("No file has an incoming edge yet.")
     out.append("")
@@ -904,7 +941,9 @@ def write_overview_human(g: Graph, path: Path, top: int = 25, *, sha: str | None
         for e in sorted(cochange, key=lambda e: -e.get("count", 0))[:5]:
             a = g.nodes.get(e["src"], {}).get("path", e["src"])
             b = g.nodes.get(e["dst"], {}).get("path", e["dst"])
-            out.append(f"| {a} | {b} | {e.get('count', 0)} |")
+            out.append(
+                f"| {md_name(a, cell=True)} | {md_name(b, cell=True)} | {e.get('count', 0)} |"
+            )
         out.append("")
 
     out.append("## Edge type breakdown")
@@ -1340,8 +1379,7 @@ def _mark_has_vectors(outdir: Path | str) -> bool:
     """Flip stats.json's has_vectors to True after `embed`. Best-effort, like register_written."""
     target = path(outdir, "stats.json")
     try:
-        with open(target, encoding="utf8", newline="\n") as fh:
-            stats = json.load(fh)
+        stats = safeio.loads(safeio.read_regular(target).decode("utf8"))
     except (OSError, UnicodeDecodeError, ValueError):
         return False
     if not isinstance(stats, dict):
@@ -1363,8 +1401,7 @@ def register_written(outdir: Path | str, names: Iterable[str]) -> bool:
         name_list.append(rel("stats.json"))  # rewritten, so its checksum is too
     target = path(outdir, "manifest.json")
     try:
-        with open(target, encoding="utf8", newline="\n") as fh:
-            manifest = json.load(fh)
+        manifest = safeio.loads(safeio.read_regular(target).decode("utf8"))
     except (OSError, UnicodeDecodeError, ValueError):
         return False
     if not isinstance(manifest, dict):
@@ -1494,7 +1531,7 @@ def load_parse_cache_report(outdir: Path, config: Any = None) -> tuple[dict[str,
         with os.fdopen(fd, "r", encoding="utf8") as fh:
             if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
                 return {}, "parse.cache.json is not a regular file"
-            data = json.load(fh)
+            data = safeio.loads(fh.read())
     except (OSError, ValueError, KeyError) as exc:
         return {}, f"parse.cache.json is unreadable ({type(exc).__name__})"
     if not isinstance(data, dict):
@@ -1716,10 +1753,7 @@ def write_local(g: Any, index_root: Path, auto_built: bool = False) -> None:
     with atomic_write(index_root / LOCAL_FILE, "w", encoding="utf8", newline="\n") as fh:
         fh.write(json.dumps(local, indent=2) + "\n")
     ignore = index_root / ".gitignore"
-    if (
-        not ignore.exists()
-        or ignore.read_text(encoding="utf8", errors="replace") in LOCAL_GITIGNORES
-    ):
+    if not os.path.lexists(ignore) or safeio.read_text(ignore) in LOCAL_GITIGNORES:
         with atomic_write(ignore, "w", encoding="utf8", newline="\n") as fh:
             fh.write(_LOCAL_GITIGNORE)
 
@@ -1790,7 +1824,7 @@ def _preserve_into(outdir: Path, staging_dir: Path) -> None:
         return
     for preserved in _PRESERVE_ACROSS_BUILDS:
         src = outdir / preserved
-        if src.exists():
+        if src.is_file():  # a directory or FIFO there is nobody's output
             dst = staging_dir / preserved
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
@@ -1875,7 +1909,7 @@ def _is_own_index(target: Path) -> bool:
     if (target / AGENT_DIR / "nodes.jsonl").is_file():
         return True
     for manifest in (target / AGENT_DIR / "manifest.json", target / "manifest.json"):
-        with suppress(OSError), open(manifest, "rb") as fh:
+        with suppress(OSError), safeio.open_regular(manifest) as fh:
             if b'"format": "repo2graph/' in fh.read(4096):
                 return True
     return False

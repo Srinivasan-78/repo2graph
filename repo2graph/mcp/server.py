@@ -18,7 +18,8 @@ from .. import __version__
 from ..audit import timer as audit_timer
 from ..cache import DEFAULT_MAX_SIZE, DEFAULT_TTL, ResultCache
 from ..events import diagnostic
-from .common import INDEX_DIRNAME, _has_index, prepend_note
+from ..indexcheck import DAMAGE_ERRORS
+from .common import INDEX_DIRNAME, _has_index, damaged_index, prepend_note
 from .tools import (
     SERVER_INSTRUCTIONS,
     TOOL_DESCRIPTIONS,
@@ -217,7 +218,11 @@ def run_tool(
             _audit(audit, name, args, elapsed, text=text, error=exc)
             return text
         except Exception as exc:
+            # A record of the wrong shape shows up only when a tool reads it.
+            problem = damaged_index(Path(index_dir)) if isinstance(exc, DAMAGE_ERRORS) else None
             _audit(audit, name, args, elapsed, error=exc)  # the record survives a failing tool
+            if problem:
+                return ToolError(problem)
             raise
     # A refused call (bad path, unknown node) is an error to the audit log too.
     _audit(
@@ -405,6 +410,11 @@ def run_resource_read(
             text, mime = read_resource(index, uri)
         except ValueError as exc:
             _audit(audit, "resources/read", args, elapsed, error=exc)
+            raise
+        except DAMAGE_ERRORS as exc:
+            _audit(audit, "resources/read", args, elapsed, error=exc)
+            if problem := damaged_index(Path(index_dir)):
+                raise ValueError(problem) from exc
             raise
     _audit(audit, "resources/read", args, elapsed, text=text)
     return text, mime

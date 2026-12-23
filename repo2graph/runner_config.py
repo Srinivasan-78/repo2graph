@@ -54,7 +54,8 @@ _DIR_KEYS = frozenset(
     "roots modulePaths moduleDirectories rootDir testDir root dir srcDir basePath base outDir "
     "publicDir cacheDir cacheDirectory coverageDirectory outputDir".split()
 )
-_STRING_RE = re.compile(r"""(['"`])((?:\\.|(?!\1)[^\\\n])*)\1""")
+# Not after a `\`: in `"\"\"\"..` with no closer, each quote rescanned the rest.
+_STRING_RE = re.compile(r"""(?<!\\)(['"`])((?:\\.|(?!\1)[^\\\n])*)\1""")
 _STR = r"""(?:'[^'\n]*'|"[^"\n]*")"""
 #: Ways a config spells a path beside itself.
 _PATH_CALL_RE = re.compile(
@@ -334,6 +335,7 @@ class _JsConfig:
         self.folder = posixpath.dirname(rel)
         self.data: Any = None
         self.text = ""
+        self.base = self.folder
         src = _source(root, rel) or ""
         if rel.endswith(".json"):
             try:
@@ -573,7 +575,7 @@ def _keys_re(keys: frozenset[str]) -> re.Pattern[str]:
 _NOT_LOADED_RE = _keys_re(_NOT_LOADED_KEYS)
 _NOT_MODULE_RE = _keys_re(_NOT_LOADED_KEYS | _DIR_KEYS)
 _DJANGO_RE = re.compile(
-    r"""(?:DJANGO_SETTINGS_MODULE['"]?\s*[\]),=:]+|--ds[= ])\s*=?\s*['"]?([A-Za-z_][\w.]*)"""
+    r"""(?:DJANGO_SETTINGS_MODULE['"]?\s*[\]),=:]+|--ds[= ])\s*(?:=\s*)?['"]?([A-Za-z_][\w.]*)"""
 )
 _PHP_BOOTSTRAP_RE = re.compile(
     r"""\b(?:bootstrap|file)\s*=\s*["']([^"'<>]+)["']"""

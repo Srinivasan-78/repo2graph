@@ -3,9 +3,8 @@ secret key, SDK SecureString, wrapped kubernetes_secret maps, the `app.key.` slo
 
 from __future__ import annotations
 
-import time
-
 import pytest
+from conftest import assert_linear
 
 from repo2graph.security import redact_content
 
@@ -78,7 +77,5 @@ def test_ordinary_code_is_kept(code: str) -> None:
 
 @pytest.mark.parametrize("unit", ["app.key.", "secret.token.", "api-key-"])
 def test_unbroken_key_run_is_linear(unit: str) -> None:
-    text = unit * (64 * 1024 // len(unit))
-    began = time.perf_counter()
-    redact_content(text)
-    assert time.perf_counter() - began < 5  # super-linear took tens of seconds
+    # super-linear took tens of seconds
+    assert_linear(lambda n: redact_content(unit * (n // len(unit))), 64 * 1024)
