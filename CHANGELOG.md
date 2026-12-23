@@ -58,6 +58,9 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- A `bm25.jsonl` that is empty, cut short or not made of postings is recomputed from the chunks
+  instead of answering "no matches".
+
 - `repo_read` no longer redacts its own cite header for files named like secrets (`password.py:120-124`).
 - MCP reports an index lacking `nodes.jsonl` or `edges.jsonl`, or holding damaged files, with the rebuild
   command instead of a traceback or an internal error. A missing or damaged manifest is no longer called
