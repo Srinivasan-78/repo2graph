@@ -58,6 +58,13 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- Config and data files are redacted by one set of rules wherever a value stands: keys that do
+  not start their line, every Makefile assignment operator, tables, rows and named entries under
+  the same secret names, values holding quotes, escapes or punctuation, unquoted letters-only and
+  digits-only passwords, and more secret file names. Secret-store paths, pointer keys such as
+  `existingSecret` and `${{ ... }}` expressions stay readable.
+- A Terraform block's body can no longer become part of a symbol name.
+- A comment closed with `--!>` keeps its end when the secret before it is redacted.
 - Redaction now catches many more secrets written in source code: vendor tokens recognised by
   their own prefix with no name beside them; `"password" to`/`->` pairs; UUID secrets in
   comparisons and arguments; calls without parentheses; raw, triple-quoted and other decorated

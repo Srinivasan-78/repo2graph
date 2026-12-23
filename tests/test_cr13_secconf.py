@@ -159,6 +159,14 @@ def test_flow_brackets_are_not_swallowed(template: str, rest: str) -> None:
     assert re.sub(r"\[REDACTED:\w+\]", "*", out) == rest
 
 
+@pytest.mark.parametrize("path", ["a.md", "a.html.md", "conf.xml", "notes.txt"])
+@pytest.mark.parametrize("end", ["-->", "--!>"])
+def test_secret_in_a_comment_keeps_the_comment_end(path: str, end: str) -> None:
+    out = redact_content(f"<!-- password: {PW};{TAIL} {end}\n", path=path)[0]
+    assert TAIL not in out and PW not in out
+    assert out.endswith(f" {end}\n")
+
+
 def test_connection_string_keeps_the_next_key() -> None:
     out = redact_content("password=abc123;Timeout=30\n", path="app.ini")[0]
     assert "abc123" not in out and ";Timeout=30" in out
