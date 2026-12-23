@@ -519,6 +519,18 @@ def _external_names(
     return names
 
 
+_GO_DOT_IMPORT_RE = re.compile(r'(?:^|[\s(;])\.\s+["`]([^"`\n]+)["`]')
+_CPP_USING_NAME_RE = re.compile(
+    r"\busing\s+(?:namespace\s+)?(?:\w+::)*?(\w+)(?=\s*(?:;|::\w+\s*;))"
+)
+
+
+def _swift_module(path: str) -> str:
+    """The SwiftPM target a file is in (`Sources/X/`, `Tests/X/`), else its directory."""
+    found = re.match(r"(?:.*?/)?(?:Sources|Tests)/[^/]+/", path)
+    return found[0] if found else path.rpartition("/")[0]
+
+
 def _required_names(path: Path, pf: Any, external_specs: Iterable[str]) -> set[str]:
     """`const Client = require('pg')`: names a whole external module is bound to."""
     wanted = set(external_specs)
@@ -2773,9 +2785,7 @@ class _CallResolver:
                 span = int(node.get("start_line") or 1), int(node.get("end_line") or 0)
         lines = self._file_lines(rel)
         if head.isidentifier() and head[:1].islower():  # `def a; @a ||= A.new; end`
-            if any(
-                self._declares(rel, a, b, head) for a, b in self._enclosing(rel, sym)
-            ) or not (
+            if any(self._declares(rel, a, b, head) for a, b in self._enclosing(rel, sym)) or not (
                 reader := re.search(
                     rf"^[ \t]*def[ \t]+{head}[ \t]*(?:\(\))?[ \t]*\n\s*(@\w+)[ \t]*\|\|=[^\n]*\n[ \t]*end\b",
                     "\n".join(lines[span[0] - 1 : span[1]]),
@@ -3139,9 +3149,9 @@ class _CallResolver:
     def _php_leaves(self, rel: str, text: str) -> str:
         """`Lib\\A $x` declares an `A`; `\\Vendor\\A $x` declares no repository class."""
         return _QUALIFIED_NAME_RE["php"].sub(
-            lambda m: "ExternalType__"
-            if self._bound_outside(rel, m[0])
-            else m[0].rpartition("\\")[2],
+            lambda m: (
+                "ExternalType__" if self._bound_outside(rel, m[0]) else m[0].rpartition("\\")[2]
+            ),
             text,
         )
 
@@ -3732,7 +3742,7 @@ class _CallResolver:
         if not re.fullmatch(r"[A-Z]\w*", head) or head not in self.by_name:
             return None
         if own := [c for c in all_cands if head in self._cand_home(c)]:
-            return own
+            return self._own_package_first(rel, head, own)
         # `Child.parentStatic()`: a member `Child` inherits from a repo base.
         types = [
             cid
@@ -4921,7 +4931,85 @@ class _CallResolver:
         hidden, doubtful = self._unreachable_members(rel, sym, callee, sites, all_cands)
         private, moved = self._invisible(rel, sites, all_cands)
         self._doubtful = doubtful | moved
-        return hidden | private
+        return hidden | private | self._shadowed_by_own(rel, sym, callee, sites, all_cands)
+
+    def _shadowed_by_own(
+        self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record], all_cands: list[str]
+    ) -> set[str]:
+        """Candidates an import cannot put ahead of the caller's own package: a bare Go name
+        is its package's, a dot import's or a builtin; a Swift module's and a C++ namespace's
+        own declaration wins over an imported or included one."""
+        lang = self.parsed[rel].lang
+        if lang not in ("go", "swift", "cpp") or not sites:
+            return set()
+        bare = all(cd.get("receiver") == "none" for cd in sites)
+        if lang == "go":
+            if not bare:
+                return set()
+            home = rel.rpartition("/")[0]
+            homes = {home, *self._go_dot_dirs(rel)}
+            return {
+                c
+                for c in all_cands
+                if str(self.g.nodes[c].get("path")).rpartition("/")[0] not in homes
+            }
+        if lang == "swift":
+            if not bare and not all(
+                str(cd.get("receiver_head") or "")[:1].isupper() for cd in sites
+            ):
+                return set()
+            module = _swift_module(rel)
+            own = {
+                c for c in all_cands if _swift_module(str(self.g.nodes[c].get("path"))) == module
+            }
+            return set(all_cands) - own if own else set()
+        if not bare:
+            return set()
+        # Unqualified lookup stops at the innermost enclosing namespace declaring the name.
+        around = sym.qualname.split(".")[:-1]
+        spaces = {
+            c: str(self.g.nodes[c].get("qualname", "")).split(".")[:-1]
+            for c in all_cands
+            if c not in self.methods or not self._is_type(_owner_name(self.g.nodes[c]))
+        }
+        near = [ns for ns in spaces.values() if ns and ns == around[: len(ns)]]
+        if not near:
+            return set()
+        used = set(_CPP_USING_NAME_RE.findall(self._file_text(rel) or ""))
+        return {
+            c
+            for c, ns in spaces.items()
+            if ns and ns != around[: len(ns)] and not used.intersection(ns)
+        }
+
+    def _go_dot_dirs(self, rel: str) -> set[str]:
+        """Directories `rel` dot-imports, whose names it writes bare."""
+        specs = [m for raw in self.parsed[rel].imports for m in _GO_DOT_IMPORT_RE.findall(raw)]
+        if not specs:
+            return set()
+        dirs = {f.rpartition("/")[0] for f in self.imported_files.get(rel, ())}
+        return {d for d in dirs if any(not d or f"{spec}/".endswith(f"/{d}/") for spec in specs)}
+
+    def _own_package_first(self, rel: str, head: str, cands: list[str]) -> list[str]:
+        """`Foo.go()` where several packages declare `Foo`: the one `rel` imports by name,
+        else its own package's (C#: namespace), ahead of any wildcard import."""
+        if len(cands) < 2:
+            return cands
+        lang = self.parsed[rel].lang
+
+        def space(c: str) -> str:
+            if lang == "csharp":
+                return self._cs_namespace(c)
+            return "".join(self._packages_in(str(self.g.nodes[c].get("path")))[:1])
+
+        imports = "\n".join(self.parsed[rel].imports)
+        if lang == "csharp":
+            own = set(_CS_NAMESPACE_RE.findall(self._file_text(rel) or ""))
+            named = set(re.findall(rf"\b{re.escape(head)}\s*=\s*([\w.]+)\.\w+", imports))
+        else:
+            own = {"".join(self._packages_in(rel)[:1])}
+            named = set(re.findall(rf"\bimport\s+([\w.]+)\.{re.escape(head)}(?![\w.])", imports))
+        return [c for c in cands if space(c) in (named or own)] or cands
 
     def _may_inherit(self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record]) -> bool:
         """Whether every site is a `self.m()`, or a bare `m()` where members need no `this.`

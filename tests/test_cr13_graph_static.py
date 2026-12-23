@@ -660,3 +660,80 @@ def test_kotlin_extension_receiver_named_only_by_a_declaration(tmp_path: Path) -
         "internal fun Cursor.next() = seek(0L)\n",
     }
     assert "h/B.kt::Buffer.seek" not in sure(calls(tmp_path, files))
+
+
+_GO_TWO_NEWS = {
+    "go.mod": "module x\n",
+    "a/new.go": "package a\nfunc New() int { return 1 }\n",
+    "b/b.go": "package b\nfunc New() int { return 7 }\nfunc Init() {}\n",
+}
+
+
+@pytest.mark.parametrize("name", ["", "c"])
+def test_bare_go_call_is_the_own_packages_not_an_imports(tmp_path: Path, name: str) -> None:
+    run = (
+        f'package a\nimport {name} "x/b"\nfunc Run() int {{ {name or "b"}.Init(); return New() }}\n'
+    )
+    got = calls(tmp_path, {**_GO_TWO_NEWS, "a/run.go": run})
+    assert "a/new.go::New" in sure(got)
+    assert "b/b.go::New" not in {target for _, target, _ in got}
+
+
+def test_go_dot_import_still_brings_bare_names(tmp_path: Path) -> None:
+    files = {
+        "go.mod": "module x\n",
+        "a/run.go": 'package a\nimport (\n\t. "x/pkg/b"\n)\nfunc Run() int { return New() }\n',
+        "pkg/b/b.go": "package b\nfunc New() int { return 7 }\n",
+    }
+    assert "pkg/b/b.go::New" in sure(calls(tmp_path, files))
+
+
+@pytest.mark.parametrize(
+    ("files", "own", "other"),
+    [
+        (
+            {
+                "a/Foo.java": "package a;\npublic class Foo { static void go() {} }\n",
+                "a/Run.java": "package a;\nimport b.Bar;\nclass Run { void run() { Foo.go(); } }\n",
+                "b/Foo.java": "package b;\npublic class Foo { public static void go() {} }\n",
+                "b/Bar.java": "package b;\npublic class Bar { }\n",
+            },
+            "a/Foo.java::Foo.go",
+            "b/Foo.java::Foo.go",
+        ),
+        (
+            {
+                "a/Foo.java": "package a;\npublic class Foo { static void go() {} }\n",
+                "a/Run.java": "package a;\nimport b.Foo;\nclass Run { void run() { Foo.go(); } }\n",
+                "b/Foo.java": "package b;\npublic class Foo { public static void go() {} }\n",
+            },
+            "b/Foo.java::Foo.go",
+            "a/Foo.java::Foo.go",
+        ),
+        (
+            {
+                "Sources/A/Make.swift": "func assemble() -> Int { 1 }\n",
+                "Sources/A/Run.swift": "import B\nfunc run() { assemble() }\n",
+                "Sources/B/B.swift": "public func assemble() -> Int { 2 }\n",
+            },
+            "Sources/A/Make.swift::assemble",
+            "Sources/B/B.swift::assemble",
+        ),
+        (
+            {
+                "a/new.cc": "namespace a { int New() { return 1; } }\n",
+                "a/run.cc": '#include "../b/b.h"\nnamespace a { int New(); int Run() { return New(); } }\n',
+                "b/b.h": "namespace b { inline int New() { return 7; } }\n",
+            },
+            "a/new.cc::a.New",
+            "b/b.h::b.New",
+        ),
+    ],
+    ids=["java-same-package", "java-explicit-import", "swift-module", "cpp-namespace"],
+)
+def test_own_package_beats_another_one(
+    tmp_path: Path, files: dict[str, str], own: str, other: str
+) -> None:
+    got = calls(tmp_path, files)
+    assert own in sure(got)
+    assert other not in {target for _, target, _ in got}
