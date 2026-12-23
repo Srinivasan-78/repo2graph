@@ -20,41 +20,37 @@ makes keeping it current a release-blocking step rather than a good intention.
 - `explain-path` answers for a path not on disk yet ("would be INCLUDED/EXCLUDED") and for a directory.
 - `rag`/MCP blocks for a route handler are tagged `[handles GET /path]` when the index has
   `--framework-edges`, and a question naming the route ranks its handler first.
-- `repo_neighbours` JSON output, paged and unpaged, includes `hops`: the hop count used after
-  clamping, so `hops=99` reports `4`. It also includes `cochange_truncated`, true when more
-  co-edited files exist than `cochange` lists.
-- `index-status` marks an index whose build hit a file, node or edge limit as `[INCOMPLETE]`
-  (`index.incomplete` and `index.limits_hit` in `--json`), and reports files kept without symbols
-  after a parse timeout or crash.
-- MCP replies from such an incomplete index lead with `_note: this index is incomplete: ..._`, since
-  an empty answer from it may be a gap rather than absence.
-
-- Add Terraform (HCL) example: terraform-aws-modules/terraform-aws-vpc (#612).
+- `repo_neighbours` JSON output, paged and unpaged, includes `hops` (the hop count used after
+  clamping, so `hops=99` reports `4`) and `cochange_truncated`.
+- `index-status` marks an index whose build hit a limit as `[INCOMPLETE]` (`index.incomplete` and
+  `index.limits_hit` in `--json`) and counts files kept without symbols after a parse timeout or
+  crash. MCP replies from such an index start with a note saying so.
+- A Terraform (HCL) example: terraform-aws-modules/terraform-aws-vpc (#612).
 
 ### Changed
 
-- A CALLS edge at confidence 1.0 now rests on a receiver type found in the caller's own scope. A type
-  borrowed from elsewhere in the file gives 0.5 and `ambiguous: true`, `x = f()` is typed only when `f()`
-  itself resolves at 1.0, and a Go standard-library import no longer matches a repo folder of the same name. Module- and
-  package-level declarations and unambiguous pytest fixtures count as scope; a `self.m()` that only an external
-  base can supply is 0.5. Without go.mod, a Go standard-library import links no repo folder.
-- A member call on a receiver whose type is unknown (`x.m()` where nothing declares, constructs or imports `x`'s type) that matches a single repo method by name is now `confidence: 0.5` with `ambiguous: true`, not 1.0: confidence 1.0 means the target is certain. `rag` (default `--min-conf 1.0`) no longer expands through such edges; pass `--min-conf 0.5` to include them. `diff --affected-tests` still walks them. A declared or constructed receiver type now wins over a same-file or same-class method of another type.
-- Methods are `kind: "method"` in every language but Lua, and interface or trait member signatures `kind: "method_signature"`; Python, Swift and Kotlin methods used to be
-  `function`. The parse cache format changes, so the first build after upgrading reparses.
-- Pack blocks are grouped by file in the order their files were first picked, not sorted by path,
-  so the best match leads instead of `CHANGELOG.md` or an unrelated module header.
+- A `CALLS` edge at confidence 1.0 now means the target is certain. `x.m()` on a receiver nothing
+  types is 0.5 and `ambiguous: true`, even with one `m` in the repository; so is a type borrowed from
+  outside the caller's scope, and a `self.m()` only an external base can supply. `rag` (default
+  `--min-conf 1.0`) no longer expands through these; pass `--min-conf 0.5`. `diff --affected-tests`
+  still walks them.
+- Methods are `kind: "method"` in every language but Lua, and interface or trait member signatures
+  `method_signature`. Python, Swift and Kotlin methods used to be `function`.
+- The parse cache format is 39 and the search index format `bm25-2`, so an existing index re-parses
+  once.
+- Pack blocks are grouped by file in the order the files were first picked, so the best match leads
+  instead of `CHANGELOG.md` or a module header.
 - The MCP auto-build reads the last 200 commits of local git history for `CO_CHANGE` edges.
-- MCP `repo_search` fills to the budget / 1.2, so a reply measured in cl100k tokens stays under
-  its ceiling; the docs say the count is a chars/4 estimate.
+- MCP `repo_search` fills to the budget / 1.2, so a reply counted with cl100k stays under its
+  ceiling; the docs say the count is a chars/4 estimate.
 - `setup` pins the MCP launcher to the installed version (`repo2graph[mcp]==X.Y.Z`) and uses the
   current interpreter for an editable install; `server.json` and the npm launcher are pinned too.
 - The Docker image installs from `uv.lock` with hashes.
 - `rag --help` hides retired, deprecated and alias flags; they still parse.
-- `build`, `github` and the GitHub Action write `jsonl,overview,html` by default. `graphml`
-  (Gephi, yEd, NetworkX) and `cypher` (Neo4j, Memgraph) are now opt-in exports: they were about
-  half of every index (repo2graph's own went from 128 MB to 60 MB, and writes from 4.8 s to
-  3.0 s). To keep them, pass `--formats jsonl,graphml,cypher,overview,html` (Action input
-  `formats`). `--neo4j-uri` already asks for `cypher` when it is missing.
+- `build`, `github` and the GitHub Action write `jsonl,overview,html` by default. `graphml` and
+  `cypher` are now opt-in: they were about half of every index (repo2graph's own went from 128 MB to
+  60 MB). To keep them, pass `--formats jsonl,graphml,cypher,overview,html` (Action input
+  `formats`). `--neo4j-uri` adds `cypher` itself.
 
 ### Fixed
 
@@ -62,1140 +58,164 @@ makes keeping it current a release-blocking step rather than a good intention.
   no certain caller (`Display::fmt`, a visitor's `expecting`), instead of silently selecting nothing.
 - PHP `$this->m()` in a class whose base comes from a package keeps its guessed link to a
   repository method, so editing a trait that package uses still selects those tests.
-- Affected tests read the shell scripts a test command runs, noxfile `session.run` calls and the `addopts` of a `pytest -c` file, and say the selection is incomplete when one cannot be read.
-- VS Code: a build that ends while focus is off the editor no longer leaves the view saying it is still building.
-- External call names are plain identifiers again, not chunks of source text from anonymous classes, subscripted calls and immediately invoked functions.
-- A call into an external package no longer counts as evidence for a same-named call beside it in the same function.
-- PHP calls on `(new A)` and on `$this->make()` take that type, and members assigned before `module.exports = obj` resolve.
-- Files with Windows (CRLF) line endings now resolve the same calls as LF files: Lua modules returned by `require` and Ruby memoised readers were missed.
-- A `require()` or import of an external package is no longer bound to a same-named function in the
-  repository, and a base class, receiver or constructor imported as a plain value no longer resolves to a
-  same-named class elsewhere.
-- JavaScript and TypeScript: object properties and `o.x = function` members are not names of their file,
-  an import written inside a function applies to that function only, and `this.x()` reaching another
-  file's `obj.x` is 0.5. Import statements longer than 300 characters keep their IMPORTS edge. `.mts` and
-  `.cts` specifiers, `export =`, `import x = require()`, `x = require()` and `{ g: impl.f }` exports resolve.
-- `diff --affected-tests` no longer misses JavaScript and TypeScript tests behind `const up = u.up` or
-  `const {up} = u` of a required module, behind an ES5 `X.prototype.y =` method, or behind a `x.m()` on an
-  unknown value when the caller's file also has an `m`: every plausible method is kept at low confidence.
-- Lua: `local` values, parameters and `local function`s are file scoped, and `local M = require(..)` then
-  `M.f()` resolves to that module's function.
-- Bash: a command does not call a function of the same name from a script that is never sourced; other
-  unsourced matches are 0.5.
-- Ruby `super` inside a module reaches what the including classes inherit. PHP `use function A\b as c`
-  resolves `c()`.
-- Python, JavaScript and TypeScript: a name imported from a repository file that holds no function or class
-  of that name (an assigned value, a re-export of an external package) no longer resolves to a same-named
-  function elsewhere. When the source does not show what the name is, the edge is kept at 0.5.
-- A parameter or local that shadows a module or class name no longer gives a 1.0 edge through it.
-- PHP: a base class or interface imported under an alias now gets its INHERITS edge, and an interface
-  method no longer competes with the inherited class method that runs.
-- Ruby: `super` now calls the ancestor's method instead of an external `super`.
-- CommonJS `module.exports` and `exports.name` forms, including `require('./m').f()` and a forwarded
-  `require`, now resolve.
-- A bare call no longer resolves to a function nested in another function, or to a module-level definition
-  that a function-local Python import replaces.
-- A called function literal no longer adds an external call named by a piece of its body.
-- A return type is read from a repo base method although a higher ancestor is external, and a Kotlin call inherited through `expect`/`actual` classes means the `actual` beside the caller.
-- Java, Kotlin and Scala: a type written with its repository package (`a.b.Document d`) binds there although the file imports an external `Document`.
-- Affected tests read the code that Makefile recipes, GitHub workflow steps, `sh -c`, `npm run` indirection, `mocha.opts`, a mocha config's folder, a jest preset folder, an imported base config, a Playwright `webServer` command and `import_plugin` load.
-- `diff --affected-tests` no longer returns a short list without saying so when a test command or
-  config changes which tests run or what they load: every option of the runners it reads is applied
-  or marks the selection incomplete (unknown options included), now also for `composer.json`
-  scripts, `tox.ini` commands, `.rspec`, `mocha.opts`, Surefire and Gradle include patterns, Cargo
-  targets with `test = true` and Rake test tasks. Each jest project's `rootDir` is its own context,
-  a folder's index file named as set-up code is found, and a `pytest_plugins` value that is not a
-  literal is flagged in every plugin module.
-- A test regex or glob from the repository that could take exponential time to match is not run; the
-  selection is marked incomplete instead.
-- A folder holding an index marker is no longer left out of the build whole: only the files a build
-  writes there are skipped.
-- A test file that `--include` rescued from an excluded folder is no longer reported as left out of
-  the index, and a build's own lock file no longer counts as a skipped dotfile.
-- A killed or interrupted build no longer leaves parse workers running. They waited forever and held the build's error stream open, so a script capturing its output hung.
-- On a busy or slow machine, local git calls no longer give up after 5 seconds and report an unreadable git config, no provenance or an unknown index state.
-- Files with Windows line ends no longer lose the type of a Ruby memoising reader, and a file with thousands of Kotlin, Java or Scala imports builds in linear time.
-- An output name the filesystem rejects (such as `a<b` on Windows) is reported at once instead of
-  timing out as a build lock held by someone else.
 
-- A `bm25.jsonl` that is empty, cut short or not made of postings is recomputed from the chunks
-  instead of answering "no matches".
+#### Affected tests
 
-- Secret scanning of TypeScript files is faster: the hash-arrow rule runs only where an arrow follows a secret word, with the same redactions.
-- Secrets: nginx `map` keys and `secure_link_md5`, `useradd -p` and a password passed to a bare `login(user, password)` call are redacted.
-- Secrets: a found secret is removed from literals, comments and chunk text even when the file also uses the word as a name; single-quoted `$` values in shell and PowerShell, header tokens holding a bracket or quote, and `word(word)` passwords in settings files are redacted.
-- A found secret spelled like a function, class or imported path of the same file no longer renames symbols or drops their edges.
-- Secrets: `curl -u` passwords are redacted however the user or password is quoted, as are quoted values that hold the other quote, nginx `set $name` values, cmd `set "NAME=value"` and the rest of a value behind an escaped quote.
-- Secrets: in config, data and document files, values beginning with `$` or cut at `;` or `&`, values written over several lines or in lists, call-shaped passwords and prose naming a key are redacted.
-- Building no longer spends more CPU on redaction than before the fragment scrubbing was added: repeated short texts are scanned once.
-- Config and data files are redacted by one set of rules wherever a value stands: keys that do
-  not start their line, every Makefile assignment operator, tables, rows and named entries under
-  the same secret names, values holding quotes, escapes or punctuation, unquoted letters-only and
-  digits-only passwords, and more secret file names. Secret-store paths, pointer keys such as
-  `existingSecret` and `${{ ... }}` expressions stay readable.
-- A backslash password piped into `docker login`, a password ending in `{}` outside Go, and a
-  `key` entry with a random value are redacted; Anthropic and OpenAI project keys in a file name
-  keep the file out of the index; an unterminated SQL string no longer takes quadratic time.
-  Metadata under a secret key, and the next statement on a line, stay readable.
-- In source code a literal beside a secret name is redacted unless it reads as a reference, a
-  placeholder, a label or a type: base64 padding, edge punctuation and hyphenated passphrases no
-  longer exempt it. `#[test]`, `#define` and `*ptr` lines are read as code, and typed, continued,
-  attribute-default and Allman-getter declarations are covered. Type and reference expressions,
-  interpolations and `publicKeyToken` stay readable, and redacting twice changes nothing.
-- What redacting a whole source file finds is also removed from the parse cache and graph, which
-  could hold a backtick literal or a commented secret of an import or export statement.
-- A Terraform block's body can no longer become part of a symbol name.
-- A comment closed with `--!>` keeps its end when the secret before it is redacted.
-- `repo_read` no longer redacts its own cite header for files named like secrets (`password.py:120-124`).
-- MCP reports an index lacking `nodes.jsonl` or `edges.jsonl`, or holding damaged files, with the rebuild
-  command instead of a traceback or an internal error. A missing or damaged manifest is no longer called
-  a foreign index.
-- Unreadable or over-long paths, and index files holding the wrong JSON shape, give a one-line error
-  instead of a traceback.
-- `repo_neighbours` shows both directions of a mutual call, and paged replies label rows as unpaged ones do.
-- `diff --affected-tests` with a mistyped index directory is an error.
-- `repo_blast_radius` also lists tests, pytest fixture users, injectors, routes, readers, writers, type
-  references and related models, and gives each row's confidence.
-- `--git-history` on a subdirectory of a checkout uses that directory's own paths (it gave other files'
-  co-change edges and authors), and names holding quotes keep their history.
-- A shallow clone's boundary commits no longer count as having written every file; the build warns.
-- `--scip` matches a definition on the line of the name, so annotated and multi-line declarations resolve.
-- A garbled or cut-off LLM or Neo4j reply, a model that cannot load or encode, and a refused `github` ref or
-  output directory are one-line errors instead of tracebacks.
-- An answer the provider cut off (length limit, mid-stream error, stream ending early) exits with status 3,
-  and is no longer used for HyDE or answer verification.
-- `build --watch` reports a failed rebuild and keeps watching.
-- File and symbol names render as written in the generated Markdown.
-- Credentials in `OLLAMA_HOST`, `GITHUB_SERVER_URL` or a Neo4j URI are refused without being printed, and are
-  removed from the recorded remote URL.
-- A clean subdirectory holding its own index is no longer recorded as dirty.
-- A repository nested a thousand directories deep no longer fails `build` with `RecursionError`; neither does removing such a clone, or `diff --affected-tests` over an equally long chain of test helpers.
-- Lines and files made to defeat a pattern (long runs of quotes, spaces, `by`, unclosed `/*`) are read once instead of once per character, in import, config and declaration parsing.
-- `index-status` names the index in its `doctor` hint, and a path holding a backslash is quoted in printed commands outside Windows.
-- `doctor` and `index-status` report a deleted `nodes.jsonl` even when its checksum entry is gone too, and a build without `jsonl` re-checks under the lock before removing one.
-- MCP: `--secret-keyword` hides a matching directory node, and `stats.json` drops a hub the held index does not know.
-- A whole line that exactly fills a chunk is no longer marked as cut; a split caller whose joined body is too big still shows its declaring part.
+- `diff --affected-tests` selects test files it missed: AVA and Mocha default names, Deno, Bun,
+  Vitest in-source tests, Jest `__tests__`, snapshots and manual mocks, pytest's `python_files`,
+  `python_functions`, doctests and per-package configs, pytest-relaxed, Django's `tests.py`, Maven
+  Surefire, Jasmine, Cypress, Gradle and KMP source sets, XCTest, gtest, cargo and Rust test
+  modules, PHPUnit, .NET test projects, bats and Ruby specs that load code through a spec helper.
+- Runner settings are followed: test commands in `package.json`, Makefiles, workflow steps, shell
+  scripts, noxfile, `tox.ini`, `composer.json` and `.rspec`; runner configs' test patterns; and the
+  files they load (setup files, Django settings, pytest plugins). What cannot be applied, including
+  an unknown option or a pattern that could take exponential time, marks the selection incomplete.
+- Code reached other than by a plain call is followed: values passed or stored (callbacks,
+  registries, class attributes, decorator arguments, `Depends`), re-exports and barrels,
+  `require()`, `await import()`, `importlib`, constructors, overrides, framework routes and URL or
+  route names (Django, Spring, Laravel, axum), React JSX, Rust macros, Go interfaces and `init()`,
+  C# static members, and test files that name the changed class.
+- TypeScript path aliases are read from each package's `tsconfig.json` or `jsconfig.json` and the
+  root one, through `extends`, `references` and an Nx `tsconfig.base.json`; an alias left
+  unresolved is matched by path suffix and flagged. A package's own name, `exports`, `main` and
+  `imports` resolve too.
+- It walks callers until nothing new is found (`--affected-tests-max-hops` now defaults to 100, was
+  4).
+- It says the selection is incomplete instead of returning a short or empty list as complete: no
+  diff source, a changed doc, data or config file, files the build left out or a limit cut, an index
+  older than the working tree, a reached `conftest.py` or framework handler no test names, a Rust
+  doc test, a deleted function, C/C++ file-scope changes, and definitions no call reaches (type
+  aliases, macros). A mistyped index directory or base ref is an error that says why.
+- Changed lines are read more exactly: build tags, shebangs and pragmas count as code, blank lines
+  and comments alone do not, a change inside one symbol seeds only it, and a change outside every
+  symbol walks the module and its importers (listed in `module_level_changes`).
+- Fewer needless selections: a method edit no longer selects every reader of its class, a call on a
+  library-typed variable no longer binds a repository method, guesses at common container methods
+  are skipped and counted, helper modules under test folders are walked through rather than listed,
+  and a source method named like a test no longer flags the selection.
+- On an index of a subdirectory the diff's paths are mapped to it. A Python package under `lib/` or
+  another top-level folder is an import root.
+- Much faster on large repositories (a sqlalchemy diff: 148 s to 16 s; zod over 5 commits: 1032 s
+  to 9 s).
+- `diff FROM TO` compares file hashes, so a body-only edit selects its tests, pairs renames only when
+  unambiguous and reports a removed edge under its old ids.
+- The step summary and warnings escape control characters and Markdown in file names, and
+  `--github-step-summary` without `$GITHUB_STEP_SUMMARY` writes the card to stderr.
 
-- Redaction now catches many more secrets written in source code: vendor tokens recognised by
-  their own prefix with no name beside them; `"password" to`/`->` pairs; UUID secrets in
-  comparisons and arguments; calls without parentheses; raw, triple-quoted and other decorated
-  literals; comparisons and assertions; annotation values, column defaults and getter bodies; and
-  names such as `aes_key` or `mnemonic`. Tokenizer settings and dotted reads like
-  `settings.API_KEY_V2` are no longer redacted.
-- Redaction now reads config, infrastructure, data and document files by their format. An unquoted
-  value in a line-based file runs to the next space, so a password holding `;`, `&`, parentheses or
-  quotes is no longer cut or missed (shell scripts and code are unchanged). Quoted keys with unquoted
-  values, `curl -u` passwords containing `@`, separator-less directives, CSV, `COPY`, column
-  `DEFAULT` and RST table values, children of a `credentials:` mapping, digit-only passwords and more
-  secret names are covered, and vault password, API key, token, `shadow` and `.yarnrc` files are no
-  longer indexed. Secret-store references, relative paths and `%env()%` placeholders are now left as
-  written. A `routing_key` is redacted only when it is one random token, so AMQP topic names
-  stay visible. `Procfile` commands, a password shaped like a call in documents, random values that
-  look like camelCase names and `"password" to` pairs split over lines are covered, and a redacted
-  value in a `{...}` or `[...]` list no longer takes the closing bracket with it.
-- GitHub Action: a set input is passed to the CLI even at its default, so it beats the repo's
+#### Secret redaction
+
+- Many more secrets are redacted: in config, data and document files, read by their format (keys
+  anywhere on a line, YAML blocks and lists, XML and plist elements, tables, SQL, Terraform,
+  Kubernetes, CI files, notebooks); on command lines (`curl -u`, `mysql -p`, `docker login`,
+  password and key flags, secret-manager commands, web-server directives); in source literals beside
+  a secret name, including defaults, fallbacks, comparisons, setters, headers and the arguments of
+  auth, JWT, HMAC, database and SDK calls; in URLs and cookies; and many vendor tokens by their
+  prefix.
+- Files that hold only secrets are not indexed (vault password, API key, token, `shadow`, `.yarnrc`
+  and names holding a token prefix).
+- Redaction no longer hides what only looks like a secret: types and references, placeholders
+  (`$VAR`, `${{ ... }}`, `op://`), slices, header, key and tokenizer names, numeric limits, version
+  pins, validation patterns and prose.
+- A found secret is also removed from comments, chunk text, the graph and `parse.cache.json`, without
+  renaming symbols spelled like it. `repo_read` no longer redacts its own cite header, and the
+  redaction tag's fingerprint is salted per process (a weak password was recoverable from it).
+- Redaction is much faster, and linear on long lines and repeated keys.
+- `query` redacts both halves of a private key split across two chunks.
+
+#### Call graph and symbols
+
+- A name binds only what the source can reach: no link to another class's method, another file's
+  private or unexported symbol, a test's local function, or a repository namesake of an external
+  import or runtime global (`JSON.parse`, `dataclasses.asdict`, `std::`). A call through a
+  parameter or local no longer links elsewhere, and no file imports itself.
+- Receivers are typed from declarations, fields (also inherited or declared in another file),
+  wrappers (`Arc`, `Option`, `unique_ptr`), return types of certain calls and pytest fixtures.
+  `unique_global_name` means exactly one definition, and guesses at common library method names are
+  low confidence.
+- Missing edges added across languages, among them re-exports and CommonJS forms, PHP traits and
+  aliases, Rust `use ... as` and trait defaults, Java static imports and records, `new X()` as one
+  edge to the class, Kotlin extensions, Ruby `super`, Lua modules, Go package imports (every file of
+  the package), Django `urlpatterns` routes and React components.
+- Missing symbols added (C/C++ methods, operators, macros and `typedef`s, C# members, Swift `init`,
+  Rust traits and aliases, TypeScript namespaces, wrapped or assigned JavaScript functions). No
+  symbol is named after a keyword or made from a forward declaration.
+- CRLF files resolve like LF ones, cp1252 files are decoded as such, and import resolution no longer
+  depends on Python's hash seed. `stats` hubs count only unambiguous calls, and tests and fixtures
+  are not entry points.
+- `--scip` matches a definition on the line of the name, so multi-line declarations resolve.
+
+#### Build, index and discovery
+
+- Builds are linear on large and minified files. `--parse-timeout` counts CPU time (a parse stuck
+  without using the CPU is stopped after 30 times the budget, at least 60 s), a parser that crashes
+  is counted and warned about, git calls no longer give up after 5 s on a busy machine, and a killed
+  build leaves no parse workers or staging folders.
+- `--incremental` is much faster (flask, one file changed: 5.6 s to 1.4 s), drops the cache when
+  reference or framework edges are turned off, and says when it drops `CO_CHANGE` edges.
+- `build --force` refuses the home directory, anything above it and any folder holding `.git`.
+  Without `--force`, a build refuses to delete `nodes.jsonl` (`--formats` without `jsonl`) or to
+  overwrite another source tree's index. Two builds into one `-o` re-check ownership under the lock.
+- Discovery indexes `env` folders (virtualenvs are found by `pyvenv.cfg`), does not follow Windows
+  junctions, adds up repeated `--include`/`--exclude`, keeps source first under `--max-files`, skips
+  PDF and similar files as binary, and counts what it cannot read.
+- `--git-history` is right on a subdirectory, a shallow clone and names holding quotes, and warns
+  when it finds no commits.
+- `index-status` verifies checksums (`[CORRUPT]`, exit 1) and no longer reads stale, or current,
+  when it is not.
+- A missing, damaged or wrong-shaped index or manifest, a directory or device where a file is
+  expected, an over-long path or a rejected output name gives a one-line error naming the fix.
+- An index capped by `--max-files` or `--max-bytes` no longer reads stale forever.
+
+#### Query, rag and MCP
+
+- `query` takes the index or repository first, as `rag` does, and both warn when the index is stale.
+  Commands that only read an index find `.r2g` from a subdirectory (an explicit `-o` is never
+  redirected). `index-status`, `stats`, `map` and `embed` take the index as a positional. `rag <source-dir>` builds into `<source-dir>/.r2g`,
+  refuses another repository's index and reuses a current one.
+- Packs find non-ASCII names and module constants, never hold a method and its class twice, cite only
+  the lines they show, and report what was left out (`omitted_chunk_count`, `budget_exhausted`,
+  `budget_unit`, `over_budget`), also with several `--index`. `--budget 0` means unlimited.
+- `rag --answer` exits 3 when the provider cuts the answer short, calls no model when the pack has no
+  code, and never prints or records credentials in `OLLAMA_HOST`, `GITHUB_SERVER_URL` or a Neo4j
+  URI.
+- MCP replies stay within `budget_tokens`, notes included, and say when results were cut.
+  `repo_neighbours` shows each neighbour under its surest link; `repo_blast_radius` also lists tests,
+  fixture users and other dependents, with confidence; `USES_FIXTURE` edges are listed and can be
+  walked; `--secret-dir` and `--secret-keyword` apply to every tool and resource.
+- The MCP server writes the `graph.sqlite` cache when it builds and reads it when it is current
+  (loading an index with 256 MB of edges: 17.9 s to 11 ms), and memoises redaction (a warm flask
+  pack: 691 ms to 9 ms).
+- A source line can no longer pose as a `### [cite: …]` header, `explain-path` no longer calls a
+  credential file indexable when its path holds `..`, and more hidden Unicode is detected.
+- `rag --index` honours `--edge-type` and `--expansion`, and `rag --vectors` on an index embedded
+  with `--embed-backend static` uses that backend.
+- MCP tools: `repo_find_symbol` takes qualified names and file paths, `repo_read` serves the
+  module-level lines other tools cite, `repo_path_between` reads a single `edge_types` string,
+  `repo_cache_stats` never builds, and rejected calls are audited as errors.
+
+#### CLI, GitHub Action and VS Code
+
+- One-line errors instead of tracebacks for bad refs, unreachable repositories, cut LLM or Neo4j
+  replies and models that cannot load; a closed pipe (`| head`) exits quietly.
+- `explain` takes names as `query` prints them. `doctor` warns when the `repo2graph-mcp` on `PATH`
+  does not start. `setup` fills an empty `.mcp.json` and exits 1 when no agent could be connected.
+- GitHub Action: a set input is passed to the CLI even at its default, so it beats the repository's
   config file, and `limit-policy: fail` (the default) now fails on a truncated index. `git-history`,
-  `secret-policy` and `max-call-candidates` default to blank; blank `secret-policy` still redacts
-  unless the config file asks for the stricter `exclude-file`.
-- GitHub Action: `incremental: true` with `repo:` no longer fails the build; it is ignored with a notice.
-- VS Code extension: build and status commands act on the folder the view shows; unsaved edits are
-  noted; a removed workspace folder's server is stopped; Index Status reports an incomplete or
-  damaged index.
-- `USES_FIXTURE` edges are listed in `manifest.json`, followed by `repo_path_between` when named, and
-  shown by `repo_neighbours`. Both MCP tools now cover the reference and framework edge types too.
-  Default retrieval still does not follow `USES_FIXTURE`.
-- The npm launcher's README states its version pin.
-- `diff --affected-tests` no longer silently misses tests for code run through a value, an instance
-  or an attribute: a callback or class held where nothing calls it by name (decorator arguments,
-  lists of classes, module-level instances, class bodies) is followed until a caller is found, an
-  edited class attribute selects the code reading it, and an edited protocol method such as
-  `__repr__` marks the selection incomplete. More selections are marked incomplete and more test
-  files are selected than before.
-- `diff --affected-tests` follows a JS/TS file that exports a name it imported to that file's
-  importers, and no longer counts a guessed caller as knowing who calls a Go standard-library
-  interface method such as `Unwrap`.
-- A Python function-local import with the enclosing function's name (`def pager(): from ._impl
-  import pager`) now links the call to the import, and no longer breaks calls to `pkg.pager()`.
-- `diff --affected-tests` no longer silently misses tests for a JS function bound with
-  `var up = require('./util').up`, or for a function held under an import alias as a parameter default.
-- `diff --affected-tests` walks callers until nothing new is found (`--affected-tests-max-hops`
-  now defaults to 100, was 4), so tests more than four calls away are selected.
-- `diff --affected-tests` follows a Go type whose method a standard-library interface names (`Open`,
-  `ServeHTTP`) to the functions that build it.
-- `diff --affected-tests` selects a test file the index does not hold, applies a readable jest
-  `testRegex` or vitest `include` instead of marking the selection incomplete, and forwards nothing
-  through a type-only import.
+  `secret-policy` and `max-call-candidates` default to blank; a blank `secret-policy` still redacts
+  unless the config file asks for `exclude-file`. `incremental: true` with `repo:` is ignored with a
+  notice instead of failing.
+- VS Code: commands act on the folder the view shows; unsaved edits are noted; Index Status reports
+  an incomplete or damaged index; a removed folder's server is stopped; late replies, stale cached
+  results and dead rows for external modules are gone; and a `repo2graph` inside the workspace is
+  never run on Windows.
 
-- The per-file parse budget (`--parse-timeout`) now counts CPU time, so a loaded machine no longer
-  drops ordinary files and builds a different graph; a parse stuck without using the CPU is
-  still stopped after 30 times the budget (at least 60 s).
-- Large files build much faster where many methods share a name, where classes form a deep
-  hierarchy, in Kotlin files with many imports and in Terraform `locals` blocks. A Terraform
-  local no longer takes the comment written above an earlier local.
-- A directory, FIFO, device or deeply nested file under a manifest, config or index name
-  (`go.mod`, `Cargo.toml`, `tsconfig.json`, `agent/nodes.jsonl`, ...) no longer crashes or hangs
-  a build or a query; a `go.mod` with a bare `module` line, and an unparseable jest or vitest
-  JSON config during affected-test selection, no longer raise.
-- VS Code extension: rows for external modules are plain text instead of links that only warned, and a late reply no longer replaces the message for the file now in the editor. Docs and the CLI help now say Django `urlpatterns` routes get `ROUTES_TO` edges, and the environment variable table, the MCP `kind` filter and the module table are corrected.
-- `diff --affected-tests` no longer selects every reader of a class when only the inside of one of its methods changed, and it now follows a module-level call through a longer dotted path (`app.u.build_table()`) and a Rust associated constant initialised by a call. It also no longer misses the tests reading a field deleted beside an edited method, a PHP class constant read from the same namespace without a `use`, or an edited Rust associated constant.
-- A name now binds only what the source can reach. A bare call no longer links to a method or nested type of an unrelated class, to another file's `static`, `private` or unexported symbol, or to a repository symbol that shares its name with an explicitly imported external one (Java, Kotlin, Scala, C#, Rust, C++, PHP, JS/TS and Ruby `Ext::X`); where an unseen base or import could still provide it, the edge is kept at low confidence. A declared receiver type now picks its own method over same-named ones, inherited calls resolve under bases with common names such as `Base` in C#, Scala and Swift, and Scala `new X()` and Kotlin `import a.b as c` calls now have edges.
-- A bare Go call now binds to the caller's own package (or a dot import), never to a same-named function of an imported package, so editing it selects its tests. Likewise a Swift module's and a C++ namespace's own declaration wins over an imported one, and a Java, Kotlin or C# `Foo.bar()` picks the `Foo` imported by name or else the one in its own package.
-- A PHP method a class gets from a trait now wins over the same name in its interface or parent.
-- Typed and qualified receivers narrow the candidates in PHP and Ruby and after Java `instanceof`; a PHP, Ruby or JS name bound to an external module no longer lands on a repository namesake, also through a subclass of an external base.
-- Calls that had lost their edge or confidence are back: Scala package object members, imported Kotlin extension functions, extensions of external types, Kotlin and Java classes with private members, Swift `.member()` calls, C# `a?.M()` and methods of same-named generic classes.
-- Secrets passed by position are now redacted: passwords typed into password fields in UI tests, literals given to password hashing and verification calls, HMAC keys (Go, PHP, Ruby, Python, .NET, Rust), `create_user`, Firebase sign-in and LDAP bind passwords, and the .NET and Ruby forms of an SSM `SecureString` parameter.
-- Secret redaction now covers C, Arduino and Go array declarations of password and pre-shared-key names, Jenkins parameter defaults, the Jinja default fallback under a secret key, SSM SecureString values written through the SDK (including Java-style builders, and calls with a nested `Tags` object) and kubernetes_secret maps wrapped in a function call. A long unbroken run of dotted key names no longer takes seconds per few kilobytes to scan.
-- `diff --affected-tests` no longer silently misses three changes. A change that reaches a Go
-  `init()` now selects the tests of its package and of every package that imports it. A C# static
-  field, constant or property edit is searched for in every `.cs` file, whatever its folder, and an
-  edited C# static constructor selects the code that uses the type, including bare reads after
-  `using static`. A deleted Go `init()` selects the same tests as an edited one.
-- Calling a local or a parameter in Go, Rust, Kotlin, Swift, Scala, C, C++ or C# (`cancel()` after
-  `ctx, cancel := ...`) no longer draws an edge to an unrelated symbol of that name, a bare Go or
-  Rust call no longer reaches a method, and Rust `Some`/`Ok`/`Err`/`drop` bind only a same-file or
-  imported definition. A written qualifier (C++ `a::helper()`, C# `N.MathUtil.Twice()`, Ruby
-  `Billing::Invoice.build`) now picks the one it names, the parts of a C# `partial` class are one
-  class, a Kotlin explicit import beats a wildcard, and Ruby `JSON.parse` or `YAML.generate` reach
-  no repository method.
-- Which names a function declares (Go, Rust, Kotlin, Swift, Scala, C, C++, C#) is now read off
-  the syntax tree at parse time instead of its text, so a type named in a pattern or function type
-  (`is Circle -> Circle(..)`, `(Item) -> Unit`) keeps its constructor edge, a `for`/`if` header
-  binding ends with its block, and large functions no longer take quadratic time. A Rust turbofish
-  call inside a macro (`Stack::<u8>::new()`) keeps its type.
-- A PHP `use A\B\Model as BaseModel` base is found by the namespace its file declares, so PSR-4
-  layouts keep certain `$this->` calls. A Rust `self.m()` sees the trait defaults of the type's other
-  `impl` blocks. Without go.mod, an in-repo import such as `myproj/util` links its package again,
-  so affected-test selection follows calls into it.
-- Secret redaction closes more leaks: qualified key names in XML elements and name attributes and in dotted property keys; a PyJWT signing key passed by keyword, or behind a comment inside a multi-line call; every value in a Terraform Kubernetes secret's data maps; C `#define` names holding PSK, salt, pepper or ending in AUTH; camelCase secret command-line flags; and values stored by an SSM SecureString parameter, a secret-store `secrets set` or `vault write`.
-- Secret redaction covers more shapes: names where `key` follows a qualifier (server, jwt, app, webhook, session and the like); C and Arduino `#define` values; value attributes in Terraform secret blocks; literal secrets passed to JWT sign, verify, encode and decode calls; values handed to secret-manager commands and npm or yarn token settings; `net user` passwords; Stripe test keys; literals piped into upper-case secret names; and Go or host-and-port DSN passwords that contain `@`. The parse cache format changes, so the next build reparses.
-- `diff --affected-tests`: URL, route-name and management-command tests are found for every handler the walk reaches, not only the edited function and its direct callers, and Django literal paths are read from `urls.py` without framework edges; a reached handler no test names by URL or route name marks the selection incomplete. A test file another test imports is no longer reported as registered with a framework, and a module-level arrow or function expression in JS/TS is a definition, not a module-level value.
-- `diff --affected-tests`: a `urls.py` with no `urlpatterns` is no longer read as a Django URL table, so a helper module of that name stops marking the selection incomplete, and a handler registered in Laravel `routes/api.php` is now matched by tests that request it under `/api` as well as by the bare path.
+#### Packaging and CI
 
-- Secret redaction covers more forms: any command-line flag whose name holds a secret word (passphrase, auth key, account key and the like, with a space or an equals sign); XML elements whose name or key attribute names a secret and carry a value attribute; Windows setx, set and PowerShell environment assignments; literals piped into a secret store; and vendor tokens after a unicode, hex or double percent escape. Several redaction passes that were quadratic on long one-line files or repeated YAML keys are now linear. The parse cache format changes, so the next build reparses.
-- `diff --affected-tests` no longer reads another tool's flag values, loader modules or
-  coverage globs in package.json scripts as test paths, and a file wrongly taken for a test no
-  longer hides the tests that import it. PHPUnit coverage directories and Gradle production
-  source sets are not tests, a change to a karma global script is reported as incomplete, and
-  `index-status --check` rejects a manifest format that `query` cannot read.
-- A local assigned from a call (`r := NewRouter()`) no longer borrows the type of a same-named local in
-  another function, which made a wrong 1.0 `CALLS` edge. It takes the callee's declared return type when
-  one repository function has that name and writes it, and is untyped otherwise. A field (`this.db`,
-  `self.db`, `$this->db`, Go `c.db`) is typed only by its owner's field declarations, never by a local.
-- `index-status -r` with a path that does not exist is an error instead of reporting every indexed file as removed.
-- `diff --affected-tests` no longer returns a silently short list for more runner settings: PHPUnit testsuite `<file>` entries, paths, globs and configs given to mocha, jest or vitest in package.json scripts, files with `@Test` or under a declared directory in a custom Gradle source set, the pytest `python_files` override in `addopts`, and Cargo `[[test]]` paths. A runner argument it cannot apply marks the selection incomplete.
-- Secret redaction follows structure instead of single shapes: quoted and `:=`/`:` placeholder defaults; everything nested under a secret-named YAML key, including `name`/`value` entries in either order and values behind anchors or tags; secret CLI flags in array and list form (redis requirepass and masterauth, ssh-keygen passphrases); `$(echo ...)`, backticks, here-strings and tuple assignment; and vendor tokens after a literal `\n` or a percent escape. Type annotations such as `token: CancellationToken,` and references such as `jinja2.pass_context` are no longer redacted. The parse cache format changes, so the next build reparses.
-- Call resolution by receiver type: field types are read from the class or struct wherever it is declared (C++ headers, other Go files in the package, Rust structs, base classes); PHP typed and promoted constructor properties; smart pointers and wrappers (`unique_ptr`, `Arc`, `Mutex`, `Option`, `T* const`, `.lock().unwrap()`); Go grouped declarations; a variable typed in another function no longer outranks the enclosing function and class fields; an external type such as `strings.Builder` no longer binds a repo type of the same name.
-- Receiver typing reads each file and class once per build instead of once per calling function, so large files build as fast as before. `v = New()` with a repo function no longer counts as a declared type, and a wrapper's own methods (`Lazy.isInitialized`, `weak_ptr.expired`, `Mutex.into_inner`) no longer resolve to the wrapped type.
-- `diff --affected-tests` tolerates runner configs of any JSON shape (a list where an object was expected, wrong-typed `addopts` or `python_files`) instead of crashing.
-- `build` and `diff` no longer crash with a `RecursionError` on a deeply nested `package.json`,
-  `tsconfig.json` or runner config.
-- `build --incremental` discards the parse cache when an option is turned off (reference or
-  framework edges), instead of keeping what it added.
-- In a git work tree, a junction pointing back into the repository no longer indexes the same
-  files many times.
-- `index-status` reports an index with a different parse cache format as stale, not current.
-- `rag`: a graph neighbour larger than half the token budget is shown compressed instead of crowding the answer and every other neighbour out of the pack.
-- Secret redaction: a string literal that looks like a value is redacted in any statement naming a secret (setters such as `set_password(...)`, comparisons, credential constructors, collections under plural secret names, `Authorization` headers without a scheme, Spring XML `<property name="password">`, wrapped literals such as `b64decode("...")`), with guards for messages, key names, placeholders and environment-variable names; fewer false positives in Go code; long `sk-...` documentation file names are indexed again.
-- `diff --affected-tests` selects or flags tests behind files a test-runner config references: CRA `src/setupTests`, Django settings, Playwright `globalSetup`, Mocha `require` hooks, PHPUnit `bootstrap`, Angular `src/test.ts`, and applies PHPUnit `suffix`, Mocha `spec` and Playwright `testMatch` patterns; `path.resolve(__dirname, ...)` config entries are read; a function named in Markdown no longer marks the selection incomplete.
-- Call resolution: a function exported in a shorthand object (`export const helpers = { wrap }`) is reached through `helpers.wrap()`; Rust lifetimes no longer change the graph between redacted and unredacted builds; std and external-crate paths (and aliases of them) never bind repo types; Kotlin bare calls bind top-level functions only when imported or in the same package; Ruby `A::B < A::C` headers and `X.new` resolve to the right class; C#/Java fluent `.Retry()` never targets a class named `Retry`; a Kotlin function with two `object : X by y() {}` expressions keeps its class.
-- Secret redaction: route paths (and the route node ids built from them), Kubernetes `Secret` manifests in JSON, `kind: List` items and flow style, cookie values in header dicts, `document.cookie` and curl's cookie options, SQL `IDENTIFIED BY`/`PASSWORD` and secret columns of seed `INSERT`s, Markdown table rows naming a secret, JSX/HTML attributes (`token={"..."}`, password-input values, `<meta name="api-key">`), values after YAML tags (`!vault`, `!Ref`), `chpasswd`, netrc, `sudo -S` and token-on-stdin shell forms, a password flag and its value on separate list lines, and `pscp -pw`, `ldapsearch -w`, `zip -P`, `lftp -u`, `net use`. String literals no longer reach the parse cache through call receivers, bases or other call facts. A file whose path holds a known token prefix (`ghp_`, `sk_live_`, `AKIA`, ...) is skipped like a secret-named file, and such a token inside a symbol name is redacted. Fewer false positives: `$PWD:` volume mounts and `{budget}` template fields are no longer redacted. Hidden Tag characters escape to a JSON surrogate pair.
-- `diff --affected-tests` no longer misses silently: Gradle tests with any class name, Spring `@SpringBootTest`/`@ContextConfiguration` tests for a changed bean, .NET `UnitTest/` folders, bats tests that run a changed script, pytest fixtures loaded through `pytest_plugins` or `-p`, markdown doctests matched by pytest's doctest glob, Rust test files loaded by `automod::dir!`/`include!`/`#[path]`, TS types whose name starts with `$`, and constructors (reached through their class). jest/vitest setup files are never reported as tests; a change reaching one selects its project's tests. It flags the selection incomplete for files the build excluded or skipped, C/C++ file-scope changes, unresolved jest `modulePaths` and vite alias imports, and edits to type aliases, macros, signatures and other definitions no call reaches. On a large TypeScript repository it runs in seconds instead of minutes (zod, 5 commits: 1032s to 9s) with the same selection.
-- Call resolution: Java, C# and C++ `new X()` / `X()` is one 1.0 edge to the class, not a split with its constructors; a call with a non-`self` receiver no longer prefers the caller's own class, and an untyped receiver no longer binds another class's method at 1.0; PHP bare calls never bind a method; Kotlin bare calls bind only the enclosing class and its bases (same-package bases included); `std::` calls bind only inside `namespace std`; Ruby constant receivers bind only that class; JS/TS `recv.m()` never binds another file's free function unless `recv` is that module; Rust `T::m()` on an external type, turbofish paths and `self.m()` stay on the right type, and modules and traits are never call targets; Java chained JDK results and `this.m()` under a JDK superclass no longer bind repo methods at 1.0; Lua stdlib tables never bind repo fields.
-- Extraction: Swift `extension` no longer declares a type; Rust `impl<T> W<T>` is `W`, and type aliases, unions and `macro_rules!` are symbols; C/C++ function-like macros, C++ `namespace a::b`, Go `var F = func(){}`, Scala `type` and `given`, anonymous JS `export default`, `const x = debounce(...)`, TS `declare` signatures, PHP `?->` calls, Ruby `attr_*`/`define_method`/`alias` and paren-less calls to a same-class method; Python `@overload` stubs no longer split calls. Interface and trait method signatures are `method_signature` symbols that calls never target. Types inside Swift and C# `#if` blocks and behind C++ export macros (`FMT_EXPORT`) are no longer lost, and no symbol is named after a keyword.
-- CLI: `rag` with an unreachable repository or a mistyped path prints one error line instead of a traceback; `query` before any build suggests a command that works; `doctor` on a missing path fails; `stats` on a corrupt `stats.json` reports a corrupt index; printed `doctor` hints are quoted. Discovery skips an index built without `jsonl`.
-- VS Code: the extension host itself sets `NoDefaultCurrentDirectoryInExePath` (libuv reads it from the parent process), and the navigator drops a cached neighbourhood when the index is rebuilt.
-- Symbols and imports for common constructs that produced none: C++ reference-returning functions, operators and out-of-line methods, `typedef struct`/`union`; C/C++ `#include` resolved against the including file's directory and path; C# constructors, enums, properties, operators, indexers, delegates; PHP traits, enums, grouped `use A\{B, C}` and `require`/`include`; Ruby `include`/`extend`/`prepend`; Bash `source "$(dirname "$0")/lib.sh"`; Swift `init`/`deinit`/`subscript`, protocol requirements and `import Module`; Java static, wildcard and nested-class imports and `@interface`; Kotlin package-level imports; Scala selector imports, abstract defs, enums and package objects; Lua functions assigned to variables and fields; Rust `self::`/`super::` from a non-`mod.rs` file and grouped `use a::{b, c}`; Go type aliases; TS namespaces and abstract methods; JS object-literal function properties and class expressions; Python `metaclass=` no longer recorded as a base class. The parse cache format is 39, so existing indexes re-parse once.
-- `diff --affected-tests` selects tests it silently missed: Rust in-source tests under any `#[cfg(test)]` module or `#[...::test]` attribute (flagged incomplete, as inline tests were), Go/Kotlin/Swift/Scala package-level constants, variables and types, per-package pytest configs in a monorepo, `.pytest.ini`/`pytest.toml`/`[tool.pytest]`, `python_functions`, doctests when pytest collects doctest modules, and Cypress `*.cy.*` / `*.e2e-spec.*` specs; a custom jest `testMatch` or vitest `include` flags the selection incomplete.
-- `rag` finds the definition when the question names a module-level constant or class; names with combining marks (`नाम`) are searchable; `rag --index` honours `--edge-type` and `--expansion`; every index path warns when the index is stale; a piece of a cut long line is cited as a fragment. The search index format is `bm25-2`, so cached postings rebuild once.
-- `build --include`/`--exclude` repeated on the command line accumulate instead of keeping the last; a closed stdout pipe (`| head`) exits quietly on Windows; printed follow-up commands quote paths with spaces; corrupt-index errors name the rebuild command; `explain` prints a file node's path without `:?-?`.
-- MCP: the `stats` and `manifest` resources hide paths under the server's `--secret-dir`/`--secret-keyword`; `repo_neighbours` neither walks through nor starts from hidden nodes, and on a hub it scans the hub's edges once (10 s to well under 1 s with 12,000 callers); `repo_read` stays under its ceiling when a stale note is added.
-- VS Code: the extension never runs a `repo2graph` executable checked into the workspace on Windows.
-- An index built without `jsonl` is no longer reported corrupt by `index-status` and can be rebuilt; CommonJS files with many exports parse in linear time again; a Rust `pub use ... as` alias resolves through its module; secret redaction no longer redacts prose, code references (`process.env.X`), placeholders, or numbers under count keys (`total_tokens`).
-- `build --formats html` (or `graphml`, `overview`) into a directory that already holds an index refuses instead of silently deleting its `nodes.jsonl` and `edges.jsonl`; add `jsonl` or pass `--force`.
-- `build --force` refuses the home directory, any directory above it, and a directory holding a `.git`, as it already refused `.git` itself: `--force` empties the output directory.
-- `index-status` checks the artifacts' checksums and reports `[CORRUPT]` (exit 1) for a truncated index instead of `[CURRENT]`.
-- `--include` is applied before the secret-directory test, so the "not indexed" note no longer counts files the include never selected.
-- `diff --affected-tests`: an edit to a build tag (`//go:build`), shebang or pragma comment is no longer read as comment-only; `git diff` gets `--`, so a file named like the revision no longer breaks it; a rename is paired only when unambiguous on both sides; an `incomplete` mark on passed-in spans is kept; a non-table pytest TOML value no longer raises; names in the text PR summary are escaped.
-- Secret redaction covers YAML values on the next line or in a `|`/`>` block, triple-quoted values under a secret name, `client_secret`/`refresh_token`/`id_token`/`passwd`/`pwd` in URLs and fragments, signed-URL signatures (`sig=`, `X-Amz-Signature=`, `X-Goog-Signature=`), `Cookie`/`Set-Cookie` values, and 4+ digit numbers or nested values under a secret key. The redaction tag's fingerprint is salted per process (a weak password was recoverable from it) and its key name is escaped; a lone surrogate no longer raises.
-- Hidden-Unicode detection covers Unicode Tag characters, soft hyphen, U+034F, U+180E, U+2065, U+3164 and variation selectors (except the emoji presentation selectors U+FE0E/FE0F).
-- Import resolution no longer depends on Python's hash seed: duplicate Cargo crate names and a shared tsconfig alias resolved to different files on different runs.
-- Build time is linear again on files with thousands of functions or `require()` calls (a 4000-function file: 58s to 3s) and on long lines with generics; a file deleted mid-build no longer raises out of `build()`.
-- Rust `use crate::m::f as g; g()` resolves through the imported module, as the unaliased form does.
-- `CONTRIBUTING.md` counts fifteen example repositories, and `examples/ATTRIBUTIONS.md` covers nvm and terraform-aws-vpc.
-- `query`, `rag` and MCP search find non-ASCII identifiers and paths (`数据处理`, `café_ouvert`): the search tokenizer was ASCII-only, so they returned nothing.
-- `rag --edge-type` is case-insensitive and rejects an unknown type; before, `calls` or a typo silently turned graph expansion off.
-- `diff --base-commit` with a bad ref shows git's reason (`unknown revision`), and a missing `-r` directory says so, rather than a git argv dump or a misleading git-version hint.
-- Graph `diff` reports a removed edge under the ids it had in the old graph; after a file move it showed the new file as the source of an edge from the old one.
-- `fn.call()`, `fn.apply()` and `el.addEventListener()` on a receiver of unknown type are low-confidence guesses at a same-named repo function, not 1.0 calls; and `map.get(k)` keeps an imported `get` at 1.0 only when the file imports that name, not merely its module.
-- `diff --base-commit --affected-tests` with an index older than the working tree sets `truncated` (reason: the index is older than the working tree), so the documented CI recipe runs the full suite instead of a selection that may miss tests. `resolution_kind` values are now documented in docs/architecture.md, and `static_type` counts as a scoped call.
-- A member call on a receiver declared or built with a type (`Helper _helper;`, `pet: Pet`, `const s = new ParseStatus()`) is no guess when that type holds the method.
-- Rust `io::Error::new()` after `use std::io` is std's, and `Config::default()` beside its own `struct Config` binds to that one, not a namesake elsewhere.
-- In JS and TS, `z.string()` on a receiver that names no home for it is a low-confidence guess at a neighbouring class's `string`, not a confident call, as in Java, Kotlin and C#.
-- `app.before_request()` stays a confident `unique_global_name` call when the name's other definitions are nested functions, which no attribute call reaches.
-- A Java or Kotlin static import of a repo method binds its bare calls again, and a class's own same-named method wins over an external static import.
-- C# treats only well-known .NET types (`Task`, `Math`, `Path`, ...) as external call receivers, so an inherited `Context` property's calls bind again.
-- A Rust path call is external only through `std::`/`core::`/`alloc::` or a std type the repo never defines; a `use ... as` alias falls back to name resolution.
-- `Child.parentStatic()` falls back to name resolution when one of `Child`'s bases is not the repo's.
-- Rust `File::open()` and `HashSet::new()` no longer bind to a same-named method of the caller's own type: a path call names its type, and one the repo never defines is std's or a crate's.
-- A Go member call `r.Context()` never binds to a `Context` struct.
-- `diff --base-commit` warns when the index is older than the working tree: changed lines are matched to the index's symbols, so a stale one flags the wrong ones.
-- Java, Kotlin and C# `Type.method()` calls bind only that type's methods, never a same-named method of the calling class or directory (`Response.success()` no longer lands on the test's own `success()`); a type with no such method, or a library type like `Task`, is an external call.
-- A Java or Kotlin call of a name static-imported from a package outside the repository (`assertThat` from Truth) is an external call, not a repo method of the same name.
-- A Java, Kotlin or C# `x.m()` on a receiver that names no home for `m` now guesses at a same-directory method of another class at low confidence, not 1.0. A same-class or same-file match is still taken at 1.0.
-- A class never gets an INHERITS edge to itself (`class HttpException extends retrofit2.HttpException`, `PredicateBuilder : PredicateBuilder<object>`).
-- A build no longer hangs for minutes on a minified JS file: every symbol on its one long line had that line as its body, and the secret scan reran on it per symbol.
-- `diff --base-commit` and `--pr-mode` no longer mark every symbol of a file modified when a function is added with blank lines around it: blank added lines are module-level lines of no symbol.
-- A bare Python call of a name the file never imports no longer resolves as `imported_symbol` at confidence 1.0 because another name came from the same module.
-- `x.f()` on a receiver that names no home no longer binds to a top-level Python, Go or Rust function.
-- `-o` refuses any `.git` directory, not only the indexed repository's own: a linked worktree's gitdir lives in the main checkout's `.git/worktrees/`.
-
-- A Python call through an imported external module (`dataclasses.asdict`,
-  `datetime(...).isoformat()`) or an external dotted base class (`urllib.request.Request`)
-  no longer binds to a same-named repo function or class at confidence 1.0.
-- `unique_global_name` is reported only for a name with one definition in the repository; one
-  survivor of several is `ambiguous_global_name`, and on an unrelated receiver a low-confidence
-  guess (axios `session.request()` had `candidate_count` 51 and "unique").
-- A bare JS/TS package import (`from 'react'`) no longer binds to a same-named repo file
-  (`src/react.ts`, which then imported itself); a tsconfig/jsconfig `baseUrl` now resolves
-  `components/App` under it, as TypeScript does. No file imports itself in any language.
-- JavaScript/TypeScript functions wrapped in `as`, `satisfies`, `!`, or a module-level
-  `memo(...)`/`forwardRef(...)`-style call are symbols: zustand's `create` and `createStore`
-  were missing, so 204 calls to them read as external.
-- A directory named `env` is indexed: it was skipped by name as a virtualenv, which dropped
-  axios's `lib/env/`. A virtualenv of any name is still skipped, by its `pyvenv.cfg`.
-- JavaScript/TypeScript `obj.prop = function ...` / `= (...) => ...` definitions (CommonJS
-  `res.send = function send()`, `exports.x = ...`, `Foo.prototype.bar = ...`) are symbols, so
-  the calls inside them have a caller: Express's `lib/` went from 129 to 234 symbols.
-- A Go import resolved through `go.mod` links every non-test file of the imported package
-  (up to 100), not the alphabetically first one: "who imports `command.go`" in cobra answered nobody.
-- A secret in a template literal under a quoted key (`` { 'secret': `...` } ``) is redacted, as the
-  same value in `'...'` or `"..."` already was.
-- Secret redaction is about 2.7x faster on source files and 2x on chunks, with byte-identical
-  output: a rule that cannot span lines scans only the lines holding its literals, and
-  bounded multi-line rules only the lines around them.
-- `build -o <repo>/.git` is refused even with `--force`: it replaced the repository's history.
-- `build --no-chunks` writes an empty chunk set, so `query`, `rag` and `doctor` read the
-  graph-only index instead of failing on a missing `chunks.jsonl`.
-- `setup` fills an empty `.mcp.json`, and exits 1 without "Restart your agent" when no
-  agent could be connected.
-- Calls of common Ruby, Rust, Fetch-API and JVM-iterator methods (`respond_to?`, `fetch`,
-  `as_ref`, `unwrap`, `clone`, `text`, `next`, Go's `Error`/`String`/`Execute`, ...) on a receiver of unknown type are marked
-  `untyped_receiver` at low confidence, as `get` and `append` already were. They bound to a
-  same-named repo function at confidence 1.0: production `Option::as_ref` to a test helper.
-- A question naming `Class.method` (or `Type::fn`) ranks that definition above same-named
-  methods of other classes, test fakes among them.
-- C/C++ `struct T *x;`, `enum E f()` and `struct S;` no longer create struct/enum symbols:
-  only a definition with a body does.
-- `repo2graph github` with a wrong repository or `--ref` prints the clone error, not a traceback.
-- `explain` and `map` on a missing or corrupt index name the problem, as `query` and `rag` do,
-  instead of a traceback.
-- `build --formats ''` is refused: it published an index with no artifacts over a good one.
-- `repo_read` past the end of a file cited one line more than the file has.
-- A source line starting like a `[cite: ...]` header after `\r`, U+2028 or another line break
-  other than `\n` is disarmed in `rag` packs and `repo_read`, as one after `\n` already was.
-- `docs/cli.md` no longer calls `doctor --json` safe to paste in a public issue: it holds
-  absolute paths. `bug-report` is the bundle for that.
-- Secret redaction slowed builds badly: on sqlalchemy it took more than half the build time.
-  A rule now skips any text that lacks every literal its matches must contain. The literals
-  are read from the rule's own regex, so no match can be missed. Keyword-line scanning is
-  limited to rules that cannot span lines. Together these make redaction about three times
-  faster on real code, with the same output on the regression repos. The Terraform
-  `variable "x_password" { ... default = "X" }` form, which the keyword-line scan had cut
-  short, is redacted again.
-- A GitHub, Slack or other vendor token assigned to a name like `pass_through` was left in clear
-  by the weak-password-name filter; the filter now applies only to generic password matches.
-- A PEM key written as short quoted string fragments is redacted, and a long run of backslashes
-  before a quote no longer makes the escaped-quote scan recurse.
-- A Rust macro call's receiver is redacted before it is shortened for the parse cache.
-- `rag` no longer auto-refreshes an index built with CLI-only `--secret-dir` or
-  `--secret-keyword` (the refresh would drop them), and rebuilds an auto-built index whose
-  secret filters differ from the ones asked for.
-- `explain-path` excluded a binary document (`.pdf`, `.docx`) only after reading it; the extension
-  alone now decides.
-- A Go import alias binds its alias, not the package leaf; a Rust `pub use ... as` alias no longer
-  binds a call in a JavaScript file of the same name.
-- An index capped by `--max-files` read as stale on an unchanged tree; freshness now picks the same
-  first files the build kept. A malformed `index.state.json` no longer crashes a query.
-- package.json `#imports` resolve inside the importer's own package in a monorepo.
-- A one-line function kept only its signature in a chunk; a residual read of a file that got shorter
-  ran past its end.
-- An MCP page that came back empty said to continue with `next_cursor` when there was no next page.
-- `diff --affected-tests`: a comment-like line inside a string or a Rust `///` doc comment no longer
-  marks a hunk as inert, an edited dunder method keeps its class seeded, and a deleted function whose
-  name the working tree still defines at that place keeps its deletion warning.
-- The MCP server reloads an index whose SQLite graph is from a different build than its manifest.
-- Redaction missed these secret values:
-  - An XML secret element with attributes, a `<Value>` child or a short tag name: FileZilla
-    `<Pass encoding="base64">`, WS-Security `<wsse:Password Type=...>`, Windows unattend
-    `<AdministratorPassword><Value>`, `<pwd>`, `<SecretKey>`, `<keyPass>`.
-  - An element value split across lines.
-  - A plist `<data>` value, a `.resx` `<data name="ApiKey"><value>`, and Android
-    `google_maps_key`.
-  - A vendor key named for its service: `consumer_key`, `subscription_key`,
-    `Ocp-Apim-Subscription-Key`, OpenWeatherMap `appid`, `x-functions-key`, `weatherKey`.
-  - A CloudFormation password parameter's `Default:`.
-  - Bare xAI, Replicate, Notion, Doppler, Mapbox-secret and Terraform Cloud tokens.
-- Redaction no longer hides these values:
-  - design tokens, prices and labels in a table column headed `Token`
-  - table cells holding spaces
-- A run of underscores no longer makes redaction take quadratic time.
-- `affected-tests` missed these tests:
-  - The tests of code reading an edited class attribute or enum member (`Cfg.MAX`,
-    `Color.Red`) when no method changed.
-  - The tests of a method passed through a typed receiver (`mapper::toDto`,
-    `xs.map(this.mapper.toDto)`).
-  - The users of an edited Go interface or type constraint.
-  - The tests of a module loaded by `importlib.import_module("app.x")`.
-- `affected-tests` no longer reads a Kotlin primary constructor as a framework base, so the
-  selection is no longer marked incomplete for that reason.
-- An unresolved alias import in a monorepo now matches only files of its own package.
-
-- `affected-tests` returned an empty selection, marked complete, for a TypeScript path alias
-  kept outside the root `tsconfig.json`. Aliases are now read through `extends`, through the
-  `references` of a solution config (Vite's `tsconfig.app.json`), and from an Nx
-  `tsconfig.base.json`. An import through an alias the index never resolved (Vite
-  `resolve.alias`, Jest `moduleNameMapper`) is matched to the edited file by path suffix,
-  with an incomplete note. A Java, Kotlin or C# call on a variable declared with a library
-  type (`List<String> xs; xs.add(s)`) no longer binds to a same-named repo method, so editing
-  `Calc.add` stops selecting every test that adds to a list. An inferred (`var`, `val x =`),
-  `Object` or `Any` receiver is still a guess and is kept. A Go method implementing an
-  interface no longer marks the selection incomplete, and a Rust function with a doc test
-  now does, since `cargo test --doc` is what runs it.
-- Redaction missed URL credentials with an empty user (`rediss://:X@host`, `nats://:X@h`),
-  spaced labels (`"API Key": "X"`, `Secret Key: X`), salts and peppers (WordPress
-  `NONCE_SALT`, `HASH_SALT`, `'salt' => 'X'`), Wi-Fi and IPsec pre-shared keys (`psk=`,
-  `: PSK "X"`), a password or API-key column in a CSV, TSV or Markdown table, and labelled
-  values in documents (`**Password:** X`, `<b>Token:</b> X`, ``the password is `X` ``). It
-  no longer hides an unquoted 1Password reference (`DB_PASSWORD: op://vault/item/password`).
-  Crafted one-line inputs (`token: ` repeated, a key followed by a megabyte of spaces,
-  `password=` repeated) took 10 to 14 seconds per megabyte and now take under 6.
-- `affected-tests` missed tests that reach code by name rather than by call. A test file
-  naming the edited class (Java `Repo.class`, Kotlin `Greeter::class`, C# `typeof(Greeter)`,
-  or a Ruby constant in a spec, as `RSpec.describe Author` with `create(:author)`) is now
-  selected. A Django view reaches the tests that `reverse("item-list")` or `url_for` it and,
-  with `--framework-edges`, those requesting its URL prefix (`client.get("/shop/")`); an
-  edited `management/commands/restock.py` reaches `call_command("restock")`. An ambiguous
-  Java/Kotlin call keeps only the candidates in the caller's package or its imports, so
-  `a.run(1)` in `com.a` no longer selects the tests of an unrelated `com.b.B.run`. A method
-  inherited from a class that is never imported is still kept, and so is every candidate
-  when none is visible. A Spring handler (`@RequestMapping("/api")` plus `@GetMapping("/pay")`)
-  and a Laravel controller method named in `routes/*.php` reach the tests requesting their
-  path (`rest.getForObject("/api/pay")`, `$this->get('/cart/1')`), without `--framework-edges`.
-- `affected-tests` marked a selection incomplete because a Python source method was named
-  like a test (Flask's `Flask.test_client`). pytest collects no file outside `python_files`,
-  so only other languages' in-source tests (Rust `mod tests`) now count.
-- A Python package kept under `lib/` (SQLAlchemy's `where = ["lib"]`) was never an import root:
-  `from sqlalchemy.orm import Session` stayed unresolved, `s = Session(); s.add(x)` lost its
-  receiver type, and `affected-tests` dropped the tests calling `Session.add`. Every top-level
-  folder that holds a package is now a root, checked after the importing file's own folders so
-  side-by-side trees (`python2/pkg`, `python3/pkg`) each import their own copy.
-- `affected-tests` dropped a test that passes a re-exported function as a value
-  (`CliRunner().invoke(cli)` with `cli` from the package `__init__`): it found the test as a
-  user but never recorded it. A module-level registry (`HANDLERS = {"up": f}`, even in a
-  small file with no chunk for module code) is no longer credited to the next function
-  below it. Reaching a constructor no longer walks up to its base class's `__init__`, which
-  had pulled in the tests of every sibling exception class.
-- `affected-tests` follows more value uses and Rust layouts: a function held in a
-  module-level registry (`HANDLERS = {"up": fmt}`, with an incomplete note since every
-  importer is walked), a qualified reference (`key=fmt.fmt_lower`), a Java/Kotlin method
-  reference (`Fmt::shout`), a reference through an `__init__.py` or barrel re-export, a
-  decorator argument (`@click.option(callback=f)` belongs to the decorated function), Cargo
-  workspace member crates (`use my_core::shout`), and multi-file test targets
-  (`tests/integration/main.rs` with `mod helpers;`). A deleted method is matched by its old
-  line, so deleting `Request.summary` no longer seeds `Response.summary` in the same file.
-- `affected-tests` missed tests silently in four ways. A function passed as a value
-  (`xs.map(fmt)`, `map(fmt, xs)`, C# `Sum(Calculator.Gross)`) now reaches the tests of the
-  code that passes it. A Rust crate-root `pub use` re-export and a `mod common;` test helper
-  now reach the integration tests that use them. A deleted function seeds the walk when the
-  index still holds it, and otherwise selects the tests naming it with an incomplete note.
-  Deleting a whole function no longer marks every symbol in its file as modified, which had
-  selected the entire suite.
-- Redaction missed a secret stored as a key/value pair: Postman environments and
-  collections (`{"key": "api_key", "value": "X"}`), Azure ARM parameters
-  (`"adminPassword": {"value": "X"}`), CloudFormation `ParameterKey`/`ParameterValue`, CI
-  `- key:`/`value:` lists, SSM exports and `aws ssm put-parameter --name ... --value X`. It
-  no longer hides a TypeScript non-null env read (`process.env.AUTH_SECRET!`) or a header
-  name constant (`API_KEY_HEADER = "X-API-Key"`).
-- `affected-tests` silently missed tests when the walk reached a method nothing calls by
-  name, such as a `@property`, a TypeScript getter, a protocol dunder (`__exit__`,
-  `__iter__`) or a handler in a class-level dispatch table. It now continues through the
-  class's users. A method passed as a value (`map(self._norm, xs)`,
-  `mux.HandleFunc("/x", h.List)` in Go) now reaches the tests of the code that uses it.
-- `affected-tests` silently missed tests in four more common shapes, now handled:
-  - a closure inside a decorator factory (`route` returning `decorator`); the walk now
-    continues to the enclosing function.
-  - a class built only by a factory (`cls(...)` in a classmethod, Rust `Type::new()`,
-    Java `Money.of`); the walk now follows the factory's callers.
-  - a React component rendered as `<Button />`.
-  - `@app.before_request` above a nested `def before_request` in two tests. Each was
-    resolved to the other test's nested function instead of `Scaffold.before_request`.
-    An attribute call no longer resolves to a function nested in another function.
-- A value use was dropped whenever the user's own chunk header named the edited file
-  (`# calls: src/core/Button.tsx::...`).
-- `affected-tests` adds a `module_level_changes` field, and the text output adds a
-  matching note, listing files changed outside any function or class, where every
-  symbol counts as modified.
-- Redaction missed passwords in compose healthcheck arrays (`"-pX"`, `"-a", "X"`,
-  `"-P", "X"`) and on `sqlcmd`, `bcp`, `mongosh`, `twine` and `mosquitto_pub` command
-  lines. It also missed:
-  - an AWS secret passed right after its `AKIA` id.
-  - a Telegram token inside an `api.telegram.org/bot...` URL.
-  - `basic_auth=`/`http_auth=` tuples, `PlainCredentials`, `PlainTextAuthProvider`,
-    `HttpBasicAuthenticator` and `CURLOPT_USERPWD`.
-  - `AuthenticationHeaderValue("Bearer", X)`.
-  - java-jwt/jjwt/`SecretKeySpec`/Go `SignedString` keys.
-  - Gradle `buildConfigField ... '"X"'`.
-
-  It no longer hides an image version tag (`sealed-secrets-controller:v0.24.0`) or a
-  storage-key label that spells its own secret word (`TOKEN_KEY = "myapp.auth.token.v1"`).
-- The graph now has edges for a React component rendered as `<Button />` and for calls
-  inside Rust macro arguments (`assert_eq!(render("1"), ...)`). Before, `affected-tests`
-  lost a render chain after one hop and missed most Rust test bodies.
-- `affected-tests` no longer stops silently in three other cases:
-  - at methods that call only each other (`get_source` and `_get_source_fast`).
-  - at a handler a decorator registers (`@bp.route`, `@app.task`); it now walks to the
-    code that imports the handler's module, such as the app factory.
-  - at a class only a framework builds (a Django view routed by `as_view()`).
-
-  The last two are named in the incomplete note.
-- Removed the optional Rust core (`rust-scanner/`, `repo2graph._native`). No wheel, image
-  or launcher shipped it; the pure-Python path, which every install already ran, is now
-  the only one. `REPO2GRAPH_NO_RUST`, `make build-rust`, the doctor "Rust Core" check and
-  the `rust-core` CI job are gone.
-- The MCP server opens the `graph.sqlite` query cache when it is current, as
-  `repo2graph query` does, and falls back to the JSONL otherwise. On a 256 MB-edges index
-  loading drops from 17.9 s and 2.1 GB to 11 ms and 36 MB. A reload closes the old cache
-  first, so on Windows a background refresh can replace it.
-- Builds started by the MCP server (first use, refresh, setup) now write the sqlite query
-  cache, as `repo2graph build` does.
-- Serve-time secret redaction is memoised by exact text, with fixed bounds (2048 chunks up
-  to 8K characters, 32 rejoined symbols up to 256K). Warm `pack_context` on flask goes
-  from 691 ms to 9 ms with identical output.
-- Incremental builds: the clean-text cache now holds 100,000 digests (was 20,000) and keeps
-  a subset above that instead of none. On flask a one-file incremental rebuild takes 1.4 s
-  instead of 5.6 s.
-- Security: `repo_read` no longer lets a source line pose as a `### [cite: …]` header;
-  such lines are escaped as the `ask` pack already did. This also fixes a truncated
-  `repo_read` reply that left the real citation claiming lines it no longer showed.
-- Security: `explain-path` no longer reports a credential file as indexable when its path
-  is spelled with a trailing `..` (e.g. `.env/src/..` on Windows).
-- A file whose parser raised was indexed with no symbols and no warning; it is now counted
-  as `skipped_parse_crash` and warned about, like a crashed parse worker.
-- Removed unused MCP cache-hint constants (`cache.CACHE_METADATA`, `cache_metadata()`);
-  despite their comment they were never sent to clients.
-- Discovery's three hand-rolled git calls now go through `integrity.run_git`.
-- CI: the publish job pins `build==1.6.1` and `twine==7.0.0`.
-- CI: one aggregate `CI gate` job that branch protection can require in place of every
-  matrix cell.
-- The secret scanner no longer rescans a whole file when it holds one `\"` (only those
-  lines), and runs the key-list rules only from lines that open a list: about 2.3x
-  faster on this package's own source. A test now holds the scan to a speed budget.
-- Redaction now catches more ways of writing a secret:
-  - a string with a prefix other than `b` (`API_KEY = f"..."`, `r"..."`, `u"..."`)
-  - a comparison against a literal (`if x_api_key != "..."`, `!==`, `assert token == "..."`,
-    `expect(token).toBe("...")`)
-  - a list of keys under a plural secret name (`ALLOWED_API_KEYS = [...]`, YAML `api_keys:`
-    items, JSON `"apiKeys": [...]`)
-  - Go `smtp.PlainAuth` and `gomail.NewDialer` passwords.
-- Redaction now also catches:
-  - an AWS secret on the same line as its key id: the IAM console's `credentials.csv`,
-    `create-access-key --output text`, a Markdown table row
-  - basic auth with a variable user name (`auth=(username, "...")`,
-    `auth=(os.environ["U"], "...")`, `SetBasicAuth(cfg.User, "...")`)
-  - key lists for rotation: `SECRET_KEY_FALLBACKS`, `FERNET_KEYS`, `SIGNING_KEYS`,
-    `ENCRYPTION_KEYS`
-  - keytool and jarsigner `-storepass` / `-keypass`
-  - an f-string password with no fields (`password = f"..."`, `"password": f"..."`)
-  - Spring `setBasicAuth` and `basicAuthentication`
-  - Apache `UsernamePasswordCredentials`
-  - `CURLOPT_USERPWD =>` and pycurl `USERPWD`
-  - Notion `ntn_` tokens
-  - Fernet keys (Airflow `AIRFLOW__CORE__FERNET_KEY`, `fernet_key` in `airflow.cfg`)
-  - `mysql -p'...'` with a quoted password
-  - PowerShell `-Password '...'`
-  - camelCase `*Pass` names (`smtpPass`, `certPass`, `domainPass`, Tomcat `keystorePass`)
-    and glued ones with a service prefix (`dbpass`, `DBPASS`, `$mysqlpass`); a glued name
-    without one (`renderPass`, `boardingPass`, `testPass`) is redacted only when its value
-    looks like a password, not a label (`ShadowMap_01`, `BP-2024-0815`)
-  - `passphrase` in quoted assignments and JSON keys
-  - PDO, mysqli and Sequelize given variable host and user arguments
-  - C# `@"..."` and `$"..."` strings
-  - a Go MySQL DSN without `tcp(...)` (`root:X@/app`)
-  - Python bytes-literal keys (`FERNET_KEY = b'...'`, `AES_KEY = rb'...'`)
-  - PHP/Ruby/Perl `=>` keys named `pass`, `pwd`, `passphrase`, `DB_PASS` or `smtpPass`
-  - basic auth built inline: `btoa("user:...")`, `Buffer.from("user:...")`,
-    `b64encode(b"user:...")`, Java `encodeToString("user:...".getBytes())`, PHP
-    `base64_encode`, Go `EncodeToString([]byte(...))`, C# `ToBase64String(...GetBytes(...))`,
-    Rust `STANDARD.encode`, js-base64, Dart, `printBase64Binary`, `codecs.encode`, with an
-    f-string or template user, and shell `echo -n` / `printf '%s'` piped to `base64` or
-    `openssl base64`, and `base64 <<< "user:..."`
-  - a literal default under a secret-named key (`PASSWORD: ${PASSWORD:-...}`,
-    `PASS="${1:-...}"`) and in a URL's password place under any variable name
-    (`postgres://app:${PGPW:-...}@db`).
-  - a literal fallback or branch under a secret name (`api_key = args.api_key or "..."`,
-    `opts.apiKey ?? "..."`, `isProd ? "..." : "dev"`, Rust `.unwrap_or("...")`), a value on
-    the line after `password = (` or `\`, argparse/click password-flag defaults and clap
-    `default_value` over a `password` field
-  - an Authorization header value with any scheme or none (`headers["Authorization"] =
-    "Token ..."`, `-H "Authorization: ..."`, `f"ApiKey ..."`), a function or getter
-    returning a literal under a secret name (`def get_api_key(): return "..."`, `get apiKey()
-    { return "..." }`, Kotlin `by lazy { "..." }`), Rust `Some("...".into())` and
-    `String::from` wrappers, Helm `| default "..."`, ORM `default="..."`, C++ `token{"..."}`,
-    and vendor tokens by prefix (Docker `dckr_pat_`, Groq `gsk_`, Grafana, Linear, Supabase,
-    Postman, New Relic, Pulumi, Databricks, Atlassian, Square, Slack `xapp-`, Google `ya29.`,
-    Tavily, Perplexity, NVIDIA, Vercel Blob, Sentry, 1Password)
-  - typed declarations, wrapped or not (Kotlin/Swift `var apiKey: String? = "..."`, Rust
-    `let token: Option<String> = Some("...".into())`), C# auto-properties (`{ get; set; } =
-    "..."`), Go struct-tag defaults (`default:"..."`, `envDefault:"..."`), and an AWS secret
-    on the line after its key id
-  - a PuTTY key pasted into another file, through its `Private-MAC` line, and a PEM key
-    built from string literals (`"-----BEGIN..." + "MIIE..."`, an array joined by `\n`)
-- Redaction is linear on one long line holding many findings (a 120 KB one-line JSON took
-  54 s), and a run of `-----` separators no longer slows it (1 MB: 10 s to 2 s).
-- Redaction no longer hides openssl's `-password pass:$VAR` / `env:VAR` references.
-- Redaction no longer hides any of these:
-  - Python slices (`token = token[1:]`) and f-strings made of code fields
-    (`f"?access_token={access_token}"`, `f"{user.id}:{secrets.token_hex(16)}"`)
-  - lists of secret names (compose `secrets:`, `REQUIRED_SECRETS = ["DB_PASSWORD_2"]`)
-  - BuildKit secret mounts (`docker build` with `id=npmrc,src=.npmrc`)
-  - `r"..."` validation patterns and `*_RE` names
-  - keys ending in `Param`, `CookieName`, `Ref`, `_type`, `_policy` or `_secret_name`
-  - setting defaults under a secret-like key (`MAX_TOKENS: ${MAX_TOKENS:-409600}`,
-    `PASSWORD_AUTH: ${PASSWORD_AUTH:-enabled}`)
-  - render and compiler passes (`renderPass = "ShadowMap_01"`), C# `@"..."` regex
-    patterns, PowerShell `-Password (Read-Host ...)` expressions
-  - JS template literals made of fields (`` `tok_${crypto.randomUUID()}` ``) and URL
-    placeholders (`postgres://{user}:{password}@host`, `app:${DB_PASSWORD}@db`,
-    `x-access-token:$GITHUB_TOKEN@github.com`, `%(password)s`, `%s`, `<password>`)
-  - PHP and Perl array or hash reads (`$config['password']`, `$ENV{DB_PASSWORD}`) and a
-    Python `lambda:` under a secret name
-  - nullable type annotations (`val apiKey: String?`, `func auth(token: String?)`)
-  - storage and cookie names with a version (`ACCESS_TOKEN_KEY = "accessTokenV2"`)
-  - byte-string prompts and escape bytes (`PASSWORD_PROMPT = b"Password: "`,
-    `SYNC_TOKEN = b"\x00\x01"`) and names ending in `_prompt`
-  - the host and port after a compose default in a URL
-    (`postgres://u:${POSTGRES_PASSWORD:-...}@db:5432/app` keeps `@db:5432/app`).
-- `affected-tests` changes:
-  - `from .routers import users` now links to `routers/users.py`, not only the package
-    `__init__`: the standard FastAPI layout reaches its `TestClient` tests.
-  - A function given to a method's decorator (`@cached(key=cache_key)`, a multi-line
-    `@retry(...)`) reaches that method's tests.
-  - A Kotlin, C# or Java function used as a value from another package folder (`import
-    util.logIt`, `using App.Util;`, `import com.x.util.*;`), and a Swift one anywhere in
-    its module, is followed. A property or local of the same name (`item.price`, `let price`)
-    is not a use of the function.
-  - A typed field (`fmts: Record<string, (s: string) => string> = {`) is no longer read
-    as a method, and a multi-line Java/C#/TS signature no longer turns its body into
-    class-level code.
-  - Calls with explicit type arguments are calls: Rust `util::ident::<i32>(x)` and Go
-    `util.Generic[int](x)` now reach their callers' tests, and a function reference in a
-    one-line body (Kotlin `fun f() = xs.map(::g)`, Swift `{ return xs.map(g) }`) is a use.
-  - Rust: a method called on an expression (`Rect::square(1).scaled(2)`) no longer resolves
-    to a test function of the same name, `super::fm()` calls resolve, and an `impl Add for
-    Point` in another file reaches the tests that use `Point`.
-  - An edit that reaches the constructor of a class built at load time (`CONF = Conf()`,
-    `static final Conf INSTANCE = new Conf()`, an enum constant, a Kotlin `object`) reaches
-    the tests of every member of that class.
-  - Java and C# records are classes: a compact constructor or record method edit reaches its
-    tests, and `List.of(...)` / `new List<int>().Add(1)` no longer resolve to a record's
-    `of` / `Add`.
-  - An edited TypeScript interface or type reaches the code that imports and names it.
-  - A jest snapshot edit selects the test that owns it.
-  - A jest manual mock (`src/__mocks__/api.js`) reaches the tests that mock `src/api.js`.
-  - A one-letter Kotlin function reference (`xs.map(::g)`) is followed.
-  - The fixture warning names `--framework-edges`, which tracks pytest fixtures.
-  - Hub-class edits in large repos are faster (sqlalchemy `self_group`: 35 s to 23 s).
-  - A function or class held in a class body (`fmts = {"lower": lower}`, DRF
-    `serializer_class = UserSerializer`, `field(default_factory=make_retry)`, a Java
-    `static final Map` of method references) now reaches the class and the methods that
-    read that field.
-  - Kotlin function references (`xs.map(::transform)`, `"a" to ::handleA`) are value uses.
-  - Docstring examples (`client = Client()` in a module docstring, doctest lines) no
-    longer count as module-level code.
-  - Kotlin `fun`, Swift `public func` and Rust `const fn` bodies are no module-level code.
-  - A class used as a value (`DECODERS = {"gzip": GzipDecoder}`, `retry_cls=Retry`) now
-    reaches its users' tests when its constructor or class body changes; a default on the
-    last parameter of any function is now seen too.
-  - Java, C# and Kotlin method edits no longer mark their callers' files as module-level
-    values (which walked every importer).
-  - Source reads are cached per run: a sqlalchemy diff that took 148 s takes 16 s.
-  - A Celery task or Flask view that a unit test calls directly now still reaches the
-    tests that go through the framework (`.delay()` callers, the test client).
-  - A class given to FastAPI `Depends` is now followed.
-  - A same-named Rust function in another module (`list` in each axum route file) no
-    longer counts as a use.
-  - Module-level calls and instances (`FLAGS = load_flags()`, `client = Client()`) now
-    reach the tests of the code importing that module.
-  - FastAPI `PagerDep = Annotated[Pager, Depends()]` aliases are followed.
-  - A handler that other code also calls (a Celery task run by a CLI and queued by a
-    view) still reaches its framework-path tests.
-  - Value uses through an import alias are followed: `normalize as norm`, then
-    `map(norm, xs)`.
-  - The framework walk no longer selects modules that import only a helper sitting next
-    to a route. It still follows a registrar imported under an alias
-    (`router as items_router`) or one included through a file that defines nothing
-    (`api_router.include_router(items.router)`).
-  - The functions that read a module-level value (`def port(): return CONFIG["port"]`)
-    are now walked, so a test reaching them through a package `__init__` or a Rust crate
-    path is found.
-  - A Go package-level `var x = newClient()` now holds its function like other languages
-    do.
-- `affected-tests` follows a function named in a signature, as a parameter default
-  (`cb=helper`) or a FastAPI dependency (`Depends(get_db)`). With `--framework-edges`
-  it also follows `INJECTS` edges.
-- `affected-tests` follows an axum handler named by a crate path
-  (`get(routes::index::handler)`).
-- Blueprint routes imported by a package `__init__.py` that defines nothing are no
-  longer cut off from the app factory that registers them.
-- Redaction missed letters-only passwords such as Gmail app passwords (`'xkqz plmw rtyb vncd'`),
-  `.login(SENDER, "X")` with a variable user, `web.xml` `<param-name>`/`<param-value>`
-  pairs and `name=... value=...` attributes on any XML/HTML element. It no longer hides
-  algorithm, scheme, encoding or store names (`token_encoding = "cl100k_base"`,
-  `PASSWORD_HASHER = "argon2id"`).
-- Redaction missed .NET appSettings keys named `...SecretKey`, `EncryptionKey`, `SigningKey`
-  or `PrivateKey`, secrets in phpunit `<env>`, Tomcat `<Environment>`/`<Parameter>` and
-  `<param>` elements, and Discord bot tokens passed to `client.run(...)`. It no longer hides
-  public token contract addresses (`USDC_TOKEN_ADDRESS = "0x..."`, Solidity `token = 0x...`,
-  Solana `TOKEN_MINT`).
-- Redaction missed WireGuard `PresharedKey`, an unquoted `gpg --passphrase X`, HAProxy
-  `insecure-password` and `stats auth u:X`, Ruby `@api_key ||= 'X'`, setters named for the
-  secret (`SetToken("X")`, `set_password("X")`, `with_api_key("X")`) and PowerShell
-  `Set-Variable -Name ApiKey -Value "X"`. It no longer hides the version pin of a package
-  whose name holds a secret word (`secretstorage==3.3.3`).
-- Redaction now catches a secret-named key followed by a generated-looking value whatever
-  the separator: C `#define`, R `<-`, Objective-C `@"..."`, VB `As String =`, Clojure/EDN,
-  Erlang tuples, `bindpw`/`rootpw`, `setx`, YAML tags and anchors, TOML `"""`, XML CDATA,
-  decode wrappers (`bytes.fromhex`, `b64decode`). It also catches Oracle `IDENTIFIED BY pw`,
-  JWK private members, Ethereum keys handed to a wallet, and `AGE-SECRET-KEY-1`. Keys ending
-  in `_name`, `_file`, `_path`, `_dir` or `_arn` are pointers and are no longer redacted.
-- Redaction missed Makefile assignments (`API_KEY := X`, `?=`, `::=`, `override`), web-server
-  directives that set a secret header or variable (nginx `proxy_set_header`/`add_header`/
-  `fastcgi_param`, Apache `RequestHeader set`/`SetEnv`), CDK `SecretValue.unsafePlainText('X')`,
-  Rust `.bearer_auth("X")`/`.basic_auth("u", Some("X"))`, Play `withAuth`, sbt `Credentials(...)`,
-  Scala `"X-Api-Key" -> "X"`, `wandb.login(key="X")`, `cohere.Client("X")` and Supabase
-  `sb_secret_` keys.
-- Redaction missed defaults wrapped in a settings type (pydantic `SecretStr("X")`,
-  `Field(default="X")`, dataclass `field(default="X")`, `attr.ib`), NestJS
-  `configService.get<string>('JWT_SECRET', 'X')`, and env fallbacks written with `?:` or `??`
-  (Kotlin, PHP, Swift). It no longer hides secret file paths (`POSTGRES_PASSWORD_FILE:
-  /run/secrets/x`, Prometheus `bearer_token_file`).
-- `affected-tests` never selected pytest-relaxed spec files (paramiko's `tests/pkey.py`, whose
-  `class PKey_:` holds the tests), and followed long-shot guesses at a container method
-  (`kwargs.pop(k)` linked to one of 36 project `pop` methods): one line in SQLAlchemy's
-  association proxy selected 238 of 334 test files, now 15. Skipped guesses are counted in
-  `incomplete_reason`.
-- Redaction missed key bytes (`SECRET_KEY = b"X"`, Go `jwtKey = []byte("X")`, Node
-  `Buffer.from("X")`, .NET `Encoding.UTF8.GetBytes("X")`) and ASP.NET's `"Jwt": { "Key": "X" }`.
-  It no longer breaks code that names a PEM format (`s.startswith("-----BEGIN PRIVATE KEY-----")`
-  lost its closing quote and the rest of the line), and keeps integer limits and durations
-  (`MAX_TOKENS = 128000`, `PASSWORD_RESET_TIMEOUT = 259200`), tokenizer names and SQLAlchemy's
-  `logging_token`.
-- Redaction hid ordinary typed code after a secret-named key: `pub token: String,`,
-  `secret: Buffer,`, `password: SecretStr`, `secret: sessionSecret,` and
-  `{ token: accessToken, ... }`, and broke the syntax of f-strings (`f"invalid token: {token}"`)
-  and dict comprehensions (`{token: PathToken(token) for ...}`) in SQLAlchemy. It also missed a
-  token that is a URL's whole userinfo (`https://<token>@github.com/...`).
-- Redaction missed a secret passed by name to any call (`os.Setenv("DB_PASSWORD", "X")`,
-  `getEnv("JWT_SECRET", "X")`, `map.set("apiKey", "X")`), `process.env.X ??= "X"`, Rust
-  `String::from("X")` and `SecretString::new("X")`, secrets set through the pulumi, dotnet
-  user-secrets, gh, vercel and aws CLIs, Redis `requirepass`/`masterauth`, Twilio, SendGrid and
-  Octokit client tokens, one-line Puppet resources and Markdown env tables. It stopped hiding
-  secret references (`op://...`, Secrets Manager and SSM ARNs, CloudFormation `{{resolve:...}}`
-  and `!GetAtt`) and header names (`API_KEY_HEADER = "X-Goog-Api-Key"`).
-- `repo2graph query proj "..."` after `repo2graph build proj` (which writes `./.r2g`) said to run
-  the build again; it now finds that index.
-- `affected-tests` missed Deno and Bun tests (`greet_test.ts`, `greet_spec.ts`, `.test.cts`) and
-  Vitest in-source tests (`if (import.meta.vitest)`), and a one-line edit inside a method seeded
-  its whole class: on httpx, a change to `Response.iter_lines` selected 17 test files instead of
-  the 2 that use it. The class still seeds when the method has no confident caller in the graph
-  (a name-only guess such as flask's `@app.endpoint(...)` linked to the `Request.endpoint` property
-  does not count).
-- `affected-tests` selected nothing for a Go function passed as a value (cobra's `NoArgs` in
-  `getCommand(NoArgs, false)`) and, for an exported one, did not say so: the same package's
-  `_test.go` files that name it are now selected, and the result is marked incomplete.
-- `affected-tests` missed tests that import a parent directory (`require('..')`,
-  `from '../'`), that use a monorepo package's own `tsconfig.json`/`jsconfig.json` `paths`, gtest
-  files kept next to their source (`util/coding_test.cc`), Gradle/KMP test source sets
-  (`src/integrationTest/`, `src/commonTest/`), and specs that load the library through
-  `spec_helper.rb` or the helpers `.rspec` requires. A Ruby change no Ruby test reaches (Rails
-  autoloading) is now reported incomplete instead of an empty selection, and `test_helper.rb` is
-  no longer listed as a test.
-- Redaction missed credentials in a notebook's JSON-escaped source (`api_key = \"X\"`), in a
-  YAML block scalar (`password: |`), in a Go MySQL DSN (`user:X@tcp(...)`), and passed positionally
-  to `jwt.encode`/`jwt.sign`, `createHmac`, `hmac.new`, `Fernet`, `AES.new`, `.login`,
-  `NetworkCredential`, `.basic`, `KeyStore.load` and Devise's `config.pepper`. It also stopped
-  hiding `password: process.env.DB_PASSWORD,`, Helm Secret-object names (`existingSecret: db-creds`)
-  and lists of class names. Scans got faster: PEM armor lines are no longer searched for
-  assignments, and the costliest command-line rules run only when their anchor text is present.
-- `repo2graph query <index-or-repo-dir> "..."` failed with the top-level usage; it now takes the
-  same leading target as `rag`, without building.
-- Cited blocks showed what they did not cite: a decorated symbol kept its `# decorated by:` header
-  line in the quoted body, and a file's leftover text ran its lines together across the symbols
-  cut out of it under one range. The cut now reads `... (lines X-Y cited separately)`.
-- A bare call bound at confidence 1.0 to a function nested inside another function in another file
-  (click's 345 `echo(...)` calls landed on a test's local `echo`). A function-local def is no
-  longer a cross-file candidate.
-- `.pdf`, `.ai`, `.eps`, `.psd` and `.xcf` files are skipped as binary: an Illustrator file opens
-  as PostScript text with no NUL byte, and `rag` served its bytes as code.
-- Two builds of different repositories into one `-o` at the same time both passed the ownership
-  check; the ownership check now runs again under the build lock.
-- `diff --affected-tests` returned no tests, and called that complete, for Jest `__tests__/*.js`,
-  cargo `tests/*.rs`, PHPUnit `*Test.php`, C# `*Tests.cs` and Swift `*Tests.swift`: they are
-  selected now. A test defined inside a source file (Rust `#[cfg(test)] mod tests`) marks the
-  selection incomplete, since no file list can run it.
-- `diff --affected-tests` follows a changed method override to the tests that call the base
-  method, and no longer calls an edit inside a test file an "inline test". A fixture defined
-  outside `conftest.py` (loaded through `pytest_plugins`) marks the selection incomplete, as a
-  conftest fixture already did.
-- `diff --affected-tests` and MCP `repo_blast_radius` step from a constructor (`__init__`,
-  `__new__`, `__post_init__`, `constructor`) to the callers of its class: `Client()` is a call of
-  `Client`, so a change reaching `Client.__init__` selected none of the tests that build a client.
-- A method of a class defined inside a function is no longer a call target from another file:
-  `t.convert(v)` bound at confidence 1.0 to a test's local `Doubling.convert`, so an edit to the
-  real `convert` lost its tests.
-- Redaction covers Dockerfile `ENV NAME value` (the space form), secret command-line flags
-  (`deploy --password X`, `aws --secret-key X`) and `mysql -pX`; `$VAR` and `${{ ... }}`
-  placeholders are left alone.
-- `diff --affected-tests` selects AVA/Mocha tests named the default way (`test/main.ts`, every
-  script under `test/` except `_`-prefixed files and `helpers`/`fixtures` folders), Python files
-  that pytest's configured `python_files` matches (paramiko: `python_files = *`) and that
-  define `test_*` functions or `Test*` classes, and Django's `tests.py`. ky's suite was walked through as helpers: a
-  change to its request code selected no tests and called that complete.
-- A JavaScript/TypeScript `await import('../source/index.js')` is an import edge, and so is a
-  destructured CommonJS `const { add } = require('./math')`: its names were bound as local
-  values, the call stayed external, and the tests of its callers were missed as complete.
-- `diff --affected-tests` follows importers through a file that defines no function or class (a
-  barrel `export * from './a'`, a module of constants, Express app/router wiring): the tests behind
-  it were missed and the selection called complete. A package `__init__.py` is not followed
-  this way; calls through its re-exports are already call edges.
-- Secrets inside a chained call's receiver (`boto3.client(..., aws_secret_access_key="...").list()`)
-  are redacted in `parse.cache.json`, which the Action uploads with the index.
-- Redaction covers `persistence.xml` `<property name="...password" value="...">`,
-  `props.setProperty("password", ...)`, `setPassword("...")`/`.password("...")` setters and
-  builders, `new BasicAWSCredentials(id, "...")`, `signWith(alg, "...")`, and requests/httpx
-  positional auth (`auth=("user", "...")`, `BasicAuth("user", "...")`).
-- A method call on a receiver of unknown type is no longer bound with confidence 1.0 to the one
-  same-named method in a file the caller imports: Rust's `pub use shapes::circle::Circle` made
-  `s.area()` on a `dyn Shape` a sure call of `Circle.area`, so a change to `Rect.area` selected no
-  tests. It now fans out over the candidates with the imported method first, so a Go or Java
-  call on a typed receiver (`var c zz.Client; c.Do()`) still reaches it under the candidate cap.
-- Library code is no longer bound to a function defined in a test file: a TypeScript test's
-  object literal `{ async text() {...} }` made `response.text()` in `src/` a call into the test.
-- A JS/TS name imported from a module outside the repository stays external:
-  `import {join} from 'node:path'` no longer made `join(...)` a call of the repository's own
-  `join`, nor `setTimeout as delay` one of its `delay`. A package importing itself by its
-  `package.json` name (`from 'ky'`) still resolves into the repository.
-- A JS/TS import of the repository's own package (`from 'mylib'`, `from '@acme/core/models'`)
-  now resolves to its source file through `package.json` `exports`, `main` and the usual
-  `src/` layout. Tests importing that way were never selected by `--affected-tests`, which
-  still reported the list complete.
-- `--affected-tests` walks through a barrel's `export * from` even when the barrel defines
-  functions of its own; tests importing such a barrel were missed.
-- pytest's `python_files` now selects matching test files outside a test folder
-  (`shop/models_tests.py` under pytest-django's recipe), not only inside one.
-- A call on a JS/TS runtime global (`JSON.parse`, `Promise.all`, `Object.create`), on a name
-  imported from an outside package (`yaml.parse`), or on a Go package from outside the
-  repository (`json.Marshal`, `fmt.Println`, `exec.Command`) is no longer a sure call of a
-  same-named repository method.
-- Redaction covers Terraform `variable` defaults, `=>` pairs (PHP arrays, Ruby, Perl),
-  PowerShell `ConvertTo-SecureString "..."`, .NET `<add key="...Password" value="...">`,
-  Spring `${DB_PASSWORD:...}` and shell `${DB_PASSWORD:-...}` fallbacks, SQL `WITH PASSWORD`
-  and `IDENTIFIED BY`, vendor `*_KEY` constants with key-shaped values, and `.netrc`. A
-  PowerShell cmdlet after `$password =` is no longer redacted in place of the secret.
-- `--affected-tests` recognises Maven Surefire/Failsafe test classes under `src/test/`
-  (`TestRepo`, `RepoIT`, `ITRepo`, `*TestCase`, `*ITCase`) and Jasmine's `*Spec.js` under
-  `spec/`; they were walked through as helpers and dropped from a list reported complete.
-- A package-name import binds to the real package, not a fixture or example copy sharing its
-  `package.json` name; `exports` patterns (`"./utils/*": "./dist/helpers/*.js"`) and the
-  `imports` field (`#priv/*`) resolve too.
-- CommonJS barrels (`module.exports = {...require('./impl'), own}`,
-  `Object.assign(exports, require('./impl'))`) are walked through like `export * from`.
-- A Rust `pub use calc::double_it as dbl;` keeps its callers: `rsone::dbl(3)` calls `double_it`.
-- Redaction also covers Terraform defaults after a nested `validation {}` block or in a
-  heredoc, multi-line and value-first .NET `<add>` entries, `<setting><value>`, Perl
-  bareword `=>` keys and `DBI->connect`, Rails `ENV.fetch(...)`/`ENV[...] ||` fallbacks,
-  `${DB_PASS:...}`, more SQL forms (`LOGIN PASSWORD`, `N'...'`, `SET PASSWORD FOR`,
-  `OPTIONS (password ...)`), Laravel `base64:` keys, `SetEnvironmentVariable`, API-key
-  headers, Gradle `password "..."` and Jinja `| default('...')`. Laravel validation rules
-  and translation strings after `=>`, cache and storage `*_KEY` names, and shell defaults
-  that are paths or references are no longer redacted.
-- `exports.x = require('./y')` records its import again; it was read as an ES `export` and lost.
-  CommonJS barrels that forward through `require('./x').name`, an object pair, or a variable
-  later spread into `module.exports` are walked through as well.
-- A Rust `use ... as alias` is resolved per file, and beats a repository function of the same
-  name: two files aliasing `op` to different functions no longer both bind to the first.
-- `--affected-tests` selects test files that runners collect by content or layout: XCTest
-  sources under `Tests/`, googletest sources under a test folder, cargo `tests/<dir>/main.rs`,
-  Kotlin/Groovy/Scala classes under `src/test/` (Kotest `*Spec`), and .NET test projects.
-- A reached unexported Go function with no callers (one used as a value: `RunE: run`,
-  `map[string]func{...}`) marks the selection incomplete instead of reporting it complete.
-- Every file a conditional `exports`/`imports` entry can load is a dependency, not only the
-  first that exists.
-- Redaction covers Android `strings.xml`, `AndroidManifest` `meta-data`, iOS `Info.plist`,
-  `buildConfigField`, Gradle `storePassword`/`keyPassword`, Go `Header.Set` and `http.Header`
-  literals, `.header(...)`, PowerShell header hashtables and subscription keys. ORM
-  `.options(...)` calls, `Type::member` paths and names such as `secret_name`,
-  `OAUTH_TOKEN_URI` and `TOKEN_TTL` are no longer redacted.
-- `query` and `rag` on an index named by `-o` warn when it is stale, as `rag <folder>` already
-  did: they served moved line numbers with no sign of it.
-- MCP `repo_neighbours` shows each neighbour under its surest link: a 0.2 guess that `_auth`
-  calls `send` (`flow.send(...)`) turned `send`'s confident call of `_auth` into "CALLS in",
-  cited at the outbound call's line.
-- Redaction covers PHP `define('DB_PASSWORD', '...')`, the password argument of `new PDO`,
-  `new mysqli`, `pymysql.connect`/`psycopg2.connect`, `new Sequelize`, Go `SetBasicAuth` and Spring
-  `UsernamePasswordAuthenticationToken`, and a Markdown inline-code `` `export API_TOKEN=...` ``
-  (the closing backtick made the whole value read as reST markup).
-- Redaction covers Maven-style `<password>`/`<passphrase>` tags, `docker`/`podman`/`az login -p`,
-  `echo X | docker login --password-stdin`, JDBC `getConnection(url, user, "X")`, `vault login`,
-  `htpasswd -b` and `openssl -k`/`pass:`.
-- Redaction covers `curl -u user:pass`, `smbclient -U user%pass`, `sshpass -p` and `redis-cli -a`.
-  It no longer hides `--token=$GITHUB_TOKEN`-style references, short hex constants
-  (`POLICY_CREATE_SECRET = 0x00000020`), `{ACCESS_TOKEN: token_struct}` or a Dockerfile
-  `ENV API_KEY_HEADER X-Api-Key`.
-- Redaction no longer hides `passive=`, `passive_deletes=False`, `passthrough_errors=True` or
-  Sphinx roles after the word "pass" (60 arguments in SQLAlchemy alone).
-- `diff --base-commit` no longer marks every symbol of a file modified for a hunk that only adds
-  blank lines or line comments.
-- A cp1252 source file is decoded as cp1252, not as UTF-8 with replacement characters.
-- MCP `repo_read` refused the module-level lines (imports, license headers) of a file whose
-  leftover text was split into parts: each part but the last counted its final newline as one
-  more line, and lines where parts overlap were dropped as fragments.
-- A file indexed whole (docs, config, a small script) kept the `\r` of CRLF line endings, so a
-  pack read in text mode showed a blank line after every line.
-- A function on one huge minified line is one chunk, not hundreds of 4 KB slices of that line.
-- Redaction leaves `secret_key = self.secret_keys[-1]` and `f(password=auth[2], b=1)` alone: an
-  integer subscript is code, not a credential. A bare `*_pass` key (`db_pass = "..."`) is now
-  treated as a password, and so are `pwd`/`pw` values, quoted or not (`DB_PW=...` in compose
-  files and Dockerfiles). An assignment to a subscript key (`settings["password"] = "..."`,
-  `os.environ["DB_PASSWORD"] = "..."`) is redacted too; it used to be indexed verbatim.
-- Redaction also covers a literal token in an `Authorization: Bearer/Basic` header in any
-  language, a literal fallback for a secret-named environment variable
-  (`os.environ.get("SECRET_KEY", "django-insecure-...")`, django-environ `env(..., default=...)`,
-  decouple `config(...)`, `process.env.TOKEN || "..."`), the `Authorization: Token` scheme, and
-  `private_key`/`access_key`/`signing_key`-style names, Spring-style dotted `stripe.api.key`, and a k8s or ECS env entry whose name
-  says it is a secret (`- name: DB_PASSWORD` / `value: "..."`). These were indexed verbatim.
-  A black-formatted keyword argument on its own line (`password=password,`) is no longer redacted.
-- A `repo_read` cut at the size ceiling cited the whole range asked for; it now cites the lines
-  it shows.
-- `build`'s refusal of a foreign `-o` said `--force` allowed "overwriting"; it deletes everything
-  in the directory, and now says so.
-- Query words ending in `-ied` and doubled consonants (`verified`, `formatted`) now also match
-  `verify` and `format`.
-- A budgeted pack no longer prints a method and its class (or a nested function and its parent)
-  both, and no longer spends budget on neighbours of a seed the budget cut. `rag` now says how
-  many matching blocks the budget left out.
-- `--max-files N` keeps library source before examples, docs, tests and dotfiles.
-- `build` warns when files could not be read, and `build --watch` prints a line per rebuild and
-  flushes its report when stdout is redirected.
-- `build` warns when `--git-history` finds no commits and when `secret-policy` is `off`; a
-  repository config's `max-file-mb = inf` is refused.
-- `rag` labels read `(DEFINES X)` instead of `(DEFINES in of X)`.
-- `rag <source-dir> "q"` without `-o` built into the current directory's `.r2g`, replacing the
-  index of whatever repo you stood in (the one `setup` and `.mcp.json` use). It now builds into
-  `<source-dir>/.r2g`, refuses an `-o` holding another repository's index, and reuses a current
-  index instead of re-indexing on every call (9 s to 1.5 s on this repo). A stale index it built
-  itself is rebuilt; a stale one built by hand is used as it is, with the command to refresh it.
-- Secret redaction missed a credential assigned with a type annotation or walrus:
-  `password: str = "..."`, `const dbPassword: string = "..."`, `let password: &str = "..."`,
-  `password := "..."`.
-- `explain node` and `explain edge` take a name as `query` prints it (`Index.pack_context`,
-  `path::qualname`) and list the candidates for an ambiguous one, instead of "not found".
-- MCP: `repo_search` matching nothing said so only without the repo map; with it, the reply ended
-  in a bare `---`. A paged search whose seed was larger than the page said "nothing matched" while
-  results remained. `repo_cache_stats` was annotated as possibly building an index.
-  `include_cochange` got two contradicting notes, and a one-string `edge_types` a wrong one. An
-  error reply during a refresh now carries the refresh note. An ambiguous node is reported as
-  `ambiguous node`, not `node not found`.
-- `rag` said "no indexed code matched" when matches existed but the budget fit none of them; it now
-  says to raise the budget. `rag --answer` with no code in the pack no longer calls the LLM (exit 1).
-- `--max-file-mb nan` or `inf` raised a traceback instead of an argument error.
-- A minified `.ipynb` was dropped from the index entirely; it is now indexed as text.
-- `diff --affected-tests` listed helper modules under a test directory (`tests/_server.py`,
-  `src/test/fixture.ts`) as tests to run; it now walks through them to the tests that call them.
-- The large-graph memory warning fired at 50,000 edges, which a 400-file repo with tests reaches;
-  it now fires at 500,000.
-- `demo` printed commands against a temp repo it then deleted; it says so and names `--keep`.
-- Pre-commit's ruff hook matches the locked ruff (it flagged code CI passes), and a test keeps them
-  equal. Docs: the `--vectors` read side needs the extra that built the vectors, `explain-path`
-  takes size flags, `github` does not take `--scip`, `--incremental`, `--watch` or `--neo4j-uri`,
-  `--embed-backend` defaults to the index's backend, `explain retrieval` traces `query`'s ranking
-  rather than `rag`'s, the Python API build example runs under a `__main__` guard, and `demo` has
-  its expected output.
-- `build` refuses to overwrite an index of a different source tree without `--force`.
-- A call through a name the function binds itself (assignment, parameter, loop or `with` target)
-  no longer resolves to another module's function of that name, and an edge picked from several
-  same-named definitions is no longer described as "unambiguous".
-- `stats` hubs count only unambiguous calls, not `dict.get`-style receiver guesses.
-- Test functions and fixtures are no longer entry points.
-- A decorator whose arguments hold a `.` inside a string (`@pytest.mark.parametrize(..."a@b.com")`)
-  no longer yields a garbage call name that spilled into chunk headers.
-- Secret redaction no longer mangles keyword arguments and type annotations
-  (`budget_tokens=budget,`, `secret: Callable[[str], bool]`).
-- `diff` detects a rename whose body is unchanged.
-- `diff --affected-tests` ignores the index's own output directory.
-- `doctor` warns when the `repo2graph-mcp` on PATH is another install that does not start.
-- `rag --answer` with Ollama sends `think: false`, sizes `num_ctx` for the answer, and on a missing
-  model lists the installed ones.
-- `rag --vectors` on an index embedded with `--embed-backend static` uses the static backend.
-- `setup` checks an existing index's freshness instead of reporting it as "already there".
-- A rebuild that would drop `CO_CHANGE` edges says so; a build of an empty tree warns; `rag` with
-  nothing matched says so.
-- MCP: rejected tool calls are audited as errors; `repo_read` serves module-level lines other tools
-  cite; annotations are read-only once the index exists; resource and prompt errors are
-  invalid-params with their message; `repo_find_symbol` takes qualified names and file paths;
-  `lang` takes aliases; wrong argument types get a `_note`; `repo_cache_stats` never builds;
-  negative cache sizes and out-of-range ports are refused; a deleted index is noted.
-- The test suite no longer writes into the checkout's `.r2g`, and tests needing the MCP SDK skip
-  without it.
-- VS Code extension: `dispose()` waits for the server to exit, fixing teardown `EPERM` on Windows.
-- Calls resolved only by name no longer reach a JS/TS function another file cannot see: one
-  defined in an ES module whose name never leaves it (no export, no `{ f }`, no `return f`, no
-  use as a value). `reader.read()` elsewhere is a name collision, not that function. A bare call
-  such as `fetch()` no longer resolves to a method of an object literal
-  (`const worker = { fetch() {} }`). On a Next.js site, a one-line edit to a worker selected one
-  test file with a complete walk, where it selected two and stopped at the hop limit with 26
-  callers.
-
-- `affected-tests` follows TypeScript/JavaScript `paths` aliases from the root `tsconfig.json`
-  or `jsconfig.json` (`import { f } from "@/lib/f"`). A test that imported its code only
-  through an alias was missed while the selection claimed to be complete: every Next.js or Vite
-  project with the default `@/*` alias was affected. The index's import edges follow them too.
-- A TS/JS `export` statement names a module only with `from "..."`: string literals inside
-  `export default function` or `export const` were recorded as imports of modules such as
-  `module:failed` or `module:/api/x`.
-- An untracked index directory (`.r2g/` after `build . -o .r2g`) no longer marks the source tree
-  dirty in the index's provenance, as long as it holds only index files.
-- The unquoted credential check keeps `GH_TOKEN=<token with read access>` (a whole `<...>`
-  placeholder) instead of redacting it; `<x9secret` without a closing `>` is still redacted. A
-  redacted value keeps a trailing `,` outside the redaction.
-- `index-status`, `stats`, `map` and `embed` take the index as a positional (`index-status .r2g`)
-  as well as `-o`, and every command that only reads an index finds the repo's `.r2g` from a
-  subdirectory, the way git finds `.git`. An explicit `-o` is never redirected.
-- `index-status` quotes a path with spaces in its refresh command, so it pastes into a shell.
-- The large-graph warning names the CLI flag `--max-files`, not only the `build()` argument.
-- `repo_neighbours` with no `node_id` points to a symbol name, a path or `repo_find_symbol`:
-  it said `repo_search` results cite ids, which they do not.
-
-- `affected-tests` on an index of a subdirectory reports a change outside it as incomplete even
-  when a file inside has the same relative path (`pkg/a.py` beside `svc/pkg/a.py`), or the
-  directory's name differs only by a leading or trailing space.
-- `affected-tests` treats a change as module-level unless one symbol holds all of it: a module
-  line deleted between two adjacent `def`s, or indented right before one, no longer seeds only
-  the functions around it.
-- Only a bare `require('...')` is a CommonJS import, not an application method such as
-  `registry.require(...)`; cached parses are invalidated so incremental builds pick it up.
-- A federated pack counts a split symbol packed whole as itself, not as a second dropped result,
-  and counts a lower-ranked copy the pack skipped when the merge drops the copy it kept.
-- A private-key END marker with no key body above it no longer redacts the code before it.
-- A build no longer fails after publishing when a leftover staging directory names an impossible
-  process id.
-- `status` keeps a leading space in a changed path's name, lists both ends of a rename, and excludes the output directory
-  before reapplying `--max-files` / `--max-bytes`, so a capped index of a plain tree reads current.
-
-- `scripts/bench_real_repos.py` reads git status without taking optional locks, so a timed-out
-  provenance check no longer leaves a stale `.git/index.lock` behind.
-
-- An MCP reply from an index refreshed while the call ran stays within `budget_tokens`: the call
-  is run again with room for the note saying so.
-- With several `--index`, `omitted_chunk_count` counts what a dropped chunk was showing for its
-  repository (a copy, or a method of a packed class), not only the chunk itself.
-- No `repo_search` reply is longer than its budget. A positive `budget_tokens` below 256, or below
-  what the reply's own notes and the "no content fit" message need, is raised to that minimum,
-  with a note saying so. Before, a tiny budget got the full message and notes regardless.
-- `diff --affected-tests` no longer returns a short list as complete when:
-  - a module-level line changed (a constant, an import): the file's symbols and its non-test
-    importers' are walked;
-  - a pure deletion sat right above a symbol (a removed decorator): that symbol counts as changed;
-  - a doc, data or config file changed, under `tests/` too: `truncated` is set, and such a file is
-    no longer listed as a test to run;
-  - a reached `conftest.py` hook or helper can affect every test under it: `truncated` is set;
-  - a JS/TS test loads its module with CommonJS `require`: it is now linked like an `import`.
-- `diff --affected-tests` on an index of a subdirectory of the git repository maps the diff's paths
-  to it, instead of reporting every change as outside the index.
-- `--github-step-summary` without `$GITHUB_STEP_SUMMARY` writes the card to stderr when stdout is
-  the parsed file list or JSON.
-- `query` redacts both halves of a private key the chunker split across two chunks (an index built
-  with `--secret-policy off` or `warn-only`), headers (`Proc-Type:`, PGP `Version:`) and a short
-  last line or checksum included, in linear time however many markers share a line.
-- `rag` with no budget (`--budget 0`) packs at least what any budget does: the extra ranked
-  definitions were dropped exactly when the budget was unlimited. A whole class or file skipped
-  to save a budget is now counted in `omitted_chunk_count`, and kept when there is no budget.
-- A paged pack brings graph neighbours only of the seeds on that page, and does not count seeds the
-  next page shows as omitted.
-- The limitations block names `--budget-tokens` when a token budget governed.
-- The MCP server applies `--secret-dir` / `--secret-keyword` to every tool and to the repo map, not
-  only to `repo_search`: a prebuilt index served `repo_read`, `repo_find_symbol`, neighbours, blast
-  radius, paths and the map from a newly secret directory.
-- A cached `repo_map` no longer keeps a stale-index note after the tree matches the build again.
-- `repo_path_between` reads a single `edge_types` string as one type, and notes names it drops,
-  instead of silently walking the default types.
-- `index-status` (and the MCP stale-index note) no longer reads an out-of-date index as current
-  after `map` or `embed` rewrote its manifest: modified files are those changed after the build
-  started reading sources.
-- An index capped by `--max-files` / `--max-bytes` no longer reads stale forever: the caps are
-  recorded and applied again, and "discovered" counts the files they cut.
-- The `index-status` refresh hint no longer drops the original build's filters; it says to re-run
-  that command with `--incremental`.
-- A HEAD move is staleness only when an indexed path really changed: committing edits the index
-  already holds, or a commit to a sibling of a subdirectory index, no longer reads stale.
-- The directory walk no longer follows Windows junctions, so a junction
-  loop cannot hang a build.
-- A directory walk counts the vendor and build directories it prunes as `skipped_vendor_dir`.
-- A tracked file deleted from the working tree is no longer counted as unreadable.
-- A build removes the staging directories that killed builds left beside the index.
-
-**A result that was cut no longer reads as complete.** Each case below used to drop part of a result
-while reporting nothing:
-
-- **`diff --affected-tests` could let CI pass on untested code.** These cases now set `truncated: true`
-  with an `incomplete_reason`, so the documented CI recipe runs the full suite. One case instead
-  selects more tests (see the fourth item).
-  - No diff source was given. Before, the result was an empty list that read as complete.
-  - `diff FROM TO` saw only structural changes. It now compares per-file hashes, so a body-only edit
-    selects its tests, and the files at both ends of a symbol rename are counted as changed.
-  - The index's own build was cut by a limit, or parsing timed out or crashed.
-  - Methods cut off by the call-candidate limit (`max_call_candidates`, 5 per call) are now
-    caught: changing one, or code it calls, selects the callers' tests.
-  - A changed file is not in the index, such as a data or config file. Such a change now runs the
-    full suite.
-- `repo_search` without a cursor says, in a leading `_note:`, when results were cut to fit
-  `budget_tokens`. At the maximum budget the note points to paging only, and a paged reply trimmed to
-  fit says so.
-- `repo_find_symbol` says when more matches exist than `limit` returned, suggesting only what can
-  still help: no "raise limit" at the maximum, and no filter that is already set.
-- MCP notes for a stale or incomplete index count against `budget_tokens`. `repo_search` replies
-  carrying one used to overrun the budget by the note's length.
-- Paged `repo_neighbours` JSON sets `truncated` on every page when the 1,000-row ceiling cuts the walk,
-  not only on the last page.
-- `repo_blast_radius` reads `include_cochange: "false"` as false. Other non-boolean values used to mean
-  true silently; they now say so in a note. Its error for a secret node now names the right tool.
-- `repo_path_between`: the docs now say that `truncated: true` with paths can also mean the visit
-  limit was hit in the step that found them.
-- The VS Code panel shows when its co-changed files list is cut, and keeps the notes that arrive with
-  "Load more" pages.
-- `rag --index A --index B` reports `truncated: true` and counts the omission when one repository's
-  best match did not fit the budget. A federated `query` says on stderr when a repository's best
-  match did not fit `--budget` and was left out.
-- `query --budget 0` means unlimited, as documented. Before, it returned one chunk. A top match larger
-  than `--budget` is still returned, but is marked `"over_budget": true` and noted on stderr.
-- `budget_exhausted` is true whenever `omitted_chunk_count > 0`, and `omitted_chunk_count` no longer
-  counts a candidate already shown, as a copy of packed code or as a method of a packed class
-  (a class cited by its signature alone does not cover its methods). Packs report which budget governed
-  in a new `budget_unit` field, so `budget_tokens=0` reads as an unlimited token budget. The `--answer` limitations block
-  names the token budget when one governed, and no longer says "nothing was cut" when chunks were left
-  out.
-- Tracked symlinks and submodule entries are counted as `skipped_not_regular`. In a directory walk
-  outside git, each directory that cannot be listed is counted as `skipped_unreadable_dir`. Before,
-  both were dropped with no record.
-- `index-status` shows files skipped through a link pointing outside the repository
-  (`skipped_outside`), and the new skip counters, instead of saying "skipped nothing".
-  `skipped_total` no longer counts secret-directory files twice.
-
-- `diff --affected-tests` spells out control characters in the filenames it quotes, in the step
-  summary and in the stderr warning CI reads, and escapes Markdown in the summary, so a crafted
-  filename cannot add log lines, headings, HTML or links to either.
-- In a directory walk outside git, a directory that cannot be searched no longer crashes discovery on
-  Python 3.11–3.13; it is counted as `skipped_unreadable_dir`.
+- Removed the optional Rust core (`rust-scanner/`, `repo2graph._native`). No wheel, image or
+  launcher shipped it; the pure-Python path, which every install already ran, is now the only one.
+  `REPO2GRAPH_NO_RUST`, `make build-rust`, the doctor "Rust Core" check and the `rust-core` CI job are
+  gone.
+- CI has one `CI gate` job for branch protection, and publishing pins `build` and `twine`.
 
 An index built before this release rebuilds once on its next `--incremental` build, because
 rediscovery now records the new counters.
