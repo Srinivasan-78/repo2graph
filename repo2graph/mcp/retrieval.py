@@ -6,7 +6,7 @@ import difflib
 import re
 import weakref
 from collections import defaultdict
-from collections.abc import Container, Iterable
+from collections.abc import Callable, Container, Iterable
 from typing import Any
 
 from ..edgemeta import cite as edge_cite
@@ -271,7 +271,7 @@ def tool_repo_search(
     cut = bool(pack.get("truncated"))
     lines_cut = False
     if count_tokens(text) > room:
-        text = _fit_lines(text, room, count_tokens)
+        text = _fit_cited(text, room, count_tokens)
         cut = lines_cut = True
     if cut and not paged:
         template = SEARCH_CUT if budget < MCP_MAX_BUDGET_TOKENS else SEARCH_CUT_AT_CEILING
@@ -280,7 +280,7 @@ def tool_repo_search(
         # The note is paid for out of the same budget as the text it warns about.
         fit = max(1, room - (len(cut_note) + 3) // 4)
         if count_tokens(text) > fit:
-            text = _fit_lines(text, fit, count_tokens)
+            text = _fit_cited(text, fit, count_tokens)
     text = _say_when_empty(text, pack, paged, budget)
     if not paged:
         return note + text
@@ -1232,7 +1232,7 @@ def tool_repo_read(
             f"ceiling; truncated at a line boundary. Narrow the range._\n\n"
         )
         # The notes count against the ceiling too.
-        text = _shrink_last_cite(_fit_lines(text, ceiling - len(note), len))
+        text = _fit_cited(text, ceiling - len(note), len)
 
     return note + text
 
@@ -1252,7 +1252,7 @@ def _cited_text(path: str, parts: list[tuple[int, int, str]]) -> str:
     from ..security import redact_content
 
     # A body line posing as a cite header is disarmed as `query._cite_block` does,
-    # so neither a client nor `_shrink_last_cite` takes it for a real header.
+    # so neither a client nor `_fit_cited` takes it for a real header.
     bodies = [disarm_cites(body) for _, _, body in parts]
     # Redaction keeps every newline, so each body is cut back out by its line count.
     lines = redact_content("\n\n".join(bodies), path=path)[0].split("\n")
@@ -1266,20 +1266,36 @@ def _cited_text(path: str, parts: list[tuple[int, int, str]]) -> str:
     return "\n\n".join(blocks)
 
 
-_READ_CITE_RE = re.compile(r"^### \[cite: (?P<path>.+):(?P<lo>\d+)-(?P<hi>\d+)\]\n\n", re.M)
+_CITE_HEAD_RE = re.compile(
+    r"^### \[cite: (?P<path>.+):(?P<lo>\d+)-(?P<hi>\d+)\](?P<rest>[^\n]*)$", re.M
+)
+#: Heads that cite a whole symbol while showing only its signature: nothing to shrink.
+_SIGNATURE_HEAD_RE = re.compile(r"\[(?:sym|file):|\[header and first line only")
+#: `chunks.CUT_MARKER`: one shown line standing for the lines up to the number in it.
+_ELIDED_RE = re.compile(r"\.\.\. \(lines \d+-(\d+) cited separately\)")
 
 
-def _shrink_last_cite(text: str) -> str:
-    """Make the last citation of a cut `repo_read` reply claim only the lines it still shows."""
-    found = list(_READ_CITE_RE.finditer(text))
-    if not found:
-        return text
+def _fit_cited(text: str, limit: int, measure: Callable[[str], int]) -> str:
+    """`_fit_lines`, with the citation the cut lands in claiming only the lines still shown."""
+    kept = _fit_lines(text, limit, measure)
+    cut_off = text[len(kept) :].lstrip("\n")
+    found = list(_CITE_HEAD_RE.finditer(kept))
+    if not found or not cut_off or cut_off.startswith("### [cite: "):
+        return kept
     last = found[-1]
-    shown = text[last.end() :].rstrip("\n").count("\n") + 1
+    if _SIGNATURE_HEAD_RE.search(last["rest"]):
+        return kept
+    # A `repo_read` head is bare and has a blank line under it; a search head does not.
+    body = kept[last.end() + (1 if last["rest"] else 2) :].rstrip("\n")
+    if not body:
+        return kept[: last.start()].rstrip("\n")
     lo, hi = int(last["lo"]), int(last["hi"])
-    end = min(hi, lo + shown - 1)
-    head = f"### [cite: {last['path']}:{lo}-{end}]\n\n"
-    return text[: last.start()] + head + text[last.end() :]
+    end = lo - 1
+    for line in body.split("\n"):
+        elided = _ELIDED_RE.fullmatch(line.strip())
+        end = int(elided[1]) if elided else end + 1
+    head = f"### [cite: {last['path']}:{lo}-{min(hi, end)}]{last['rest']}"
+    return kept[: last.start()] + head + kept[last.end() :]
 
 
 def _spans_text(chunks: list[dict[str, Any]], most: int = 20) -> str:

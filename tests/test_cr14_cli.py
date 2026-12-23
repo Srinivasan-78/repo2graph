@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import threading
 import time
@@ -121,3 +122,28 @@ def test_a_class_left_out_for_its_packed_method_is_not_reported_as_cut_by_the_bu
     pack = Index(out).pack_context("run put", budget_chars=200_000)
     assert "def put" in pack["markdown"] and "def __init__" not in pack["markdown"]
     assert pack["omitted_chunk_count"] == 0 and not pack["budget_exhausted"]
+
+
+def test_a_cut_search_reply_cites_only_the_lines_it_shows(tmp_path):
+    repo, out = tmp_path / "repo", tmp_path / "idx"
+    repo.mkdir()
+    source = "".join(
+        f"def parse_{n}(text):\n"
+        + "".join(f"    step_{i} = text + 'x'\n" for i in range(12))
+        + "\n\n"
+        for n in range(8)
+    )
+    (repo / "m.py").write_text(source, encoding="utf8", newline="\n")
+    build_index(repo, out)
+    index, lines = Index(out), source.split("\n")
+    head = re.compile(r"^### \[cite: m\.py:(\d+)-(\d+)\] .*$", re.M)
+    cut_replies = 0
+    for budget in range(150, 600, 7):
+        said = str(retrieval.tool_repo_search(index, "parse", budget_tokens=budget, repo_map=False))
+        cut_replies += "results were cut" in said
+        marks = list(head.finditer(said))
+        for mark, after in zip(marks, [*marks[1:], None], strict=True):
+            body = said[mark.end() + 1 : after.start() if after else len(said)].rstrip("\n")
+            want = "\n".join(lines[int(mark[1]) - 1 : int(mark[2])]).rstrip("\n")
+            assert body == want, (budget, mark[0])
+    assert cut_replies, "no budget cut a reply, so this proved nothing"

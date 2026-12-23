@@ -58,6 +58,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- MCP `repo_search` replies cut to fit the budget no longer cite more lines than they show in the
+  block the cut lands in.
 - `rag` no longer says matching blocks did not fit the budget, at any budget size, when a class was
   left out only because its matching method is already in the pack.
 - The MCP server no longer answers "foreign index", "build was interrupted" or "the index directory
