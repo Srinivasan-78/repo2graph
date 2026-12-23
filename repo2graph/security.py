@@ -435,6 +435,8 @@ _VENDOR_SHAPE = (
     r"(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}"
     r"|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}"
     # `sk-`: key material is 20+ unbroken letters and digits mixed, not hyphenated words
+    # an Anthropic or OpenAI project key, whose body holds `_` and `-`
+    r"|sk-(?:ant-[a-z]{2,8}\d{2}|proj|svcacct)-(?=[A-Za-z_-]{0,60}\d)[A-Za-z0-9_-]{20,}"
     r"|sk-(?:[A-Za-z0-9_]{0,40}-){0,8}?(?=[A-Za-z]{0,60}\d)(?=\d{0,60}[A-Za-z])[A-Za-z0-9]{20,}[A-Za-z0-9_-]*"
     r"|xox[abprs]-\d[-0-9A-Za-z]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Za-z]))"
 )
@@ -655,7 +657,10 @@ _SQL_INSERT_RE = re.compile(
     r"""(?i)\bINSERT[ \t]+(?:IGNORE[ \t]+)?INTO\s+[\w."`\[\]]{1,200}\s*"""
     r"""\((?P<cols>[^()]{1,2000})\)\s*VALUES\b"""
 )
-_SQL_TOKEN_RE = re.compile(r"""'(?:''|\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|[(),;]|[^\s'"(),;]+""")
+# an unterminated string is one token to the end of its line: retrying each quote was quadratic
+_SQL_TOKEN_RE = re.compile(
+    r"""'(?:''|\\.|[^'\\\n])*+'?|"(?:\\.|[^"\\\n])*+"?|[(),;]|[^\s'"(),;]++"""
+)
 _SQL_SECRET_COLUMN_RE = re.compile(
     r"(?i)(?:pass(?:word|wd|phrase)?|pwd|secret|token|api_?key|private_?key|access_?key)(?:_?hash)?$"
 )
@@ -980,8 +985,12 @@ CLI_SECRET_RES = tuple(
         + _V,
         # `echo "X" | docker login --password-stdin`, `| sudo -S`, `| gh auth login --with-token`
         r"""\b(?:echo|printf)[ \t]+(?:-\w+[ \t]+)*(?:["']%s(?:\\n)?["'][ \t]+)?["']?"""
-        r"""(?P<value>[^\s"'|$\\]{6,256})(?:\\n)?["']?[ \t]*\|[^\n|]{0,200}?"""
+        r"""(?P<value>(?:[^\s"'|$\\]|\\(?!n["']?[ \t]*\|)[^\s"'|]){6,256})"""
+        r"""(?:\\n)?["']?[ \t]*\|[^\n|]{0,200}?"""
         r"""(?:\bsudo[ \t]+(?:-\w+[ \t]+)*-\w{0,8}S\b|--with-token|--password-stdin)""",
+        # in single quotes `$` is a character of the password
+        r"""\b(?:echo|printf)[ \t]+(?:-\w+[ \t]+)*'(?P<value>[^'\s|]{6,256})'[ \t]*\|[^\n|]{0,200}?"""
+        r"""(?:--with-token|--password-stdin)""",
         # `echo "root:X" | chpasswd`
         r"""\b(?:echo|printf)[ \t]+(?:-\w+[ \t]+)*["']?[^"'\s:|$]{1,80}:(?P<value>[^"'\s|$\\]{4,256})"""
         r"""(?:\\n)?["']?[ \t]*\|[ \t]*(?:sudo[ \t]+(?:-\S+[ \t]+){0,4})?chpasswd\b""",
@@ -2832,7 +2841,7 @@ def _unquoted_not_secret(text: str, m: re.Match[str], value: str) -> bool:
 #: Code, not a value: a `[]string{` type, an empty `T{}` literal, or a dotted read of another
 #: credential field (`e2eTopology.Password`).
 _GO_CODE_VALUE_RE = re.compile(
-    r"\[\]\*?[A-Za-z_][\w.]*\{|[A-Za-z_][\w.]*\{\}[,;)}\]]*$"
+    r"\[\]\*?[A-Za-z_][\w.]*\{|(?![\w.]*?\d{4})[A-Za-z_][\w.]*\{\}[,;)}\]]*$"
     r"|(?:[A-Za-z_]\w*\.)+(?i:password|passwd|secret|token|apikey)[,;)}\]]*$"
 )
 
@@ -3341,7 +3350,14 @@ def _context_line_spans(text: str, start: int, end: int, names: list[int]) -> li
         at = bisect_left(names, m.start() - start)
         after = bisect_left(names, m.end() - start)
         near = names[max(0, at - 1) : at] + names[after : after + 1]
-        if any(abs(m.start() - start - n) <= _CONTEXT_REACH for n in near):
+        if any(
+            abs(m.start() - start - n) <= _CONTEXT_REACH
+            and (
+                start + n > m.start()
+                or ";" not in _CONTEXT_STRING_RE.sub("", text[start + n : m.start()])
+            )
+            for n in near
+        ):
             if span := _context_literal(text, m):
                 out.append(span)
     return out
@@ -3523,11 +3539,15 @@ def _yaml_subtree_spans(
 ) -> list[tuple[int, int]]:
     """Every secret-shaped scalar indented under the key at `column`, from line `pos` on."""
     out: list[tuple[int, int]] = []
+    skipped = None  # the indent of a metadata key: what it holds describes the secret
     for off, line in _lines_from(text, pos):
         body = line.lstrip(" \t")
         if not body or body.startswith("#"):
             continue
         indent = len(line) - len(body)
+        if skipped is not None and indent > skipped:
+            continue
+        skipped = None
         if indent < column or (indent == column and not body.startswith("- ")):
             break
         at = indent
@@ -3536,6 +3556,7 @@ def _yaml_subtree_spans(
             at += len(body) - len(body[1:].lstrip(" \t"))
         if k := _YAML_KEY_RE.match(line, at):
             if _yaml_meta(k["key"]):
+                skipped = k.start("key")
                 continue
             at, item = k.end(), False
         if _YAML_REF_TAG_RE.match(line, at):
@@ -4768,6 +4789,17 @@ def _word_like(value: str) -> bool:
     return sum(pair in _WORD_BIGRAMS for pair in pairs) >= 0.5 * len(pairs)
 
 
+def _random_value(value: str) -> bool:
+    """Upper, lower and digit in one unbroken run."""
+    return (
+        value.isalnum()
+        and any(c.isupper() for c in value)
+        and any(c.islower() for c in value)
+        and any(c.isdigit() for c in value)
+        and not _camel_label(value)
+    )
+
+
 def _is_reference(value: str) -> bool:
     """`value` names where a secret is kept, or stands in for one."""
     return _REFERENCE_RE.fullmatch(value) is not None or "${{" in value
@@ -5045,10 +5077,13 @@ def _named_spans(text: str, kind: str, name: str) -> list[tuple[str, int, int]]:
 
     def take(key: str, start: int, how: str) -> None:
         key = key.rstrip("/").rpartition("/")[2]
-        if not _data_name(key):
+        bare_key = key.lower() == "key"  # too common a name, unless the value is plainly random
+        if not (bare_key or _data_name(key)):
             return
         prefix = text[_line_start(text, start, 2000) : start]
         found = _value_at(text, start, prefix, how)
+        if found and bare_key and not (len(found[2]) >= 12 and _random_value(found[2])):
+            return
         if found and _data_secret(key, found[2], found[3]):
             out.append(("CREDENTIAL_ASSIGNMENT", found[0], found[1]))
 

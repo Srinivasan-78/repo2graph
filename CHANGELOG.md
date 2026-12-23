@@ -63,6 +63,10 @@ makes keeping it current a release-blocking step rather than a good intention.
   the same secret names, values holding quotes, escapes or punctuation, unquoted letters-only and
   digits-only passwords, and more secret file names. Secret-store paths, pointer keys such as
   `existingSecret` and `${{ ... }}` expressions stay readable.
+- A backslash password piped into `docker login`, a password ending in `{}` outside Go, and a
+  `key` entry with a random value are redacted; Anthropic and OpenAI project keys in a file name
+  keep the file out of the index; an unterminated SQL string no longer takes quadratic time.
+  Metadata under a secret key, and the next statement on a line, stay readable.
 - A Terraform block's body can no longer become part of a symbol name.
 - A comment closed with `--!>` keeps its end when the secret before it is redacted.
 - Redaction now catches many more secrets written in source code: vendor tokens recognised by
