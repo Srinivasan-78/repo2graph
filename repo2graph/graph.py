@@ -2195,6 +2195,14 @@ def _uncallable_and_rust_types(
     return uncallable, rust_types
 
 
+_ONE_SUPERCLASS_LANGS = frozenset({"php", "java", "csharp", "kotlin", "scala", "swift"})
+
+
+class _RepoType(str):
+    """A type written with its repository package (`a.b.Document d`): this one is the
+    repository's even when the file imports an external type of the same name."""
+
+
 class _Decision(NamedTuple):
     """What the tiers say about one called name in one symbol."""
 
@@ -2337,6 +2345,7 @@ class _CallResolver:
         self._reader = _reread_as_parsed(g, Path(g.root))
         self._texts: dict[str, str | None] = {}
         self._pkg_names: dict[str, list[str]] = {}
+        self._mixed: dict[str, set[str]] = {}
         self._written: dict[str, dict[str, set[str]]] = {}
         self._import_owners: dict[str, tuple[set[str], bool, dict[str, set[str]]]] = {}
         self._stripped: dict[str, tuple[str | None, dict[str, list[re.Match[str]]]]] = {}
@@ -2481,7 +2490,15 @@ class _CallResolver:
             return imp_base[:1], base_cands
         if clean_base not in COMMON_STDLIB_BASES:
             return base_cands[: self.max_call_candidates], base_cands
-        return self._same_package(rel, base_cands)[:1], base_cands
+        near = self._same_package(rel, base_cands)
+        if base.split("<")[0].strip() == clean_base:
+            # Another file's nested type is not what a bare `Error` or `Base` names.
+            near = [
+                c
+                for c in near
+                if not (owner := _owner_name(self.g.nodes[c])) or not self._is_type(owner)
+            ]
+        return near[:1], base_cands
 
     @cached_property
     def _ruby_by_leaf(self) -> dict[str, list[tuple[str, str]]]:
@@ -2576,30 +2593,14 @@ class _CallResolver:
     def _base_methods_with_uncertainty(self, cls_id: str, callee: str) -> tuple[list[str], bool]:
         """(same-named methods on `cls_id`'s bases, whether an earlier external base may shadow)."""
         if self.g.nodes.get(cls_id, {}).get("lang") == "python":
-            chain, complete = self.receivers._chain(cls_id)
-            if complete:
-                for b in chain[1:]:
-                    if found := self._scope_methods(b, callee):
-                        return found, self._has_earlier_external_base(chain, b)
-                return [], False
-            # First resolved direct base comes first in MRO even when later bases are incomplete.
-            crel, bases = self.class_bases.get(cls_id, ("", []))
-            if bases:
-                pscope = self.g.nodes.get(cls_id, {}).get("qualname", "").rpartition(".")[0] or None
-                direct = self.match_bases(crel, bases[0], pscope, exclude_sid=cls_id)[0]
-                if len(direct) == 1:
-                    if found := self._scope_methods(direct[0], callee):
-                        return found, False
-            all_found: list[str] = []
-            seen_m: set[str] = set()
-            for b in chain[1:]:
-                for m in self._scope_methods(b, callee):
-                    if m not in seen_m:
-                        seen_m.add(m)
-                        all_found.append(m)
-            return (all_found, True) if all_found else ([], False)
+            return self._python_base_methods(cls_id, callee)
         seen, level = {cls_id}, [cls_id]
+        php = self.g.nodes.get(cls_id, {}).get("lang") == "php"
+        declared: list[str] = []  # by a PHP interface: a signature, not what runs
         for _depth in range(10):
+            # A class's own traits come before anything it inherits.
+            if php and (used := self._trait_methods(level, callee)):
+                return used, False
             nxt: list[str] = []
             for cid in level:
                 crel, bases = self.class_bases.get(cid, ("", []))
@@ -2609,11 +2610,59 @@ class _CallResolver:
                         if bid not in seen:
                             seen.add(bid)
                             nxt.append(bid)
-            found = [m for b in nxt for m in self._scope_methods(b, callee)]
-            if found or not nxt:
+            found = []
+            for b in nxt:
+                methods = self._scope_methods(b, callee)
+                if php and self.g.nodes[b].get("kind") == "interface":
+                    declared += methods
+                else:
+                    found += methods
+            if found:
                 return found, False
+            if not nxt:
+                break
             level = nxt
-        return [], False
+        return declared, False
+
+    def _trait_methods(self, classes: list[str], callee: str) -> list[str]:
+        """`callee` as a trait that one of `classes` uses (at any depth) declares it."""
+        todo, seen = list(classes), set(classes)
+        found: list[str] = []
+        while todo:
+            cid = todo.pop()
+            rel = str(self.g.nodes.get(cid, {}).get("path"))
+            for name in sorted(self._mixins(cid)):
+                for trait in self._class_ids(rel, name):
+                    if trait not in seen:
+                        seen.add(trait)
+                        found += self._scope_methods(trait, callee)
+                        todo.append(trait)
+        return found
+
+    def _python_base_methods(self, cls_id: str, callee: str) -> tuple[list[str], bool]:
+        """`_base_methods_with_uncertainty` along Python's MRO."""
+        chain, complete = self.receivers._chain(cls_id)
+        if complete:
+            for b in chain[1:]:
+                if found := self._scope_methods(b, callee):
+                    return found, self._has_earlier_external_base(chain, b)
+            return [], False
+        # First resolved direct base comes first in MRO even when later bases are incomplete.
+        crel, bases = self.class_bases.get(cls_id, ("", []))
+        if bases:
+            pscope = self.g.nodes.get(cls_id, {}).get("qualname", "").rpartition(".")[0] or None
+            direct = self.match_bases(crel, bases[0], pscope, exclude_sid=cls_id)[0]
+            if len(direct) == 1:
+                if found := self._scope_methods(direct[0], callee):
+                    return found, False
+        all_found: list[str] = []
+        seen_m: set[str] = set()
+        for b in chain[1:]:
+            for m in self._scope_methods(b, callee):
+                if m not in seen_m:
+                    seen_m.add(m)
+                    all_found.append(m)
+        return (all_found, True) if all_found else ([], False)
 
     def base_methods(self, cls_id: str, callee: str) -> list[str]:
         """Same-named methods on `cls_id`'s resolved bases, in Python MRO or BFS."""
@@ -3238,6 +3287,7 @@ class _CallResolver:
             qualifier, names = (q1, a.split("|")) if a else (q2, [b])
             if self._external_qualifier(rel, qualifier):
                 types.add("")
+                continue
             elif (
                 b and "new" not in prefix and text.startswith("(", m.end()) and self._call_result(b)
             ):
@@ -3245,7 +3295,10 @@ class _CallResolver:
                 if made := self._returned_type(b, qualifier, rest, keep, rel, span):
                     types.add(made)
             else:
-                types.update({t.strip() for t in names} - _NOT_TYPES)
+                found = {t.strip() for t in names} - _NOT_TYPES
+                types |= {
+                    _RepoType(t) if self._repo_qualified(rel, qualifier, t) else t for t in found
+                }
         types |= self._more_results(rel, lang, var, text, keep, span)
         return types
 
@@ -3379,7 +3432,16 @@ class _CallResolver:
         if _owner_name(node) == _rust_owner(_last_segment(_untemplated(sym.parent or ""))):
             return True
         cls_id = f"sym:{rel}::{symbol_parent_key(sym)}"
-        return not self._has_unresolved_base(cls_id) and target in self.base_methods(cls_id, name)
+        if target not in self.base_methods(cls_id, name):
+            return False
+        # With one superclass, the repo class that declares it overrides anything an unseen
+        # ancestor has. An interface's default does not.
+        if self.parsed[rel].lang in _ONE_SUPERCLASS_LANGS and not any(
+            self.g.nodes[c].get("kind") in ("interface", "protocol")
+            for c in self.by_name.get(_owner_name(node), ())
+        ):
+            return True
+        return not self._has_unresolved_base(cls_id)
 
     def _external_qualifier(self, rel: str, qualifier: str) -> bool:
         """`strings.` in a Go file, `std::` in C++, another crate's path in Rust."""
@@ -3393,6 +3455,17 @@ class _CallResolver:
             return self._rust_external_path(rel, f"{qualifier}_")
         return root in self.external_names.get(rel, ())
 
+    def _repo_qualified(self, rel: str, qualifier: str, name: str) -> bool:
+        """Whether `qualifier` is the package of a repository `name` that the bare name, in
+        `rel`, would not mean."""
+        if not qualifier or not self._bound_outside(rel, name):
+            return False
+        return any(
+            qualifier.rstrip(".")
+            in _PACKAGE_RE.findall(self._file_text(str(self.g.nodes[c].get("path"))) or "")
+            for c in self.by_name.get(name, ())
+        )
+
     def _members_of(
         self, types: set[str], callee: str, cands: list[str], rel: str = ""
     ) -> list[str]:
@@ -3400,8 +3473,11 @@ class _CallResolver:
         outside: set[str] = set()
         if rel:
             # An external type has no repo members, but the repo may extend it.
-            outside = {t for t in types if self._bound_outside(rel, t) and not self._is_type(t)}
-            types = {t for t in types if not self._bound_outside(rel, t)}
+            gone = {
+                t for t in types if not isinstance(t, _RepoType) and self._bound_outside(rel, t)
+            }
+            outside = {t for t in gone if not self._is_type(t)}
+            types = types - gone
             aliases = self.import_aliases.get(rel, {})
             types |= {  # `use a.Client as Base`: a `Base` here is a `Client`
                 aliases[t][1] or "" for t in types if t in aliases and t not in self.by_name
@@ -3674,6 +3750,11 @@ class _CallResolver:
         return ""
 
     def _mixins(self, cid: str) -> set[str]:
+        if cid not in self._mixed:
+            self._mixed[cid] = self._read_mixins(cid)
+        return self._mixed[cid]
+
+    def _read_mixins(self, cid: str) -> set[str]:
         node = self.g.nodes[cid]
         body = self._file_lines(str(node.get("path")))[
             int(node.get("start_line") or 1) - 1 : int(node.get("end_line") or 0)
@@ -5196,7 +5277,7 @@ class _CallResolver:
                 f"sym:{rel}::{symbol_parent_key(sym)}", callee
             )
             if inherited:
-                return inherited, "base_class", 0, uncertain
+                return self._own_actual(rel, inherited), "base_class", 0, uncertain
         if (own := self._own_type_only(rel, sym, callee, sites, all_cands, in_type)) is not None:
             return own, "same_class" if own else "", 0, False
         tier2 = [c for c in self.by_name_path.get((callee, rel), ()) if c in pool]
@@ -5279,6 +5360,22 @@ class _CallResolver:
         if self._jvm_external_this(rel, sym, callee, sites):
             return []
         return self._rust_self_call(rel, sym, callee, sites, all_cands)
+
+    def _own_actual(self, rel: str, cands: list[str]) -> list[str]:
+        """Kotlin `expect`/`actual`: one method, declared once per source set. A caller
+        beside one of them means that one; else all stay."""
+        if len(cands) < 2 or self.parsed[rel].lang != "kotlin":
+            return cands
+        nodes = [self.g.nodes[c] for c in cands]
+        if len({n.get("qualname") for n in nodes}) != 1:
+            return cands
+        here = rel.rpartition("/")[0]
+        near = [
+            c
+            for c, n in zip(cands, nodes, strict=True)
+            if str(n.get("path")).rpartition("/")[0] == here
+        ]
+        return near or cands
 
     def _super_choice(
         self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record]
