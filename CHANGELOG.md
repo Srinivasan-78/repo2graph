@@ -58,6 +58,14 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- `repo_read` no longer redacts its own cite header for files named like secrets (`password.py:120-124`).
+- MCP reports an index lacking `nodes.jsonl` or `edges.jsonl`, or holding damaged files, with the rebuild
+  command instead of a traceback or an internal error. A missing or damaged manifest is no longer called
+  a foreign index.
+- Unreadable or over-long paths, and index files holding the wrong JSON shape, give a one-line error
+  instead of a traceback.
+- `repo_neighbours` shows both directions of a mutual call, and paged replies label rows as unpaged ones do.
+- `diff --affected-tests` with a mistyped index directory is an error.
 - VS Code extension: rows for external modules are plain text instead of links that only warned, and a late reply no longer replaces the message for the file now in the editor. Docs and the CLI help now say Django `urlpatterns` routes get `ROUTES_TO` edges, and the environment variable table, the MCP `kind` filter and the module table are corrected.
 - `diff --affected-tests` no longer selects every reader of a class when only the inside of one of its methods changed, and it now follows a module-level call through a longer dotted path (`app.u.build_table()`) and a Rust associated constant initialised by a call. It also no longer misses the tests reading a field deleted beside an edited method, a PHP class constant read from the same namespace without a `use`, or an edited Rust associated constant.
 - Secrets passed by position are now redacted: passwords typed into password fields in UI tests, literals given to password hashing and verification calls, HMAC keys (Go, PHP, Ruby, Python, .NET, Rust), `create_user`, Firebase sign-in and LDAP bind passwords, and the .NET and Ruby forms of an SSM `SecureString` parameter.
