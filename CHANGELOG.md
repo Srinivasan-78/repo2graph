@@ -89,6 +89,8 @@ makes keeping it current a release-blocking step rather than a good intention.
   `require`, now resolve.
 - A bare call no longer resolves to a function nested in another function, or to a module-level definition
   that a function-local Python import replaces.
+- A return type is read from a repo base method although a higher ancestor is external, and a Kotlin call inherited through `expect`/`actual` classes means the `actual` beside the caller.
+- Java, Kotlin and Scala: a type written with its repository package (`a.b.Document d`) binds there although the file imports an external `Document`.
 - Files with Windows line ends no longer lose the type of a Ruby memoising reader, and a file with thousands of Kotlin, Java or Scala imports builds in linear time.
 - `repo_read` no longer redacts its own cite header for files named like secrets (`password.py:120-124`).
 - MCP reports an index lacking `nodes.jsonl` or `edges.jsonl`, or holding damaged files, with the rebuild

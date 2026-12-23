@@ -487,6 +487,14 @@ def test_ruby_receiver_type_picks_the_method(
     }
 
 
+def test_ruby_memoised_reader_in_a_crlf_file(tmp_path: Path) -> None:
+    (tmp_path / "app").mkdir()
+    body = "class U\r\n  def a\r\n    @a ||= A.new\r\n  end\r\n  def run\r\n    a.m\r\n  end\r\nend\r\n"
+    (tmp_path / "app" / "u.rb").write_bytes(body.encode())
+    edges = calls(tmp_path, RB)
+    assert {(dst, conf) for _, dst, conf in edges if dst.endswith(".m")} == {("lib/a.rb::A.m", 1.0)}
+
+
 def test_ruby_self_class_and_lexical_constant(tmp_path: Path) -> None:
     files = {
         **RB,
@@ -771,3 +779,49 @@ def test_common_base_name_is_not_another_files_nested_type(tmp_path: Path) -> No
     }
     inherited = calls(tmp_path, files, "INHERITS")
     assert not [t for s, t, _ in inherited if s.endswith("B.swift") and t.endswith("Error")]
+
+
+def test_jvm_package_qualified_type_beats_an_external_import_of_the_name(tmp_path: Path) -> None:
+    files = {
+        "a/n/Document.java": "package a.n;\npublic class Document { public void location() {} }\n",
+        "a/h/W.java": "package a.h;\nimport org.w3c.dom.Document;\nclass W {\n"
+        "  void mine(a.n.Document in) { in.location(); }\n"
+        "  void theirs(Document out) { out.location(); }\n}\n",
+    }
+    calls(tmp_path, files)
+    sure = {
+        e["src"].split("::")[1].split("@")[0]
+        for e in build(tmp_path, jobs=1).edges
+        if e["type"] == "CALLS" and e["dst"].startswith("sym:") and e["confidence"] == 1.0
+    }
+    assert sure == {"W.mine"}
+
+
+def test_php_return_type_of_a_base_method_under_an_external_ancestor(tmp_path: Path) -> None:
+    files = {
+        "R.php": "<?php\nnamespace M;\nclass R { public function toArray(): array { return []; } }\n",
+        "Z.php": "<?php\nnamespace M;\nclass Z { public function toArray(): array { return []; } }\n",
+        "TC.php": "<?php\nnamespace M;\nclass TC extends \\Vendor\\TestCase {\n"
+        "  protected function record(): R { return new R(); }\n}\n",
+        "T.php": "<?php\nnamespace M;\nclass T extends TC {\n  public function run() {\n"
+        "    $m = $this->record();\n    $m->toArray();\n  }\n}\n",
+    }
+    edges = calls(tmp_path, files)
+    assert ("T.php", "R.php::R.toArray", 1.0) in edges
+    assert not any(dst == "Z.php::Z.toArray" for _, dst, _ in edges)
+
+
+def test_kotlin_inherited_call_means_the_actual_of_its_own_source_set(tmp_path: Path) -> None:
+    actual = "package a\nactual abstract class FS {\n  actual fun exists(): Boolean = true\n}\n"
+    edges = calls(
+        tmp_path,
+        {
+            "common/a/FS.kt": "package a\nexpect abstract class FS {\n  fun exists(): Boolean\n}\n",
+            "jvm/a/FS.kt": actual,
+            "js/a/FS.kt": actual,
+            "jvm/a/J.kt": "package a\nclass J : FS() {\n  fun req() { exists() }\n}\n",
+        },
+    )
+    assert {(dst, conf) for _, dst, conf in edges if dst.endswith(".exists")} == {
+        ("jvm/a/FS.kt::FS.exists", 1.0)
+    }
