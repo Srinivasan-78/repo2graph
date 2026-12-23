@@ -1181,8 +1181,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     except RuntimeError as exc:
         # Looked up, not imported: a command that never loaded `graph` cannot raise it.
-        graph = sys.modules.get(f"{__package__}.graph")
-        if graph is None or not isinstance(exc, graph.GraphLimitExceeded):
+        expected = (("graph", "GraphLimitExceeded"), ("embed", "EmbeddingError"))
+        if not any(
+            (module := sys.modules.get(f"{__package__}.{name}")) is not None
+            and isinstance(exc, getattr(module, cls))
+            for name, cls in expected
+        ):
             raise
         diagnostic(f"repo2graph: error: {exc}")
         return 1

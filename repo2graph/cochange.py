@@ -7,11 +7,13 @@ import re
 import subprocess
 import threading
 from collections import Counter, defaultdict
+from collections.abc import Iterator
 from pathlib import Path
 from typing import IO, TYPE_CHECKING
 
 from .edgemeta import METHOD_GIT_LOG
-from .integrity import GIT_HARDENING_ARGS, _clean_git_env
+from .events import diagnostic
+from .integrity import GIT_HARDENING_ARGS, _clean_git_env, run_git
 
 if TYPE_CHECKING:
     from .graph import Graph
@@ -67,16 +69,28 @@ def _reap_child(proc: subprocess.Popen[bytes], reader: threading.Thread | None =
         pass
 
 
-# One `--pretty=format:%H` header line: a SHA-1 or SHA-256 object name.
-_COMMIT_HASH = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+# The token opening a commit in `_read_git_log`'s output: \x01 and a SHA-1 or
+# SHA-256 object name.
+_COMMIT_HEADER = re.compile("\x01([0-9a-f]{40}|[0-9a-f]{64})")
 
 
 # Authors kept per file by --git-authors: the most frequent, then by name.
 MAX_FILE_AUTHORS = 5
 
 
+def _only_below(root: Path) -> list[str]:
+    """Limits `git log` to commits touching `root`, when it is a checkout's subdirectory:
+    others would use up the commit limit and dilute the confidence. `--full-history`
+    keeps the commits of a merged branch that path simplification would drop."""
+    return ["--full-history", "--", "."] if run_git(root, ["rev-parse", "--show-prefix"]) else []
+
+
 def _read_git_log(root: Path, commits: int, authors: bool) -> tuple[bytes, bool] | None:
-    """`(output, capped)` of a bounded `git log --name-only`, or None on any failure."""
+    """`(output, capped)` of a bounded `git log --name-only`, or None on any failure.
+
+    NUL-separated, so no path is quoted or split: per commit `\x01<hash>`, the
+    author (empty without `authors`), then its paths, the first after a newline.
+    """
     try:
         # Popen, not run(): run() reads to EOF before returning, so only
         # streaming makes MAX_COCHANGE_BYTES a memory bound. No text=True: the
@@ -90,10 +104,19 @@ def _read_git_log(root: Path, commits: int, authors: bool) -> tuple[bytes, bool]
                 "log",
                 f"-n{commits}",
                 "--name-only",
+                "-z",
+                # Paths relative to `root` (and only those under it), which may be
+                # a subdirectory of the checkout, as the index's paths are.
+                "--relative",
+                # Whatever the user's diff.renames / log.showRoot / output encoding.
+                "--no-renames",
+                "--root",
+                "--encoding=UTF-8",
                 # %aN (display name after .mailmap), never %ae: an email address
                 # is personal data, and these artifacts are published (#394).
-                "--pretty=format:%H%x00%aN" if authors else "--pretty=format:%H",
+                "--pretty=format:%x01%H%x00" + ("%aN" if authors else "") + "%x00",
                 "--no-merges",
+                *_only_below(root),
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -132,6 +155,39 @@ def _read_git_log(root: Path, commits: int, authors: bool) -> tuple[bytes, bool]
     return stdout, capped
 
 
+def _grafted_commits(root: Path) -> set[str]:
+    """The boundary commits of a shallow clone, or an empty set for a full one.
+
+    Git shows each as parentless, so as having added every file it holds: they
+    are evidence of neither authorship nor co-change.
+    """
+    where = run_git(root, ["rev-parse", "--git-path", "shallow"])
+    if not where:
+        return set()
+    try:
+        return set((root / where).read_text(encoding="ascii", errors="replace").split())
+    except OSError:
+        return set()
+
+
+def _commits(stdout: bytes) -> Iterator[tuple[str, str, list[str]]]:
+    """`(hash, author, paths)` per commit of `_read_git_log`'s output."""
+    tokens = iter(stdout.decode("utf8", "surrogateescape").split("\0"))
+    sha, author = "", ""
+    paths: list[str] = []
+    for token in tokens:
+        header = _COMMIT_HEADER.fullmatch(token)
+        if header:
+            if sha:
+                yield sha, author, paths
+            sha, author, paths = header[1], next(tokens, "").strip(), []
+        elif token:
+            # The newline git puts between a header and its first path.
+            paths.append(token if paths else token.removeprefix("\n"))
+    if sha:
+        yield sha, author, paths
+
+
 def add_cochange(
     g: Graph,
     root: Path,
@@ -147,6 +203,7 @@ def add_cochange(
     - Merge handling: `--no-merges` skips merge commits to avoid false co-change correlations.
     - Noise filter: Commits touching > 25 files are skipped as bulk refactors/noise.
     - Path filtering: Only paths matching `file_index` (current indexed tree) are paired.
+    - Shallow clones: the boundary commits are not counted (`_grafted_commits`).
     - Pair counting: Each commit touching 2..25 files increments pair count by +1 for all pairs.
     - Threshold: Emits an edge if pair count >= `min_pairs` (default: 3, configurable).
     """
@@ -163,33 +220,32 @@ def add_cochange(
     stdout, capped = result
     if capped:
         g.stats["cochange_output_capped"] = len(stdout)
-        # Drop the trailing partial commit; commits are blank-line delimited.
-        last_end = 0
-        for m in re.finditer(rb"(\r?\n){2}", stdout):
-            last_end = m.end()
-        stdout = stdout[:last_end]
+        # Drop the trailing partial commit.
+        stdout = stdout[: max(0, stdout.rfind(b"\0\x01"))]
+    grafted = _grafted_commits(root)
+    if grafted:
+        g.stats["cochange_shallow_clone"] = 1
+        diagnostic(
+            f"warning: {root} is a shallow clone: CO_CHANGE edges and authors cover only "
+            "the history it holds, without its boundary commit(s); run `git fetch "
+            "--unshallow` for the rest"
+        )
     pairs: Counter[tuple[str, str]] = Counter()
-    current: list[str] = []
     sampled = 0
-    author = ""
     file_authors: dict[str, Counter[str]] = defaultdict(Counter)
-    # split("\n"), not splitlines(): raw paths may contain U+2028/U+2029/U+0085.
-    for line in [*stdout.decode("utf8", "surrogateescape").split("\n"), ""]:
-        line = line.rstrip("\r")
-        if not line:
-            if 1 < len(current) <= 25:
-                for a, b in itertools.combinations(sorted(set(current)), 2):
-                    pairs[(a, b)] += 1
-            elif len(current) > 25:
-                g.stats["cochange_commits_skipped"] += 1
-            current = []
-        elif line in file_index:
-            current.append(line)
-            if authors and author:
-                file_authors[line][author] += 1
-        elif _COMMIT_HASH.fullmatch(line.partition("\x00")[0]):
-            sampled += 1
-            author = line.partition("\x00")[2].strip()
+    for sha, author, paths in _commits(stdout):
+        if sha in grafted:
+            continue
+        sampled += 1
+        current = [p for p in paths if p in file_index]
+        if authors and author:
+            for p in current:
+                file_authors[p][author] += 1
+        if 1 < len(current) <= 25:
+            for a, b in itertools.combinations(sorted(set(current)), 2):
+                pairs[(a, b)] += 1
+        elif len(current) > 25:
+            g.stats["cochange_commits_skipped"] += 1
     g.stats["cochange_sampled_commits"] = sampled
     commits = sampled
     for path, counts in file_authors.items():

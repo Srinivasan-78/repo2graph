@@ -666,7 +666,9 @@ LLM provider over HTTPS, and streams the grounded answer back to stdout.
 - **Every request is bounded.** 30 s to connect, 300 s between bytes, 600 s and
   8 MiB for the whole stream, 200,000 characters of answer text. A bound that cuts
   an answer short says so on stderr and makes `rag` exit with status 3, so a
-  script cannot mistake a partial answer for a whole one. Provider error bodies
+  script cannot mistake a partial answer for a whole one. The same holds when the
+  provider stops at its own length limit or a filter, sends an error part-way,
+  or the stream ends without saying the answer is finished. Provider error bodies
   are echoed with the key and anything secret-shaped redacted.
 - **Zero SDKs.** All four providers are spoken to with the standard library's
   `urllib`. Nothing extra to install, and nothing extra with an opinion about your

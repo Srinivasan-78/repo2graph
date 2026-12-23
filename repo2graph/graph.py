@@ -1117,6 +1117,8 @@ def _chunk_and_parse(
             for sym in pf.symbols:
                 sym.start_line += line_offset
                 sym.end_line += line_offset
+                if sym.name_line:
+                    sym.name_line += line_offset
             slice_symbols.append(pf.symbols)
 
             all_imports.extend(pf.imports)

@@ -18,7 +18,7 @@ from .edgemeta import is_test_path
 from .embed import CROSS_ENCODER_CANDIDATES, Reranker
 from .embed import rerank as _rerank
 from .events import shell_arg
-from .export import atomic_write
+from .export import atomic_write, md_name
 from .export import path as artifact_path
 from .export import paths as artifact_paths
 from .integrity import MAX_JSONL_LINE_BYTES, _iter_raw_lines
@@ -1966,7 +1966,7 @@ class Index:
                     continue
                 reach = e.get("reach")
                 tail = f" (reach {reach})" if isinstance(reach, int) else ""
-                lines.append(f"- `{qual}` - {where}{tail}")
+                lines.append(f"- `{qual}` - {md_name(where)}{tail}")
             if len(lines) > 1:
                 parts.append("\n".join(lines))
         return "\n\n".join(parts)
