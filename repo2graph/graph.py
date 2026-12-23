@@ -4019,7 +4019,10 @@ class _CallResolver:
         none: tuple[set[str], set[str]] = (set(), set())
         if self.parsed[rel].lang not in _MEMBER_SCOPE_LANGS or not sites:
             return none
-        bare = all(cd.get("receiver") == "none" and not cd.get("local") for cd in sites)
+        bare = all(
+            cd.get("receiver") == "none" and not cd.get("local") and not cd.get("implicit_member")
+            for cd in sites
+        )
         heads = {str(cd.get("receiver_head") or "") for cd in sites}
         head = next(iter(heads))
         qualified = (
@@ -4049,6 +4052,8 @@ class _CallResolver:
                 return none
         # `new Outer.Item()` is recorded bare: a name the file writes qualified reaches.
         text = self._file_text(rel) or ""
+        if self.parsed[rel].lang == "kotlin":
+            text = re.sub(r"\bfun\b[^\n(=]*\(", "(", text)  # `fun T.name(`: declared, not used
         reach |= set(re.findall(rf"\b(\w+)(?:<[^<>()]*>)?(?:\.|::){re.escape(callee)}\b", text))
         out = set()
         for c in all_cands:
@@ -4061,8 +4066,13 @@ class _CallResolver:
                 continue
             if self.parsed[rel].lang == "scala" and self._in_package_object(rel, node, owner):
                 continue
-            if self.parsed[rel].lang == "kotlin" and self._imported_extension(rel, node):
-                continue
+            if self.parsed[rel].lang == "kotlin":
+                visible = self._kotlin_extension(rel, node)
+                if visible == "imported":
+                    continue
+                if visible == "hidden" and bare:
+                    out.add(c)
+                    continue
             if qualified:
                 if owner == head:
                     out.add(c)
@@ -4085,13 +4095,20 @@ class _CallResolver:
         here = ".".join(_PACKAGE_RE.findall(self._file_text(rel) or ""))
         return f"{here}.".startswith(f"{home}.")
 
-    def _imported_extension(self, rel: str, node: Record) -> bool:
-        """Whether `node` is a Kotlin `fun T.name()` that `rel` imports by name: it is no
-        member of `T`, and a `this` of that type calls it bare."""
+    def _kotlin_extension(self, rel: str, node: Record) -> str:
+        """How `rel` sees `node`, a Kotlin `fun T.name()`: "imported" by name (a `this` of
+        type `T` calls it bare, so it is no member of `T`), "hidden" when it is another
+        package's and nothing imports it, else "" (also when it is no extension)."""
         name = str(node.get("name") or "")
-        return name in self.import_bound.get(rel, {}) and bool(
-            re.search(rf"\bfun\b[^{{=(]*\.{re.escape(name)}\b", str(node.get("signature")))
-        )
+        if not re.search(rf"\bfun\b[^{{=(]*\.{re.escape(name)}\b", str(node.get("signature"))):
+            return ""
+        if name in self.import_bound.get(rel, {}):
+            return "imported"
+        there = _PACKAGE_RE.findall(self._file_text(str(node.get("path"))) or "")[:1]
+        if there == _PACKAGE_RE.findall(self._file_text(rel) or "")[:1]:
+            return ""
+        wildcard = rf"\b{re.escape(there[0])}\.\*" if there else r"(?!)"
+        return "" if re.search(wildcard, " ".join(self.parsed[rel].imports)) else "hidden"
 
     def _includes(self, rel: str) -> set[str]:
         """Every file `rel` includes, at any depth."""

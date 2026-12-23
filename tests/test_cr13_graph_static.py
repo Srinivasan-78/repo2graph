@@ -642,3 +642,21 @@ def test_extension_of_an_external_type_keeps_its_receiver(tmp_path: Path) -> Non
         "a/B.kt": "package x\nimport java.lang.reflect.Type\nfun m(t: Type) { t.canon() }\n",
     }
     assert "h/E.kt::Type.canon" in sure(calls(tmp_path, files))
+
+
+def test_swift_leading_dot_call_is_not_a_bare_call(tmp_path: Path) -> None:
+    files = {
+        "E.swift": "struct Endpoint {\n  static func delay(_ n: Int) -> Endpoint { Endpoint() }\n}\n",
+        "T.swift": "final class T {\n  func m() { session.request(.delay(1)) }\n}\n",
+    }
+    assert "E.swift::Endpoint.delay" in sure(calls(tmp_path, files))
+
+
+def test_kotlin_extension_receiver_named_only_by_a_declaration(tmp_path: Path) -> None:
+    files = {
+        "h/A.kt": "package x\nclass Buffer {\n  class Cursor {\n    fun seek(n: Long) = n\n  }\n}\n",
+        "h/B.kt": "package x.internal\nimport x.Buffer\n"
+        "internal fun Buffer.seek(n: Long) = n\n"
+        "internal fun Cursor.next() = seek(0L)\n",
+    }
+    assert "h/B.kt::Buffer.seek" not in sure(calls(tmp_path, files))
