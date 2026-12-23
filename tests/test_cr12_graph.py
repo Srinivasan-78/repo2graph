@@ -314,7 +314,7 @@ _LANGS = {
         "object A {\n def zz(): Unit = ()\n}\ncase class Zz()\n",
         "B.scala",
         "def {n}({p}): Unit = {{\n {b}\n}}\n",
-        "object B {{\n{}}}\n",
+        "import A._\nobject B {{\n{}}}\n",
     ),
     "c": ("a.c", "void zz(void){}\n", "b.c", "void {n}({p}) {{\n {b}\n}}\n", "{}"),
     "cpp": ("a.cpp", "void zz(){}\n", "b.cpp", "void {n}({p}) {{\n {b}\n}}\n", "{}"),
@@ -323,7 +323,7 @@ _LANGS = {
         "class A { public static void zz(){} }\n",
         "B.cs",
         "void {n}({p}) {{\n {b}\n}}\n",
-        "class B {{\n{}}}\n",
+        "using static A;\nclass B {{\n{}}}\n",
     ),
 }
 

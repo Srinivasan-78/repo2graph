@@ -2070,6 +2070,9 @@ _MEMBER_SCOPE_LANGS = frozenset({"java", "csharp", "kotlin", "scala", "swift", "
 _NOT_OWNER_KINDS = frozenset({"function", "method", "namespace", "module"})
 _C_SOURCES = (".c", ".cc", ".cpp", ".cxx", ".m", ".mm")
 _ANON_NAMESPACE_RE = re.compile(r"\bnamespace\s*\{")
+_COMMENT_OR_STRING_RE = re.compile(
+    r"//[^\n]*|/\*[\s\S]*?\*/|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])'"
+)
 # `new Base(x) {`, `object : Base() {`, a Scala self type, `extension P where Self: Base`:
 # a bare call in that file may name a member of `Base`.
 _IMPLICIT_BASE_RE = {
