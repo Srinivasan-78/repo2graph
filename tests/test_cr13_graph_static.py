@@ -481,6 +481,14 @@ def test_ruby_receiver_type_picks_the_method(tmp_path: Path, body: str, target: 
     }
 
 
+def test_ruby_memoised_reader_in_a_crlf_file(tmp_path: Path) -> None:
+    (tmp_path / "app").mkdir()
+    body = "class U\r\n  def a\r\n    @a ||= A.new\r\n  end\r\n  def run\r\n    a.m\r\n  end\r\nend\r\n"
+    (tmp_path / "app" / "u.rb").write_bytes(body.encode())
+    edges = calls(tmp_path, RB)
+    assert {(dst, conf) for _, dst, conf in edges if dst.endswith(".m")} == {("lib/a.rb::A.m", 1.0)}
+
+
 def test_ruby_self_class_and_lexical_constant(tmp_path: Path) -> None:
     files = {
         **RB,

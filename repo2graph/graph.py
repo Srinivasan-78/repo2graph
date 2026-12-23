@@ -2734,7 +2734,9 @@ class _CallResolver:
         """`rel` as parsed, decoded once per build; None when it vanished or changed."""
         if rel not in self._texts:
             try:
-                self._texts[rel] = self._reader(Path(self.g.root) / rel).decode("utf-8", "replace")
+                raw = self._reader(Path(self.g.root) / rel).decode("utf-8", "replace")
+                # The line patterns below are written for `\n`; a CRLF checkout keeps its `\r`.
+                self._texts[rel] = raw.replace("\r\n", "\n")
             except (OSError, ParseError):
                 self._texts[rel] = None
         return self._texts[rel]
