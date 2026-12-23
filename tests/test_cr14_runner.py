@@ -474,6 +474,21 @@ def test_a_recipes_unreadable_options_do_not_flag(tmp_path):
     assert result["affected_tests"] == ["tests/test_a.py"] and not result["truncated"], result
 
 
+def test_a_commented_mocharc_json_is_read(tmp_path):
+    from repo2graph.runner_config import _JsConfig
+
+    (tmp_path / ".mocharc.json").write_text('// c\n{"require": ["./hooks"]}', encoding="utf-8")
+    config = _JsConfig(".mocharc.json", tmp_path)
+    assert config.values("require") == (["./hooks"], False) and config.bases == [""]
+
+
+def test_a_broken_runner_config_still_has_a_base(tmp_path):
+    from repo2graph.runner_config import _JsConfig
+
+    (tmp_path / "jest.config.json").write_text("{", encoding="utf-8")
+    assert _JsConfig("jest.config.json", tmp_path).bases == [""]
+
+
 @pytest.mark.parametrize(
     "files",
     [

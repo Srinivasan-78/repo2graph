@@ -59,6 +59,11 @@ makes keeping it current a release-blocking step rather than a good intention.
 ### Fixed
 
 - A long run of capital letters in a secret-named value no longer hangs the redaction scan.
+- Java, C# and C++ constructors are told from methods and functions that only share the class or namespace name: `A()` reaches method `A.A`, `H::H()` reaches the namespace's function, and entrypoints list them correctly.
+- Calls resolve to the lexical or declared target for Ruby superclasses, bare `new` and block parameters, C# receivers typed beside an external base, Lua nested local functions, Rust inline-module re-exports and `super` after `mod x;`, and object literals with a bracket in a string.
+- Rust `lock().unwrap()` takes off only the layers it opens, so an `Option` under a `Mutex` keeps its own `take`. Macro call edges count their candidates.
+- A `.mocharc.json` with comments is read, and a runner config that does not parse no longer crashes affected tests.
+- Signatures and docstrings from CRLF files hold no carriage returns, route paths keep their quotes, and `alias_method(*pair)` no longer drops a Ruby file's symbols.
 - `diff --affected-tests` marks the selection incomplete when it reaches a Rust trait method that has
   no certain caller (`Display::fmt`, a visitor's `expecting`), instead of silently selecting nothing.
 - PHP `$this->m()` in a class whose base comes from a package keeps its guessed link to a
