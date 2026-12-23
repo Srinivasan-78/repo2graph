@@ -58,6 +58,7 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- Files with Windows (CRLF) line endings now resolve the same calls as LF files: Lua modules returned by `require` and Ruby memoised readers were missed.
 - A `require()` or import of an external package is no longer bound to a same-named function in the
   repository, and a base class, receiver or constructor imported as a plain value no longer resolves to a
   same-named class elsewhere.

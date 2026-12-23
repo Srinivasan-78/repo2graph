@@ -759,3 +759,32 @@ def test_a_same_file_namesake_does_not_take_an_unknown_receiver(tmp_path, ext):
         ("app." + ext + "::run", f"view.{ext}::View.paint"),
     }, got
     assert max(got.values()) < 1.0
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {
+            "lib/m.lua": LUA_M,
+            "z.lua": "function go() end\n",
+            "a.lua": "local M = require('lib.m')\nlocal function run()\n  M.go()\nend\n",
+        },
+        {
+            "lib/a.rb": "class A\n  def m\n  end\nend\n",
+            "lib/z.rb": "class Z\n  def m\n  end\nend\n",
+            "u.rb": "class U\n  def a\n    @a ||= A.new\n  end\n  def run\n    a.m\n  end\nend\n",
+        },
+    ],
+    ids=["lua", "ruby"],
+)
+def test_crlf_line_endings_give_the_same_edges(tmp_path, files):
+    got = []
+    for eol in (b"\n", b"\r\n"):
+        root = tmp_path / str(len(eol)) / "r"
+        for name, text in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_bytes(text.encode().replace(b"\n", eol))
+        got.append(
+            sorted((e["src"], e["dst"], e.get("confidence")) for e in build(root, jobs=1).edges)
+        )
+    assert got[0] == got[1]
