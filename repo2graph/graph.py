@@ -2297,6 +2297,7 @@ class _CallResolver:
         self._reader = _reread_as_parsed(g, Path(g.root))
         self._texts: dict[str, str | None] = {}
         self._pkg_names: dict[str, list[str]] = {}
+        self._mixed: dict[str, set[str]] = {}
         self._written: dict[str, dict[str, set[str]]] = {}
         self._import_lists: dict[str, list[tuple[set[str], list[str]]]] = {}
         self._stripped: dict[str, tuple[str | None, dict[str, list[re.Match[str]]]]] = {}
@@ -2530,30 +2531,14 @@ class _CallResolver:
     def _base_methods_with_uncertainty(self, cls_id: str, callee: str) -> tuple[list[str], bool]:
         """(same-named methods on `cls_id`'s bases, whether an earlier external base may shadow)."""
         if self.g.nodes.get(cls_id, {}).get("lang") == "python":
-            chain, complete = self.receivers._chain(cls_id)
-            if complete:
-                for b in chain[1:]:
-                    if found := self._scope_methods(b, callee):
-                        return found, self._has_earlier_external_base(chain, b)
-                return [], False
-            # First resolved direct base comes first in MRO even when later bases are incomplete.
-            crel, bases = self.class_bases.get(cls_id, ("", []))
-            if bases:
-                pscope = self.g.nodes.get(cls_id, {}).get("qualname", "").rpartition(".")[0] or None
-                direct = self.match_bases(crel, bases[0], pscope, exclude_sid=cls_id)[0]
-                if len(direct) == 1:
-                    if found := self._scope_methods(direct[0], callee):
-                        return found, False
-            all_found: list[str] = []
-            seen_m: set[str] = set()
-            for b in chain[1:]:
-                for m in self._scope_methods(b, callee):
-                    if m not in seen_m:
-                        seen_m.add(m)
-                        all_found.append(m)
-            return (all_found, True) if all_found else ([], False)
+            return self._python_base_methods(cls_id, callee)
         seen, level = {cls_id}, [cls_id]
+        php = self.g.nodes.get(cls_id, {}).get("lang") == "php"
+        declared: list[str] = []  # by a PHP interface: a signature, not what runs
         for _depth in range(10):
+            # A class's own traits come before anything it inherits.
+            if php and (used := self._trait_methods(level, callee)):
+                return used, False
             nxt: list[str] = []
             for cid in level:
                 crel, bases = self.class_bases.get(cid, ("", []))
@@ -2563,11 +2548,59 @@ class _CallResolver:
                         if bid not in seen:
                             seen.add(bid)
                             nxt.append(bid)
-            found = [m for b in nxt for m in self._scope_methods(b, callee)]
-            if found or not nxt:
+            found = []
+            for b in nxt:
+                methods = self._scope_methods(b, callee)
+                if php and self.g.nodes[b].get("kind") == "interface":
+                    declared += methods
+                else:
+                    found += methods
+            if found:
                 return found, False
+            if not nxt:
+                break
             level = nxt
-        return [], False
+        return declared, False
+
+    def _trait_methods(self, classes: list[str], callee: str) -> list[str]:
+        """`callee` as a trait that one of `classes` uses (at any depth) declares it."""
+        todo, seen = list(classes), set(classes)
+        found: list[str] = []
+        while todo:
+            cid = todo.pop()
+            rel = str(self.g.nodes.get(cid, {}).get("path"))
+            for name in sorted(self._mixins(cid)):
+                for trait in self._class_ids(rel, name):
+                    if trait not in seen:
+                        seen.add(trait)
+                        found += self._scope_methods(trait, callee)
+                        todo.append(trait)
+        return found
+
+    def _python_base_methods(self, cls_id: str, callee: str) -> tuple[list[str], bool]:
+        """`_base_methods_with_uncertainty` along Python's MRO."""
+        chain, complete = self.receivers._chain(cls_id)
+        if complete:
+            for b in chain[1:]:
+                if found := self._scope_methods(b, callee):
+                    return found, self._has_earlier_external_base(chain, b)
+            return [], False
+        # First resolved direct base comes first in MRO even when later bases are incomplete.
+        crel, bases = self.class_bases.get(cls_id, ("", []))
+        if bases:
+            pscope = self.g.nodes.get(cls_id, {}).get("qualname", "").rpartition(".")[0] or None
+            direct = self.match_bases(crel, bases[0], pscope, exclude_sid=cls_id)[0]
+            if len(direct) == 1:
+                if found := self._scope_methods(direct[0], callee):
+                    return found, False
+        all_found: list[str] = []
+        seen_m: set[str] = set()
+        for b in chain[1:]:
+            for m in self._scope_methods(b, callee):
+                if m not in seen_m:
+                    seen_m.add(m)
+                    all_found.append(m)
+        return (all_found, True) if all_found else ([], False)
 
     def base_methods(self, cls_id: str, callee: str) -> list[str]:
         """Same-named methods on `cls_id`'s resolved bases, in Python MRO or BFS."""
@@ -3610,6 +3643,11 @@ class _CallResolver:
         return ""
 
     def _mixins(self, cid: str) -> set[str]:
+        if cid not in self._mixed:
+            self._mixed[cid] = self._read_mixins(cid)
+        return self._mixed[cid]
+
+    def _read_mixins(self, cid: str) -> set[str]:
         node = self.g.nodes[cid]
         body = self._file_lines(str(node.get("path")))[
             int(node.get("start_line") or 1) - 1 : int(node.get("end_line") or 0)
