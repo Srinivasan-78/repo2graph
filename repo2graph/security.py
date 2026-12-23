@@ -1385,9 +1385,9 @@ CLI_SECRET_RES = tuple(
         r"""\bgetConnection\(\s{0,30}[^,()\n]{1,300},\s{0,30}"[^"\n]{0,80}",\s{0,30}"(?P<value>[^"\n]{6,256})\"""",
         # A literal fallback or branch: `api_key = args.api_key or "X"`, `opts.apiKey ?? "X"`,
         # `isProd ? "X" : "dev"`, Rust `env::var("P").unwrap_or("X".to_string())`.
-        r"""(?i)(?<![\w.$])(?P<name>[\w.$]{0,40}?(?:password|passwd|(?<![a-z])pass(?![a-z])|pwd|secret|token|api_?key)\w{0,40})["'\]]?[ \t]*(?::=|=)(?!=)[ \t]*(?!["'`])"""
-        r"""(?:[^\n"'`;=]|"[^"\n]{0,60}"|'[^'\n]{0,60}'){0,120}?(?:[ \t]or|\|\||[ \t]else|\?\?|\?:?|\blambda[^:\n]{0,40}:"""
-        r"""|\.unwrap_or(?:_else)?\((?:\s{0,30}\|_\|)?\s{0,30})[ \t]*(?:String::from\([ \t]*)?"""
+        r"""(?i)(?<![\w.$])(?P<name>[\w.$]{0,40}?(?:password|passwd|(?<![a-z])pass(?![a-z])|pwd|secret|token|api_?key)\w{0,40})["'\]]?[ \t]*(?::[ \t]*[\w.:<>\[\]&'|]{1,40}[ \t]*)?(?::=|=)(?!=)[ \t]*(?!["'`])"""
+        r"""(?:[^\n"'`;=]|"[^"\n]{0,60}"|'[^'\n]{0,60}'|\r?\n[ \t]{0,40}(?=\.)){0,200}?(?:[ \t]or|\|\||[ \t]else|\?\?|\?:?|\blambda[^:\n]{0,40}:"""
+        r"""|\.unwrap_or(?:_else)?\((?:\s{0,30}\|_\w{0,20}\|(?:\s{0,30}\{)?)?\s{0,30})[ \t]*(?:String::from\([ \t]*)?"""
         r"""(?P<vq>["'`])(?P<value>[^"'`\s]{6,256})(?P=vq)""",
         # The value on the next line: `password = (\n    "X"\n)`, `password = \\\n    "X"`.
         r"""(?im)(?<![\w.$])(?P<name>[\w.$]{0,40}?(?:password|passwd|(?<![a-z])pass(?![a-z])|pwd|secret|token|api_?key)\w{0,40})[ \t]*=[ \t]*(?:\(|\\)[ \t]*\r?\n[ \t]*"""
@@ -3369,7 +3369,7 @@ _CONTEXT_MESSAGE_RE = re.compile(
 _CONTEXT_KEY_LITERAL_RE = re.compile(r"[\w.:-]*")
 #: Where a value sits: after an operator, an opener, or a `(` attached to its callee. A
 #: backticked one only after those attached forms, since prose quotes names in backticks.
-_VALUE_BEFORE_RE = re.compile(r"(?:[=:,\[{(+?]|<-|\|\||\breturn|\beq|\bor)$")
+_VALUE_BEFORE_RE = re.compile(r"(?:[=:,\[{(+?]|<-|\|\||\breturn|\beq|\bor|\belse)$")
 _BACKTICK_BEFORE_RE = re.compile(r"(?:[=:\[{]|\w\()$")
 _VALUE_AFTER_RE = re.compile(r"[=!]==?|\.(?:equals|to_string|into|toCharArray)\b")
 #: `Addr: "..."`, `encoding="..."`: the literal belongs to the field or keyword before it.
@@ -4386,18 +4386,19 @@ def _defaulted_literals(text: str) -> Iterable[re.Match[str]]:
 
 #: A literal alone on its line (maybe returned): the body of a getter named on the line above.
 _BODY_LITERAL_RE = re.compile(
-    # also Kotlin `get() = "x"`, C# `get { return "x"; }`, ObjC `return @"x";`
-    r"""(?m)^[ \t]*+(?:return[ \t]+|get(?:\(\)[ \t]*=[ \t]*|[ \t]*=>[ \t]*|[ \t]*\{[ \t]*return[ \t]+))?(?:String::from\()?@?"""
+    # also Kotlin `get() = "x"`, C# `get { return "x"; }` and a wrapped `=> "x";`, ObjC
+    # `return @"x";`, Rust `Some("x".into())`
+    r"""(?m)^[ \t]*+(?:return[ \t]+|=>[ \t]*|get(?:\(\)[ \t]*=[ \t]*|[ \t]*=>[ \t]*|[ \t]*\{[ \t]*return[ \t]+))?(?:(?:Ok|Some)\()?(?:String::from\()?@?"""
     + _LIT
-    + r"""\)?(?:\.(?:to_string|to_owned|into|toString)\(\))?;?(?:[ \t]*\})?[ \t]*\r?$"""
+    + r"""\)?(?:\.(?:to_string|to_owned|into|toString)\(\))?\)?;?(?:[ \t]*\})?[ \t]*\r?$"""
 )
 _GETTER_HEAD_RE = re.compile(
     r"""(?m)(?:(?:\b(?:def|fn|func|fun|function|get)[ \t]+(?:\([^()\n]{0,60}\)[ \t]*)?"""
-    r"""(?:\w{1,40}[.:])?|\b(?=\w{1,60}[ \t]*\())(?P<name>\w{1,60})"""
-    r"""(?:[ \t]*\([^()\n]{0,80}\))?(?:[ \t]+(?:const|override|final|noexcept))*"""
+    r"""(?:\w{1,40}[.:])?|\b(?=\w{1,60}[ \t]*\())(?P<name>\w{1,60})(?:<[^()\n]{0,80}>)?"""
+    r"""(?:[ \t]*\([^()\n]{0,80}\))?(?:[ \t]+(?:const|override|final|noexcept|async|throws|rethrows))*"""
     r"""(?:[ \t]+throws[ \t]+[\w.]{1,60}(?:[ \t]*,[ \t]*[\w.]{1,60}){0,5})?"""
     r"""(?:[ \t]*(?:->|:)[^={;\n]{0,60}|[ \t]+\*?[\w.\[\]]{1,40}(?=[ \t]*\{))?"""
-    r"""|\b(?:var|val)[ \t]+(?P<prop>\w{1,60})[ \t]*:[^={;\n]{0,60}"""
+    r"""|\b(?:var|val)[ \t]+(?P<prop>\w{1,60})(?:[ \t]*:[^={;\n]{0,60})?"""
     r"""|\b(?:string|String)\??[ \t]+(?P<field>\w{1,60})"""  # a C# property
     # `getPassword = () => {`, `password: function () {`, Lua `M.password = function()`
     r"""|\b(?P<bound>\w{1,60})[ \t]*[:=][ \t]*(?:async[ \t]+)?(?:function\b[^()\n]{0,60}\([^()\n]{0,80}\)"""
@@ -4517,6 +4518,12 @@ _BLOCK_LINE_RE = re.compile(
 )
 
 
+#: Ruby `ENV.fetch("P") do`: its block returns the fallback.
+_FETCH_DO_RE = re.compile(
+    r"[^\n]{0,120}?\.fetch\([^()\n]{0,80}\)[ \t]+do(?:[ \t]+\|\w{0,20}\|)?[ \t]*\r?"
+)
+
+
 def _indent(text: str, at: int) -> int:
     """The blanks that open the line starting at `at`, 200 at most."""
     head = text[at : at + 200]
@@ -4544,8 +4551,15 @@ def _getter_head(text: str, at: int) -> re.Match[str] | None:
                 continue
             if line.lstrip("rRbBuU").startswith(line[-3:]):  # a one-line docstring
                 continue
+        if line == "where":  # a Rust bound list: its `fn` sits at this indent
+            body, direct = _indent(text, start) + 1, True
+            continue
         shallower = _indent(text, start) < body
-        if shallower and _BLOCK_LINE_RE.match(text, start, end):
+        if shallower and (fetch := _FETCH_DO_RE.fullmatch(text, start, end)):
+            if _context_names(line):
+                return fetch
+            body = _indent(text, start)  # `def password` is further up
+        elif shallower and _BLOCK_LINE_RE.match(text, start, end):
             body = _indent(text, start)  # `} catch (e) {`: the head is further up
         elif (direct or shallower) and (head := _GETTER_HEAD_RE.search(text, start, end)):
             return head
@@ -5731,30 +5745,52 @@ _SHELL_SET_RE = re.compile(
     r"(?im)^[ \t]*+(?:setx(?:[ \t]+/m)?|set(?:[ \t]+-[a-z]++){1,3})[ \t]+"
     r"(?P<name>[A-Za-z_]\w{0,80}+)[ \t]+(?=[^\s-])"
 )
+#: `PASSWORDS[admin]=x`: one element of an array.
+_SHELL_ELEMENT_RE = re.compile(
+    r"(?m)^[ \t]*+(?P<name>[A-Za-z_]\w{0,80}+)\[[^\]\n]{0,80}+\]\+?=(?=[^\s(])"
+)
+#: `PASSWORD="$P"literal`: the literal glued after a quoted expansion (`"$D"/path` is not one).
+_SHELL_GLUED_RE = re.compile(
+    r"""(?<![\w.$-])(?P<name>[A-Za-z_]\w{0,80}+)\+?=(?:"\$(?:\w++|\{\w++\})")++["']?"""
+    r"""(?P<value>[A-Za-z0-9][^\s"'$`;&|<>()\\]{5,255}+)"""
+)
 #: A bash array, `PASSWORDS=(a b)`, and its items: the quoted rules read the quoted ones.
 _SHELL_ARRAY_RE = re.compile(
     r"(?<![\w.$-])(?P<name>[A-Za-z_]\w{0,80}+)\+?=\((?P<body>[^()]{0,4000}+)\)"
 )
-_SHELL_ITEM_RE = re.compile(r"""#[^\n]*+|"[^"]*+"|'[^']*+'|(?P<value>[^\s"'#]{1,1024}+)""")
+_SHELL_ITEM_RE = re.compile(
+    r"""#[^\n]*+|"[^"]*+"|'[^']*+'|(?:\[[^\]\n]{0,80}+\]=)?(?P<value>[^\s"'#]{1,1024}+)"""
+)
 #: A value the shell fills in (`$TOKEN`, `$(cmd)`, `%1`, `!VAR!`). cmd never expands `$`.
 _SHELL_EXPANSION_RE = re.compile(r"[$`(\[{<]|%[^%\s]++%|%~?\d|%%|![^!\s]++!")
 _BATCH_EXPANSION_RE = re.compile(r"\$[({]|[`(\[{<]|%[^%\s]++%|%~?\d|%%|![^!\s]++!")
 
 
+def _array_key(name: str) -> str:
+    """The name of one item of `name`: `PASSWORDS` holds passwords, `DB_PASS` is one."""
+    return name if name.lower().endswith("pass") else name.removesuffix("s").removesuffix("S")
+
+
 def _shell_spans(text: str, name: str) -> list[tuple[str, int, int]]:
     """A shell or batch script's literal values, `;`, `&` and parentheses included."""
     out = _keyed_spans(text, "shell") + _multi_value_spans(text, "shell")
-    for m in _SHELL_SET_RE.finditer(text):
-        if _data_name(m["name"]):
-            found = _value_at(text, m.end(), "", "shell")
-            if found and _data_secret(m["name"], found[2], found[3], calls=False):
-                out.append(("CREDENTIAL_ASSIGNMENT", found[0], found[1]))
+    for rx in (_SHELL_SET_RE, _SHELL_ELEMENT_RE):
+        for m in rx.finditer(text):
+            key = _array_key(m["name"])
+            if _data_name(key):
+                found = _value_at(text, m.end(), "", "shell")
+                if found and _data_secret(key, found[2], found[3], calls=False):
+                    out.append(("CREDENTIAL_ASSIGNMENT", found[0], found[1]))
     for m in _SHELL_ARRAY_RE.finditer(text):
-        key = m["name"].removesuffix("s").removesuffix("S")
+        key = _array_key(m["name"])
         if _data_name(key):
             for item in _SHELL_ITEM_RE.finditer(text, *m.span("body")):
-                if item["value"] and _data_secret(key, item["value"], False, calls=False):
+                value = item["value"]
+                if value and value[0] != "-" and _data_secret(key, value, False, calls=False):
                     out.append(("CREDENTIAL_ASSIGNMENT", *item.span("value")))
+    for m in _SHELL_GLUED_RE.finditer(text):
+        if _data_name(m["name"]) and _data_secret(m["name"], m["value"], False, calls=False):
+            out.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
     expands = _BATCH_EXPANSION_RE if name.endswith((".bat", ".cmd")) else _SHELL_EXPANSION_RE
     return [f for f in out if not expands.match(text, f[1])]
 
