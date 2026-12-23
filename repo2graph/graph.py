@@ -280,6 +280,66 @@ def _wrappers_owning(method: str) -> frozenset[str]:
     return frozenset(w for w, api in _WRAPPER_API.items() if method in api)
 
 
+_ARROW_LANGS = frozenset({"java", "kotlin", "csharp", "scala", "javascript", "typescript", "tsx"})
+_CALLABLE_KINDS = frozenset({"function", "method"})
+#: Languages that write the return type before the function's name, not after its parameters.
+_TYPE_FIRST_LANGS = frozenset({"java", "csharp", "cpp", "c"})
+
+
+def _declaration_re(lang: str, name: str) -> str:
+    """What makes `name` a local of the function it is found in, typed or not."""
+    h = re.escape(name.lstrip("$"))
+    if lang == "php":
+        return rf"\${h}(?![\w$])[ \t]*=(?![=>])|(?:\bas|=>)[ \t]*&?\${h}(?![\w$])"
+    v = rf"(?<![\w$@.]){re.escape(name)}(?![\w$])"
+    alts = [
+        rf"\b(?:var|val|let|const|auto)\b[ \t*&]*(?:mut[ \t]+)?(?:[\w$]+[ \t]*,[ \t]*)*{v}",
+        rf"\b(?:var|val|let|const|auto)\b[ \t*&]*[(\[{{][^=;\n]*{v}",
+        rf"\bfor\b[ \t]*\(?[^;\n=]*?{v}[^;\n=]*?\b(?:in|of)\b",
+    ]
+    if lang == "go":
+        alts.append(rf"{v}(?:[ \t]*,[ \t]*\w+)*[ \t]*:=")
+    if lang in _ARROW_LANGS:
+        alts.append(rf"{v}(?:[ \t]*,[ \t]*\w+)*[ \t]*\)?[ \t]*(?:->|=>|<-)")
+    if lang in ("python", "ruby"):
+        alts.append(rf"(?m:^)[ \t]*(?:\w+[ \t]*,[ \t]*)*{v}(?:[ \t]*,[ \t]*\w+)*[ \t]*=(?!=)")
+        alts.append(rf"\bas[ \t]+{v}")
+    return "|".join(alts)
+
+
+def _after_parens(text: str, start: int) -> str:
+    """What follows the parenthesis group opening at `text[start]`; "" if it never closes."""
+    depth = 0
+    for i in range(start, len(text)):
+        depth += {"(": 1, ")": -1}.get(text[i], 0)
+        if not depth:
+            return text[i + 1 :].lstrip()
+    return ""
+
+
+def _signature_lines(lines: list[str]) -> int:
+    """How many of a function's lines its parameter list takes."""
+    if "(" not in lines[0]:
+        return 1
+    text = "\n".join(lines)
+    return text[: len(text) - len(_after_parens(text, text.index("(")))].rstrip().count("\n") + 1
+
+
+def _return_type(lang: str, signature: str, name: str) -> str:
+    """The type a signature says `name` returns, or "": not written, several, or qualified."""
+    m = re.search(rf"(?<![\w$]){re.escape(name)}[ \t]*(?:[<\[][^()]*[>\]])?[ \t]*\(", signature)
+    if not m:
+        return ""
+    if lang in _TYPE_FIRST_LANGS:
+        found = re.search(r"(?<![\w.:])(\w+)(?:<[^()]*>)?[ \t\n*&?]+$", signature[: m.start()])
+    else:
+        rest = _after_parens(signature, m.end() - 1)
+        # Go's several results: the first, `(*Context, *Engine)` or `(c *Context, ...)`.
+        lead = r"(?:\((?:\w+[ \t]+)?)?\*?" if lang == "go" else r"(?::|->)[ \t]*[?&]?(?:mut[ \t]+)?"
+        found = re.match(rf"{lead}(\w+)(?![\w.\\]|::|[ \t]*\|)", rest)
+    return found[1] if found else ""
+
+
 _RUST_UNWRAPPING_RE = re.compile(
     r"(?:\.(?:lock|unwrap|borrow|borrow_mut|as_ref|as_mut|expect)\((?:\"\"|'')?\)|\?|\.await)+$"
 )
@@ -2033,7 +2093,7 @@ class _CallResolver:
         self._file_scans: dict[tuple[str, str, frozenset[str]], set[str]] = {}
         self._span_scans: dict[tuple[str, int, int, str, frozenset[str]], set[str]] = {}
         self._field_memo: dict[tuple[str, str, str, frozenset[str]], set[str]] = {}
-        self._class_bodies: dict[str, tuple[list[str], list[str]]] = {}  # class -> (kept, all)
+        self._class_bodies: dict[str, tuple[list[str], list[str], set[int]]] = {}  # per class
         self._spans: dict[str, list[tuple[int, int, str]]] = {}  # file -> its functions
         self.imported_files: dict[str, set[str]] = defaultdict(set)
         for e in g.edges:
@@ -2501,23 +2561,28 @@ class _CallResolver:
         """Declared types of `name` (`prefix` empty) or of the field `prefix.name`."""
         lang = self.parsed[rel].lang
         if prefix:
+            # A field is typed by its owner's declarations only, never by a function's local.
             if prefix in ("self", "this", "$this"):
                 owners = {_rust_owner(_last_segment(_untemplated(sym.parent or "")))} - {""}
-            else:
-                owners = self._receiver_types(rel, prefix, sym)
-            fields = [self._field_types(rel, o, name, keep) for o in owners]
-            if found := set().union(*(f for f in fields if f)):
-                return found
+            else:  # `Registry.pool`: an untyped prefix may be the class itself
+                owners = self._receiver_types(rel, prefix, sym) or {prefix}
+            return set().union(*(self._field_types(rel, o, name, keep) for o in owners))
         else:
             enclosing = [(a, b) for a, b, _ in self._functions(rel) if a <= sym.start_line <= b]
             implicit = lang in _IMPLICIT_FIELD_LANGS
             local: set[str] = set()
+            declared = False
             for a, b in sorted(enclosing, key=lambda s: s[1] - s[0]):
-                if local := self._span_scan(rel, a, b, name, keep):
+                local = self._span_scan(rel, a, b, name, keep)
+                declared = self._declares(rel, a, b, name)
+                if local or declared:
                     break
             # `node_ = x;` declares nothing where a bare name may be a field: the field's
             # type then says, unless the function itself names a repo or external type.
-            if local and (not implicit or any(not t or t in self.by_name for t in local)):
+            # A declared local is never a field, nor another function's local, typed or not.
+            if declared or (
+                local and (not implicit or any(not t or t in self.by_name for t in local))
+            ):
                 return local
             if implicit:
                 for owner in reversed(re.split(r"\.|::", _untemplated(sym.qualname))[:-1]):
@@ -2543,6 +2608,13 @@ class _CallResolver:
             self._span_scans[key] = self._scan(rel, text, name, keep)
         return self._span_scans[key]
 
+    def _declares(self, rel: str, first: int, last: int, name: str) -> bool:
+        """Whether the function on those lines declares `name` itself."""
+        text = "\n".join(self._file_lines(rel)[first - 1 : last])
+        return name.lstrip("$@") in text and bool(
+            re.search(_declaration_re(self.parsed[rel].lang, name), text)
+        )
+
     def _file_scan(self, rel: str, name: str, keep: frozenset[str]) -> set[str]:
         """`_scan` of the whole file."""
         key = (rel, name, keep)
@@ -2552,7 +2624,7 @@ class _CallResolver:
             if name.lstrip("$@") in text:
                 if (rel, keep) not in self._prepared:
                     self._prepared[rel, keep] = self._prepare(rel, text, keep)
-                found = self._declarations(rel, self._prepared[rel, keep], name)
+                found = self._declarations(rel, self._prepared[rel, keep], name, keep)
             self._file_scans[key] = found
         return self._file_scans[key]
 
@@ -2613,11 +2685,26 @@ class _CallResolver:
                 for a, b, fn in self._functions(rel)
                 if first <= a and b <= last and fn not in keep
             ]
+            built = {
+                n - first
+                for a, b, fn in self._functions(rel)
+                if first <= a and b <= last and fn in keep
+                for n in range(a + _signature_lines(lines[a - 1 : b]), b + 1)
+            }
             self._class_bodies[cid] = (
                 _blank_lines(lines, inner)[first - 1 : last],
                 lines[first - 1 : last],
+                built,
             )
-        kept, body = self._class_bodies[cid]
+        kept, body, built = self._class_bodies[cid]
+        lang = self.parsed[str(self.g.nodes[cid].get("path"))].lang
+        # A constructor's own local is no field: `Wrong db = ...`, `var db`, `db = X()`.
+        # A line with a modifier declares a field there (`public Level $level = x`).
+        pattern = _declaration_re(lang, name)
+        if lang in _TYPE_FIRST_LANGS:
+            pattern += rf"|[\w>\]*&][ \t]+[*&]?{re.escape(name)}[ \t]*[=;]"
+        local = re.compile(rf"(?!.*\b(?:public|private|protected|readonly)\b).*?(?:{pattern})")
+        kept = ["" if i in built and local.match(ln) else ln for i, ln in enumerate(kept)]
         assigned = re.compile(rf"(?:self|this)(?:\.|->){re.escape(name.lstrip('$'))}\s*[:=]")
         return "\n".join(kept + [ln for ln in body if assigned.search(ln)])
 
@@ -2626,7 +2713,7 @@ class _CallResolver:
         type (`strings.Builder`) yields "": declared, but no repo type."""
         if name.lstrip("$@") not in text:
             return set()
-        return self._declarations(rel, self._prepare(rel, text, keep), name)
+        return self._declarations(rel, self._prepare(rel, text, keep), name, keep)
 
     def _prepare(self, rel: str, text: str, keep: frozenset[str]) -> str:
         """`text` without what hides a declared type: `const`, lifetimes, wrappers."""
@@ -2653,7 +2740,7 @@ class _CallResolver:
         kinds = {self.g.nodes[c].get("kind") for c in self.by_name.get(name, ())}
         return bool(kinds) and kinds <= {"function", "method", "impl", "extension"}
 
-    def _declarations(self, rel: str, text: str, name: str) -> set[str]:
+    def _declarations(self, rel: str, text: str, name: str, keep: frozenset[str]) -> set[str]:
         """The type names declaring or building `name` in prepared `text`."""
         lang = self.parsed[rel].lang
         h = re.escape(name.removeprefix("$")) if lang == "php" else re.escape(name)
@@ -2676,11 +2763,63 @@ class _CallResolver:
             qualifier, names = (q1, a.split("|")) if a else (q2, [b])
             if self._external_qualifier(rel, qualifier):
                 types.add("")
-            elif not (
+            elif (
                 b and "new" not in prefix and text.startswith("(", m.end()) and self._call_result(b)
             ):
+                if made := self._returned_type(b, qualifier, _after_parens(text, m.end()), keep):
+                    types.add(made)
+            else:
                 types.update({t.strip() for t in names} - _NOT_TYPES)
+        types |= self._more_results(rel, lang, var, text, keep)
         return types
+
+    def _more_results(
+        self, rel: str, lang: str, var: str, text: str, keep: frozenset[str]
+    ) -> set[str]:
+        """Go's `c, engine := f()` (`c` is `f`'s first result) and `c := x.(*T)`; PHP's
+        `$c = $this->f()`."""
+        found: set[str] = set()
+        call = ""
+        if lang == "go":
+            lhs = rf"(?<![\w.])(?<!, ){var}"
+            call = rf"{lhs}(?:[ \t]*,[ \t]*\w+)+[ \t]*:?=[ \t]*((?:\w+\.)?)(\w+)(?=\()"
+            asserted = rf"{lhs}(?:[ \t]*,[ \t]*\w+)?[ \t]*:?=[ \t]*[\w.]+\.\(\*?(\w+)\)"
+            found = set(re.findall(asserted, text)) - _NOT_TYPES
+        elif lang == "php":
+            call = rf"{var}[ \t]*=[ \t]*\$(this)->(\w+)(?=\()"
+        for m in re.finditer(call, text) if call else ():
+            rest = _after_parens(text, m.end())
+            if made := self._returned_type(m[2], m[1], rest, keep, rel):
+                found.add(made)
+        return found
+
+    def _returned_type(
+        self, name: str, qualifier: str, rest: str, keep: frozenset[str], caller: str = ""
+    ) -> str:
+        """The repo type `x = name()` gets from the one function called `name`, else ""."""
+        # `$this->f()` is the caller's own `f` when its file has one.
+        own = self.by_name_path.get((name, caller)) if qualifier == "this" else None
+        cands = [
+            n
+            for c in own or self.by_name.get(name) or []
+            if (n := self.g.nodes[c]).get("kind") in _CALLABLE_KINDS
+        ]
+        if len(cands) != 1 or rest.startswith((".", "->", "?", "!", "::")):
+            return ""  # ambiguous, or `name().build()`
+        node = cands[0]
+        rel, lang = str(node.get("path")), str(node.get("lang"))
+        # `ctx.value()` need not be the repo's `value`: only its own class or package says so.
+        homes = {"", "self", "this", _owner_name(node)}
+        if lang == "go":
+            if node.get("kind") != "function":
+                homes = set()
+            homes.add(rel.rpartition("/")[0].rpartition("/")[2])
+        if qualifier.rstrip(".:") not in homes:
+            return ""
+        signature = self._prepare(rel, str(node.get("signature") or ""), keep)
+        made = _return_type(lang, signature, name)
+        kinds = {self.g.nodes[c].get("kind") for c in self.by_name.get(made, ())}
+        return made if kinds - _NEVER_CALLED - _CALLABLE_KINDS else ""
 
     def _external_qualifier(self, rel: str, qualifier: str) -> bool:
         """`strings.` in a Go file, `std::` in C++, another crate's path in Rust."""

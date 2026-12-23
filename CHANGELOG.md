@@ -59,6 +59,10 @@ makes keeping it current a release-blocking step rather than a good intention.
   longer hides the tests that import it. PHPUnit coverage directories and Gradle production
   source sets are not tests, a change to a karma global script is reported as incomplete, and
   `index-status --check` rejects a manifest format that `query` cannot read.
+- A local assigned from a call (`r := NewRouter()`) no longer borrows the type of a same-named local in
+  another function, which made a wrong 1.0 `CALLS` edge. It takes the callee's declared return type when
+  one repository function has that name and writes it, and is untyped otherwise. A field (`this.db`,
+  `self.db`, `$this->db`, Go `c.db`) is typed only by its owner's field declarations, never by a local.
 - `index-status -r` with a path that does not exist is an error instead of reporting every indexed file as removed.
 - `diff --affected-tests` no longer returns a silently short list for more runner settings: PHPUnit testsuite `<file>` entries, paths, globs and configs given to mocha, jest or vitest in package.json scripts, files with `@Test` or under a declared directory in a custom Gradle source set, the pytest `python_files` override in `addopts`, and Cargo `[[test]]` paths. A runner argument it cannot apply marks the selection incomplete.
 - Secret redaction follows structure instead of single shapes: quoted and `:=`/`:` placeholder defaults; everything nested under a secret-named YAML key, including `name`/`value` entries in either order and values behind anchors or tags; secret CLI flags in array and list form (redis requirepass and masterauth, ssh-keygen passphrases); `$(echo ...)`, backticks, here-strings and tuple assignment; and vendor tokens after a literal `\n` or a percent escape. Type annotations such as `token: CancellationToken,` and references such as `jinja2.pass_context` are no longer redacted. The parse cache format changes, so the next build reparses.
