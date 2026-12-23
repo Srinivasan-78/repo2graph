@@ -411,6 +411,21 @@ _PATH_TOKEN_RE = re.compile(rf"(?<![A-Za-z0-9]){_VENDOR_SHAPE}")
 CONTENT_SECRET_PATTERNS += (("embedded_token", re.compile(rf"(?<=_){_VENDOR_SHAPE}")),)
 
 
+# R7S-6: `\n` as two characters or `%3D` right before a token hides its `\b`.
+_ESCAPED_BOUNDARY_RE = re.compile(r"\\[nrt]|%[0-9A-Fa-f]{2}")
+
+
+#: Their value holds `%XX` itself, so they read the text as it is.
+_PERCENT_TYPES = frozenset({"basic_auth_url", "azure_storage_sas_token"})
+
+
+def _bounded(text: str) -> str:
+    """`text` with those blanked, offsets kept, for the rules that start at `\b`."""
+    if "\\" not in text and "%" not in text:
+        return text
+    return _ESCAPED_BOUNDARY_RE.sub(lambda m: " " * len(m[0]), text)
+
+
 # A literal each pattern cannot match without, checked with `in` before its
 # regex runs (#456). Each needle must be implied by its pattern, or the fast path
 # misses what the slow path finds. A type missing here always runs its regex.
@@ -774,6 +789,11 @@ DOCKER_ENV_RE = re.compile(
     r"(?m)^[ \t]*(?:ENV|ARG)[ \t]+(?P<name>[A-Za-z_]\w{0,80})[ \t]+"
     r"(?P<vq>[\"']?)(?P<value>[^\s\"']{6,1024})(?P=vq)[ \t]*$"
 )
+# Between a flag and its value in any list or array form: `", "`, `"\n  - "`, `" "`.
+_LIST_SEP = (
+    r"""(?:["']?[ \t]{0,8},[ \t\r\n]{0,80}|["']?[ \t]{0,8}(?:\r?\n[ \t]{0,80}(?:#[^\n]{0,200}\n[ \t]{0,80}){0,4}"""
+    r"""-[ \t]{1,8})|["']?[ \t]{1,8})"""
+)
 # A secret on a command line: `--password X`, `--api-key=X`, `mysql -pX`.
 _V = r"""(?P<vq>["']?)(?P<value>[^\s"'`|]{6,1024})(?P=vq)"""  # the credential, maybe quoted
 _FLAG_SEP = r"""(?:["'][ \t]*,[ \t]*|[ \t]*)"""  # after a flag: a space, or `", "` in an exec array
@@ -870,6 +890,20 @@ CLI_SECRET_RES = tuple(
         # Redis `requirepass X` / `masterauth X` (redis.conf), `redis-server --requirepass X`.
         r"""(?m)(?:^[ \t]*|[ \t]--)(?:requirepass|masterauth)[ \t]+(?P<vq>["']?)"""
         r"""(?P<value>[^\s"'`|]{6,1024})(?P=vq)""",
+        # A secret-named flag, then its value as the next word or list item.
+        r"""(?<![\w-])--[\w-]{0,40}?(?:password|passwd|requirepass|masterauth|token|secret|(?:api|secret|access|private)-?key)"""
+        r"""(?![\w-])"""
+        + _LIST_SEP
+        + r"""(?!["']?id=|[A-Za-z_]\w{0,40}=)(?P<vq>["']?)(?P<value>(?!-)[^\s"'`|,\[\](){}<>]{6,1024})(?P=vq)""",
+        # `ssh-keygen -N X` (new passphrase), `-P X` (old one), in a command line or an array.
+        r"""\bssh-keygen\b[^\n]{0,200}?[ \t"']-[NP]""" + _LIST_SEP + _V,
+        # `PASSWORD=$(echo X)`, `` TOKEN=`printf %s "X"` ``.
+        r"""(?i)(?<![\w.])(?P<name>[\w.]{0,40}?(?:password|passwd|pwd|secret|token|api_?key)\w{0,40})["']?[ \t]*[:=][ \t]*"""
+        r"""["']?(?:\$\(|`)[ \t]*(?:echo|printf)[ \t]+(?:-\w+[ \t]+)*(?:["']?%s(?:\\n)?["']?[ \t]+)?["']?"""
+        r"""(?P<value>[^\s"'`$()|\\]{6,256})""",
+        # Here-string feeding a secret: `read -r PASSWORD <<< "X"`, `--password-stdin <<< X`.
+        r"""(?i)(?:password|passwd|passphrase|secret|token|api_?key|password-stdin|with-token)[^\n]{0,120}?"""
+        r"""<<<[ \t]*["']?(?P<value>[^\s"'`$|]{6,256})""",
         # Vendor clients taking the token positionally: Twilio `Client("AC...", "X")` and
         # `require('twilio')(sid, 'X')`, `SendGridAPIClient("X")`, `new Octokit({ auth: "X" })`.
         r"""\bClient\([ \t]*["']AC[0-9a-fA-F]{32}["'][ \t]*,[ \t]*["'](?P<value>[^"'\s]{6,256})["']""",
@@ -1387,6 +1421,26 @@ def _typed_or_named(ident: str) -> bool:
         _LOWER_IDENT_NO_DIGIT_RE.fullmatch(ident)
         or ident in _SECRET_TYPE_NAMES
         or _GENERIC_TYPE_RE.fullmatch(ident)
+    )
+
+
+#: A class name by its ending: `CancellationToken`, `TokenVerifier`, `RefreshTokenT`.
+_CLASS_NAME_RE = re.compile(
+    r"(?:[A-Z][A-Za-z0-9]*)?(?:Token|Key|Secret|Password|Credentials?|Verifier|Provider|Callable"
+    r"|Manager|Store|Settings|Config|Validator|Handler|Factory|Encoder)T?"
+)
+
+
+def _is_annotation_or_reference(text: str, m: re.Match[str], value: str) -> bool:
+    """R7S-7: `token: CancellationToken,`, `k: TokenKey | None`, `x.pass_context`."""
+    ident = value.rstrip(",")
+    sep = text[max(0, m.start("value") - 64) : m.start("value")].rstrip(" \t")[-1:]
+    if sep == ":" and _CLASS_NAME_RE.fullmatch(ident):
+        after = text[m.end("value") : m.end("value") + 8].lstrip(" \t")[:1]
+        return value.endswith(",") or after in (")", "|", "=")
+    return bool(
+        _DOTTED_PATH_RE.fullmatch(ident)
+        and ident.rpartition(".")[2].lower() == m.group("key").strip().lower()
     )
 
 
@@ -2547,7 +2601,7 @@ def _unquoted_spans(text: str, windows: list[tuple[int, int, int]]) -> list[tupl
         head = value.split(",", 1)[0].rstrip(")")
         if "[" in head and _CODE_SHAPED_VALUE_RE.fullmatch(head):
             continue
-        if _is_code_argument(text, m, value):
+        if _is_code_argument(text, m, value) or _is_annotation_or_reference(text, m, value):
             continue
         if _names_something_else(m, value):
             continue
@@ -2967,6 +3021,288 @@ def _context_spans(text: str) -> list[tuple[str, int, int]]:
     return [("CREDENTIAL_ASSIGNMENT", a, b) for a, b in sorted(set(spans))]
 
 
+#: A name that says its value is a secret, for the structural rules below.
+_SECRET_NAME_RE = re.compile(
+    r"(?i)(?:pass(?:word|wd|phrase)|pwd|secret|token(?!i[sz])|api[-_.]?key"
+    r"|(?:private|access|signing|encryption|master|client|secret)[-_]?key"
+    r"|(?<![a-z])(?:pass|pw)(?![a-z]))s?(?P<suffix>[\w.-]*)$"
+)
+
+
+def _secret_name(name: str) -> bool:
+    """`name` holds a secret, not a property of one (`token_url`, `secretName`, `max_tokens`)."""
+    m = _SECRET_NAME_RE.search(name)
+    return m is not None and not (
+        _NON_SECRET_SUFFIX_RE.match(m["suffix"])
+        or _POINTER_SUFFIX_RE.match(m["suffix"])
+        or _LABEL_SUFFIX_RE.search(m["suffix"])
+        or _NEVER_SECRET_KEY_RE.search(name)
+        or _CONTEXT_COUNT_RE.search(name)
+        or _PAGE_TOKEN_RE.search(name)
+    )
+
+
+# `${NAME:-v}`, `${NAME:=v}`, `${NAME:v}`, `${NAME-v}`, the default quoted or not.
+_DEFAULT_RE = re.compile(
+    r"""\$\{(?P<name>[A-Za-z_][\w.]{0,80}+|\d{1,3})(?::[-=]?|[-=])"""
+    r"""(?P<q>\\?["']|)(?P<value>[^}\s"'\\$/~.?+\-=][^}\s"'\\]{5,1023})(?P=q)\}"""
+)
+#: The key a placeholder is assigned to: `PASSWORD: "${X:-v}"`.
+_ASSIGNED_KEY_RE = re.compile(
+    r"""([\w.-]{1,80})["']?[ \t]*[:=][ \t]*(?:![\w!]{0,20}[ \t]+)?["']?$"""
+)
+
+
+def _default_spans(text: str) -> list[tuple[str, int, int]]:
+    """A literal default of a placeholder that is secret by its own name or its key's."""
+    out = []
+    for m in _DEFAULT_RE.finditer(text) if "${" in text else ():
+        head = text[max(0, m.start() - 100) : m.start()].rpartition("\n")[2]
+        key = _ASSIGNED_KEY_RE.search(head)
+        if (
+            not _CLI_NAME_NOT_SECRET_RE.search(m["name"])
+            and (_secret_name(m["name"]) or (key is not None and _secret_name(key[1])))
+        ) and (_json_secret_value_ok(m["value"]) and not _NAME_ITEM_RE.fullmatch(m["value"])):
+            out.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
+    return out
+
+
+#: YAML node properties (anchor, tag) before a value; `[ \t]*` eats the gap after each.
+_YAML_PROPS = r"(?:(?:&[^\s\[\]{},]++|!<[^>\n]*+>|![^\s\[\]{},<]*+)(?:[ \t]++|(?=\r?$)))*+"
+_YAML_PROPS_RE = re.compile(_YAML_PROPS)
+_YAML_KEY_RE = re.compile(
+    r"""(?P<lead>[ \t]*+(?:-[ \t]++)?)(?P<q>["']?)(?P<key>[\w./-]{1,120}+)(?P=q)[ \t]*+:(?=[ \t\r]|$)[ \t]*+"""
+)
+#: CloudFormation intrinsics: what follows names something else.
+_YAML_REF_TAG_RE = re.compile(r"!(?:Ref|GetAtt|Sub|ImportValue|FindInMap|Join|Select)\b")
+#: Children of a secret-named mapping that describe the secret instead of holding it.
+_YAML_META_KEY_RE = re.compile(
+    r"(?i)(?:name|key|type|file|path|mountpath|url|uri|endpoint|description|title|label|help"
+    r"|version|format|pattern|regex|kind|apiversion|image|ref)$"
+)
+#: The same by ending: `secretName`, `token_url`, `mountPath`.
+_YAML_META_TAIL_RE = re.compile(
+    r"(?:[a-z](?:Name|Type|Path|File|Url|Uri|Ref)|[_-](?i:name|type|path|file|url|uri|ref))$"
+)
+_HEX_COLOUR_RE = re.compile(r"#(?:[0-9a-fA-F]{3}){1,2}(?:[0-9a-fA-F]{2})?")
+_YAML_TREE_LINES = 200
+
+
+def _yaml_meta(key: str) -> bool:
+    return bool(_YAML_META_KEY_RE.match(key) or _YAML_META_TAIL_RE.search(key))
+
+
+def _lines_from(text: str, pos: int) -> Iterable[tuple[int, str]]:
+    """(offset, line) from the line start `pos` on, `_YAML_TREE_LINES` at most."""
+    for _ in range(_YAML_TREE_LINES):
+        if pos >= len(text):
+            return
+        nl = text.find("\n", pos)
+        nl = len(text) if nl < 0 else nl
+        yield pos, text[pos:nl].rstrip("\r")
+        pos = nl + 1
+
+
+def _scalar_span(line: str, at: int, *, item: bool = False) -> tuple[int, int] | None:
+    """The span in `line` of the one-token scalar at `at`, when it reads as a secret."""
+    rest = line[at:].rstrip(" \t\r,")
+    if rest[:1] in ('"', "'"):
+        end = rest.find(rest[0], 1)
+        if end < 0 or rest[end + 1 :].lstrip()[:1] not in ("", "#", "}", "]"):
+            return None
+        a, value = at + 1, rest[1:end]
+    else:
+        value = rest.split(" #", 1)[0].rstrip(" \t,")
+        a = at
+        if value[:1] in ("#", "[", "&", "*", "!", "|", ">", "-") or _CALL_VALUE_RE.fullmatch(value):
+            return None
+    if (
+        value[:1] in ("$", "%", "{", "<", "/", "~", ".")
+        or any(c.isspace() for c in value)
+        or "://" in value
+        or _DOTTED_PATH_RE.fullmatch(value)
+        or _CAMEL_LABEL_RE.fullmatch(value)
+        or _HEX_COLOUR_RE.fullmatch(value)
+        or (item and _NAME_ITEM_RE.fullmatch(value))
+        or not value
+        or not _json_secret_value_ok(value)
+    ):
+        return None
+    return a, a + len(value)
+
+
+def _flow_spans(line: str, at: int) -> list[tuple[int, int]]:
+    """Secret-shaped values (not keys) of the `{...}` or `[...]` opening at `line[at]`."""
+    out: list[tuple[int, int]] = []
+    depth, key = 0, ""
+    tokens = list(_FLOW_TOKEN_RE.finditer(line, at))
+    for i, m in enumerate(tokens):
+        tok = m.group()
+        if tok in ("{", "[", "}", "]", ",", ":"):
+            depth += (tok in "{[") - (tok in "}]")
+            if tok != ":":
+                key = ""
+            if depth <= 0:
+                break
+        elif i + 1 < len(tokens) and tokens[i + 1].group() == ":":
+            key = tok.strip("\"'")
+        elif not _yaml_meta(key):
+            start = _YAML_PROPS_RE.match(line, m.start(), m.end())
+            item = not key  # a list entry
+            if start and start.end() == m.start() and (span := _scalar_span(tok, 0, item=item)):
+                out.append((m.start() + span[0], m.start() + span[1]))
+    return out
+
+
+def _yaml_subtree_spans(
+    text: str, pos: int, column: int, quoted_only: bool
+) -> list[tuple[int, int]]:
+    """Every secret-shaped scalar indented under the key at `column`, from line `pos` on."""
+    out: list[tuple[int, int]] = []
+    for off, line in _lines_from(text, pos):
+        body = line.lstrip(" \t")
+        if not body or body.startswith("#"):
+            continue
+        indent = len(line) - len(body)
+        if indent < column or (indent == column and not body.startswith("- ")):
+            break
+        at = indent
+        item = body.startswith("- ")
+        if item:
+            at += len(body) - len(body[1:].lstrip(" \t"))
+        if k := _YAML_KEY_RE.match(line, at):
+            if _yaml_meta(k["key"]):
+                continue
+            at, item = k.end(), False
+        if _YAML_REF_TAG_RE.match(line, at):
+            continue
+        props = _YAML_PROPS_RE.match(line, at)
+        at = props.end() if props else at
+        if quoted_only and not (
+            line[at : at + 1] in ('"', "'") and _has_digit_and_letter(line[at:])
+        ):
+            continue  # code or JSON: `"class": "_StoreAction"` is no credential
+        if line[at : at + 1] in ("{", "["):
+            out += [(off + a, off + b) for a, b in _flow_spans(line, at)]
+        elif span := _scalar_span(line, at, item=item):
+            out.append((off + span[0], off + span[1]))
+    return out
+
+
+def _entry_value_spans(text: str, start: int, column: int, dashed: bool) -> list[tuple[int, int]]:
+    """The `value:` beside a secret `name:` in the same list item, before or after it."""
+    out: list[tuple[int, int]] = []
+
+    def take(off: int, line: str) -> None:
+        k = _YAML_KEY_RE.match(line)
+        if not k or len(k["lead"]) != column or k["key"].lower() not in ("value", "parametervalue"):
+            return
+        if _YAML_REF_TAG_RE.match(line, k.end()):
+            return
+        props = _YAML_PROPS_RE.match(line, k.end())
+        at = props.end() if props else k.end()
+        if line[at:].strip() and not line[at:].startswith("#"):
+            if span := _scalar_span(line, at):
+                out.append((off + span[0], off + span[1]))
+        else:
+            out.extend(_yaml_subtree_spans(text, off + len(line) + 1, column, False))
+
+    def inside(line: str) -> bool:
+        body = line.lstrip(" \t")
+        return not body or body.startswith("#") or len(line) - len(body) >= column
+
+    nl = text.find("\n", start)
+    for off, line in _lines_from(text, nl + 1 if nl >= 0 else len(text)):
+        if not inside(line):
+            break
+        take(off, line)
+    pos = start
+    for _ in range(0 if dashed else _YAML_TREE_LINES):
+        if pos <= 0:
+            break
+        prev = text.rfind("\n", 0, pos - 1) + 1
+        line = text[prev : pos - 1].rstrip("\r")
+        pos = prev
+        k = _YAML_KEY_RE.match(line)
+        opens = k is not None and len(k["lead"]) == column and "-" in k["lead"]
+        if not (opens or inside(line)):
+            break
+        take(prev, line)
+        if opens:
+            break
+    return out
+
+
+def _yaml_spans(text: str, windows: list[tuple[int, int, int]]) -> list[tuple[str, int, int]]:
+    """Structural YAML (and JSON laid out as it): everything under a secret-named key, a
+    value behind anchors or tags, and `name:`/`value:` entry pairs."""
+    spans: list[tuple[int, int]] = []
+    for start, end, _ in windows:
+        line = text[start:end].rstrip("\r")
+        m = _YAML_KEY_RE.match(line)
+        if not m:
+            continue
+        column, key = len(m["lead"]), m["key"]
+        at = m.end()
+        if key.lower() in ("name", "key", "parameterkey"):
+            props = _YAML_PROPS_RE.match(line, at)
+            name = line[props.end() if props else at :].split(" #")[0].strip(" \t,\"'")
+            name = name.rpartition("/")[2]
+            if (
+                re.fullmatch(r"[\w.-]+", name)
+                and _ENTRY_NAME_RE.search(name)
+                and not _CLI_NAME_NOT_SECRET_RE.search(name)
+            ):
+                spans += _entry_value_spans(text, start, column, "-" in m["lead"])
+        if "/" in key or not _secret_name(key) or _YAML_REF_TAG_RE.match(line, at):
+            continue
+        props = _YAML_PROPS_RE.match(line, at)
+        value_at = props.end() if props else at
+        rest = line[value_at:]
+        after = start + len(line)
+        after = text.find("\n", after) + 1 or len(text)
+        if not rest or rest.startswith("#"):
+            spans += _yaml_subtree_spans(text, after, column, False)
+        elif rest[0] in "{[":
+            spans += [(start + a, start + b) for a, b in _flow_spans(line, value_at)]
+            if rest.rstrip() in ("{", "["):  # spread over lines, maybe code: literals only
+                spans += _yaml_subtree_spans(text, after, column, True)
+        elif value_at > at and (span := _scalar_span(line, value_at)):
+            spans.append((start + span[0], start + span[1]))
+    return [("CREDENTIAL_ASSIGNMENT", a, b) for a, b in spans]
+
+
+#: `password, user = "X", "bob"`, `(user, password) = (...)`, `const [token, id] = [...]`.
+_TUPLE_RE = re.compile(
+    r"(?m)^[ \t]*+(?:(?:const|let|var|val)[ \t]++)?[(\[]?[ \t]*(?P<names>\$?[A-Za-z_][\w.]{0,60}+"
+    r"(?:[ \t]*,[ \t]*\$?[A-Za-z_][\w.]{0,60}+){1,7})[ \t]*[)\]]?[ \t]*:?=(?!=)[ \t]*[(\[]?[ \t]*"
+)
+_TUPLE_ITEM_RE = re.compile(
+    r"""[rRbBuUfF]{0,2}(?:"(?P<d>(?:\\.|[^"\\\n])*)"|'(?P<s>(?:\\.|[^'\\\n])*)')|[^,\n"'()\[\];#]++"""
+)
+_COMMA_RE = re.compile(r"[ \t]*,[ \t]*")
+
+
+def _tuple_spans(text: str) -> list[tuple[str, int, int]]:
+    """Literals assigned by position to secret names in a tuple assignment."""
+    out = []
+    for m in _TUPLE_RE.finditer(text):
+        pos = m.end()
+        for name in m["names"].split(","):
+            item = _TUPLE_ITEM_RE.match(text, pos)
+            if not item:
+                break
+            group = item.lastgroup
+            if group and _secret_name(name.strip(" \t$")) and item[group]:
+                if _cli_value_ok(item[group]):
+                    out.append(("CREDENTIAL_ASSIGNMENT", *item.span(group)))
+            comma = _COMMA_RE.match(text, item.end())
+            if not comma:
+                break
+            pos = comma.end()
+    return out
+
+
 def scan_content_secrets(text: str, *, _unescaped: bool = False) -> list[tuple[str, int, int]]:
     """Scan string for known credential patterns.
 
@@ -2982,13 +3318,16 @@ def scan_content_secrets(text: str, *, _unescaped: bool = False) -> list[tuple[s
     findings: list[tuple[str, int, int]] = []
 
     present = {n for n in _ALL_PATTERN_NEEDLES if n in text}  # one test per distinct needle
+    bounded = _bounded(text)
     for stype, pattern in CONTENT_SECRET_PATTERNS:
         if stype in PAIRED_TYPES:
             continue  # spans come from the dedicated pass below
         needles = _PATTERN_NEEDLES.get(stype)
         if needles and present.isdisjoint(needles):
             continue
-        for m in pattern.finditer(text):
+        for m in pattern.finditer(
+            bounded if stype not in _PERCENT_TYPES and pattern.pattern.startswith(r"\b") else text
+        ):
             findings.append(
                 (stype, m.start(), _putty_end(text, m) if stype == "putty_private_key" else m.end())
             )
@@ -3050,6 +3389,9 @@ def scan_content_secrets(text: str, *, _unescaped: bool = False) -> list[tuple[s
     )
 
     findings.extend(_unquoted_spans(text, windows))
+    findings.extend(_default_spans(text))
+    findings.extend(_yaml_spans(text, windows))
+    findings.extend(_tuple_spans(text))
     if '\\"' in text and not _unescaped:  # one level: a backslash run must not recurse
         findings.extend(_escaped_quote_spans(text, findings))
 
@@ -3215,8 +3557,9 @@ def _classify_secret_shape(value: str) -> str | None:
     `value`. The name avoids "secret": CodeQL's clear-text-storage query treats
     the return value of such a name as sensitive.
     """
+    bounded = _bounded(value)
     for stype, pattern in CONTENT_SECRET_PATTERNS:
-        if pattern.search(value):
+        if pattern.search(value) or pattern.search(bounded):
             return stype.lower()
     if DB_URL_RE.search(value):
         return "database_url"
