@@ -809,6 +809,14 @@ _LIST_SEP = (
 # A secret on a command line: `--password X`, `--api-key=X`, `mysql -pX`.
 _V = r"""(?P<vq>["']?)(?P<value>[^\s"'`|]{6,1024})(?P=vq)"""  # the credential, maybe quoted
 _FLAG_SEP = r"""(?:["'][ \t]*,[ \t]*|[ \t]*)"""  # after a flag: a space, or `", "` in an exec array
+#: A call's earlier arguments: a `)` inside a quoted one does not end the call.
+_ARGS = r"""(?:[^)"']|'[^'\n]{0,200}'|"[^"\n]{0,200}"){0,200}?"""
+#: The rest of one SSM parameter: no other object, `Type` or call starts in it.
+_SAME_PARAM = r"""(?:(?!\bType\b|(?i:put_?parameter))[^{}]){0,300}?"""
+_SECURE_TYPE = (
+    r"""\bType\b["']?\s{0,40}[:=]\s{0,40}(?:aws\.String\()?"""
+    r"""(?:["'`]SecureString|[\w.]{0,40}ParameterTypeSecureString)"""
+)
 #: A literal credential in a command, a config tag or a connection call. Each captures `value`.
 CLI_SECRET_RES = tuple(
     re.compile(p)
@@ -1116,6 +1124,22 @@ CLI_SECRET_RES = tuple(
         r"""[ \t]*(?=$|[;}])""",
         r"""(?i)(?<![\w.])(?P<name>[\w.]{0,40}?(?:password|passwd|(?<![a-z])pass(?![a-z])|pwd|(?<![a-z])pw(?![a-z])|secret|token|api_?key)"""
         r"""[\w.]{0,40})(?:["']\))?[ \t]*\|[ \t]*default\([ \t]*["'](?P<value>[^"'\s]{6,1024})["']""",
+        # Jenkins `password(name: 'X', defaultValue: 'v')`; `string`/`text` for a secret name.
+        r"""\bpassword\("""
+        + _ARGS
+        + r"""\bdefaultValue:\s{0,40}(?P<vq>["'])(?P<value>[^"'\n]{6,256})(?P=vq)""",
+        r"""(?i)\b(?:string|text)\((?=""" + _ARGS + r"""\bname:\s{0,40}["']"""
+        r"""(?P<name>[\w.-]{0,80}?(?:password|passwd|secret|token|api[-_.]?key|(?<![a-z])(?:pwd|psk)|"""
+        + _QUALIFIED_KEY
+        + r""")[\w.-]{0,40})["'])"""
+        + _ARGS
+        + r"""\bdefaultValue:\s{0,40}(?P<vq>["'])(?P<value>[^"'\n]{6,256})(?P=vq)""",
+        # SDK `put_parameter(Value="v", Type="SecureString")`, `Value` before or after `Type`.
+        r"""\bValue\b["']?\s{0,40}[:=]\s{0,40}(?:aws\.String\()?(?P<vq>["'`])(?P<value>[^"'`\n]{6,4096})(?P=vq)"""
+        r"""(?=""" + _SAME_PARAM + _SECURE_TYPE + r""")""",
+        _SECURE_TYPE
+        + _SAME_PARAM
+        + r"""\bValue\b["']?\s{0,40}[:=]\s{0,40}(?:aws\.String\()?(?P<vq>["'`])(?P<value>[^"'`\n]{6,4096})(?P=vq)""",
         # Perl `DBI->connect($dsn, 'user', 'X')`.
         r"""\bDBI->connect\([^,()\n]{1,200},[ \t]*["'][^"'\n]*["'][ \t]*,[ \t]*["'](?P<value>[^"'\n]{6,256})["']""",
         # Positional key or password arguments: `jwt.encode(p, "X")`, `hmac.new(b"X", ...)`,
@@ -1262,7 +1286,7 @@ DB_URL_RE = re.compile(
 ASSIGNMENT_RE = re.compile(
     r"""(?i)(?:^|(?<=[^A-Za-z0-9_]))([A-Za-z0-9_.-]{0,40}?(?:pass(?:word|wd|phrase)|(?:(?<![A-Za-z])pass|(?:smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)pass|(?-i:(?<=[a-z0-9])Pass))(?![A-Za-z])|pwd|(?<![A-Za-z])pw(?![A-Za-z0-9_])|secret|token|api[-_. ]?key|auth[-_]?key|(?<![A-Za-z])(?:salt|pepper|psk)(?![a-z])|access[-_]?token|(?:private|signing|encryption|master|client|fernet|secret)[-_ ]?key|access[-_. ]?key|"""
     + _QUALIFIED_KEY
-    + r""")(?P<suffix>[A-Za-z0-9_.-]{0,40}?)(?:["'`]\])?(?:\s*:[ \t]*&?(?:'[A-Za-z_]+[ \t]+)?[A-Za-z_][\w.\[\]<>| \t,]{0,40}?|[ \t]+\*?[A-Za-z_][\w.\[\]]{0,40}?)?\s*:?[:=]\s*(?:(?<==)(?P<br>\{))?(?:[rRuUfFbB@$]{1,2}(?=["']))?(?P<vq>["'`]))(?P<value>[A-Za-z0-9_\-\.\+\/=]{6,}|(?:(?!(?P=vq))[^\\\s]|\\[^\r\n]){6,1024})(?P=vq)(?(br)(?=[ \t]*\}))"""
+    + r""")(?P<suffix>[A-Za-z0-9_.-]{0,40}?)(?:["'`]\])?(?:[ \t]?\[\w{0,40}\](?:byte|rune|string)?)?(?:\s*:[ \t]*&?(?:'[A-Za-z_]+[ \t]+)?[A-Za-z_][\w.\[\]<>| \t,]{0,40}?|[ \t]+\*?[A-Za-z_][\w.\[\]]{0,40}?)?\s*:?[:=]\s*(?:(?:(?<==)|(?<== ))(?P<br>\{)[ \t]*)?(?:[rRuUfFbB@$]{1,2}(?=["']))?(?P<vq>["'`]))(?P<value>[A-Za-z0-9_\-\.\+\/=]{6,}|(?:(?!(?P=vq))[^\\\s]|\\[^\r\n]){6,1024})(?P=vq)(?(br)(?=[ \t]*\}))"""
 )
 _PLAIN_VALUE_RE = re.compile(r"[A-Za-z0-9_\-.+/=]+")
 
@@ -1999,12 +2023,17 @@ def _is_secret_path(
 #: Clojure/EDN, Erlang tuples, `bindpw`, `setx`, YAML tags and anchors,
 #: decode wrappers). The value test in `_loose_value_ok` carries the precision.
 _LOOSE_SECRET_RE = re.compile(
-    r"""(?i)(?<![\w$])[:'"]?(?P<name>[\w.-]{0,40}?(?:password|passwd|passphrase|secret|token"""
+    # The lookahead: a word run longer than any name below is skipped in one pass.
+    r"""(?i)(?<![\w$])[:'"]?(?=[\w.-]{0,120}+(?![\w.-]))"""
+    r"""(?P<name>[\w.-]{0,40}?(?:password|passwd|passphrase|secret|token"""
     r"""|api[-_. ]?key|apikey|authtok|bindpw|rootpw|storepass|keypass|private[-_]?key"""
     r"""|access[-_]?key|(?:encryption|signing|master|hmac|aes|preshared)[-_]?key|credentials?|_pat(?![a-z])"""
     r"""|_auth(?![a-z])|sessionid|(?<![A-Za-z])(?:salt|pepper|psk)(?![a-z])|"""
     + _QUALIFIED_KEY
-    + r""")[\w.-]{0,30}?)['"]?[\])]?(?:\[\d*\])?"""
+    + r""")[\w.-]{0,30}?)"""
+    # The name takes its whole word: ending it mid-word rescans the value class from there,
+    # super-linear on an unbroken `app.key.app.key.` run.
+    r"""(?!(?!->|\.to(?:Be|Equal)\()[\w.-])['"]?[\])]?(?:\[\d*\])?"""
     r"""(?:[ \t]*(?P<sep><-|:=|\|\|=|\?\?=|[!=]==?|=>|->|[:=,>(]|\.to(?:Be|Equal)\("""
     r"""|\bAs[ \t]+\w+[ \t]*=|\bto\b))?[ \t]*"""
     r"""(?:(?:!!\w+|&\w+)[ \t]+)?(?:[\w.]{1,40}\([ \t]*)?(?:@|<<|<!\[CDATA\[)?(?:[rRuUfFbB]{1,2}(?=["']))?"""
@@ -2370,6 +2399,7 @@ _CLI_NEEDLES = {
     for rx in CLI_SECRET_RES
     for marker, needle in (
         (r"\|[ \t]*default\(", "default("),
+        (r"ParameterTypeSecureString", "securestring"),
         (r"\s{0,40}=>", "=>"),
         (r"(?i:btoa|Buffer", ("btoa", "buffer.from", "base64", "encode")),
         (r"\bbase64[ \t]+(?:-", ("<<<",)),
@@ -3148,6 +3178,15 @@ _ASSIGNED_KEY_RE = re.compile(
 )
 
 
+#: Jinja `key: "{{ lookup(...) | default('v') }}"`: the fallback of a secret key.
+_JINJA_DEFAULT_RE = re.compile(
+    r"""\|[ \t]{0,8}default\([ \t]{0,8}(?P<q>\\?["'])(?P<value>[^"'\\\n]{6,1023})(?P=q)"""
+)
+_JINJA_KEY_RE = re.compile(
+    r"""[ \t]{0,80}(?:-[ \t]{1,8})?["']?([\w.-]{1,80})["']?[ \t]{0,8}[:=][ \t]{0,8}["']?\{\{"""
+)
+
+
 def _default_spans(text: str) -> list[tuple[str, int, int]]:
     """A literal default of a placeholder that is secret by its own name or its key's."""
     out = []
@@ -3158,6 +3197,10 @@ def _default_spans(text: str) -> list[tuple[str, int, int]]:
             not _CLI_NAME_NOT_SECRET_RE.search(m["name"])
             and (_secret_name(m["name"]) or (key is not None and _secret_name(key[1])))
         ) and (_json_secret_value_ok(m["value"]) and not _NAME_ITEM_RE.fullmatch(m["value"])):
+            out.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
+    for m in _JINJA_DEFAULT_RE.finditer(text) if "default(" in text else ():
+        key = _JINJA_KEY_RE.match(text, _line_start(text, m.start()), m.start())
+        if key and _secret_name(key[1]) and _json_secret_value_ok(m["value"]):
             out.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
     return out
 
@@ -3477,21 +3520,26 @@ _HCL_SECRET_ATTR_RE = re.compile(
 
 #: A `kubernetes_secret` map's opening, a string (a key when `=`/`:` follows), a comment, a brace.
 _HCL_MAP_TOKEN_RE = re.compile(
-    r"""(?m)(?P<open>^[ \t]*(?:data|string_data|binary_data)[ \t]*=[ \t]*\{)"""
+    r"""(?m)(?P<open>^[ \t]*(?:data|string_data|binary_data)[ \t]*=[ \t]*(?:\{|[a-z]{1,40}\())"""
     r"""|(?<!\\)"(?P<value>(?:\\.|[^"\\\n])*)"(?P<key>[ \t]*[=:](?!=))?"""
-    r"""|\#[^\n]*|//[^\n]*|(?P<brace>[{}])"""
+    r"""|\#[^\n]*|//[^\n]*|(?P<brace>[{}])|(?P<paren>[()])"""
 )
 
 
 def _hcl_map_spans(text: str, start: int, end: int) -> list[tuple[str, int, int]]:
     """Every literal value in a `data`/`string_data`/`binary_data` map: all of them are secrets."""
     out: list[tuple[str, int, int]] = []
-    depth = 0
+    depth = calls = 0  # braces of the map; parentheses of a `merge(`/`tomap(` around it
     for t in _HCL_MAP_TOKEN_RE.finditer(text, start, end):
         if t["open"]:
-            depth += 1
-        elif depth and t["brace"]:
-            depth += 1 if t["brace"] == "{" else -1
+            if t["open"].endswith("("):
+                calls += 1
+            else:
+                depth += 1
+        elif (depth or calls) and t["brace"]:
+            depth = max(depth + (1 if t["brace"] == "{" else -1), 0)
+        elif calls and t["paren"]:
+            calls += 1 if t["paren"] == "(" else -1
         elif depth and not t["key"] and t["value"] and not t["value"].startswith("${"):
             out.append(("CREDENTIAL_ASSIGNMENT", *t.span("value")))
     return out
