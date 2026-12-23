@@ -208,11 +208,14 @@ def test_ruby_constant_inside_a_module_is_the_nested_one(tmp_path: Path) -> None
         "export default memo<Props>(B);",
         "export default B as FC;",
         "const W = memo(B);\nexport default W;",
+        "export default Object.assign(B, { displayName: 'B' });",
     ],
 )
 def test_wrapped_default_export_still_reaches_the_component(tmp_path: Path, export: str) -> None:
     files = {
-        "B.tsx": "function mapState() {}\nfunction areEqual() {}\n"
+        "B.tsx": "import React, { memo } from 'react';\n"
+        "import { connect, withA, withB } from 'hocs';\n"
+        "function mapState() {}\nfunction areEqual() {}\n"
         f"const B = () => null;\n{export}\n",
         "x/other.tsx": "export function B() {}\n",
         "a.tsx": "import B from './B';\nexport function go() {\n  return <B />;\n}\n",
@@ -250,3 +253,13 @@ def test_package_call_given_a_repository_name_stays_outside(tmp_path: Path) -> N
         "a.js": "import { request } from './api';\nfunction go() {\n  request();\n}\n",
     }
     assert _calls(tmp_path, files, "a.js::go") == {}
+
+
+def test_arrow_parameter_in_a_wrapper_is_not_what_it_hands_out(tmp_path: Path) -> None:
+    files = {
+        "log.js": "export default function log() {}\n",
+        "m.js": "import log from './log';\nimport { wrap } from 'hocs';\n"
+        "export const handler = wrap({}, (log) => log());\n",
+        "a.js": "import { handler } from './m';\nfunction go() {\n  handler();\n}\n",
+    }
+    assert "log.js::log" not in _calls(tmp_path, files, "a.js::go")

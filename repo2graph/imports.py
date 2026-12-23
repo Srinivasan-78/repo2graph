@@ -1096,12 +1096,14 @@ _JS_DEFAULT_VALUE = (
     r"(?=\(|[\w$.]+(?:[ \t]*<[^()=;]*>)?[ \t]*\(|[\w$]+[ \t]+(?:as|satisfies)\b)"
 )
 _JS_WHOLE_VALUE = r"^module\.exports[ \t]*=(?![=>])(?=[ \t]*[\w$.]+[ \t]*\()"
-# The first argument of a call, or what `(B)` and `B as T` hold.
-_JS_GIVEN_RE = re.compile(r"(?:^\s*|\(\s*)([A-Za-z_$][\w$]*)\s*(?=[),]|\s(?:as|satisfies)\b)")
+# The first argument of a call, or what `(B)` and `B as T` hold; never an arrow's parameter.
+_JS_GIVEN_RE = re.compile(
+    r"(?:^\s*|\(\s*)([A-Za-z_$][\w$]*)\s*(?![^()]*\)\s*(?::[^=()]*)?=>)(?=[),]|\s(?:as|satisfies)\b)"
+)
 _JS_MODULE_VALUE_RE = re.compile(
     r"^(?:export[ \t]+)?(?:const|let|var)[ \t]+([A-Za-z_$][\w$]*)", re.M
 )
-_JS_CALL_HEAD_RE = re.compile(r"\s*(?:(?:new|await)\s+)?([A-Za-z_$][\w$]*)[\w$.]*\s*\(")
+_JS_CALL_HEAD_RE = re.compile(r"\s*(?:(?:new|await)\s+)?([A-Za-z_$][\w$]*)(?:\.[\w$]*)*\s*\(")
 _QUOTED_RE = re.compile("'[^'\\n]*'|\"[^\"\\n]*\"")
 # A module that can make up names at run time.
 _DYNAMIC_PY = re.compile(r"\b__getattr__\b|\bglobals\(\)|\bsetattr\(|\bsys\.modules\b")
@@ -1905,17 +1907,21 @@ class ReceiverResolver:
             code = _QUOTED_RE.sub("", value)
             closed &= re.search(again, code) is None
             if not python:
+                head = _JS_CALL_HEAD_RE.match(code)
+                known = head is None or head[1] == "Object" or self._of_repo(rel, head[1])
+                package = not known and bool(head and self._imports[rel].get(head[1]))
                 # `const { f } = api`, `ok ? f : g`: made of the repository's own things,
                 # it may hand out any of them. A package's call (`axios.create({..})`) does not.
-                head = _JS_CALL_HEAD_RE.match(code)
-                if not (head and head[1] in self._imports[rel] and not self._of_repo(rel, head[1])):
+                if name not in ("default", "=") and not package:
                     words = set(re.findall(r"(?<![\w$.])[A-Za-z_$][\w$]*", code)) - {name}
                     closed &= not any(self._of_repo(rel, w) for w in words)
-                # `export default memo(B)` hands out `B`, whatever it is imported as.
-                if given := _JS_GIVEN_RE.findall(code.split(";", 1)[0]):
+                # `export default memo(B)` hands out `B`, whatever it is imported as. A call
+                # of a name nothing binds says nothing.
+                if known or package:
+                    given = _JS_GIVEN_RE.findall(code.split(";", 1)[0])
                     held = [g for g in given if self._defs[rel].get(g) or self._imports[rel].get(g)]
-                    if (held or given)[-1] != name:  # `memo(map)(B)`: the last one
-                        todo.append((rel, (held or given)[-1]))
+                    if held and held[-1] != name:  # `memo(map)(B)`: the last one
+                        todo.append((rel, held[-1]))
         if not defs and not exports:
             stars = self._stars[rel] if python else self._exports[rel].get("*", [])
             for d in stars:
