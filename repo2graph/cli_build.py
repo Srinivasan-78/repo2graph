@@ -6,6 +6,7 @@ import os
 import shutil
 import sys
 import time
+import traceback
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -393,7 +394,7 @@ def _finish_build(
     ):
         diagnostic(
             f"warning: --git-history found no commits under {repo_path} (not a git "
-            "repository, or a depth-1 clone), so the index has no CO_CHANGE edges"
+            "repository, or a depth-1 clone), so the index has no CO_CHANGE edges or authors"
         )
     if built and stats.get("skipped_unreadable"):
         diagnostic(
@@ -477,12 +478,24 @@ def _watch_and_rebuild(
         f"watching {repo_path} every {interval:g}s; rebuilding {args.watch_quiet:g}s after "
         "the last change (Ctrl-C to stop)"
     )
-    again = argparse.Namespace(**{**vars(args), "watch": False, "incremental": True})
+    again = {**vars(args), "watch": False, "incremental": True}
 
     def rebuild() -> int:
-        rc = cmd_build(again)
+        # Whatever stops one build (a half-saved config file, a root moved away,
+        # a bug in one file's handling) is reported; the next change tries again.
+        try:
+            rc = cmd_build(argparse.Namespace(**again))
+        except SystemExit as exc:
+            if exc.code == 130:  # interrupted, not failed
+                raise KeyboardInterrupt from None
+            rc = _rebuild_failed(str(exc.code).removeprefix("error: "))
+        except Exception as exc:  # noqa: BLE001 - resilience boundary: the watcher outlives a build
+            if os.environ.get("REPO2GRAPH_DEBUG") == "1":
+                traceback.print_exc()
+            rc = _rebuild_failed(f"{type(exc).__name__}: {exc}")
+        else:
+            diagnostic(f"rebuilt {outdir} at {time.strftime('%H:%M:%S')}")
         sys.stdout.flush()  # redirected stdout is block-buffered: the report sat unwritten
-        diagnostic(f"rebuilt {outdir} at {time.strftime('%H:%M:%S')}")
         return rc
 
     sys.stdout.flush()
@@ -496,6 +509,12 @@ def _watch_and_rebuild(
         )
     except KeyboardInterrupt:
         diagnostic("stopped watching")
+
+
+def _rebuild_failed(why: str) -> int:
+    diagnostic(f"error: rebuild failed: {why}")
+    diagnostic("still watching; the next change rebuilds")
+    return 1
 
 
 def _counting_text(
@@ -562,7 +581,7 @@ def _peak_rss_mb() -> float | None:
 
 def cmd_github(args: argparse.Namespace) -> int:
     _require_history_for_authors(args)
-    from .fetch import index_github, parse_spec
+    from .fetch import Refused, index_github, parse_spec
 
     try:
         parse_spec(args.repo)
@@ -597,7 +616,9 @@ def cmd_github(args: argparse.Namespace) -> int:
                 max_chunks=getattr(args, "max_chunks", 0),
                 **_limit_kwargs(args),
             )
-        except RuntimeError as exc:  # a failed clone: a message, not a traceback
+        # A failed clone, refused input or a path that cannot be used: a
+        # message, not a traceback. Any other error is a bug and stays one.
+        except (RuntimeError, Refused, OSError) as exc:
             raise SystemExit(f"error: {exc}") from None
     _emit(json.dumps(meta, indent=2))
     _save_query_cache(outdir)

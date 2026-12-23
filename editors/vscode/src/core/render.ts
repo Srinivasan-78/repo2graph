@@ -8,6 +8,7 @@
 // each carries an index into the `targets` list the extension kept, so a page
 // can only ask to open something the extension itself listed.
 
+import { EXTRA_IMPACT } from "./neighbourhood";
 import type { CochangeRow, GraphNode, Impact, ImpactRow, Neighbourhood, NeighbourRow } from "./neighbourhood";
 
 /** Where a row navigates: a repo-relative path and a 1-based line. */
@@ -277,6 +278,12 @@ function renderImpact(b: Builder, node: GraphNode, impact: Impact): void {
   impactSection(b, "Callers", impact.callers);
   impactSection(b, "Subclasses", impact.subclasses);
   impactSection(b, "Importers", impact.importers);
+  for (const [key, label] of EXTRA_IMPACT) {
+    const rows = impact[key];
+    if (rows) {
+      impactSection(b, label, rows);
+    }
+  }
   b.add(`<h2>Co-changed files (${impact.cochange.length})</h2>`);
   cochangeRows(
     b,

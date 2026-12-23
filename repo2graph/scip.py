@@ -657,7 +657,10 @@ class ScipResolver:
         for sym in pf.symbols:
             if sym.kind == "method_signature":
                 continue  # never a call target; unmapped, the heuristics decide
-            found = {k for k, name, _kind in defs.get(sym.start_line, ()) if name == sym.name}
+            # Where the name is, not where annotations or modifiers begin: an
+            # indexer records the definition at the name.
+            line = sym.name_line or sym.start_line
+            found = {k for k, name, _kind in defs.get(line, ()) if name == sym.name}
             if len(found) == 1:
                 owners.setdefault(found.pop(), set()).add(f"sym:{rel}::{symbol_key(sym)}")
         relationships = {
@@ -846,11 +849,12 @@ class ScipResolver:
                 if flags & REL_IMPLEMENTATION and n == name
             }
         if not found:
-            # The base as written in the class header: on the header line or
+            # The base as written in the class header: on the name's line or
             # the lines after it, up to the first thing the class body defines.
-            last = min(sym.end_line, sym.start_line + MAX_HEADER_LINES)
-            for line in range(sym.start_line, last + 1):
-                if line > sym.start_line and line in cov.def_lines:
+            first = sym.name_line or sym.start_line
+            last = min(sym.end_line, first + MAX_HEADER_LINES)
+            for line in range(first, last + 1):
+                if line > first and line in cov.def_lines:
                     break
                 found = {k for _c, k, n in cov.refs.get(line, ()) if n == name}
                 if found:

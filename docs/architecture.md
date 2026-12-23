@@ -500,9 +500,9 @@ language has been exercised against real code".
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **tsx** | Tier 1 | **94 (A)** | 95 (A) | 100 (A) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 1 funcs |
 | **typescript** | Tier 1 | **94 (A)** | 95 (A) | 100 (A) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 9 funcs |
-| **javascript** | Tier 1 | **90 (A-)** | 95 (A) | 80 (B) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 14 funcs |
+| **javascript** | Tier 1 | **90 (A-)** | 95 (A) | 80 (B) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 15 funcs |
 | **python** | Tier 1 | **85 (B+)** | 95 (A) | 55 (D) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 27 funcs |
-| **go** | Tier 2 | **74 (B-)** | 95 (A) | 75 (B-) | 55 (D) | 100 (A) | 86 (B+) | 0 (F) | 36 funcs |
+| **go** | Tier 2 | **74 (B-)** | 95 (A) | 75 (B-) | 55 (D) | 100 (A) | 86 (B+) | 0 (F) | 37 funcs |
 | **java** | Tier 2 | **73 (B-)** | 90 (A-) | 65 (C+) | 75 (B-) | 80 (B) | 92 (A-) | 20 (F) | 18 funcs |
 | **kotlin** | Tier 2 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 18 funcs |
 | **php** | Tier 3 | **79 (B)** | 90 (A-) | 90 (A-) | 80 (B) | 90 (A-) | 94 (A) | 0 (F) | 18 funcs |
@@ -634,6 +634,7 @@ Built-in functions (`merge`, `cidrsubnet`) are external calls.
 | `demo.py` | The bundled demo repository and its five starter questions. |
 | `status.py` | `repo2graph index-status` and the shared freshness computation. Also: Whether `build --incremental` would reproduce the index already on disk, and may therefore skip. |
 | `integrity.py` | Output path hardening, artifact checksums, provenance, index verification (`valid` / `corrupt` / `stale` / `incompatible` / `partial`). |
+| `indexcheck.py` | After a read of an index has failed, tells a malformed index from a bug. |
 | `doctor.py` | Environment and artifact diagnostics. Also: The redacted diagnostic bundle. |
 | `fetch.py` | `repo2graph github` — clone, build, clean up. |
 | `embed.py` | Vectors, and a stdlib-only `.npy` reader/writer. Also: `--rerank`: opt-in cross-encoder reordering of the first-stage candidates, before any budget is spent. |

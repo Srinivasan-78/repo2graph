@@ -186,3 +186,44 @@ def test_go_stdlib_interface_method_with_only_a_guessed_caller_is_flagged(tmp_pa
     res = _affected(tmp_path, files, "e.go", "return e.err", "return nil")
     assert res["truncated"]
     assert "no callers" in res["incomplete_reason"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        lambda n: "import" + " " * n + "x",
+        lambda n: "import a " * (n // 9),
+        lambda n: "import {" + " a," * (n // 3),
+        lambda n: "export default " + "a" * n + "(",
+        lambda n: "export {" * (n // 8),
+    ],
+    ids=["spaces", "imports", "clause", "name", "braces"],
+)
+def test_reading_a_js_files_exports_is_linear(text):
+    import time
+
+    from repo2graph.graphdiff import _JS_BOUND_RE, _JS_OUT_RE
+
+    def cpu(n: int) -> float:
+        src, start = text(n), time.process_time()
+        for rx in (_JS_BOUND_RE, _JS_OUT_RE):
+            list(rx.finditer(src))
+        return time.process_time() - start
+
+    small, large = cpu(4000), cpu(16000)
+    assert large < 0.2 or large < 10 * small  # 4x the input: linear is 4x, quadratic 16x
+
+
+@pytest.mark.parametrize(
+    "src, names",
+    [
+        ("import {A, b as c} from './x'", "{A, b as c}"),
+        ("import type {\n  A,\n  B\n} from './x'", "{\n  A,\n  B\n}"),
+        ("import * as ns from './x'", "* as ns"),
+        ("import d, {e} from './x'", "d, {e}"),
+    ],
+)
+def test_import_clauses_are_read_whole(src, names):
+    from repo2graph.graphdiff import _JS_BOUND_RE
+
+    assert next(_JS_BOUND_RE.finditer(src))["clause"] == names

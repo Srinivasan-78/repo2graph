@@ -13,6 +13,8 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
+from .integrity import hide_userinfo
+
 CLONE_TIMEOUT = 900
 GIT_TIMEOUT = 120
 
@@ -52,8 +54,20 @@ def _rmtree(path: Path) -> None:
         pass
 
 
+class Refused(ValueError):
+    """Input `index_github` will not act on; the message says why."""
+
+
+def _server_url() -> str:
+    url = os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+    # It becomes the clone URL: on git's command line and in the clone's config.
+    if "@" in url:
+        raise Refused("GITHUB_SERVER_URL must not carry credentials; set GH_TOKEN")
+    return url
+
+
 def _github_spec_regex() -> re.Pattern[str]:
-    server_url = os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+    server_url = _server_url()
     domains = ["github\\.com"]
     if server_url and server_url != "https://github.com":
         host = urllib.parse.urlparse(server_url).netloc
@@ -114,12 +128,12 @@ def parse_spec(spec: str) -> tuple[str, str]:
     """'owner/repo', a GitHub URL or an SSH remote -> (owner, repo)."""
     m = _github_spec_regex().match(spec.strip())
     if not m:
-        raise ValueError(f"not a GitHub repo spec: {spec!r}")
+        raise Refused(f"not a GitHub repo spec: {hide_userinfo(spec)!r}")
     owner, repo = m.group("owner"), m.group("repo")
     # "owner/.." would clone into dest's parent; "-x/-y" smuggles git options.
     for part in (owner, repo):
         if not part or part in (".", "..") or part.startswith("-"):
-            raise ValueError(f"not a GitHub repo spec: {spec!r}")
+            raise Refused(f"not a GitHub repo spec: {hide_userinfo(spec)!r}")
     return owner, repo
 
 
@@ -131,12 +145,14 @@ def parse_ref(ref: str) -> str:
     git's own rules (see GIT_REF), and checked without a subprocess.
     """
     if not GIT_REF.match(ref) or ".." in ref:
-        raise ValueError(f"not a valid git ref: {ref!r}")
+        raise Refused(f"not a valid git ref: {ref!r}")
     return ref
 
 
 def _redact(msg: str, token: str | None) -> str:
-    """Strip the token, its base64 'basic' form, and URL-encoded form from user-facing text."""
+    """Strip URL userinfo, and the token in its plain, base64 'basic' and URL-encoded
+    forms, from user-facing text."""
+    msg = re.sub(r"://[^/\s'\"]*@", "://[redacted:userinfo]@", msg)
     if not token:
         return msg
     basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
@@ -175,7 +191,7 @@ def _auth_env(token: str | None) -> dict[str, str]:
         count = int(env.get("GIT_CONFIG_COUNT", "0") or "0")
     except ValueError:
         count = 0
-    server_url = os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+    server_url = _server_url()
     env[f"GIT_CONFIG_KEY_{count}"] = f"http.{server_url}/.extraheader"
     env[f"GIT_CONFIG_VALUE_{count}"] = f"AUTHORIZATION: basic {basic}"
     env["GIT_CONFIG_COUNT"] = str(count + 1)
@@ -236,7 +252,8 @@ def _require_origin(target: Path, owner: str, repo: str, host: str | None) -> No
     url = re.search(r'(?mi)^\s*\[remote "origin"\][^\[]*?^\s*url\s*=\s*"?([^\s"]+)', config)
     if url is None:
         return
-    found = "/".join(re.split(r"[/:]", url.group(1).rstrip("/"))[-2:]).removesuffix(".git")
+    shown = hide_userinfo(url.group(1).rstrip("/"))
+    found = "/".join(re.split(r"[/:]", shown)[-2:]).removesuffix(".git")
     parsed = urllib.parse.urlsplit(url.group(1))
     if parsed.scheme in ("http", "https") and parsed.hostname != host:  # ssh hosts can be aliases
         found = f"{parsed.hostname}/{found}"
@@ -255,7 +272,7 @@ def clone(
     if ref:
         parse_ref(ref)
     token = token or os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
-    server_url = os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+    server_url = _server_url()
     url = f"{server_url}/{owner}/{repo}.git"
     target = Path(dest) / repo
 
@@ -336,14 +353,23 @@ def index_github(
     from .lock import BuildLock
 
     owner, repo = parse_spec(spec)
+    if ref:
+        parse_ref(ref)
+
+    def checked(repo_root: Path | None) -> Path:
+        try:
+            return validate_outdir(
+                outdir, repo_root=repo_root, allow_symlink=allow_symlink, force=force
+            )
+        except ValueError as exc:
+            raise Refused(str(exc)) from None
+
     # dump_all replaces the whole directory, so it is checked before any clone.
     clone_dir = Path(keep_clone, repo).resolve() if keep_clone else None
-    initial_target = validate_outdir(
-        outdir, repo_root=clone_dir, allow_symlink=allow_symlink, force=force
-    )
+    initial_target = checked(clone_dir)
     target = initial_target
     if clone_dir is not None and clone_dir.is_relative_to(target):
-        raise ValueError(f"Output directory {target} would replace the kept clone at {clone_dir}")
+        raise Refused(f"Output directory {target} would replace the kept clone at {clone_dir}")
     workdir = Path(keep_clone) if keep_clone else Path(tempfile.mkdtemp(prefix="r2g-"))
     workdir.mkdir(parents=True, exist_ok=True)
     lock: BuildLock | None = None
@@ -351,11 +377,11 @@ def index_github(
         src = clone(spec, workdir, ref=ref, depth=depth, token=token)
         # Again, now the checkout exists: a kept clone may have put tracked
         # files where the output goes, and the swap below would delete them.
-        target = validate_outdir(outdir, repo_root=src, allow_symlink=allow_symlink, force=force)
+        target = checked(src)
         if (
             clone_dir is not None and clone_dir.is_relative_to(target)
         ) or src.resolve().is_relative_to(target):
-            raise ValueError(f"Output directory {target} would replace the kept clone at {src}")
+            raise Refused(f"Output directory {target} would replace the kept clone at {src}")
         sha = head_sha(src)
         g = build(
             src,

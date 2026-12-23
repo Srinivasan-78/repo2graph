@@ -38,7 +38,7 @@ from .edgemeta import (
     is_test_path,
     same_name_constructor,
 )
-from .export import AGENT_DIR, atomic_write, make_path
+from .export import AGENT_DIR, atomic_write, make_path, md_name
 from .export import path as artifact_path
 from .graph import Graph
 from .query import read_jsonl
@@ -1812,8 +1812,9 @@ _PLAIN_BASES = frozenset(
 
 
 #: What a JS/TS file binds with an import or `require`.
+#: One way to split a clause into words, and a cap on them: linear on a run of spaces.
 _JS_BOUND_RE = re.compile(
-    r"\bimport\s+(?:type\s+)?(?P<clause>[\w$*{},\s]+?)\s+from\b"
+    r"\bimport\s+(?:type\s+)?(?P<clause>[\w$*{},]+(?:\s+[\w$*{},]+){0,400}?)\s+from\b"
     r"|\b(?:const|let|var)\s+(?P<target>[\w$]+|\{[^{}=]*\})\s*=\s*require\s*\("
 )
 #: What it exports by name without `from`: `export {a}`, `export default a`,
@@ -1823,7 +1824,7 @@ _JS_OUT_RE = re.compile(
     r"|\bmodule\.exports\s*=\s*\{(?P<object>[^{}]*)\}"
     r"|(?:\bexport\s+default\s+|\bexport\s*=\s*|\bmodule\.exports\s*=\s*"
     r"|\bexports\.[\w$]+\s*=\s*|\bexport\s+(?:const|let|var)\s+[\w$]+\s*=\s*)"
-    r"(?P<name>[A-Za-z_$][\w$]*)(?![\w$]*\s*[(\w$])"
+    r"(?P<name>[A-Za-z_$][\w$]*)(?![\w$])(?!\s*[(\w$])"
 )
 
 
@@ -4618,18 +4619,14 @@ def _reason_md(reason: Any) -> str:
     return re.sub(r"([\\`*_\[\]<>|.@:])", r"\\\1", _reason_text(reason))
 
 
-def _escape_md(text: Any) -> str:
-    return str(text or "").replace("`", "'").replace("|", "\\|")
-
-
 def _node_line(n: dict[str, Any]) -> str:
-    return f"- {_escape_md(n.get('id'))}  ({_escape_md(n.get('type', ''))})"
+    return f"- {md_name(n.get('id'))}  ({n.get('type', '')})"
 
 
 def _edge_line(e: dict[str, Any]) -> str:
     conf = e.get("confidence")
     suffix = f"  (confidence: {conf})" if conf is not None else ""
-    return f"- {_escape_md(e.get('type'))}: {_escape_md(e.get('src'))} → {_escape_md(e.get('dst'))}{suffix}"
+    return f"- {e.get('type')}: {md_name(e.get('src'))} → {md_name(e.get('dst'))}{suffix}"
 
 
 def _section(lines: list[str], count: int) -> list[str]:
@@ -4695,7 +4692,7 @@ def build_changelog_markdown(
         out += _section([_edge_line(e) for e in removed_edges], len(removed_edges))
     if hotspots:
         out += ["", "### New hotspots (nodes that gained 3+ in-degree since last build)"]
-        lines = [f"- {_escape_md(nid)}  (was {old}, now {new})" for nid, old, new in hotspots]
+        lines = [f"- {md_name(nid)}  (was {old}, now {new})" for nid, old, new in hotspots]
         out += _section(lines, len(hotspots))
 
     return "\n".join(out) + "\n"
