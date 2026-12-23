@@ -218,3 +218,35 @@ def test_wrapped_default_export_still_reaches_the_component(tmp_path: Path, expo
         "a.tsx": "import B from './B';\nexport function go() {\n  return <B />;\n}\n",
     }
     assert _calls(tmp_path, files, "a.tsx::go") == {"B.tsx::B": 1.0}
+
+
+@pytest.mark.parametrize(
+    ("lib", "imports"),
+    [
+        ("const api = { f };\nexport const { f: g } = api;\n", "import { g as f } from './m';"),
+        ("const list = [f];\nexport const [g] = list;\n", "import { g as f } from './m';"),
+        ("export const g = true ? f : null;\n", "import { g as f } from './m';"),
+        (
+            "function make() {\n  return { f };\n}\nexport const { f: g } = make();\n",
+            "import { g as f } from './m';",
+        ),
+    ],
+)
+def test_value_made_of_repository_names_keeps_the_link(
+    tmp_path: Path, lib: str, imports: str
+) -> None:
+    files = {
+        "m.js": "function f() {}\n" + lib,
+        "a.js": imports + "\nfunction go() {\n  f();\n}\n",
+    }
+    assert "m.js::f" in _calls(tmp_path, files, "a.js::go")
+
+
+def test_package_call_given_a_repository_name_stays_outside(tmp_path: Path) -> None:
+    files = {
+        "api.js": "import axios from 'axios';\nconst BASE = '/v1';\n"
+        "export const request = axios.create({ baseURL: BASE });\n",
+        "x/other.js": "export function request() {}\n",
+        "a.js": "import { request } from './api';\nfunction go() {\n  request();\n}\n",
+    }
+    assert _calls(tmp_path, files, "a.js::go") == {}

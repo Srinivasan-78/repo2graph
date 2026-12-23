@@ -1097,9 +1097,11 @@ _JS_DEFAULT_VALUE = (
 )
 _JS_WHOLE_VALUE = r"^module\.exports[ \t]*=(?![=>])(?=[ \t]*[\w$.]+[ \t]*\()"
 # The first argument of a call, or what `(B)` and `B as T` hold.
-_JS_GIVEN_RE = re.compile(
-    r"(?:^\s*|\(\s*)([A-Za-z_$][\w$]*)\s*(?=[),]|\s(?:as|satisfies)\b)"
+_JS_GIVEN_RE = re.compile(r"(?:^\s*|\(\s*)([A-Za-z_$][\w$]*)\s*(?=[),]|\s(?:as|satisfies)\b)")
+_JS_MODULE_VALUE_RE = re.compile(
+    r"^(?:export[ \t]+)?(?:const|let|var)[ \t]+([A-Za-z_$][\w$]*)", re.M
 )
+_JS_CALL_HEAD_RE = re.compile(r"\s*(?:(?:new|await)\s+)?([A-Za-z_$][\w$]*)[\w$.]*\s*\(")
 _QUOTED_RE = re.compile("'[^'\\n]*'|\"[^\"\\n]*\"")
 # A module that can make up names at run time.
 _DYNAMIC_PY = re.compile(r"\b__getattr__\b|\bglobals\(\)|\bsetattr\(|\bsys\.modules\b")
@@ -1440,6 +1442,7 @@ class ReceiverResolver:
         self._members: dict[tuple[str, str], Value | None] = {}
         self._depth = 0
         self._chains: dict[str, tuple[list[str], bool]] = {}
+        self._module_values: dict[str, set[str]] = {}  # JS/TS file -> its `const` names
         self._subs: dict[str, list[str]] | None = None
         self._sub_names: dict[str, set[str]] = {}
         self._subs_memo: dict[str, list[str]] = {}
@@ -1901,11 +1904,18 @@ class ReceiverResolver:
             again = rf"(?<![\w$]){re.escape(name)}(?![\w$])|\brequire\(|\bimport\("
             code = _QUOTED_RE.sub("", value)
             closed &= re.search(again, code) is None
-            # `export default memo(B)` hands out `B`, whatever it is imported as.
-            if not python and (given := _JS_GIVEN_RE.findall(code.split(";", 1)[0])):
-                held = [g for g in given if self._defs[rel].get(g) or self._imports[rel].get(g)]
-                if (held or given)[-1] != name:  # `memo(map)(B)`: the last one
-                    todo.append((rel, (held or given)[-1]))
+            if not python:
+                # `const { f } = api`, `ok ? f : g`: made of the repository's own things,
+                # it may hand out any of them. A package's call (`axios.create({..})`) does not.
+                head = _JS_CALL_HEAD_RE.match(code)
+                if not (head and head[1] in self._imports[rel] and not self._of_repo(rel, head[1])):
+                    words = set(re.findall(r"(?<![\w$.])[A-Za-z_$][\w$]*", code)) - {name}
+                    closed &= not any(self._of_repo(rel, w) for w in words)
+                # `export default memo(B)` hands out `B`, whatever it is imported as.
+                if given := _JS_GIVEN_RE.findall(code.split(";", 1)[0]):
+                    held = [g for g in given if self._defs[rel].get(g) or self._imports[rel].get(g)]
+                    if (held or given)[-1] != name:  # `memo(map)(B)`: the last one
+                        todo.append((rel, (held or given)[-1]))
         if not defs and not exports:
             stars = self._stars[rel] if python else self._exports[rel].get("*", [])
             for d in stars:
@@ -1920,6 +1930,16 @@ class ReceiverResolver:
             return False
         dynamic = _DYNAMIC_PY if python else _DYNAMIC_JS
         return closed and (bool(defs) or dynamic.search(text) is None)
+
+    def _of_repo(self, rel: str, name: str) -> bool:
+        """Whether the JS/TS module `rel` holds `name` as its own or another repository file's."""
+        if rel not in self._module_values:
+            self._module_values[rel] = set(_JS_MODULE_VALUE_RE.findall(self.text(rel) or ""))
+        return (
+            name in self._module_values[rel]
+            or bool(self._defs[rel].get(name))
+            or any(self._import_file(rel, d) for d in self._imports[rel].get(name, ()))
+        )
 
     # ---- expressions ----
     def step(self, value: Value, attr: str) -> Value | None:
