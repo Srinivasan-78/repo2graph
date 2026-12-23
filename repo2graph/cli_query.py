@@ -961,7 +961,7 @@ def cmd_diff(args: argparse.Namespace) -> int | None:
                 base_commit=base_commit,
                 repo_path=repo_path,
                 old_index_dir=old_idx,
-                max_hops=getattr(args, "affected_tests_max_hops", 4),
+                max_hops=getattr(args, "affected_tests_max_hops", 100),
                 min_confidence=getattr(args, "affected_tests_min_confidence", 0.0),
                 follow_shadowed_builtins=getattr(
                     args, "affected_tests_follow_shadowed_builtins", False

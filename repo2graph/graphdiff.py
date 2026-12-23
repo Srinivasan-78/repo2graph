@@ -2945,7 +2945,7 @@ def _rust_included_tests(index: Any, walk: _TestWalk, spans: Any, root: Any) -> 
         for p in (k.replace("\\", "/") for k in spans)
         if p not in deleted and (m := _RUST_TEST_HELPER_RE.match(p)) and not _runner_collects(p)
     }
-    if not changed:
+    if not changed or root is None:  # no known checkout: the cwd is not it
         return []
     rs = {str(n.get("path") or "").replace("\\", "/") for n in index.nodes.values()}
     rs = {p for p in rs if p.endswith(".rs")}
@@ -4115,7 +4115,7 @@ def _select_unindexed_tests(index: Any, walk: _TestWalk, spans: Any, root: Any) 
         return "javascript" if lang in ("typescript", "tsx") else lang
 
     changed = {family(p) for p in spans} - {""}
-    if not changed:
+    if not changed or root is None:  # no known checkout: the cwd is not it
         return
     for f in _repo_files(root):
         if (
@@ -4223,7 +4223,7 @@ def _c_global_reasons(index: Any, spans: Any, module_level: set[str], root: Any)
             if hit:
                 changed.append(path)
                 break
-    if not changed:
+    if not changed or root is None:  # no known checkout: the cwd is not it
         return []
     return [
         f"file-scope code changed in {', '.join(sorted(changed)[:5])}; a global or constant "
@@ -4319,7 +4319,7 @@ def find_affected_tests(
     modified_files: Iterable[str] | None = None,
     modified_spans: dict[str, list[tuple[int, int]]] | None = None,
     old_index_dir: str | Path | None = None,
-    max_hops: int = 4,
+    max_hops: int = 100,
     min_confidence: float = 0.0,
     follow_shadowed_builtins: bool = False,
 ) -> dict[str, Any]:

@@ -376,3 +376,14 @@ def test_a_commonjs_function_bound_from_a_require_member_is_followed(tmp_path, b
     }
     res = _affected(tmp_path, files, "lib/util.js", "toUpperCase", "toLocaleUpperCase")
     assert {"test/app.js", "test/util.js"} <= set(res["affected_tests"])
+
+
+def test_a_test_many_calls_away_is_selected_by_default(tmp_path):
+    files = {
+        "lib/chain.py": "def f0():\n    return 1\n"
+        + "".join(f"\n\ndef f{i}():\n    return f{i - 1}()\n" for i in range(1, 12)),
+        "tests/test_it.py": "from lib.chain import f11\n\n\ndef test_it():\n    assert f11()\n",
+    }
+    res = _affected(tmp_path, files, "lib/chain.py", "return 1", "return 2")
+    assert res["affected_tests"] == TEST
+    assert "max_hops" not in res["incomplete_reason"]
