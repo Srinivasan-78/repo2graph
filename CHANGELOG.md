@@ -168,6 +168,12 @@ makes keeping it current a release-blocking step rather than a good intention.
 - A call on a parameter or local named like an imported module (`path`, `console`) keeps its link. In
   Ruby `K.s` never means another module's `K`, and in PHP and Ruby a class's own method hides the
   inherited one.
+- An edit to an override selects the tests that reach it through the base class in C++, C# `partial`
+  classes, Swift extensions and Rust `impl` blocks, whose bases now serve every part.
+- A C or C++ file that does not parse is also read without its `#if` lines, so symbols after one keep
+  their names. C#, Kotlin and Java extension, companion and inherited-static calls that were dropped
+  are linked, and Go `s.Lock()` on a struct embedding `sync.Mutex` is a guess, no longer a certain
+  link to another type.
 - Signatures and docstrings from CRLF files hold no carriage returns.
 
 #### Build, index and discovery

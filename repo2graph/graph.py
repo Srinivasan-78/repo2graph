@@ -756,6 +756,8 @@ def _home_names(node: Record) -> set[str]:
     owner = node.get("qualname", "").rpartition(".")[0]
     if owner:
         names.add(owner.rsplit(".", 1)[-1])
+        # Kotlin's `fun Foo.Companion.x()` is written `Foo.x()`.
+        names.add(owner.removesuffix(".Companion").rsplit(".", 1)[-1])
     return names
 
 
@@ -2261,7 +2263,8 @@ class _CallResolver:
     ):
         self.g, self.parsed, self.max_call_candidates = g, parsed, max_call_candidates
         self.ctx = ctx
-        self._declared_types: dict[tuple[str, str], str | None] = {}  # (file, receiver) -> type
+        # (file, receiver) -> its library types
+        self._declared_types: dict[tuple[str, str], frozenset[str] | None] = {}
         self._implicit: dict[str, set[str]] = {}  # file -> types it may name members of
         self._include_closure: dict[str, set[str]] = {}
         self._anon_spans: dict[str, list[tuple[int, int]]] = {}  # C++ `namespace {`
@@ -3682,6 +3685,9 @@ class _CallResolver:
             types |= found
             borrowed = borrowed or far
         typed = self._members_of(types, callee, all_cands, rel)
+        if not typed and self.parsed[rel].lang == "cpp" and self._declares_virtual(types, callee):
+            # A pure virtual has no definition of its own: the subclasses' are what runs.
+            typed = [c for c in all_cands if self._is_subtype_member(c, types)]
         if not typed:
             return [], False
         fits = [c for c in chosen if c in typed or self._is_subtype_member(c, types)]
@@ -3820,6 +3826,28 @@ class _CallResolver:
             and not any(self._typed_receiver(rel, sym, callee, cd, chosen) for cd in sites)
         )
 
+    def _past_external_embed(
+        self, rel: str, sym: Symbol, target: str, sites: Sequence[Record]
+    ) -> bool:
+        """Go `s.Lock()` where `s`'s struct embeds `sync.Mutex`: the method promoted from
+        outside may well be the one, not another type's `Lock`."""
+        if self.parsed[rel].lang != "go":
+            return False
+        owner = _owner_name(self.g.nodes[target])
+        for head in {str(cd.get("receiver_head") or "") for cd in sites} - {""}:
+            types = self._receiver_types(rel, head, sym)[0]
+            for cid in (c for t in types - {owner} for c in self.by_name.get(t, ())):
+                node = self.g.nodes[cid]
+                path = str(node.get("path"))
+                first, last = int(node.get("start_line") or 1), int(node.get("end_line") or 0)
+                body = "\n".join(self._file_lines(path)[first - 1 : last])
+                embedded = re.findall(
+                    r"(?:^|[{;])[ \t]*\*?(\w+)\.\w+[ \t]*(?=$|[;}`/\[])", body, re.M
+                )
+                if self.external_names.get(path, set()).intersection(embedded):
+                    return True
+        return False
+
     def _past_external_base(
         self, rel: str, sym: Symbol, callee: str, target: str, sites: Sequence[Record]
     ) -> bool:
@@ -3841,9 +3869,11 @@ class _CallResolver:
         if receivers != {"self"} and not bare_member:
             return False
         cls_id = f"sym:{rel}::{symbol_parent_key(sym)}"
-        return _owner_name(self.g.nodes[target]) not in _untemplated(sym.qualname).split(
-            "."
-        ) and self._past_lineage(cls_id, target, callee)
+        return (
+            _owner_name(self.g.nodes[target]) not in _untemplated(sym.qualname).split(".")
+            and not self._extends_own(sym, target)
+            and self._past_lineage(cls_id, target, callee)
+        )
 
     def _past_lineage(self, cls_id: str, target: str, callee: str) -> bool:
         """Whether `cls_id` has a base outside the repository and `target` is in none of the
@@ -4090,12 +4120,31 @@ class _CallResolver:
             m for cid in types for m in self._base_methods_with_uncertainty(cid, callee)[0]
         ]:
             return inherited
+        if self.parsed[rel].lang == "kotlin" and (
+            held := [m for cid in types for m in self._companion_inherits(cid, callee)]
+        ):
+            return held
         # External only when every base is the repo's: an unresolved one may hold it.
         for cid in types:
             crel, bases = self.class_bases.get(cid, ("", []))
             if any(not self.match_bases(crel, b, exclude_sid=cid)[0] for b in bases):
                 return None
         return []
+
+    def _companion_inherits(self, cid: str, callee: str) -> list[str]:
+        """`Foo.make()` where `Foo`'s `companion object : Factory()` inherits `make`."""
+        node = self.g.nodes[cid]
+        lines = self._file_lines(str(node.get("path")))
+        body = "\n".join(
+            lines[int(node.get("start_line") or 1) - 1 : int(node.get("end_line") or 0)]
+        )
+        return [
+            m
+            for base in re.findall(r"\bcompanion\s+object(?:\s+\w+)?\s*:\s*([\w.]+)", body)
+            for bid in self.by_name.get(_last_segment(base), ())
+            for m in self._scope_methods(bid, callee)
+            or self._base_methods_with_uncertainty(bid, callee)[0]
+        ]
 
     def _cpp_qualified(self, sites: Sequence[Record], all_cands: list[str]) -> list[str] | None:
         """`a::helper()`, `Base::util()`: the one candidate whose owner ends with the written
@@ -4123,28 +4172,47 @@ class _CallResolver:
         return found[-1] if found else ""
 
     def _merge_partials(self) -> None:
-        """The parts of a C# `partial` type are one class: each part gets all its members."""
-        parts: dict[tuple[str, str], set[str]] = defaultdict(set)
+        """The parts of a C# `partial` type, and a Swift type and its extensions, are one class:
+        each part gets all its members and all its bases."""
+        parts: dict[tuple[str, str, str], dict[str, str]] = defaultdict(dict)  # part -> scope
         for rel, pf in self.parsed.items():
-            if pf.lang != "csharp":
+            if pf.lang not in ("csharp", "swift"):
                 continue
             for s_ in pf.symbols:
                 sid = f"sym:{rel}::{symbol_key(s_)}"
-                if re.search(r"\bpartial\b", s_.signature or "") and sid in self.g.nodes:
-                    if scope_id := self.scope_of(rel, s_.qualname):
-                        parts[self._cs_namespace(sid), s_.qualname].add(scope_id)
-        for scopes in parts.values():
-            if len(scopes) < 2:
+                signature = s_.signature or ""
+                if sid not in self.g.nodes or s_.kind in ("function", "method"):
+                    continue
+                if pf.lang == "csharp":
+                    if not re.search(r"\bpartial\b", signature):
+                        continue
+                    space = self._cs_namespace(sid)
+                elif re.match(r"(?:file)?private\b", signature):
+                    continue  # another file's same-named private type is another type
+                else:
+                    space = _swift_module(rel)
+                if scope_id := self.scope_of(rel, s_.qualname):
+                    parts[pf.lang, space, s_.qualname][sid] = scope_id
+        for part in parts.values():
+            if len(part) < 2:
                 continue
             merged: dict[str, list[str]] = defaultdict(list)
             declared: set[str] = set()
-            for scope in sorted(scopes):
+            scopes = sorted(set(part.values()))
+            for scope in scopes:
                 declared |= self.declared_members.get(scope, set())
                 for name, ids in self.members.get(scope, {}).items():
                     merged[name] += ids
             for scope in scopes:
                 self.declared_members[scope] = declared
                 self.members[scope] = merged
+            bases = [b for sid in sorted(part) for b in self.class_bases.get(sid, ("", []))[1]]
+            if bases:
+                for sid in part:
+                    self.class_bases[sid] = (
+                        str(self.g.nodes[sid]["path"]),
+                        [*dict.fromkeys(bases)],
+                    )
 
     def _cpp_std_path(self, sites: Sequence[Record], all_cands: list[str]) -> list[str] | None:
         """`std::move()` is the standard library's: only what the repo itself declares inside
@@ -4452,7 +4520,9 @@ class _CallResolver:
         enclosing = set(parts)  # a class initializer is its own caller
         reach, unresolved = self._closure(enclosing | self._implicit_bases(rel))
         imported, unsure = self._imported_owners(rel, callee if bare else head)
-        reach |= imported
+        lang = self.parsed[rel].lang
+        # `import static U.m` also names what `U` inherits; C# `using static` does not.
+        reach |= imported if lang == "csharp" else self._closure(imported)[0]
         if qualified:
             # `Result.Ok()`: only where every `Result` is nested in a type out of reach.
             types = [
@@ -4491,10 +4561,38 @@ class _CallResolver:
             elif (
                 owner not in reach
                 and not enclosing & set(node.get("qualname", "").split(".")[:-1])
-                and not str(node.get("signature", "")).startswith("friend")
+                and not self._is_friend(node)
+                # `m()` in a base runs a subclass's override of a pure virtual.
+                and not (
+                    lang == "cpp"
+                    and bare
+                    and owner in self._subtype_names(frozenset(enclosing))
+                    and self._declares_virtual(enclosing, callee)
+                )
             ):
                 out.add(c)
         return (set(), out) if unresolved or unsure else (out, set())
+
+    def _declares_virtual(self, types: Iterable[str], name: str) -> bool:
+        """Whether a C++ class of `types`, or a base of one, declares `virtual name(`: a pure
+        virtual has no definition of its own to link."""
+        form = re.compile(rf"\bvirtual\b[^;{{}}]*?\b{re.escape(name)}\s*\(")
+        for cid in (c for t in self._closure(types)[0] for c in self.by_name.get(t, ())):
+            node = self.g.nodes[cid]
+            if node.get("lang") == "cpp" and node.get("kind") not in _NOT_OWNER_KINDS:
+                lines = self._file_lines(str(node.get("path")))
+                first, last = int(node.get("start_line") or 1), int(node.get("end_line") or 0)
+                if form.search("\n".join(lines[first - 1 : last])):
+                    return True
+        return False
+
+    def _is_friend(self, node: Record) -> bool:
+        """A C++ `friend` defined in a class is no member of it: argument lookup finds it."""
+        if node.get("lang") != "cpp":
+            return False
+        at = int(node.get("start_line") or 0)
+        lines = self._file_lines(str(node.get("path")))[max(at - 2, 0) : at]
+        return bool(re.search(r"\bfriend\b", "\n".join(lines)))
 
     def _in_package_object(self, rel: str, node: Record, owner: str) -> bool:
         """Whether `node` is in `package object owner`, whose members `rel` names bare
@@ -4672,7 +4770,13 @@ class _CallResolver:
                         and parts[0] not in self._repo_names
                         and not any(f".{p}".endswith(f".{package}") for p in self._packages)
                     ):
-                        found.add(imp.alias or imp.name)
+                        name = imp.alias or imp.name
+                        # Kotlin's `@Timeout` import cannot be constructed (a Java annotation),
+                        # so `Timeout()` is still the package's class.
+                        if pf.lang != "kotlin" or not re.search(
+                            rf"@{re.escape(name)}\b", self._file_text(rel) or ""
+                        ):
+                            found.add(name)
             elif pf.lang == "rust":
                 for imp in details:
                     path = f"{imp.module}::{imp.name}" if imp.name else imp.module
@@ -4912,21 +5016,61 @@ class _CallResolver:
         )
 
     def _jvm_external_this(
-        self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record]
-    ) -> bool:
+        self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record], all_cands: list[str]
+    ) -> tuple[list[str], bool] | None:
         """`this.m()` that the class neither declares nor inherits from the repository, under a
-        base the graph cannot see (`ArrayList`): it is that base's `m`. Not PHP, where a
-        package's base class uses the repository's own traits (Testbench and Laravel)."""
+        base the graph cannot see (`ArrayList`): it is that base's `m`, or in C# and Kotlin an
+        extension the repository adds. (those extensions, whether unsure); None when this is no
+        such call. Not PHP, where a package's base class uses the repository's own traits
+        (Testbench and Laravel)."""
+        lang = self.parsed[rel].lang
         scope_id = self.scope_of(rel, sym.parent) or ""
         cls_id = f"sym:{rel}::{symbol_parent_key(sym)}"
-        return (
-            self.parsed[rel].lang in ("java", "kotlin", "csharp")
-            and bool(sites)
+        if not (
+            lang in ("java", "kotlin", "csharp")
+            and sites
             and all(cd.get("receiver_head") == "this" for cd in sites)
             and callee not in self.declared_members.get(scope_id, ())
             and self._has_unresolved_base(cls_id)
             and not self._base_methods_with_uncertainty(cls_id, callee)[0]
-        )
+        ):
+            return None
+        if lang == "java":
+            return [], False
+        if lang == "kotlin" and self._this_is_rebound(rel, sym):
+            return None
+        added = [c for c in all_cands if self._extended_type(c)]
+        fits = [c for c in added if self._extends_own(sym, c)]
+        return (fits, False) if len(fits) == 1 else (added, bool(added))
+
+    def _extends_own(self, sym: Symbol, nid: str) -> bool:
+        """Whether `nid` is an extension of the class around `sym` or of a base it lists."""
+        if not (extended := self._extended_type(nid)):
+            return False
+        lineage = self._closure({_last_segment(sym.parent or "")})[0]
+        # shortcut: a type parameter is told by its short name (`this T`).
+        return extended in lineage or extended in _TOP_TYPES or len(extended) <= 2
+
+    def _extended_type(self, nid: str) -> str:
+        """The type a C# or Kotlin extension function adds `nid` to; "" when it is none."""
+        node = self.g.nodes.get(nid, {})
+        name = re.escape(str(node.get("name") or ""))
+        if node.get("lang") == "csharp":
+            form = rf"\b{name}\s*(?:<[^()]*>)?\s*\(\s*(?:\[[^\]]*\]\s*)*this\s+(?:(?:ref|in|scoped)\s+)*([\w.]+)"
+        elif node.get("lang") == "kotlin":
+            form = rf"\bfun\b(?:\s*<.*?>)?\s*(?:[\w.]+\.)?(\w+)(?:<[^()]*>)?\??\.{name}\b"
+        else:
+            return ""
+        found = re.search(form, str(node.get("signature") or ""), re.S)
+        return found[1].rpartition(".")[2] if found else ""
+
+    def _this_is_rebound(self, rel: str, sym: Symbol) -> bool:
+        """Whether a Kotlin `this` in `sym` may be other than its class: in an extension
+        function, a receiver lambda (`apply`, `run`, `with`) or an anonymous object."""
+        if self._extended_type(f"sym:{rel}::{symbol_key(sym)}"):
+            return True
+        body = "\n".join(self._file_lines(rel)[sym.start_line - 1 : sym.end_line])
+        return bool(re.search(r"\b(?:apply|run)\s*\{|\bwith\s*\(|\bobject\s*:", body))
 
     def _jvm_chained(self, rel: str, chosen: list[str], sites: Sequence[Record]) -> bool:
         """Java/Kotlin/C# `a.stream().map(f).collect()`: the receiver is a JDK or library
@@ -5696,7 +5840,7 @@ class _CallResolver:
             if inherited:
                 return self._own_actual(rel, inherited), "base_class", 0, uncertain
         if (own := self._own_type_only(rel, sym, callee, sites, all_cands, in_type)) is not None:
-            return own, "same_class" if own else "", 0, False
+            return own
         tier2 = [c for c in self.by_name_path.get((callee, rel), ()) if c in pool]
         # A bare call of a name a function binds itself (assignment, parameter,
         # loop or `with` target, nested `def`) calls that value, never a
@@ -5809,13 +5953,17 @@ class _CallResolver:
         sites: Sequence[Record],
         all_cands: list[str],
         in_type: bool,
-    ) -> list[str] | None:
-        """The answer for a self call the name tiers must not widen (empty: external)."""
+    ) -> tuple[list[str], str, int, bool] | None:
+        """The answer for a self call the name tiers must not widen (no candidate: external)."""
         if not in_type:
             return None
-        if self._jvm_external_this(rel, sym, callee, sites):
-            return []
-        return self._rust_self_call(rel, sym, callee, sites, all_cands)
+        if (added := self._jvm_external_this(rel, sym, callee, sites, all_cands)) is not None:
+            found, unsure = added
+            kind = "ambiguous_global_name" if len(found) > 1 else "unique_global_name"
+            return found, kind if found else "", 5 if found else 0, unsure
+        if (own := self._rust_self_call(rel, sym, callee, sites, all_cands)) is not None:
+            return own, "same_class" if own else "", 0, False
+        return None
 
     def _own_actual(self, rel: str, cands: list[str]) -> list[str]:
         """Kotlin `expect`/`actual`: one method, declared once per source set. A caller
@@ -6021,16 +6169,18 @@ class _CallResolver:
     def _repo_names(self) -> set[str]:
         return {sym.name for pf in self.parsed.values() for sym in pf.symbols} | {""}
 
-    def _library_receiver(self, rel: str, details: Sequence[Record]) -> bool:
-        """Whether every receiver is a Java/C#/Kotlin variable declared with a type that is
-        no repo class and that no repo class extends (`List<String> xs`, `xs: List<Int>`).
-        An undeclared or `var` receiver is unknown, never library."""
+    def _library_receiver(self, rel: str, details: Sequence[Record]) -> set[str]:
+        """The types of the receivers when every one is a Java/C#/Kotlin variable declared
+        with a type that is no repo class and that no repo class extends (`List<String> xs`,
+        `xs: List<Int>`), else empty. An undeclared or `var` receiver is unknown, never
+        library."""
+        found: set[str] = set()
         if self.parsed[rel].lang not in ("java", "kotlin", "csharp"):
-            return False
+            return found
         for cd in details:
             head = str(cd.get("receiver_head") or "")
             if cd.get("receiver") != "other" or not head.isidentifier():
-                return False
+                return set()
             key = (rel, head)
             if key not in self._declared_types:
                 text = self._file_text(rel) or ""
@@ -6047,11 +6197,12 @@ class _CallResolver:
                 self._declared_types[key] = (
                     None
                     if not known or types & (self._repo_names | self._jvm_bases | _TOP_TYPES)
-                    else "library"
+                    else frozenset(types)
                 )
-            if self._declared_types[key] is None:
-                return False
-        return True
+            if (declared := self._declared_types[key]) is None:
+                return set()
+            found |= declared
+        return found
 
     def _guesses(
         self, rel: str, callee: str, chosen: list[str], res_kind: str, facts: _CallFacts
@@ -6358,8 +6509,12 @@ class _CallResolver:
         if lang == "lua" and res_kind != "imported_symbol":
             chosen = self._lua_reachable(rel, sym, chosen, facts.details.get(callee, []))
         untyped_builtin, shadowed_builtin = self._guesses(rel, callee, chosen, res_kind, facts)
-        if untyped_builtin and self._library_receiver(rel, facts.details.get(callee, [{}])):
-            chosen = []  # `List<String> xs; xs.add(s)` is no call of a repo `Calc.add`
+        if untyped_builtin and (
+            library := self._library_receiver(rel, facts.details.get(callee, [{}]))
+        ):
+            # `List<String> xs; xs.add(s)` is no call of a repo `Calc.add`; it may be one of an
+            # extension the repository adds to that very type.
+            chosen = [c for c in all_cands if self._extended_type(c) in library]
         chained = res_kind not in ("same_class", "base_class", "static_type") and (
             self._jvm_chained(rel, chosen, facts.details.get(callee, []))
         )
@@ -6374,6 +6529,7 @@ class _CallResolver:
                 borrowed
                 or unproven
                 or chosen[0] in self._doubtful
+                or self._past_external_embed(rel, sym, chosen[0], facts.details.get(callee, []))
                 or self._past_external_base(
                     rel, sym, callee, chosen[0], facts.details.get(callee, [])
                 )

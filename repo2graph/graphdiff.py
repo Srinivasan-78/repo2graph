@@ -28,7 +28,7 @@ import shlex
 import subprocess
 from collections import Counter, defaultdict
 from collections.abc import Iterable
-from functools import lru_cache, partial
+from functools import cached_property, lru_cache, partial
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -752,6 +752,7 @@ def _under_prefix(spans: DiffSpans, prefix: str) -> DiffSpans:
 
 
 #: Edge types a reverse walk follows from a node to the things that depend on it.
+_SPLIT_TYPE_LANGS = frozenset({"c", "cpp", "csharp", "swift", "rust"})
 _WALKED_EDGE_TYPES = ("TESTS", "CALLS", "INHERITS", "ROUTES_TO", "USES_FIXTURE", "INJECTS")
 
 
@@ -3918,24 +3919,55 @@ class _TestWalk:
     def overridden(self, nid: str) -> list[str]:
         """The base-class methods `nid` overrides, nearest first (`Square.area` -> `Shape.area`)."""
         cls, dot, name = nid.rpartition(".")
-        if not dot or "::" not in cls or not self.bases.get(cls):
+        if not dot or "::" not in cls:
             return []
         if (name.startswith("__") and name.endswith("__")) or name in ("constructor", "new"):
             # `Base(...)` never runs `Sub.__init__`, and every sibling's `super().__init__()`
             # calls the base's: walking up fanned out over a whole exception hierarchy.
             return []
+        lang = (self.index.store.node(nid) or {}).get("lang")
         out: list[str] = []
         seen = {cls}
-        queue = list(self.bases[cls])
+        queue = self._bases_of(cls, lang)
         while queue:
             base = queue.pop(0)
             if base in seen:
                 continue
             seen.add(base)
-            if self.index.store.node(f"{base}.{name}") is not None:
-                out.append(f"{base}.{name}")
-            queue.extend(self.bases.get(base, ()))
+            out.extend(self._definitions(f"{base}.{name}", lang, 2))
+            queue.extend(self._bases_of(base, lang))
         return out
+
+    def _bases_of(self, cls: str, lang: object) -> list[str]:
+        parts = dict.fromkeys([cls, *self._definitions(cls, lang, 1)])
+        return [base for part in parts for base in self.bases.get(part, ())]
+
+    def _definitions(self, nid: str, lang: object, segments: int) -> list[str]:
+        """`nid` where it exists, and in a language that splits a type over files (C++ out of
+        line, C# `partial`, Swift extensions, Rust `impl`) every definition of its qualified
+        name, matched on at least `segments` trailing parts."""
+        found = [nid] if self.index.store.node(nid) is not None else []
+        if lang not in _SPLIT_TYPE_LANGS:
+            return found
+        qual = nid.partition("::")[2].partition("@")[0]
+        for other in self.split_names.get(qual.rpartition(".")[2], ()):
+            short, long = sorted((qual, other.partition("::")[2].partition("@")[0]), key=len)
+            if (
+                other != nid
+                and short.count(".") >= segments - 1
+                and f".{long}".endswith(f".{short}")
+            ):
+                found.append(other)
+        return found
+
+    @cached_property
+    def split_names(self) -> dict[str, list[str]]:
+        """Simple name -> symbols so called, in the languages that split a type over files."""
+        found: dict[str, list[str]] = defaultdict(list)
+        for n in self.index.nodes.values():
+            if n.get("lang") in _SPLIT_TYPE_LANGS:
+                found[str(n.get("name"))].append(str(n["id"]))
+        return found
 
     def note_test_importers(self, path: str) -> None:
         """Record the test files that import `path`."""
