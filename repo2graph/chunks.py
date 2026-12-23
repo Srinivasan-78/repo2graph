@@ -20,22 +20,24 @@ MAX_DEFINES = 40
 
 
 @functools.lru_cache(maxsize=8)
-def _redact(text: str, policy: str) -> tuple[str, int]:
+def _redact(text: str, policy: str, path: str) -> tuple[str, int]:
     # Cached: every symbol on a minified file's one long line has that line as its body,
     # and rescanning it per symbol took minutes.
     from .security import redact_content
 
-    return redact_content(text, policy=policy)
+    return redact_content(text, policy=policy, path=path)
 
 
 def _process_chunk_content(
     text: str, nid: str, path: str, policy: str, g: Any
 ) -> tuple[str | None, int]:
     """Apply secret scanning and redaction policy to chunk text."""
-    from .security import count_hidden_unicode
+    from .security import _file_kind, count_hidden_unicode
 
     clean = getattr(g, "clean_texts", None)
-    if clean is not None and clean.knows("chunk", text):
+    # Clean is per format: a `.py` line that scans clean may not in a `.yml`.
+    cache = "chunk:" + _file_kind(path)
+    if clean is not None and clean.knows(cache, text):
         return text, 0
     hidden = count_hidden_unicode(text)
     if hidden and hasattr(g, "stats"):
@@ -43,25 +45,25 @@ def _process_chunk_content(
     if policy == "exclude-file":
         from .security import scan_content_secrets
 
-        if scan_content_secrets(text):
+        if scan_content_secrets(text, path):
             if hasattr(g, "stats"):
                 g.stats["skipped_secret_chunks"] += 1
             return None, 0
         if clean is not None and not hidden:
-            clean.add("chunk", text)
+            clean.add(cache, text)
         return text, 0
     elif policy == "redact-match":
-        redacted, r_count = _redact(text, policy)
+        redacted, r_count = _redact(text, policy, path)
         if r_count > 0 and hasattr(g, "stats"):
             g.stats["redacted_secret_chunks"] += r_count
         if clean is not None and not hidden and not r_count:
-            clean.add("chunk", text)
+            clean.add(cache, text)
         return redacted, r_count
     elif policy == "warn-only":
         from .events import emit
         from .security import scan_content_secrets
 
-        findings = scan_content_secrets(text)
+        findings = scan_content_secrets(text, path)
         if findings:
             emit(
                 "secret_detected_in_chunk",

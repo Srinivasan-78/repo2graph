@@ -365,7 +365,10 @@ def test_action_inputs_and_outputs_keep_their_baseline_contract():
     missing = set(base_inputs) - set(inputs)
     assert not missing, missing
     for name, spec in base_inputs.items():
-        assert inputs[name].get("default") == spec.get("default"), name
+        # `git-history` went from "0" to blank so that a typed 0 can be told from
+        # an unset input; unset still means no history without a config file.
+        expected = "" if name == "git-history" else spec.get("default")
+        assert inputs[name].get("default") == expected, name
         assert inputs[name].get("required") == spec.get("required"), name
 
     assert set(outputs) >= set(base_outputs), set(base_outputs) - set(outputs)
@@ -389,7 +392,7 @@ def test_new_action_inputs_default_to_baseline_behaviour():
         "query-budget-tokens": "",
         "incremental": "false",
         "parse-policy": "best-effort",
-        "max-call-candidates": "5",
+        "max-call-candidates": "",  # blank: the CLI's 5, or the repo config's
     }
     for name, expected in off_defaults.items():
         if name in inputs:

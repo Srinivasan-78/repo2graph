@@ -3172,10 +3172,16 @@ def test_many_findings_on_one_long_line_stay_linear():
 
     from repo2graph.security import redact_content
 
-    line = "{" + ",".join(f'"password{i}": "Kx9mQ2vLpz{i:04d}"' for i in range(3000)) + "}"
-    t = time.perf_counter()
-    redact_content(line)
-    assert time.perf_counter() - t < 3  # was ~13 s at this size: a look back to the line start
+    def cpu(n: int) -> float:
+        line = "{" + ",".join(f'"password{i}": "Kx9mQ2vLpz{i:04d}"' for i in range(n)) + "}"
+        start = time.process_time()
+        redact_content(line)
+        return time.process_time() - start
+
+    # A look back to the line start made this quadratic. Scaling, not seconds:
+    # a loaded CI runner is several times slower than a desktop.
+    small, large = cpu(1500), cpu(6000)
+    assert large < 1 or large < 10 * small  # 4x the input: linear is 4x, quadratic 16x
 
 
 @pytest.mark.parametrize(

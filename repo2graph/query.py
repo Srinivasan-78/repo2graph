@@ -87,9 +87,9 @@ _T = TypeVar("_T")
 Postings = dict[str, list[tuple[int, int]]]
 
 
-def _redact_once(text: str) -> str | None:
+def _redact_once(text: str, path: str) -> str | None:
     """`text` redacted, or None when it holds nothing to redact."""
-    red, n = redact_content(text)
+    red, n = redact_content(text, path=path)
     return red if n else None
 
 
@@ -104,13 +104,13 @@ _redact_small = functools.lru_cache(maxsize=2048)(_redact_once)
 _redact_large = functools.lru_cache(maxsize=32)(_redact_once)
 
 
-def _redact_served(text: str) -> str | None:
+def _redact_served(text: str, path: str = "") -> str | None:
     """`_redact_once`, memoised for texts within the size bounds above."""
     if len(text) <= _SERVED_MEMO_MAX_CHARS:
-        return _redact_small(text)
+        return _redact_small(text, path)
     if len(text) <= _SERVED_MEMO_MAX_LARGE_CHARS:
-        return _redact_large(text)
-    return _redact_once(text)
+        return _redact_large(text, path)
+    return _redact_once(text, path)
 
 
 # Unicode-aware (`[^\W\d]` is a letter or `_`): `数据处理`, `café_ouvert` are identifiers too.
@@ -263,6 +263,8 @@ DEFAULT_EDGE_DIRS = {
     "ROUTES_TO": ("in",),
     "INJECTS": ("out",),
     "MODELS": ("out", "in"),
+    # USES_FIXTURE is left out on purpose, like TESTS below: it is test wiring.
+    # Ask for it with `edge_types`.
 }
 DEFAULT_EDGE_TYPES = frozenset(DEFAULT_EDGE_DIRS)
 # Edge types whose `confidence` can fall below 1.0 (an ambiguous name split
@@ -1194,7 +1196,7 @@ class Index:
         text = c.get("text")
         if not isinstance(text, str) or not text:
             return c
-        red = _redact_served(text)
+        red = _redact_served(text, str(c.get("path") or ""))
         return c if red is None else {**c, "text": red}
 
     def score(self, query: str) -> list[tuple[float, int]]:

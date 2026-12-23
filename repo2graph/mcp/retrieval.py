@@ -14,7 +14,6 @@ from ..edgemeta import constructor_class, is_test_path
 from ..query import (
     ALL_EDGE_DIRS,
     CONFIDENCE_GATED_EDGE_TYPES,
-    DEFAULT_EDGE_TYPES,
     QUALNAME_SEP_RE,
     Index,
     _fit_lines,
@@ -504,7 +503,9 @@ def tool_repo_neighbours(
     return note + "\n".join(lines)
 
 
-_NEIGHBOUR_EDGES = frozenset(DEFAULT_EDGE_TYPES | {"CONTAINS", "CO_CHANGE"})
+# Everything but TESTS, which `_tests_of` lists, and CALLS_EXTERNAL, whose
+# stdlib calls would crowd out the repository's own rows.
+_NEIGHBOUR_EDGES = PATH_EDGE_TYPES - {"TESTS", "CALLS_EXTERNAL"}
 # What a reader asks about first. A function's own nested helpers come last.
 _NEIGHBOUR_ORDER = (
     "CALLS in",
@@ -873,7 +874,7 @@ def _residual_runs(index: Index, c: dict[str, Any], whole: bool) -> list[dict[st
 
     # Before slicing: a line range could cut a PEM body from the markers that
     # identify it, and the index may have been built with redaction off.
-    text = redact_content(c.get("text") or "")[0]
+    text = redact_content(c.get("text") or "", path=path)[0]
     # A part before the last keeps its final newline: not one more line.
     lines = text.removesuffix("\n").split("\n")
     from ..chunks import CUT_MARKER_RE
@@ -1254,7 +1255,7 @@ def _cited_text(path: str, parts: list[tuple[int, int, str]]) -> str:
     # so neither a client nor `_shrink_last_cite` takes it for a real header.
     bodies = [disarm_cites(body) for _, _, body in parts]
     # Redaction keeps every newline, so each body is cut back out by its line count.
-    lines = redact_content("\n\n".join(bodies))[0].split("\n")
+    lines = redact_content("\n\n".join(bodies), path=path)[0].split("\n")
     shown = redact_content(path)[0]
     blocks: list[str] = []
     at = 0

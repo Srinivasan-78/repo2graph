@@ -28,9 +28,9 @@ inputs:
     required: false
     default: "jsonl,overview,html"
   git-history:
-    description: "Commits to scan for CO_CHANGE edges (0 = skip)"
+    description: "Commits to scan for CO_CHANGE edges (0 = skip; blank = the repo config file's `git-history`, else 0)"
     required: false
-    default: "0"
+    default: ""
   include:
     description: "Space-separated globs to include"
     required: false
@@ -109,11 +109,11 @@ inputs:
     required: false
     default: "false"
   secret-policy:
-    description: "Policy for inline content secrets: redact-match, exclude-file, warn-only, off (default: redact-match)"
+    description: "Policy for inline content secrets: redact-match, exclude-file, warn-only, off (blank = redact-match, or exclude-file if the repo config file asks for it)"
     required: false
-    default: "redact-match"
+    default: ""
   incremental:
-    description: "Enable incremental graph builds using the parse cache (default: false)"
+    description: "Enable incremental graph builds using the parse cache (default: false; ignored with `repo`, which is a fresh clone)"
     required: false
     default: "false"
   parse-policy:
@@ -122,9 +122,9 @@ inputs:
     required: false
     default: "best-effort"
   max-call-candidates:
-    description: "Maximum call edge candidates to retain per ambiguous call site (default: 5)"
+    description: "Maximum call edge candidates to retain per ambiguous call site (blank = the repo config file's `max-call-candidates`, else 5)"
     required: false
-    default: "5"
+    default: ""
   max-chunks:
     description: "Maximum chunks to build (0 = no limit)"
     required: false
@@ -252,23 +252,43 @@ runs:
         else
           args=(build "$R2G_PATH")
         fi
-        args+=(-o "$R2G_OUT" --formats "$R2G_FORMATS" --git-history "$R2G_HISTORY")
+        args+=(-o "$R2G_OUT" --formats "$R2G_FORMATS")
+        # Pass what is set, even at its default: a flag beats the repo's config
+        # file. Blank leaves the config file, then the CLI default, in charge.
+        if [ -n "${R2G_HISTORY:-}" ]; then
+          args+=(--git-history "$R2G_HISTORY")
+        fi
         inc_sec="$(printf '%s' "$R2G_INCLUDE_SECRETS" | tr '[:upper:]' '[:lower:]')"
         if [ "$inc_sec" = "true" ]; then
           args+=(--include-secrets)
         fi
         inc_mode="$(printf '%s' "${R2G_INCREMENTAL:-false}" | tr '[:upper:]' '[:lower:]')"
         if [ "$inc_mode" = "true" ]; then
-          args+=(--incremental)
+          if [ -n "$R2G_REPO" ]; then
+            echo "::notice::repo2graph: \`incremental\` is ignored with \`repo\`: each run clones it afresh."
+          else
+            args+=(--incremental)
+          fi
         fi
-        if [ -n "${R2G_PARSE_POLICY:-}" ] && [ "$R2G_PARSE_POLICY" != "best-effort" ]; then
+        if [ -n "${R2G_PARSE_POLICY:-}" ]; then
           args+=(--parse-policy "$R2G_PARSE_POLICY")
         fi
-        if [ -n "${R2G_MAX_CALL_CANDIDATES:-}" ] && [ "$R2G_MAX_CALL_CANDIDATES" != "5" ]; then
+        if [ -n "${R2G_MAX_CALL_CANDIDATES:-}" ]; then
           args+=(--max-call-candidates "$R2G_MAX_CALL_CANDIDATES")
         fi
-        if [ -n "$R2G_SECRET_POLICY" ] && [ "$R2G_SECRET_POLICY" != "redact-match" ]; then
-          args+=(--secret-policy "$R2G_SECRET_POLICY")
+        # Unset, the repo's config file must not weaken redaction: redact-match
+        # is passed unless that file asks for the stricter exclude-file.
+        secret_policy="${R2G_SECRET_POLICY:-}"
+        if [ -z "$secret_policy" ]; then
+          secret_policy=redact-match
+          if [ -z "$R2G_REPO" ] && python -I -c 'import sys
+        from repo2graph.config import load
+        sys.exit(load(sys.argv[1]).values.get("secret_policy") != "exclude-file")' "$R2G_PATH" 2>/dev/null; then
+            secret_policy=""
+          fi
+        fi
+        if [ -n "$secret_policy" ]; then
+          args+=(--secret-policy "$secret_policy")
         fi
         if [ -n "${R2G_MAX_CHUNKS:-}" ]; then
           args+=(--max-chunks "$R2G_MAX_CHUNKS")
@@ -282,7 +302,8 @@ runs:
         if [ -n "${R2G_MAX_BUILD_SECONDS:-}" ]; then
           args+=(--max-build-seconds "$R2G_MAX_BUILD_SECONDS")
         fi
-        if [ -n "${R2G_LIMIT_POLICY:-}" ] && [ "$R2G_LIMIT_POLICY" != "fail" ]; then
+        # Always passed: the CLI's own default is `warn`, the Action's is `fail`.
+        if [ -n "${R2G_LIMIT_POLICY:-}" ]; then
           args+=(--limit-policy "$R2G_LIMIT_POLICY")
         fi
         if [ -n "${R2G_SECRET_KEYWORDS:-}" ]; then

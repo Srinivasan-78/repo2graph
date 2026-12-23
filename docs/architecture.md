@@ -147,6 +147,10 @@ and JS/TS only:
 | `MODELS` | model class -> a related model class, from an ORM relation field |
 | `USES_FIXTURE` | pytest test or fixture -> a fixture it receives (Python only) |
 
+Retrieval follows `ROUTES_TO`, `INJECTS` and `MODELS` by default, but not `USES_FIXTURE`: like
+`TESTS` it is test wiring, so pass it in `edge_types` (`rag --edge-type USES_FIXTURE`).
+`repo_neighbours` lists it.
+
 | Node | Meaning |
 | --- | --- |
 | `route` | an HTTP endpoint, id `route:<METHOD> <path>`, with the mount prefix already joined on |
