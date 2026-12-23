@@ -496,11 +496,11 @@ language has been exercised against real code".
 | **typescript** | Tier 1 | **94 (A)** | 95 (A) | 100 (A) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 9 funcs |
 | **javascript** | Tier 1 | **90 (A-)** | 95 (A) | 80 (B) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 14 funcs |
 | **python** | Tier 1 | **85 (B+)** | 95 (A) | 55 (D) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 27 funcs |
-| **go** | Tier 2 | **74 (B-)** | 95 (A) | 75 (B-) | 55 (D) | 100 (A) | 86 (B+) | 0 (F) | 34 funcs |
+| **go** | Tier 2 | **74 (B-)** | 95 (A) | 75 (B-) | 55 (D) | 100 (A) | 86 (B+) | 0 (F) | 35 funcs |
 | **java** | Tier 2 | **73 (B-)** | 90 (A-) | 65 (C+) | 75 (B-) | 80 (B) | 92 (A-) | 20 (F) | 18 funcs |
 | **kotlin** | Tier 2 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 17 funcs |
 | **php** | Tier 3 | **79 (B)** | 90 (A-) | 90 (A-) | 80 (B) | 90 (A-) | 94 (A) | 0 (F) | 17 funcs |
-| **csharp** | Tier 3 | **76 (B-)** | 90 (A-) | 90 (A-) | 65 (C+) | 90 (A-) | 90 (A-) | 0 (F) | 19 funcs |
+| **csharp** | Tier 3 | **76 (B-)** | 90 (A-) | 90 (A-) | 65 (C+) | 90 (A-) | 90 (A-) | 0 (F) | 21 funcs |
 | **rust** | Tier 3 | **70 (B-)** | 90 (A-) | 75 (B-) | 55 (D) | 100 (A) | 56 (D) | 0 (F) | 36 funcs |
 | **ruby** | Tier 3 | **68 (C+)** | 90 (A-) | 45 (F) | 80 (B) | 80 (B) | 94 (A) | 0 (F) | 9 funcs |
 | **c** | Tier 3 | **60 (C)** | 75 (B-) | 60 (C) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 6 funcs |

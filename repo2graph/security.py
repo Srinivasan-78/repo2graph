@@ -811,12 +811,17 @@ _V = r"""(?P<vq>["']?)(?P<value>[^\s"'`|]{6,1024})(?P=vq)"""  # the credential, 
 _FLAG_SEP = r"""(?:["'][ \t]*,[ \t]*|[ \t]*)"""  # after a flag: a space, or `", "` in an exec array
 #: A call's earlier arguments: a `)` inside a quoted one does not end the call.
 _ARGS = r"""(?:[^)"']|'[^'\n]{0,200}'|"[^"\n]{0,200}"){0,200}?"""
-#: The rest of one SSM parameter: no other object, `Type` or call starts in it.
-_SAME_PARAM = r"""(?:(?!\bType\b|(?i:put_?parameter))[^{}]){0,300}?"""
+#: The rest of one SSM parameter: no `Type`, call or unmatched brace; a flat nested object
+#: (`Tags=[{...}]`) is skipped whole.
+_SAME_PARAM = r"""(?:\{[^{}]{0,200}\}|(?!\bType\b|(?i:put_?parameter))[^{}]){0,300}?"""
 _SECURE_TYPE = (
     r"""\bType\b["']?\s{0,40}[:=]\s{0,40}(?:aws\.String\()?"""
     r"""(?:["'`]SecureString|[\w.]{0,40}ParameterTypeSecureString)"""
 )
+#: The same for a Java or Kotlin builder chain: it ends at `;`, another `.type(` or request.
+_SAME_BUILDER = r"""(?:"[^"\n]{0,200}"|(?!\.type\(|(?i:put_?parameter))[^;"]){0,300}?"""
+_BUILDER_TYPE = r"""\.type\(\s{0,40}(?:"SecureString"|[\w.]{0,80}ParameterType\.SECURE_STRING\b)"""
+_BUILDER_VALUE = r"""\.value\(\s{0,40}(?P<vq>")(?P<value>[^"\n]{6,4096})(?P=vq)"""
 #: A literal credential in a command, a config tag or a connection call. Each captures `value`.
 CLI_SECRET_RES = tuple(
     re.compile(p)
@@ -1140,6 +1145,9 @@ CLI_SECRET_RES = tuple(
         _SECURE_TYPE
         + _SAME_PARAM
         + r"""\bValue\b["']?\s{0,40}[:=]\s{0,40}(?:aws\.String\()?(?P<vq>["'`])(?P<value>[^"'`\n]{6,4096})(?P=vq)""",
+        # `PutParameterRequest.builder().value("v").type(ParameterType.SECURE_STRING)`.
+        _BUILDER_VALUE + r"""(?=""" + _SAME_BUILDER + _BUILDER_TYPE + r""")""",
+        _BUILDER_TYPE + _SAME_BUILDER + _BUILDER_VALUE,
         # Perl `DBI->connect($dsn, 'user', 'X')`.
         r"""\bDBI->connect\([^,()\n]{1,200},[ \t]*["'][^"'\n]*["'][ \t]*,[ \t]*["'](?P<value>[^"'\n]{6,256})["']""",
         # Positional key or password arguments: `jwt.encode(p, "X")`, `hmac.new(b"X", ...)`,
@@ -2400,6 +2408,7 @@ _CLI_NEEDLES = {
     for marker, needle in (
         (r"\|[ \t]*default\(", "default("),
         (r"ParameterTypeSecureString", "securestring"),
+        (r"SECURE_STRING", ("securestring", "secure_string")),
         (r"\s{0,40}=>", "=>"),
         (r"(?i:btoa|Buffer", ("btoa", "buffer.from", "base64", "encode")),
         (r"\bbase64[ \t]+(?:-", ("<<<",)),

@@ -1819,10 +1819,17 @@ def _uncalled_go_functions(walk: _TestWalk) -> list[str]:
     return sorted(out)
 
 
-def _go_init_tests(index: Any, walk: _TestWalk) -> set[str]:
+def _go_init_tests(index: Any, walk: _TestWalk, spans: Any) -> set[str]:
     """The tests of each package whose `init` was reached, and of its transitive
-    importers: `init` runs on import, so no call edge leads from it to a test."""
-    queue = []
+    importers: `init` runs on import, so no call edge leads from it to a test.
+    A deleted `init` is no node of the new tree's index: the diff names its file."""
+    queue = [
+        path.rpartition("/")[0]
+        for p, names in getattr(spans, "removed_defs", {}).items()
+        if "init" in names
+        and (path := p.replace("\\", "/")).endswith(".go")
+        and not is_test_path(path)
+    ]
     for nid in walk.visited:
         node = walk.index.store.node(nid) or {}
         path = str(node.get("path") or "").replace("\\", "/")
@@ -1961,7 +1968,8 @@ def _class_attr_readers(index: Any, walk: _TestWalk, near: set[str], root: Any) 
     attribute read leaves no edge. Looked for where the type can be named, and for Java and
     Kotlin in every file of its package (`src/test/...` shares the package of `src/main/...`).
     C# `using A;` names no file, so every `.cs` file is searched; an edited static
-    constructor or static property counts as an edit to the type's body."""
+    constructor or static property counts as an edit to the type's body. After
+    `using static A.Sq;` a member is read bare, so any member's name counts there."""
     built = {
         n.rpartition(".")[0]
         for n in near
@@ -1996,14 +2004,47 @@ def _class_attr_readers(index: Any, walk: _TestWalk, near: set[str], root: Any) 
             # A Go interface or constraint is used as a type (`s st.Store`, `[T Number]`),
             # never through a member: an edit to it changes what satisfies it.
             rx = re.compile(rf"(?<![\w.]){re.escape(name)}\b|\b[A-Za-z_]\w*\.{re.escape(name)}\b")
+        static_files: set[str] = set()
+        bare: frozenset[str] = frozenset()
+        if path.endswith(".cs"):
+            static_files, bare = _using_static(by_path, node, root)
         for f in scope:
             for c in by_path.get(f, ()):
                 user = str(c.get("node_id") or "")
                 text = str(c.get("text") or "")
-                if user and name in text and user != nid and not user.startswith(nid + "."):
-                    if rx.search(_code_of(text)):
-                        out.add(user)
+                if not user or user == nid or user.startswith(nid + "."):
+                    continue
+                if name in text and rx.search(_code_of(text)):
+                    out.add(user)
+                elif f in static_files and not bare.isdisjoint(
+                    re.findall(r"(?<![\w.])[A-Za-z_]\w*", _code_of(text))
+                ):
+                    out.add(user)
     return out
+
+
+def _using_static(files: Iterable[str], node: Record, root: Any) -> tuple[set[str], frozenset[str]]:
+    """(the `.cs` files that say `using static <...>.Name;`, the names `node`'s body declares).
+    A `global using static` covers every file."""
+    cs = {f for f in files if f.endswith(".cs")}
+    rx = re.compile(
+        r"(?m)^\ufeff?[ \t]*(global[ \t]+)?using[ \t]+static[ \t]+(?:[\w.]{0,200}[.:])?"
+        rf"{re.escape(str(node.get('name')))}[ \t]*(?:<[^;\n]{{0,200}}>)?[ \t]*;"
+    )
+    found: set[str] = set()
+    for f in cs:
+        if m := rx.search(_source(root, f) or ""):
+            if m[1]:
+                found = cs
+                break
+            found.add(f)
+    if not found:
+        return found, frozenset()
+    path = str(node.get("path") or "").replace("\\", "/")
+    lines = (_source(root, path) or "").splitlines()
+    body = "\n".join(lines[int(node.get("start_line") or 1) - 1 : node.get("end_line")])
+    # A field, const, property or enum member: the word before `;`, `=`, `,`, `{`, `}`.
+    return found, frozenset(re.findall(r"\b([A-Za-z_]\w*)(?=\s*(?:[;=,{}]|=>))", _code_of(body)))
 
 
 def _dynamic_importers(index: Any, near: set[str]) -> set[str]:
@@ -3856,7 +3897,7 @@ def find_affected_tests(
     for t in _tests_naming_classes(index, walk, near, root) | url_tests:
         walk.record_test_path(t)
     walk.tests.update(_rust_mod_users(index, walk))
-    walk.tests.update(_go_init_tests(index, walk))
+    walk.tests.update(_go_init_tests(index, walk, spans))
 
     walk.tests.update(_doctest_modules(walk, spans))
     reasons_early += _framework_reasons(index, walk, spans, module_level, root)

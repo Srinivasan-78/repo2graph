@@ -58,11 +58,12 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
-- Secret redaction now covers C, Arduino and Go array declarations of password and pre-shared-key names, Jenkins parameter defaults, the Jinja default fallback under a secret key, SSM SecureString values written through the SDK and kubernetes_secret maps wrapped in a function call. A long unbroken run of dotted key names no longer takes seconds per few kilobytes to scan.
+- Secret redaction now covers C, Arduino and Go array declarations of password and pre-shared-key names, Jenkins parameter defaults, the Jinja default fallback under a secret key, SSM SecureString values written through the SDK (including Java-style builders, and calls with a nested `Tags` object) and kubernetes_secret maps wrapped in a function call. A long unbroken run of dotted key names no longer takes seconds per few kilobytes to scan.
 - `diff --affected-tests` no longer silently misses three changes. A change that reaches a Go
   `init()` now selects the tests of its package and of every package that imports it. A C# static
   field, constant or property edit is searched for in every `.cs` file, whatever its folder, and an
-  edited C# static constructor selects the code that uses the type.
+  edited C# static constructor selects the code that uses the type, including bare reads after
+  `using static`. A deleted Go `init()` selects the same tests as an edited one.
 - A PHP `use A\B\Model as BaseModel` base is found by the namespace its file declares, so PSR-4
   layouts keep certain `$this->` calls. A Rust `self.m()` sees the trait defaults of the type's other
   `impl` blocks. Without go.mod, an in-repo import such as `myproj/util` links its package again,
