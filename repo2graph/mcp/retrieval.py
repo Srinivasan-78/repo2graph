@@ -952,6 +952,10 @@ def _split_name(given: str, files: Container[str]) -> tuple[str, str]:
     return "", rest.replace("::", ".")
 
 
+#: `parse.disambiguate_key`'s suffix on every definition of a name after its first.
+_REDEFINED_RE = re.compile(r"@L\d+(?:~\d+)?")
+
+
 def _fits(node: dict[str, Any], node_id: str, path: str, qual: str) -> bool:
     """Whether a node whose name matched is also in `path` and the class `qual` names."""
     if path and node.get("path") != path:
@@ -960,6 +964,8 @@ def _fits(node: dict[str, Any], node_id: str, path: str, qual: str) -> bool:
         return True
     # The id's own key, so `@L<line>` still tells redefinitions apart.
     key = node_id.removeprefix(f"sym:{node.get('path')}::").replace("::", ".")
+    if "@L" not in qual:  # asked for none of them: overloads and redefinitions all fit
+        key = _REDEFINED_RE.sub("", key)
     return f".{key}".endswith(f".{qual}")
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -13,6 +14,7 @@ import pytest
 
 from repo2graph.lock import BuildLock
 from repo2graph.mcp import common, retrieval
+from repo2graph.mcp.schemas import ToolError
 from repo2graph.mcp.server import run_tool
 from repo2graph.query import Index
 from repo2graph.tasks import build_index
@@ -147,3 +149,26 @@ def test_a_cut_search_reply_cites_only_the_lines_it_shows(tmp_path):
             want = "\n".join(lines[int(mark[1]) - 1 : int(mark[2])]).rstrip("\n")
             assert body == want, (budget, mark[0])
     assert cut_replies, "no budget cut a reply, so this proved nothing"
+
+
+def test_a_qualified_name_finds_every_overload(tmp_path):
+    """`Calc.add` silently meant the first overload, so its callers hid the other's."""
+    repo, out = tmp_path / "repo", tmp_path / "idx"
+    repo.mkdir()
+    (repo / "Calc.java").write_text(
+        "public class Calc {\n"
+        "    public int add(int a) { return a; }\n"
+        "    public int add(int a, int b) { return a + b; }\n"
+        "}\n",
+        encoding="utf8",
+    )
+    build_index(repo, out)
+    index = Index(out)
+    both = ["sym:Calc.java::Calc.add", "sym:Calc.java::Calc.add@L3"]
+    for given in ("Calc.add", "add"):
+        said = retrieval.resolve_node(index, given)
+        assert isinstance(said, ToolError) and all(i in said for i in both), said
+        found = json.loads(retrieval.tool_repo_find_symbol(index, given))
+        assert [n["node_id"] for n in found] == both, given
+    assert retrieval.resolve_node(index, "Calc.java::Calc.add") == both[0]  # an id stays an id
+    assert retrieval.resolve_node(index, both[1]) == both[1]
