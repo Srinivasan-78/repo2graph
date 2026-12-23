@@ -1196,6 +1196,14 @@ while reporting nothing:
   filename cannot add log lines, headings, HTML or links to either.
 - In a directory walk outside git, a directory that cannot be searched no longer crashes discovery on
   Python 3.11–3.13; it is counted as `skipped_unreadable_dir`.
+- Shell and batch scripts: an unquoted secret is no longer cut at `;`, `&` or a parenthesis, and
+  `setx` and fish `set` lines, quoted digit passwords and a value on the line after `\` are redacted.
+- `npmrc.example` and similar names are read as config files; npm `_auth`, `rootpw`, `bindpw`,
+  `authtok` and a password in backticks after the word "password" are redacted, and a `sasl_passwd`
+  file is skipped.
+- A short random value in a `token` or `key` table column is redacted, and a quoted CSV cell holding
+  newlines no longer ends the table.
+- Redacting a long config or Markdown line of repeated `password=` is many times faster.
 
 An index built before this release rebuilds once on its next `--incremental` build, because
 rediscovery now records the new counters.
