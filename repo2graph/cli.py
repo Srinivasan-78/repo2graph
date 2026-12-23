@@ -844,9 +844,9 @@ def _add_diff_command(sub: _Subparsers) -> None:
     df.add_argument(
         "--affected-tests-max-hops",
         type=_posint,
-        default=4,
+        default=100,
         metavar="N",
-        help="reverse-call hops to walk for --affected-tests (default: 4); "
+        help="reverse-call hops to walk for --affected-tests (default: 100); "
         "the selection is marked incomplete if the walk is still expanding at the limit",
     )
     df.add_argument(

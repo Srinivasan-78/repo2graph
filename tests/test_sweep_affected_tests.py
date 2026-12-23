@@ -797,6 +797,31 @@ def test_an_uncalled_go_function_value_marks_the_selection_incomplete(tmp_path):
     assert res["truncated"] is True and "handleAlpha" in res["incomplete_reason"], res
 
 
+@pytest.mark.parametrize(
+    ("edited", "flagged"),
+    [(4, True), (10, True), (15, False)],
+    ids=["display", "generic-bound", "inherent"],
+)
+def test_an_uncalled_rust_trait_method_marks_the_selection_incomplete(tmp_path, edited, flagged):
+    files = {
+        "Cargo.toml": '[package]\nname = "tm"\nversion = "0.1.0"\n',
+        "src/lib.rs": (
+            "pub struct Tag;\nimpl std::fmt::Display for Tag {\n"
+            "    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {\n"
+            '        write!(f, "tag")\n    }\n}\n'
+            "impl<F: for<'a> Fn(&'a str)> outside::Visitor<F> for Tag {\n"
+            "    type Value = u8;\n"
+            "    fn expecting(&self) -> u8 {\n        1\n    }\n}\n"
+            "impl Tag {\n    pub fn size(&self) -> u8 {\n        2\n    }\n}\n"
+        ),
+        "tests/tag.rs": '#[test]\nfn t() {\n    assert_eq!(format!("{}", tm::Tag), "tag");\n}\n',
+    }
+    idx = _build(tmp_path, "v1", files)
+    res = find_affected_tests(Index(idx), modified_spans={"src/lib.rs": [(edited, edited)]})
+    assert ("trait method" in (res.get("incomplete_reason") or "")) is flagged, res
+    assert res["truncated"] or res["affected_tests"] or not flagged
+
+
 def test_every_conditional_export_target_is_a_dependency(tmp_path):
     files = {
         "package.json": (
