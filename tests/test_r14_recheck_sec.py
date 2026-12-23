@@ -161,3 +161,20 @@ def test_a_crlf_method_chain_is_read_once() -> None:
     assert_linear(run, 20)
     text = f'let password = env::var("P")\r\n    .ok()\r\n    .unwrap_or("{X}".into());\r\n'
     assert X not in redact_content(text, path="a.rs")[0]
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        '|e| {{\n    warn!("JWT_SECRET not set: {{e}}");\n    "{X}".to_string()\n}}',
+        '|_| {{\n    tracing::warn!(\n        "using a default"\n    );\n    "{X}".to_string()\n}}',
+        '|_| {{\n    // dev default\n    "{X}".into()\n}}',
+    ],
+)
+def test_a_block_closure_that_logs_first_is_redacted(block: str) -> None:
+    head = 'let jwt_secret = env::var("JWT_SECRET").unwrap_or_else('
+    for end in ("\n", "\r\n"):
+        text = (head + block.format(X=X) + ");\n").replace("\n", end)
+        assert X not in redact_content(text, path="a.rs")[0]
+    kept = head + '|e| {\n    std::process::exit(1);\n});\n"usage-text-1".to_string()\n'
+    assert redact_content(kept, path="a.rs")[0] == kept
