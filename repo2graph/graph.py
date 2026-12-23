@@ -4066,7 +4066,20 @@ class _CallResolver:
         } - {""}
 
     def _not_a_member(self, rel: str, cands: list[str], sites: Sequence[Record]) -> set[str]:
-        """Java/C# `x.Retry()` is a method call: never a class (or constructor) called `Retry`."""
+        """Candidates the receiver rules out. Java/C# `x.Retry()` is a method call: never a class
+        (or constructor) called `Retry`. Rust `fs::read()` names a module or a primitive: never
+        a method of some other type."""
+        if self.parsed[rel].lang == "rust" and sites:
+            paths = [str(cd.get("receiver_head") or "") for cd in sites if cd.get("receiver_static")]
+            leaves = {path.rpartition("::")[2] for path in paths}
+            if len(paths) < len(sites) or not all(leaf[:1].islower() for leaf in leaves):
+                return set()
+            return {
+                c
+                for c in cands
+                if self.g.nodes[c].get("kind") == "method"
+                and _owner_name(self.g.nodes[c]) not in leaves
+            }
         if (
             self.parsed[rel].lang not in ("java", "csharp")
             or not sites
@@ -5921,7 +5934,9 @@ class _CallResolver:
         excluded = self._go_types_on_attr(rel, all_cands, sites)
         excluded |= self._out_of_reach(rel, sym, callee, sites, all_cands)
         excluded |= self._kotlin_unimported(rel, callee, sites, all_cands)
-        excluded |= self._not_a_member(rel, all_cands, sites)
+        no_member = self._not_a_member(rel, all_cands, sites)
+        excluded |= no_member
+        recurse_ok = recurse_ok and sid not in no_member
         excluded |= self.uncallable
         bare_methods = self._uncallable_bare(rel, sites, all_cands)
         excluded |= bare_methods
@@ -5990,6 +6005,7 @@ class _CallResolver:
         tier2 = self._drop_nested(tier2, attr_only)
         if tier2:
             tier2 += self._other_homes(rel, callee, sites, tier2, all_cands, pool)
+            tier2 += self._go_package_funcs(rel, sym, callee, sites, pool)
             return tier2, "same_file", 1, False
         # A call through a local binding (a parameter shadowing the import) is
         # not a call of the import, so the imported file's symbols are no tier.
@@ -6036,6 +6052,29 @@ class _CallResolver:
             return self._lone_global(rel, callee, globals_, all_cands, sites, attr_only)
         several = self._jvm_visible(rel, globals_) if globals_ else []
         return several, "ambiguous_global_name" if several else "", 5 if several else 0, False
+
+    def _go_package_funcs(
+        self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record], pool: Container[str]
+    ) -> list[str]:
+        """Go `store.Open()` in a file with a method `Open`: the imported package's `Open`
+        may as well be meant."""
+        if self.parsed[rel].lang != "go":
+            return []
+        called = []
+        for cd in sites:
+            if cd.get("receiver") != "other":
+                continue
+            types, borrowed = self._receiver_types(rel, str(cd.get("receiver_head") or ""), sym)
+            # `import st "x/pkg"` reads as a declaration of type `import`.
+            if borrowed or not types - {"import"}:  # else a variable of that name
+                called.append(cd)
+        if not called:
+            return []
+        return [
+            c
+            for c in self.tier3_imported(rel, callee, pool)[0]
+            if c not in self.methods and any(self.names_home(rel, cd, c) for cd in called)
+        ]
 
     def _other_homes(
         self,

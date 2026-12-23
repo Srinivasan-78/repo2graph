@@ -163,3 +163,38 @@ def test_one_js_function_assigned_twice_under_one_name_is_one_candidate(tmp_path
     (tmp_path / "u.js").write_text("function g(x) { x.ping(); }\n", encoding="utf-8")
     edges = [e for e in build(tmp_path, jobs=1).edges if e["type"] == "CALLS"]
     assert [e["candidate_count"] for e in edges] == [1]
+
+
+@pytest.mark.parametrize("path", ["store::open", "crate::store::open"])
+def test_rust_module_path_call_is_no_call_of_a_same_named_method(tmp_path: Path, path: str) -> None:
+    files = {
+        "src/lib.rs": "mod store;\nmod a;\n",
+        "src/store.rs": "pub fn open() {}\n",
+        "src/a.rs": "use crate::store;\npub struct C;\nimpl C { pub fn open(&self) {} }\n"
+        f"pub fn start() {{ {path}(); }}\n",
+    }
+    assert calls(tmp_path, files) == {("src/a.rs", "src/store.rs::open", 1.0)}
+
+
+def test_rust_std_path_call_is_external_even_inside_a_same_named_method(tmp_path: Path) -> None:
+    source = (
+        "use std::{fs, mem};\npub struct C { b: Vec<u8> }\nimpl C {\n"
+        "  pub fn read(&self) {}\n"
+        "  pub fn take(&mut self) -> Vec<u8> { mem::take(&mut self.b) }\n}\n"
+        'pub fn a() { fs::read("x"); std::fs::read("x"); }\n'
+    )
+    assert calls(tmp_path, {"src/lib.rs": source}) == set()
+
+
+@pytest.mark.parametrize("alias", ["", "st "], ids=["plain", "alias"])
+def test_go_package_call_beside_a_same_named_method_keeps_the_function(
+    tmp_path: Path, alias: str
+) -> None:
+    head = alias.strip() or "store"
+    files = {
+        "go.mod": "module x\n",
+        "store/s.go": "package store\nfunc Open() {}\n",
+        "a.go": f'package x\nimport {alias}"x/store"\ntype C struct{{}}\n'
+        f"func (c *C) Open() {{}}\nfunc Start() {{ {head}.Open() }}\n",
+    }
+    assert ("a.go", "store/s.go::Open", 0.5) in calls(tmp_path, files)
