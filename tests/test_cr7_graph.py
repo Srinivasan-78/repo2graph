@@ -23,9 +23,9 @@ def test_each_scope_is_scanned_once_per_build(tmp_path, monkeypatch):
     class_texts: Counter = Counter()
     scan, class_text = _CallResolver._declarations, _CallResolver._class_text
 
-    def counted_scan(self, rel, text, name, keep):
+    def counted_scan(self, rel, text, name, keep, span):
         scanned[rel, text, name] += 1
-        return scan(self, rel, text, name, keep)
+        return scan(self, rel, text, name, keep, span)
 
     def counted_class_text(self, cid, name):
         class_texts[cid, name] += 1

@@ -412,6 +412,15 @@ def _never_called(kind: str | None, lang: str | None, name: str, qualname: str) 
 
 
 _JS_LANGS = ("javascript", "typescript", "tsx")
+#: First segments of the Go standard library's import paths.
+_GO_STDLIB = frozenset(
+    "archive bufio bytes compress container context crypto database debug embed encoding errors"
+    " expvar flag fmt go hash html image index io iter log maps math mime net os path plugin"
+    " reflect regexp runtime slices sort strconv strings sync syscall testing text time unicode"
+    " unsafe".split()
+)
+#: How deep `x = a.f()` may need `a = b.g()` resolved first.
+_MAX_RETURN_CHAIN = 8
 #: JDK methods whose result is a JDK stream, view or string.
 _JDK_PRODUCERS = frozenset(
     "stream parallelStream map filter flatMap sorted collect keySet entrySet values iterator"
@@ -455,8 +464,15 @@ def _external_names(
         if pf.lang in ("java", "kotlin")
         for s in pf.symbols
     }
+    gomod = (Path(g.root) / "go.mod").exists()
     for rel, pf in parsed.items():
         if pf.lang == "go":
+            if not gomod:  # the last-segment guess may have linked a repo `http` to "net/http"
+                external_specs[rel].update(
+                    i.module
+                    for i in getattr(pf, "import_details", [])
+                    if i.module.split("/")[0] in _GO_STDLIB
+                )
             # `encoding/json` binds `json`; `gopkg.in/yaml.v3` `yaml`; `.../cobra/v2` `cobra`;
             # `stdjson "encoding/json"` binds `stdjson`, and `_` or `.` bind no name.
             aliases = {i.module: i.alias for i in getattr(pf, "import_details", []) if i.alias}
@@ -2069,6 +2085,19 @@ def _uncallable_and_rust_types(
     return uncallable, rust_types
 
 
+class _Decision(NamedTuple):
+    """What the tiers say about one called name in one symbol."""
+
+    all_cands: list[str]
+    chosen: list[str]
+    res_kind: str
+    scope_dist: int
+    untyped: bool  # a builtin-collection method on an untyped receiver
+    shadowed: bool  # a builtin function matched only globally
+    guessed: bool
+    unknown: bool  # a lone match only a guessed or borrowed receiver type supports
+
+
 class _CallResolver:
     """Name indexes over every parsed symbol, and the tiers that resolve calls and bases."""
 
@@ -2085,7 +2114,12 @@ class _CallResolver:
         self._declared_types: dict[tuple[str, str], str | None] = {}  # (file, receiver) -> type
         self._head_types: dict[tuple[str, str], set[str]] = {}  # (file, receiver) -> its types
         # The same, scoped to the calling symbol: (file, receiver, its key, wrappers kept).
-        self._receiver_memo: dict[tuple[str, str, str, frozenset[str]], set[str]] = {}
+        self._receiver_memo: dict[tuple[str, str, str, frozenset[str]], tuple[set[str], bool]] = {}
+        # (file, callee, qualifier, lines) -> the sure target; `_resolving` counts the open ones.
+        self._callees: dict[tuple[str, str, str, tuple[int, int]], str | None] = {}
+        self._resolving = 0
+        # file -> callee -> (calling symbol, its parent, its calls of that name)
+        self._sites: dict[str, dict[str, list[tuple[Symbol, Symbol | None, list[Record]]]]] = {}
         # Receiver typing reads each file once per build, not once per calling function.
         # One cache per kind of scope, so their keys cannot collide.
         self._lines: dict[str, list[str]] = {}
@@ -2536,62 +2570,75 @@ class _CallResolver:
 
     def _receiver_types(
         self, rel: str, head: str, sym: Symbol, keep: frozenset[str] = frozenset()
-    ) -> set[str]:
-        """Names the receiver `head` of a call in `sym` is declared, assigned or constructed
-        as: `Pool p`, `p: Pool`, `p = new Pool()`, `p := &pkg.Pool{}`, `new Pool().m()`.
-        `keep` names the wrappers that are themselves the receiver's type.
+    ) -> tuple[set[str], bool]:
+        """(names the receiver `head` of a call in `sym` is declared, assigned or constructed
+        as, whether they are borrowed): `Pool p`, `p: Pool`, `p = new Pool()`,
+        `p := &pkg.Pool{}`, `new Pool().m()`. `keep` names the wrappers that are themselves
+        the receiver's type. Borrowed types were not found in the caller's own scope (its
+        functions, its class's fields), so they never make a call certain.
 
         shortcut: textual; a scope is the enclosing functions, then the class's fields
-        (in any file), then the whole file. No block scopes."""
+        (in any file), then, borrowed, the whole file. No block scopes."""
         key = (rel, head, symbol_key(sym), keep)
         if key not in self._receiver_memo:
-            types = {_constructed_type(head)}
+            types, borrowed = {_constructed_type(head)}, False
             if self.parsed[rel].lang == "rust":
                 head, unwrapped = _RUST_UNWRAPPING_RE.subn("", head)
                 if unwrapped:  # `m.lock().unwrap().get_mut()` is past the wrapper
                     keep = frozenset()
             if m := re.fullmatch(r"((?:[$@]?\w+(?:\.|->))*)([$@]?\w+)(?:!!)?", head):
-                types |= self._name_types(rel, m[1].rstrip("->."), m[2], sym, keep)
-            self._receiver_memo[key] = types - {""}
+                named, borrowed = self._name_types(rel, m[1].rstrip("->."), m[2], sym, keep)
+                types |= named
+            self._receiver_memo[key] = types - {""}, borrowed
         return self._receiver_memo[key]
+
+    def _enclosing(self, rel: str, sym: Symbol) -> list[tuple[int, int]]:
+        """The lines of the functions `sym` is, or is nested in, innermost first."""
+        spans = [(a, b) for a, b, _ in self._functions(rel) if a <= sym.start_line <= b]
+        return sorted(spans, key=lambda s: s[1] - s[0])
 
     def _name_types(
         self, rel: str, prefix: str, name: str, sym: Symbol, keep: frozenset[str]
-    ) -> set[str]:
-        """Declared types of `name` (`prefix` empty) or of the field `prefix.name`."""
+    ) -> tuple[set[str], bool]:
+        """Declared types of `name` (`prefix` empty) or of the field `prefix.name`, and
+        whether they are borrowed."""
         lang = self.parsed[rel].lang
+        borrowed = False
         if prefix:
             # A field is typed by its owner's declarations only, never by a function's local.
             if prefix in ("self", "this", "$this"):
                 owners = {_rust_owner(_last_segment(_untemplated(sym.parent or "")))} - {""}
-            else:  # `Registry.pool`: an untyped prefix may be the class itself
-                owners = self._receiver_types(rel, prefix, sym) or {prefix}
-            return set().union(*(self._field_types(rel, o, name, keep) for o in owners))
-        else:
-            enclosing = [(a, b) for a, b, _ in self._functions(rel) if a <= sym.start_line <= b]
-            implicit = lang in _IMPLICIT_FIELD_LANGS
-            local: set[str] = set()
-            declared = False
-            for a, b in sorted(enclosing, key=lambda s: s[1] - s[0]):
-                local = self._span_scan(rel, a, b, name, keep)
-                declared = self._declares(rel, a, b, name)
-                if local or declared:
-                    break
-            # `node_ = x;` declares nothing where a bare name may be a field: the field's
-            # type then says, unless the function itself names a repo or external type.
-            # A declared local is never a field, nor another function's local, typed or not.
-            if declared or (
-                local and (not implicit or any(not t or t in self.by_name for t in local))
-            ):
-                return local
-            if implicit:
-                for owner in reversed(re.split(r"\.|::", _untemplated(sym.qualname))[:-1]):
-                    if found := self._field_types(rel, owner, name, keep):
-                        return found
-            if local:
-                return local
+            else:
+                owners, borrowed = self._receiver_types(rel, prefix, sym)
+                # `Registry.pool`: the prefix may be the class itself, unless it is a local.
+                root = re.split(r"\.|->", prefix)[0]
+                if not owners and not any(
+                    self._declares(rel, a, b, root) or self._span_scan(rel, a, b, root, keep)
+                    for a, b in self._enclosing(rel, sym)
+                ):
+                    owners, borrowed = {prefix}, False
+            return set().union(*(self._field_types(rel, o, name, keep) for o in owners)), borrowed
+        implicit = lang in _IMPLICIT_FIELD_LANGS
+        local: set[str] = set()
+        declared = False
+        for a, b in self._enclosing(rel, sym):
+            local = self._span_scan(rel, a, b, name, keep)
+            declared = self._declares(rel, a, b, name)
+            if local or declared:
+                break
+        # `node_ = x;` declares nothing where a bare name may be a field: the field's
+        # type then says, unless the function itself names a repo or external type.
+        # A declared local is never a field, nor another function's local, typed or not.
+        if declared or (local and (not implicit or any(not t or t in self.by_name for t in local))):
+            return local, False
+        if implicit:
+            for owner in reversed(re.split(r"\.|::", _untemplated(sym.qualname))[:-1]):
+                if found := self._field_types(rel, owner, name, keep):
+                    return found, False
+        if local:
+            return local, False
         # Nothing in scope says: a fixture or a call result, typed as elsewhere in the file.
-        return self._file_scan(rel, name, keep)
+        return self._file_scan(rel, name, keep), True
 
     def _file_lines(self, rel: str) -> list[str]:
         if rel not in self._lines:
@@ -2605,7 +2652,7 @@ class _CallResolver:
         key = (rel, first, last, name, keep)
         if key not in self._span_scans:
             text = "\n".join(self._file_lines(rel)[first - 1 : last])
-            self._span_scans[key] = self._scan(rel, text, name, keep)
+            self._span_scans[key] = self._scan(rel, text, name, keep, (first, last))
         return self._span_scans[key]
 
     def _declares(self, rel: str, first: int, last: int, name: str) -> bool:
@@ -2624,7 +2671,8 @@ class _CallResolver:
             if name.lstrip("$@") in text:
                 if (rel, keep) not in self._prepared:
                     self._prepared[rel, keep] = self._prepare(rel, text, keep)
-                found = self._declarations(rel, self._prepared[rel, keep], name, keep)
+                text = self._prepared[rel, keep]
+                found = self._declarations(rel, text, name, keep, (1, len(self._file_lines(rel))))
             self._file_scans[key] = found
         return self._file_scans[key]
 
@@ -2663,7 +2711,10 @@ class _CallResolver:
                     continue
                 seen.add(cls)
                 for cid in self._class_ids(rel, cls):
-                    found |= self._scan(rel, self._class_text(cid, name), name, keep)
+                    node = self.g.nodes[cid]
+                    lines = int(node.get("start_line") or 1), int(node.get("end_line") or 0)
+                    text = self._class_text(cid, name)
+                    found |= self._scan(str(node.get("path")), text, name, keep, lines)
                     todo += [
                         _last_segment(re.split(r"[<(\[]", b)[0].strip())
                         for b in self.class_bases.get(cid, ("", []))[1]
@@ -2708,12 +2759,14 @@ class _CallResolver:
         assigned = re.compile(rf"(?:self|this)(?:\.|->){re.escape(name.lstrip('$'))}\s*[:=]")
         return "\n".join(kept + [ln for ln in body if assigned.search(ln)])
 
-    def _scan(self, rel: str, text: str, name: str, keep: frozenset[str]) -> set[str]:
-        """Types `name` is declared or built with in `text`. A package-qualified external
+    def _scan(
+        self, rel: str, text: str, name: str, keep: frozenset[str], span: tuple[int, int]
+    ) -> set[str]:
+        """Types `name` is declared or built with in `text` (lines `span` of `rel`). A qualified external
         type (`strings.Builder`) yields "": declared, but no repo type."""
         if name.lstrip("$@") not in text:
             return set()
-        return self._declarations(rel, self._prepare(rel, text, keep), name, keep)
+        return self._declarations(rel, self._prepare(rel, text, keep), name, keep, span)
 
     def _prepare(self, rel: str, text: str, keep: frozenset[str]) -> str:
         """`text` without what hides a declared type: `const`, lifetimes, wrappers."""
@@ -2740,7 +2793,9 @@ class _CallResolver:
         kinds = {self.g.nodes[c].get("kind") for c in self.by_name.get(name, ())}
         return bool(kinds) and kinds <= {"function", "method", "impl", "extension"}
 
-    def _declarations(self, rel: str, text: str, name: str, keep: frozenset[str]) -> set[str]:
+    def _declarations(
+        self, rel: str, text: str, name: str, keep: frozenset[str], span: tuple[int, int]
+    ) -> set[str]:
         """The type names declaring or building `name` in prepared `text`."""
         lang = self.parsed[rel].lang
         h = re.escape(name.removeprefix("$")) if lang == "php" else re.escape(name)
@@ -2766,15 +2821,22 @@ class _CallResolver:
             elif (
                 b and "new" not in prefix and text.startswith("(", m.end()) and self._call_result(b)
             ):
-                if made := self._returned_type(b, qualifier, _after_parens(text, m.end()), keep):
+                rest = _after_parens(text, m.end())
+                if made := self._returned_type(b, qualifier, rest, keep, rel, span):
                     types.add(made)
             else:
                 types.update({t.strip() for t in names} - _NOT_TYPES)
-        types |= self._more_results(rel, lang, var, text, keep)
+        types |= self._more_results(rel, lang, var, text, keep, span)
         return types
 
     def _more_results(
-        self, rel: str, lang: str, var: str, text: str, keep: frozenset[str]
+        self,
+        rel: str,
+        lang: str,
+        var: str,
+        text: str,
+        keep: frozenset[str],
+        span: tuple[int, int],
     ) -> set[str]:
         """Go's `c, engine := f()` (`c` is `f`'s first result) and `c := x.(*T)`; PHP's
         `$c = $this->f()`."""
@@ -2789,37 +2851,115 @@ class _CallResolver:
             call = rf"{var}[ \t]*=[ \t]*\$(this)->(\w+)(?=\()"
         for m in re.finditer(call, text) if call else ():
             rest = _after_parens(text, m.end())
-            if made := self._returned_type(m[2], m[1], rest, keep, rel):
+            if made := self._returned_type(m[2], m[1], rest, keep, rel, span):
                 found.add(made)
         return found
 
     def _returned_type(
-        self, name: str, qualifier: str, rest: str, keep: frozenset[str], caller: str = ""
+        self,
+        name: str,
+        qualifier: str,
+        rest: str,
+        keep: frozenset[str],
+        caller: str,
+        span: tuple[int, int],
     ) -> str:
-        """The repo type `x = name()` gets from the one function called `name`, else ""."""
-        # `$this->f()` is the caller's own `f` when its file has one.
-        own = self.by_name_path.get((name, caller)) if qualifier == "this" else None
-        cands = [
-            n
-            for c in own or self.by_name.get(name) or []
-            if (n := self.g.nodes[c]).get("kind") in _CALLABLE_KINDS
-        ]
-        if len(cands) != 1 or rest.startswith((".", "->", "?", "!", "::")):
-            return ""  # ambiguous, or `name().build()`
-        node = cands[0]
-        rel, lang = str(node.get("path")), str(node.get("lang"))
-        # `ctx.value()` need not be the repo's `value`: only its own class or package says so.
-        homes = {"", "self", "this", _owner_name(node)}
-        if lang == "go":
-            if node.get("kind") != "function":
-                homes = set()
-            homes.add(rel.rpartition("/")[0].rpartition("/")[2])
-        if qualifier.rstrip(".:") not in homes:
+        """The repo type `x = name()` gets from the function that call surely reaches, else ""."""
+        if rest.startswith((".", "->", "?", "!", "::")):
+            return ""  # `name().build()`
+        target = self._sure_callee(caller, name, qualifier, span)
+        node = self.g.nodes.get(target or "", {})
+        if node.get("kind") not in _CALLABLE_KINDS:
             return ""
+        rel, lang = str(node.get("path")), str(node.get("lang"))
         signature = self._prepare(rel, str(node.get("signature") or ""), keep)
         made = _return_type(lang, signature, name)
         kinds = {self.g.nodes[c].get("kind") for c in self.by_name.get(made, ())}
         return made if kinds - _NEVER_CALLED - _CALLABLE_KINDS else ""
+
+    def _sure_callee(
+        self, rel: str, name: str, qualifier: str, span: tuple[int, int]
+    ) -> str | None:
+        """The one function every `qualifier.name()` on those lines of `rel` gets a certain
+        CALLS edge to, by the same resolution that emits the edges."""
+        head = qualifier.rstrip(".:->").lstrip("$")
+        key = (rel, name, head, span)
+        if key in self._callees:
+            return self._callees[key]
+        if self._resolving >= _MAX_RETURN_CHAIN:
+            return None
+        self._callees[key] = None  # `x = x.next()` asks for itself
+        self._resolving += 1
+        found: set[str | None] = set()
+        for sym, parent, calls in self._call_sites(rel).get(name, ()):
+            sites = [
+                cd
+                for cd in calls
+                if span[0] <= (cd.get("line") or 0) <= span[1]
+                and str(cd.get("receiver_head") or "").lstrip("$") == head
+            ]
+            if sites:
+                found.add(self._sure_target(rel, sym, parent, name, sites))
+        self._resolving -= 1
+        self._callees[key] = found.pop() if len(found) == 1 else None
+        return self._callees[key]
+
+    def _call_sites(self, rel: str) -> dict[str, list[tuple[Symbol, Symbol | None, list[Record]]]]:
+        if rel not in self._sites:
+            symbols = self.parsed[rel].symbols
+            by_key = {symbol_key(s): s for s in symbols}
+            index: dict[str, list[tuple[Symbol, Symbol | None, list[Record]]]] = defaultdict(list)
+            for sym in symbols:
+                named: dict[str, list[Record]] = defaultdict(list)
+                for cd in getattr(sym, "call_details", []):
+                    named[cd["name"]].append(cd)
+                parent = by_key.get(symbol_parent_key(sym) or "")
+                for name, calls in named.items():
+                    index[name].append((sym, parent, calls))
+            self._sites[rel] = index
+        return self._sites[rel]
+
+    def _sure_target(
+        self,
+        rel: str,
+        sym: Symbol,
+        parent: Symbol | None,
+        name: str,
+        sites: list[Record],
+    ) -> str | None:
+        lang = self.parsed[rel].lang
+        verdicts = [
+            self.receivers.resolve(rel, sym, cd) if lang in BINDING_LANGS else None for cd in sites
+        ]
+        if any(verdicts):
+            targets = {t for v in verdicts for t in (v.targets if v else ("",))}
+        else:
+            in_type = bool(sym.parent) and not (
+                parent is not None and parent.kind in ("function", "method")
+            )
+            facts = _call_facts(sites, parent, in_type, lang in IMPLICIT_THIS_LANGS)
+            sid = f"sym:{rel}::{symbol_key(sym)}"
+            d = self._decide(rel, sym, sid, name, facts, in_type)
+            targets = set() if d.guessed or d.unknown else set(d.chosen)
+        target = targets.pop() if len(targets) == 1 else ""
+        return target if target and self._reaches(rel, sym, name, target, sites) else None
+
+    def _reaches(
+        self, rel: str, sym: Symbol, name: str, target: str, sites: Sequence[Record]
+    ) -> bool:
+        """A `self.f()`, `this.f()` or bare call of a member reaches only the caller's own
+        class, or a base when every base is the repo's."""
+        receivers = {cd.get("receiver") for cd in sites}
+        node = self.g.nodes[target]
+        if "self" not in receivers:
+            if "none" not in receivers or target not in self.methods:
+                return True
+            if self.parsed[rel].lang not in IMPLICIT_THIS_LANGS:
+                return False  # a bare call never names a method there
+        if _owner_name(node) == _rust_owner(_last_segment(_untemplated(sym.parent or ""))):
+            return True
+        cls_id = f"sym:{rel}::{symbol_parent_key(sym)}"
+        return not self._has_unresolved_base(cls_id) and target in self.base_methods(cls_id, name)
 
     def _external_qualifier(self, rel: str, qualifier: str) -> bool:
         """`strings.` in a Go file, `std::` in C++, another crate's path in Rust."""
@@ -2852,12 +2992,13 @@ class _CallResolver:
         chosen: list[str],
         sites: Sequence[Record],
         all_cands: list[str],
-    ) -> list[str]:
+    ) -> tuple[list[str], bool]:
         """`pool.Return()` after `var pool = new Pool()`: that type's method, not a same-named
         one that only sits in the caller's file, class or directory. Empty keeps `chosen`: the
-        source does not say, or `chosen` already is that type's (or a subtype's) method."""
+        source does not say, or `chosen` already is that type's (or a subtype's) method.
+        With it, whether that type is borrowed."""
         if self.parsed[rel].lang not in _DECLARED_TYPE_LANGS or not sites:
-            return []
+            return [], False
         heads = {str(cd.get("receiver_head") or "") for cd in sites}
         head = next(iter(heads))
         if (
@@ -2866,12 +3007,12 @@ class _CallResolver:
             or not all(cd.get("receiver") == "other" for cd in sites)
             or not (_constructed_type(head) or re.fullmatch(r"\$?\w+", head))
         ):
-            return []
-        types = self._receiver_types(rel, head, sym, _wrappers_owning(callee))
+            return [], False
+        types, borrowed = self._receiver_types(rel, head, sym, _wrappers_owning(callee))
         typed = self._members_of(types, callee, all_cands)
         if not typed or any(c in typed or self._is_subtype_member(c, types) for c in chosen):
-            return []
-        return typed
+            return [], False
+        return typed, borrowed
 
     def _is_subtype_member(self, nid: str, types: set[str]) -> bool:
         """Whether `nid`'s class extends or implements one of `types`, at any depth."""
@@ -2890,7 +3031,8 @@ class _CallResolver:
     def _typed_receiver(
         self, rel: str, sym: Symbol, callee: str, cd: Record, cands: list[str]
     ) -> bool:
-        """Whether something says what the receiver of `cd` is, for one of `cands`."""
+        """Whether something in the caller's scope says what the receiver of `cd` is, for one
+        of `cands`."""
         if cd.get("receiver") != "other" or cd.get("receiver_static"):
             return True
         if any(self.names_home(rel, cd, c) for c in cands):
@@ -2899,8 +3041,8 @@ class _CallResolver:
         if head in _OWN_CLASS_HEADS:
             return True
         hint = str(cd.get("receiver_type") or "").partition(":")[2].rpartition(".")[2]
-        types = self._receiver_types(rel, head, sym, _wrappers_owning(callee))
-        types = types | ({hint} - {""})
+        types, borrowed = self._receiver_types(rel, head, sym, _wrappers_owning(callee))
+        types = (set() if borrowed else types) | ({hint} - {""})
         # `class Index(View)` inside a function, then `Index.as_view()`: the head is a class.
         if any(
             self.g.nodes[c].get("kind") not in ("function", "method")
@@ -4145,6 +4287,68 @@ class _CallResolver:
             via_use = [c for c in all_cands if _in_module(g.nodes[c]["path"], module)]
         return all_cands, (list(via_use or all_cands), "import_alias", 0, False)
 
+    def _decide(
+        self,
+        rel: str,
+        sym: Symbol,
+        sid: str,
+        callee: str,
+        facts: _CallFacts,
+        in_type: bool,
+    ) -> _Decision:
+        """The candidates for `callee` in `sym`, and how sure they are."""
+        all_cands = self.by_name.get(callee, [])
+        choice = None
+        # Rust callers only: a JS `import {dbl} from 'pkg'` is no Rust `pub use ... as dbl`.
+        if getattr(self.parsed.get(rel), "lang", None) == "rust":
+            all_cands, choice = self._rust_choice(
+                rel, callee, facts.details.get(callee, []), all_cands
+            )
+        if choice is None:
+            choice = self._choose(rel, sym, sid, callee, facts, all_cands, in_type)
+        chosen, res_kind, scope_dist, uncertain_base = choice
+        borrowed = False
+        # Only the location tiers: a repo-wide fan-out may rightly hold the implementations.
+        if res_kind in ("same_file", "same_class", "same_module"):
+            typed, from_elsewhere = self._declared_target(
+                rel, sym, callee, chosen, facts.details.get(callee, []), all_cands
+            )
+            if typed:
+                chosen, res_kind, scope_dist = typed, "static_type", 0
+                borrowed = from_elsewhere
+        if getattr(self.parsed.get(rel), "lang", None) == "lua":
+            chosen = self._lua_reachable(sym, chosen, facts.details.get(callee, []))
+        untyped_builtin, shadowed_builtin = self._guesses(rel, callee, chosen, res_kind, facts)
+        if untyped_builtin and self._library_receiver(rel, facts.details.get(callee, [{}])):
+            chosen = []  # `List<String> xs; xs.add(s)` is no call of a repo `Calc.add`
+        chained = res_kind not in ("same_class", "base_class", "static_type") and (
+            self._jvm_chained(rel, chosen, facts.details.get(callee, []))
+        )
+        guessed_call = untyped_builtin or shadowed_builtin or uncertain_base or chained
+        # A lone match for `x.m()` on a value nothing types, or only a borrowed type: still
+        # counted as a call (the repo map, TESTS, affected tests), never a certain one.
+        # Fan-outs are unsure already.
+        unknown = (
+            len(chosen) == 1
+            and not guessed_call
+            and (
+                borrowed
+                or self._unknown_receiver(
+                    rel, sym, callee, chosen, res_kind, facts.details.get(callee, [])
+                )
+            )
+        )
+        return _Decision(
+            all_cands,
+            chosen,
+            res_kind,
+            scope_dist,
+            untyped_builtin,
+            shadowed_builtin,
+            guessed_call,
+            unknown,
+        )
+
     def _resolve_call(
         self,
         rel: str,
@@ -4177,41 +4381,10 @@ class _CallResolver:
             if not count:
                 return
             call_evidence = make_evidence(rel, rest) if rest else call_evidence
-        all_cands = self.by_name.get(callee, [])
-        choice = None
-        # Rust callers only: a JS `import {dbl} from 'pkg'` is no Rust `pub use ... as dbl`.
-        if getattr(self.parsed.get(rel), "lang", None) == "rust":
-            all_cands, choice = self._rust_choice(
-                rel, callee, facts.details.get(callee, []), all_cands
-            )
-        if choice is None:
-            choice = self._choose(rel, sym, sid, callee, facts, all_cands, in_type)
-        chosen, res_kind, scope_dist, uncertain_base = choice
-        # Only the location tiers: a repo-wide fan-out may rightly hold the implementations.
-        if res_kind in ("same_file", "same_class", "same_module") and (
-            typed := self._declared_target(
-                rel, sym, callee, chosen, facts.details.get(callee, []), all_cands
-            )
-        ):
-            chosen, res_kind, scope_dist = typed, "static_type", 0
-        if getattr(self.parsed.get(rel), "lang", None) == "lua":
-            chosen = self._lua_reachable(sym, chosen, facts.details.get(callee, []))
-        untyped_builtin, shadowed_builtin = self._guesses(rel, callee, chosen, res_kind, facts)
-        if untyped_builtin and self._library_receiver(rel, facts.details.get(callee, [{}])):
-            chosen = []  # `List<String> xs; xs.add(s)` is no call of a repo `Calc.add`
-        chained = res_kind not in ("same_class", "base_class", "static_type") and (
-            self._jvm_chained(rel, chosen, facts.details.get(callee, []))
-        )
-        guessed_call = untyped_builtin or shadowed_builtin or uncertain_base or chained
-        # A lone match for `x.m()` on a value nothing types: still counted as a call (the
-        # repo map, TESTS, affected tests), never a certain one. Fan-outs are unsure already.
-        unknown = (
-            len(chosen) == 1
-            and not guessed_call
-            and self._unknown_receiver(
-                rel, sym, callee, chosen, res_kind, facts.details.get(callee, [])
-            )
-        )
+        d = self._decide(rel, sym, sid, callee, facts, in_type)
+        all_cands, chosen, res_kind, scope_dist = d.all_cands, d.chosen, d.res_kind, d.scope_dist
+        untyped_builtin, shadowed_builtin = d.untyped, d.shadowed
+        guessed_call, unknown = d.guessed, d.unknown
         common: dict[str, Any] = dict(
             count=count,
             call_kind=call_kind,

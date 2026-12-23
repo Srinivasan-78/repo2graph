@@ -33,6 +33,9 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Changed
 
+- A CALLS edge at confidence 1.0 now rests on a receiver type found in the caller's own scope. A type
+  borrowed from elsewhere in the file gives 0.5 and `ambiguous: true`, `x = f()` is typed only when `f()`
+  itself resolves at 1.0, and a Go standard-library import no longer matches a repo folder of the same name.
 - A member call on a receiver whose type is unknown (`x.m()` where nothing declares, constructs or imports `x`'s type) that matches a single repo method by name is now `confidence: 0.5` with `ambiguous: true`, not 1.0: confidence 1.0 means the target is certain. `rag` (default `--min-conf 1.0`) no longer expands through such edges; pass `--min-conf 0.5` to include them. `diff --affected-tests` still walks them. A declared or constructed receiver type now wins over a same-file or same-class method of another type.
 - Methods are `kind: "method"` in every language but Lua; Python, Swift and Kotlin methods used to be
   `function`. The parse cache format changes, so the first build after upgrading reparses.
