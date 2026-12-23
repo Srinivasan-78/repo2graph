@@ -201,9 +201,17 @@ def test_damaged_resource_is_an_error(artifact, copy):
 def test_unusable_path_is_one_line(argv, capsys):
     where = "x" * 300  # ENAMETOOLONG, for root too
     argv = [*argv, where] if argv[0] == "doctor" else [*argv, "-o", where]
-    assert cli.main(argv) == 1
-    err = capsys.readouterr().err.strip()
-    assert "\n" not in err and where in err
+    try:
+        code = cli.main(argv)
+    except SystemExit as exc:  # Windows: such a path is only absent
+        code, message = 1, str(exc)
+    else:
+        out, err = capsys.readouterr()
+        message = err.strip()
+        if not message and argv[0] == "doctor":  # Windows: a failed line of the report
+            message = next(line for line in out.splitlines() if line.startswith("[FAIL]"))
+    assert code == 1
+    assert "\n" not in message and where in message
 
 
 def test_a_bug_on_a_healthy_index_still_raises(copy, monkeypatch):

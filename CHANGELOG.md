@@ -59,6 +59,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 ### Fixed
 
 - VS Code: a build that ends while focus is off the editor no longer leaves the view saying it is still building.
+- On a busy or slow machine, local git calls no longer give up after 5 seconds and report an unreadable git config, no provenance or an unknown index state.
+- Files with Windows line ends no longer lose the type of a Ruby memoising reader, and a file with thousands of Kotlin, Java or Scala imports builds in linear time.
 - `repo_read` no longer redacts its own cite header for files named like secrets (`password.py:120-124`).
 - MCP reports an index lacking `nodes.jsonl` or `edges.jsonl`, or holding damaged files, with the rebuild
   command instead of a traceback or an internal error. A missing or damaged manifest is no longer called
