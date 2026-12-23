@@ -411,8 +411,11 @@ _PATH_TOKEN_RE = re.compile(rf"(?<![A-Za-z0-9]){_VENDOR_SHAPE}")
 CONTENT_SECRET_PATTERNS += (("embedded_token", re.compile(rf"(?<=_){_VENDOR_SHAPE}")),)
 
 
-# R7S-6: `\n` as two characters or `%3D` right before a token hides its `\b`.
-_ESCAPED_BOUNDARY_RE = re.compile(r"\\[nrt]|%[0-9A-Fa-f]{2}")
+# R7S-6, R8S-5: an escape (`\n`, `\u003d`, `\x3d`, `%3D`, `%253D`) right before a token
+# hides its `\b`.
+_ESCAPED_BOUNDARY_RE = re.compile(
+    r"\\[nrt]|\\u[0-9A-Fa-f]{4}|\\x[0-9A-Fa-f]{2}|%(?:25)?[0-9A-Fa-f]{2}"
+)
 
 
 #: Their value holds `%XX` itself, so they read the text as it is.
@@ -801,9 +804,23 @@ _FLAG_SEP = r"""(?:["'][ \t]*,[ \t]*|[ \t]*)"""  # after a flag: a space, or `",
 CLI_SECRET_RES = tuple(
     re.compile(p)
     for p in (
-        r"(?i)(?<![\w-])--[\w-]{0,40}?(?:password|passwd|token|secret|(?:api|secret|access|private)-?key)"
-        # Not BuildKit `--secret id=npmrc,src=~/.npmrc`: a reference, never the value.
-        r"(?:[ \t]*=[ \t]*|[ \t]+)(?![\"']?id=)" + _V,
+        # Any flag whose name holds a secret word, then its value: `--flag=v`, `--flag v`,
+        # quoted, or the next list item. `_secret_flag` judges the name. `-(?<![\w-]-)` is
+        # "a `-` not glued to a word", written so the scan can jump between hyphens.
+        r"""(?i)-(?<![\w-]-)-?(?P<flag>(?=[\w-]{0,60}?(?:pass|pw|secret|token|key|auth|credential))"""
+        r"""[a-z][\w-]{1,60}+)(?:[ \t]{0,8}=[ \t]{0,8}|""" + _LIST_SEP + r""")"""
+        r"""(?!["']?id=|[A-Za-z_]\w{0,40}=[^=\s"'])"""  # BuildKit `id=npmrc`, `KEY=value`
+        r"""(?:["']?\$\([ \t]*(?:echo|printf)[ \t]+)?(?P<vq>["'])?"""
+        r"""(?P<value>(?![-\[\](){}<>])[^\s"'`|]{6,1024}(?<![,;)\]}]))(?(vq)(?P=vq))""",
+        # `setx NAME "v"`, `set NAME=v` (cmd), `$env:NAME = "v"` (PowerShell).
+        r"""(?im)(?:\bsetx[ \t]+(?:/m[ \t]+)?(?P<var>[A-Za-z_][\w.]{0,80}+)[ \t]+"""
+        r"""|^[ \t]*@?set[ \t]+"?(?P<var2>[A-Za-z_][\w.]{0,80}+)="""
+        r"""|\$env:(?P<var3>[A-Za-z_]\w{0,80}+)[ \t]*=[ \t]*(?=["']))"""
+        r"""["']?(?P<value>[^\s"'&|^]{6,1024})""",
+        # A literal echoed into a command or file that stores or reads a secret.
+        r"""\b(?:echo|printf)[ \t]+(?:-\w+[ \t]+)*(?:["']?%s(?:\\n)?["']?[ \t]+)?(?P<vq>["']?)"""
+        r"""(?P<value>[^\s"'|$\\<>;&]{6,512})(?:\\n)?(?P=vq)[ \t]*(?:>{1,2}[ \t]*["']?/run/secrets/"""
+        r"""|\|[^\n|]{0,200}?(?:secret|passwd|--password-stdin|--with-token))""",
         r"\bmysql(?:dump|admin|sh)?\b[^\n]{0,200}?[ \t\"']-p(?P<pq>[\"']?)(?P<value>[^\s\"'`]{6,1024})",
         # `curl -u user:pass`, `smbclient -U user%pass`: the password after the user name.
         r"\b(?:curl|wget)\b[^\n]{0,200}?[ \t](?:-u|--user)[ \t]+[\"']?[^\s:\"']{1,80}:"
@@ -830,8 +847,8 @@ CLI_SECRET_RES = tuple(
         r"""(?:\blogin|(?<=\\n)login)(?:[ \t]+|\\n)[^\s"'\\]{1,80}(?:[ \t]|\\[nt]){1,8}password[ \t]+"""
         r"""(?P<value>[^\s"'\\]{6,1024})""",
         # R4S-6: the flag and its value on separate JSON/YAML list lines.
-        r"""(?m)(?:["'](?:--[\w-]{0,40}?(?:password|passwd|token|secret|(?:api|secret|access|private)-?key)|-p)["'][ \t]*,"""
-        r"""|^[ \t]*-[ \t]+["']?(?:--[\w-]{0,40}?(?:password|passwd|token|secret|(?:api|secret|access|private)-?key)|-p)["']?)"""
+        r"""(?m)(?:["']-p["'][ \t]*,"""
+        r"""|^[ \t]*-[ \t]+["']?-p["']?)"""
         r"""[ \t]*\r?\n[ \t]*(?:-[ \t]+)?(?P<vq>["']|(?<=- ))(?P<value>(?!-)[^\s"'`|,\]]{6,1024})(?P=vq)""",
         # R4S-8: more command-line, SQL and header forms.
         r"""\b(?:pscp|plink|psftp|putty)\b[^\n]{0,200}?[ \t]-pw[ \t]+""" + _V,
@@ -890,11 +907,6 @@ CLI_SECRET_RES = tuple(
         # Redis `requirepass X` / `masterauth X` (redis.conf), `redis-server --requirepass X`.
         r"""(?m)(?:^[ \t]*|[ \t]--)(?:requirepass|masterauth)[ \t]+(?P<vq>["']?)"""
         r"""(?P<value>[^\s"'`|]{6,1024})(?P=vq)""",
-        # A secret-named flag, then its value as the next word or list item.
-        r"""(?<![\w-])--[\w-]{0,40}?(?:password|passwd|requirepass|masterauth|token|secret|(?:api|secret|access|private)-?key)"""
-        r"""(?![\w-])"""
-        + _LIST_SEP
-        + r"""(?!["']?id=|[A-Za-z_]\w{0,40}=)(?P<vq>["']?)(?P<value>(?!-)[^\s"'`|,\[\](){}<>]{6,1024})(?P=vq)""",
         # `ssh-keygen -N X` (new passphrase), `-P X` (old one), in a command line or an array.
         r"""\bssh-keygen\b[^\n]{0,200}?[ \t"']-[NP]""" + _LIST_SEP + _V,
         # `PASSWORD=$(echo X)`, `` TOKEN=`printf %s "X"` ``.
@@ -2287,11 +2299,13 @@ def _header_and_env_spans(
         if rx not in live:
             continue
         for m in _rule_matches(rx, text, folded, windows, kw_starts):
-            name = m.groupdict().get("name")
-            if name and _CLI_NAME_NOT_SECRET_RE.search(name):
-                continue  # `variable "secret_name"`, `${OAUTH_TOKEN_URI:...}`, `'password_reset' =>`
+            groups = m.groupdict()
+            if not _cli_name_ok(groups):
+                continue
             group = "value" if m.group("value") is not None else "body"
-            if _cli_value_ok(m.group(group)):
+            if _cli_value_ok(m.group(group)) and not (
+                groups.get("flag") and _FLAG_REFERENCE_RE.fullmatch(m.group(group))
+            ):
                 out.append(("CREDENTIAL_ASSIGNMENT", *m.span(group)))
     return out
 
@@ -2325,7 +2339,6 @@ _CLI_NEEDLES = {
         (r"\bbase64[ \t]+(?:-", ("<<<",)),
         (r"(?:openssl[ \t]+)?base64", ("base64",)),
         (r"://[^/\s:@]*:\$\{", ("${",)),
-        (r"(?<![\w-])--", "--"),
         (r"=[ \t]*<<-?", "<<"),
         (r"ConvertTo-SecureString", "securestring"),
         (r"\$\{(?P<name>", "${"),
@@ -2410,6 +2423,41 @@ _CLI_NAME_NOT_SECRET_RE = re.compile(
 
 
 _CAMEL_LABEL_RE = re.compile(r"[a-z]{2,}(?:[A-Z][a-z]+)+V?\d{1,2}")
+
+#: One `-`/`_` part of a flag name that says the flag takes a secret.
+_SECRET_FLAG_PART_RE = re.compile(
+    r"(?i)[a-z0-9]*(?:password|passwd|passphrase|secret|token|credential|apikey|authkey"
+    r"|secretkey|accesskey|accountkey|privatekey|storepass|keypass|requirepass|masterauth)s?"
+    r"|pass|pw|pwd|key|auth"
+)
+#: A flag ending in one of these takes a property of the secret; `no-` takes nothing.
+_NOT_SECRET_FLAG_RE = re.compile(
+    r"(?i)^no[-_]|[-_](?:file|path|dir|env|type|name|id|length|size|format|mode)$"
+)
+#: A flag value that points at the secret: `pass:$P`, `env:NAME`, `./key`, `certs/a.pem`.
+_FLAG_REFERENCE_RE = re.compile(
+    r"(?:pass:\$|env:|file:|fd:|\.{1,2}/|~|[A-Za-z]:[\\/]).*|/[\w./-]*"
+    r"|[\w./\\-]*\.(?:pem|key|crt|cer|pub|pfx|p12|jks|gpg|asc|kdbx|json|ya?ml|toml|txt|env|conf|ini)"
+)
+
+
+def _secret_var(name: str) -> bool:
+    """A variable, flag or attribute name whose value is a secret (`APP_KEY`, `DB_PASS`)."""
+    return bool(_ENTRY_NAME_RE.search(name)) and not (
+        _CLI_NAME_NOT_SECRET_RE.search(name) or _NOT_SECRET_FLAG_RE.search(name)
+    )
+
+
+def _cli_name_ok(groups: dict[str, str | None]) -> bool:
+    """False when the name a `CLI_SECRET_RES` match captured holds no secret."""
+    if flag := groups.get("flag"):
+        if _NOT_SECRET_FLAG_RE.search(flag) or _CLI_NAME_NOT_SECRET_RE.search(flag):
+            return False
+        return any(_SECRET_FLAG_PART_RE.fullmatch(part) for part in re.split(r"[-_]", flag))
+    if var := groups.get("var") or groups.get("var2") or groups.get("var3"):
+        return _secret_var(var)
+    # `variable "secret_name"`, `${OAUTH_TOKEN_URI:...}`, `'password_reset' =>`
+    return not ((name := groups.get("name")) and _CLI_NAME_NOT_SECRET_RE.search(name))
 
 
 def _self_named(key: str, value: str) -> bool:
@@ -2828,9 +2876,11 @@ _CONTEXT_COUNT_RE = re.compile(
     r"(?i)^(?:num|max|min|total|n)_|^(?:num|max|min|total)(?-i:[A-Z])|(?:total|size|limit|len|length)$"
     r"|count|budget|used"
 )
+#: An opening quote is never escaped: without that test, every `\"` of a long line starts
+#: a scan to its end.
 _CONTEXT_STRING_RE = re.compile(
-    r""""(?P<d>(?:\\.|[^"\\\n])*)"|(?:(?<![A-Za-z0-9_])|(?<=\b[rbfu])|(?<=\b[rbf][rbf]))'(?P<s>(?:\\.|[^'\\\n])*)'"""
-    r"""|`(?P<b>(?:\\.|[^`\\\n])*)`"""
+    r""""(?<!\\.)(?P<d>(?:\\.|[^"\\\n])*)"|(?:(?<![A-Za-z0-9_\\])|(?<=\b[rbfu])|(?<=\b[rbf][rbf]))"""
+    r"""'(?P<s>(?:\\.|[^'\\\n])*)'|`(?<!\\.)(?P<b>(?:\\.|[^`\\\n])*)`"""
 )
 _CONTEXT_BRACKET_RE = re.compile(rf"{_CONTEXT_STRING_RE.pattern}|[\[\](){{}}]")
 #: A `{` that opens a collection (`= {`, `([{`, `[]string{`), not a code block.
@@ -2906,14 +2956,18 @@ def _context_names(line: str) -> list[int]:
         for m in _CONTEXT_STRING_RE.finditer(line)
         if not _CONTEXT_KEY_LITERAL_RE.fullmatch(m[m.lastgroup or 0])
     ]
+    starts = [a for a, _ in prose]  # sorted and disjoint: one candidate per name
     out = []
     for m in _CONTEXT_NAME_RE.finditer(line):
-        if any(a < m.start() < b for a, b in prose):
+        at = bisect_left(starts, m.start())
+        if at and m.start() < prose[at - 1][1]:
             continue
         a, b = m.start(), m.end()
-        while a and (line[a - 1].isalnum() or line[a - 1] in "_-"):
+        # names are short: a bound keeps a long hyphenated run linear
+        low, high = max(0, a - 100), min(len(line), b + 100)
+        while a > low and (line[a - 1].isalnum() or line[a - 1] in "_-"):
             a -= 1
-        while b < len(line) and (line[b].isalnum() or line[b] in "_-"):
+        while b < high and (line[b].isalnum() or line[b] in "_-"):
             b += 1
         name, suffix = line[a:b], line[m.end() : b]
         if not (
@@ -2958,7 +3012,9 @@ def _context_opener(line: str, first_name: int) -> int | None:
     for m in _CONTEXT_BRACKET_RE.finditer(line):
         c = m[0]
         if c in ("(", "[", "{"):
-            block = c == "{" and not _COLLECTION_BRACE_RE.search(line, 0, m.start())
+            block = c == "{" and not _COLLECTION_BRACE_RE.search(
+                line, max(0, m.start() - 80), m.start()
+            )
             stack.append((m.start(), block))
         elif c in (")", "]", "}") and stack:
             stack.pop()
@@ -3189,8 +3245,11 @@ def _yaml_subtree_spans(
     return out
 
 
-def _entry_value_spans(text: str, start: int, column: int, dashed: bool) -> list[tuple[int, int]]:
-    """The `value:` beside a secret `name:` in the same list item, before or after it."""
+def _entry_value_spans(
+    text: str, start: int, column: int, dashed: bool, own: str
+) -> list[tuple[int, int]]:
+    """The `value:` beside a secret `name:` in the same list item, before or after it.
+    `own`: that line's key; a second one at `column` starts another entry."""
     out: list[tuple[int, int]] = []
 
     def take(off: int, line: str) -> None:
@@ -3208,6 +3267,9 @@ def _entry_value_spans(text: str, start: int, column: int, dashed: bool) -> list
             out.extend(_yaml_subtree_spans(text, off + len(line) + 1, column, False))
 
     def inside(line: str) -> bool:
+        k = _YAML_KEY_RE.match(line)
+        if k and len(k["lead"]) == column and k["key"].lower() == own and "-" not in k["lead"]:
+            return False
         body = line.lstrip(" \t")
         return not body or body.startswith("#") or len(line) - len(body) >= column
 
@@ -3253,7 +3315,7 @@ def _yaml_spans(text: str, windows: list[tuple[int, int, int]]) -> list[tuple[st
                 and _ENTRY_NAME_RE.search(name)
                 and not _CLI_NAME_NOT_SECRET_RE.search(name)
             ):
-                spans += _entry_value_spans(text, start, column, "-" in m["lead"])
+                spans += _entry_value_spans(text, start, column, "-" in m["lead"], key.lower())
         if "/" in key or not _secret_name(key) or _YAML_REF_TAG_RE.match(line, at):
             continue
         props = _YAML_PROPS_RE.match(line, at)
@@ -3270,6 +3332,34 @@ def _yaml_spans(text: str, windows: list[tuple[int, int, int]]) -> list[tuple[st
         elif value_at > at and (span := _scalar_span(line, value_at)):
             spans.append((start + span[0], start + span[1]))
     return [("CREDENTIAL_ASSIGNMENT", a, b) for a, b in spans]
+
+
+_XML_ELEMENT_RE = re.compile(
+    r"""<[A-Za-z][\w:.-]{0,60}+[ \t\r\n](?:[^<>"']++|"[^"<\n]{0,1024}"|'[^'<\n]{0,1024}'){0,100}+>"""
+)
+_XML_ATTR_RE = re.compile(
+    r"""(?<![\w.-])(?P<attr>(?:android:)?(?:name|key|value))[ \t\r\n]{0,8}=[ \t\r\n]{0,8}"""
+    r"""(?P<q>["'])(?P<value>(?:(?!(?P=q))[^<\n]){0,1024}+)(?P=q)""",
+    re.IGNORECASE,
+)
+
+
+def _xml_attr_spans(text: str) -> list[tuple[str, int, int]]:
+    """The `value` attribute of an element whose `name`/`key` attribute names a secret
+    (phpunit `<env>`, .NET `<add>`, Maven `<property>`), in either order."""
+    out = []
+    for element in _XML_ELEMENT_RE.finditer(text) if "value" in text.lower() else ():
+        secret, values = False, []
+        for a in _XML_ATTR_RE.finditer(text, element.start(), element.end()):
+            if a["attr"].lower().endswith("value"):
+                values.append(a)
+            else:
+                secret = secret or _secret_var(a["value"])
+        for a in values if secret else ():
+            v = a["value"]
+            if len(v) >= 6 and not any(c.isspace() for c in v) and _cli_value_ok(v):
+                out.append(("CREDENTIAL_ASSIGNMENT", *a.span("value")))
+    return out
 
 
 #: `password, user = "X", "bob"`, `(user, password) = (...)`, `const [token, id] = [...]`.
@@ -3392,6 +3482,7 @@ def scan_content_secrets(text: str, *, _unescaped: bool = False) -> list[tuple[s
     findings.extend(_default_spans(text))
     findings.extend(_yaml_spans(text, windows))
     findings.extend(_tuple_spans(text))
+    findings.extend(_xml_attr_spans(text))
     if '\\"' in text and not _unescaped:  # one level: a backslash run must not recurse
         findings.extend(_escaped_quote_spans(text, findings))
 
