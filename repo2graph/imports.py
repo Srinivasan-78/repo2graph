@@ -1176,7 +1176,40 @@ def _cjs_bind(code: str, imports: dict[str, list[ImportDetail]]) -> dict[str, di
         line += code.count("\n", at_line, m.start(1))
         at_line = m.start(1)
         imports.setdefault(m[1], [ImportDetail("", m[2], m[3], line=line)])
+    _cjs_bind_members(code, required, imports)
     return required
+
+
+def _cjs_bind_members(
+    code: str,
+    required: dict[str, dict[str, int]],
+    imports: dict[str, list[ImportDetail]],
+) -> None:
+    """`const up = u.up` and `const { up } = u`, where `u` is a whole required or
+    namespace-imported module."""
+    modules = {name: sorted(found) for name, found in required.items()}
+    for name, details in imports.items():
+        modules.setdefault(name, [d.module for d in details if d.name == "*"])
+    heads = "|".join(re.escape(n) for n, found in modules.items() if len(found) == 1)
+    if not heads:
+        return
+    member = re.compile(
+        rf"\b(?:const|let|var)\s+([\w$]+)[ \t]*=[ \t]*({heads})[ \t]*\.[ \t]*([\w$]+)"
+        r"(?![\w$]|\s*[.(\[])"
+    )
+    for m in member.finditer(code):
+        line = code.count("\n", 0, m.start(1)) + 1
+        imports.setdefault(m[1], [ImportDetail("", modules[m[2]][0], m[3], line=line)])
+    taken = re.compile(
+        rf"\b(?:const|let|var)\s*\{{([^{{}}=]*)\}}\s*=\s*({heads})(?![\w$]|\s*[.(\[])"
+    )
+    for m in taken.finditer(code):
+        line = code.count("\n", 0, m.start()) + 1
+        for part in m[1].split(","):
+            key, _, alias = part.partition(":")
+            key, alias = key.strip(), alias.strip() or key.strip()
+            if re.fullmatch(r"[A-Za-z_$][\w$]*", key) and re.fullmatch(r"[A-Za-z_$][\w$]*", alias):
+                imports.setdefault(alias, [ImportDetail("", modules[m[2]][0], key, line=line)])
 
 
 def _cjs_object(

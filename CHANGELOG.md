@@ -65,6 +65,9 @@ makes keeping it current a release-blocking step rather than a good intention.
   an import written inside a function applies to that function only, and `this.x()` reaching another
   file's `obj.x` is 0.5. Import statements longer than 300 characters keep their IMPORTS edge. `.mts` and
   `.cts` specifiers, `export =`, `import x = require()`, `x = require()` and `{ g: impl.f }` exports resolve.
+- `diff --affected-tests` no longer misses JavaScript and TypeScript tests behind `const up = u.up` or
+  `const {up} = u` of a required module, behind an ES5 `X.prototype.y =` method, or behind a `x.m()` on an
+  unknown value when the caller's file also has an `m`: every plausible method is kept at low confidence.
 - Lua: `local` values, parameters and `local function`s are file scoped, and `local M = require(..)` then
   `M.f()` resolves to that module's function.
 - Bash: a command does not call a function of the same name from a script that is never sourced; other

@@ -2393,11 +2393,22 @@ class _CallResolver:
     def _nested_in_function(self, nid: str) -> bool:
         """Whether `nid` is a `def` inside a function or method body."""
         node = self.g.nodes[nid]
+        if node.get("lang") in _JS_LANGS and self._js_assigned(nid):
+            return False  # `View.prototype.paint = ..` is a member, wherever `View` comes from
         parent = node.get("qualname", "").rpartition(".")[0]
         if not parent:
             return False
         holder = f"sym:{node.get('path')}::{parent}"
         return self.g.nodes.get(holder, {}).get("kind") in ("function", "method")
+
+    def _js_assigned(self, nid: str) -> bool:
+        """Whether a symbol is written `X.name = ..`."""
+        node = self.g.nodes[nid]
+        lines = (self._file_text(str(node.get("path") or "")) or "").split("\n")
+        start = int(node.get("start_line") or 0)
+        line = lines[start - 1] if 0 < start <= len(lines) else ""
+        name = re.escape(str(node.get("name") or ""))
+        return re.search(rf"\.{name}\s*=(?!=)", line) is not None
 
     def scope_of(self, rel: str, qualname: str | None) -> str | None:
         if not qualname:
@@ -4386,7 +4397,9 @@ class _CallResolver:
         parts = qual.split(".")
         for i in range(len(parts) - 1, 0, -1):
             outer = (self.g.nodes.get(f"{head}::{'.'.join(parts[:i])}") or {}).get("kind")
-            if outer in ("function", "method"):
+            if outer in ("function", "method") and not (
+                pf.lang in _JS_LANGS and self._js_assigned(cand)
+            ):
                 # `def test_x(): def log(...)` or `class Doubling: def convert` inside it.
                 return True
         if node.get("kind") != "function":
@@ -4725,6 +4738,7 @@ class _CallResolver:
         attr_only = bool(sites) and all(cd.get("receiver") == "other" for cd in sites)
         tier2 = self._drop_nested(tier2, attr_only)
         if tier2:
+            tier2 += self._other_homes(rel, callee, sites, tier2, all_cands, pool)
             return tier2, "same_file", 1, False
         # A call through a local binding (a parameter shadowing the import) is
         # not a call of the import, so the imported file's symbols are no tier.
@@ -4771,6 +4785,41 @@ class _CallResolver:
             return self._lone_global(rel, callee, globals_, all_cands, sites, attr_only)
         several = self._jvm_visible(rel, globals_) if globals_ else []
         return several, "ambiguous_global_name" if several else "", 5 if several else 0, False
+
+    def _other_homes(
+        self,
+        rel: str,
+        callee: str,
+        sites: Sequence[Record],
+        same_file: list[str],
+        all_cands: list[str],
+        pool: Container[str],
+    ) -> list[str]:
+        """Methods of other files a JS/Python `x.m()` may as well mean as this file's `m`,
+        when nothing says what `x` is."""
+        if self.parsed[rel].lang not in (*_JS_LANGS, "python") or not sites:
+            return []
+        if any(cd.get("receiver") != "other" for cd in sites):
+            return []
+        for cd in sites:
+            head = str(cd.get("receiver_head") or "")
+            for c in same_file:
+                node = self.g.nodes[c]
+                if (
+                    node.get("qualname") == f"{head}.{callee}"
+                    or self.names_home(rel, cd, c)
+                    or (node.get("lang") in _JS_LANGS and self._js_object_member(rel, node, cd))
+                ):
+                    return []
+        return [
+            c
+            for c in self._drop_nested(all_cands, True)
+            if c in pool
+            and c not in same_file
+            and "." in self.g.nodes[c].get("qualname", "")
+            and not self._sealed_in_module(rel, c)
+            and not self._free_on_attr(rel, c, sites)
+        ]
 
     def _drop_js_free(self, rel: str, cands: list[str], sites: Sequence[Record]) -> list[str]:
         if self.parsed[rel].lang not in _JS_LANGS:

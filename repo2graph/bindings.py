@@ -799,7 +799,7 @@ def _js_declarator(b: Bindings, node: Node, owner: Symbol | None) -> None:
     if name is None or name.type != "identifier":
         # `const { add } = require('./math')` binds imports, as `import { add }` does.
         b.bind_all(
-            owner, name, FREE if _is_require(b, node.child_by_field_name("value")) else UNKNOWN
+            owner, name, FREE if _is_import_value(b, node.child_by_field_name("value")) else UNKNOWN
         )
         return
     value = node.child_by_field_name("value")
@@ -822,7 +822,7 @@ def _js_declarator(b: Bindings, node: Node, owner: Symbol | None) -> None:
         # `const a = debounce(..)`, `forwardRef(..)`: a definition too, as parse.py has it.
         is_fn = _unwrap_function(value, True) is not None
     # `const m = require('./m')` is an import: `m` is looked up, not a local value.
-    imported = _is_require(b, value)
+    imported = _is_import_value(b, value)
     hint = FREE if imported or (is_fn and owner is None) else _ts_hint(b, node)
     if not hint and value is not None:
         hint = UNKNOWN if is_fn else b.value(value)
@@ -839,6 +839,24 @@ def _is_require(b: Bindings, value: Node | None) -> bool:
         return False
     fn = value.child_by_field_name("function")
     return fn is not None and (fn.type == "import" or _text(b.src, fn) == "require")
+
+
+def _is_module_member(b: Bindings, value: Node | None) -> bool:
+    """`u.up` or (destructured) `u`, where `u` is a required or namespace-imported module."""
+    if value is not None and value.type == "member_expression":
+        value = value.child_by_field_name("object")
+    if value is None or value.type != "identifier":
+        return False
+    word = re.escape(_text(b.src, value)).encode()
+    declared = (
+        rb"\b(?:const|let|var|import)\s+" + word + rb"\s*=\s*require\s*\("
+        rb"|\bimport\s*\*\s*as\s+" + word + rb"\b"
+    )
+    return re.search(declared, b.src) is not None
+
+
+def _is_import_value(b: Bindings, value: Node | None) -> bool:
+    return _is_require(b, value) or _is_module_member(b, value)
 
 
 def _js_assignment(b: Bindings, node: Node, owner: Symbol | None) -> None:

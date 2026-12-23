@@ -709,3 +709,46 @@ def test_php_used_function_alias(tmp_path):
         "class U { function run() { c(); } }\n",
     }
     assert _edges_of(edges(tmp_path, files)) == {("u.php::U.run", "y.php::collect"): 1.0}
+
+
+@pytest.mark.parametrize(
+    "main",
+    [
+        "const u = require('./u');\nconst up = u.up;\nfunction run() { up(); }\n",
+        "const u = require('./u');\nconst { up } = u;\nfunction run() { up(); }\n",
+        "import * as u from './u';\nconst { up: go } = u;\nexport function run() { go(); }\n",
+    ],
+)
+def test_a_name_taken_from_a_module_object_is_that_export(tmp_path, main):
+    files = {"u.js": "exports.up = function () {};\n", "a.js": main}
+    assert _edges_of(edges(tmp_path, files)) == {("a.js::run", "u.js::exports.up"): 1.0}
+
+
+VIEW = "function View() {}\nView.prototype.paint = function (o) {};\nmodule.exports = View;\n"
+
+
+def test_a_prototype_method_is_reachable_from_another_file(tmp_path):
+    files = {"view.js": VIEW, "a.js": "function run(view) { view.paint(1); }\n"}
+    got = _edges_of(edges(tmp_path, files))
+    assert set(got) == {("a.js::run", "view.js::View.paint")}, got
+
+
+@pytest.mark.parametrize("ext", ["ts", "py"])
+def test_a_same_file_namesake_does_not_take_an_unknown_receiver(tmp_path, ext):
+    view, app = {
+        "ts": (
+            "export class View { paint(o: any) { return o } }\n",
+            "export function paint(o: any) { return o }\n"
+            "export function run(view: any) { return view.paint(1) }\n",
+        ),
+        "py": (
+            "class View:\n    def paint(self, o):\n        pass\n",
+            "def paint(o):\n    pass\n\ndef run(view):\n    view.paint(1)\n",
+        ),
+    }[ext]
+    got = _edges_of(edges(tmp_path, {f"view.{ext}": view, f"app.{ext}": app}))
+    assert set(got) == {
+        ("app." + ext + "::run", f"app.{ext}::paint"),
+        ("app." + ext + "::run", f"view.{ext}::View.paint"),
+    }, got
+    assert max(got.values()) < 1.0
