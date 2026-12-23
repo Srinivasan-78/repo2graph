@@ -56,6 +56,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 #### Affected tests
 
+- A CommonJS export of a function under its own name (`module.exports = {a}`, `exports.a = a`) no
+  longer marks the selection incomplete, and `diff` is faster on large repositories.
 - `diff --affected-tests` marks the selection incomplete when it reaches a Rust trait method that has
   no certain caller (`Display::fmt`, a visitor's `expecting`), instead of silently selecting nothing.
 - `diff --affected-tests` no longer silently misses tests for a package `__init__.py` whose submodule a
