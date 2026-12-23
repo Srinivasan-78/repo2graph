@@ -1177,8 +1177,8 @@ def test_changelog_hotspot_ids_are_escaped(tmp_path: Path) -> None:
     g.edges = edges  # type: ignore[assignment]
     md = build_changelog_markdown(g, [], [], None, None, "2026-01-01")
     hotspots = md[md.index("### New hotspots") :]
-    assert "x'\\|y" in hotspots
-    assert "`" not in hotspots
+    # A code span longer than any backtick run inside, so the id cannot close it.
+    assert "- ``sym:a.py::x`|y``  (was 0, now 3)" in hotspots
 
 
 # --- config -------------------------------------------------------------------

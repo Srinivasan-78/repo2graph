@@ -711,6 +711,9 @@ class Symbol:
     # names, and a class's attributes as `{name: hint}`.
     returns: str = ""
     attr_types: dict[str, str] = field(default_factory=dict)
+    # The line holding the name, where it is below `start_line` (annotations,
+    # modifiers or a return type on lines of their own); 0 otherwise.
+    name_line: int = 0
 
 
 def symbol_key(sym: Symbol) -> str:
@@ -3061,6 +3064,36 @@ def _lua_table_name(src: bytes, field_node: Node) -> str | None:
     return None
 
 
+#: Subtrees before a declaration's name that may repeat it.
+_BEFORE_NAME = ("annotation", "attribute", "decorator", "modifiers", "comment", "type_parameters")
+
+
+def _name_line(src: bytes, node: Node, name: str) -> int:
+    """The 1-based line of the declared name inside the definition `node`, or 0."""
+    named = node.child_by_field_name("name")
+    if named is None:
+        # C and C++: `name` is at the end of the declarator chain.
+        named = node.child_by_field_name("declarator")
+        while named is not None:
+            inner = named.child_by_field_name("declarator") or named.child_by_field_name("name")
+            if inner is None:
+                break
+            named = inner
+    if named is not None and named.type != "parenthesized_declarator":
+        return named.start_point[0] + 1
+    # Grammars without a `name` field (Kotlin, ...): the first leaf spelling it.
+    wanted = name.rsplit(".", 1)[-1].encode("utf8", "surrogateescape")
+    stack = [node]
+    while stack:
+        cur = stack.pop()
+        if cur.child_count == 0:
+            if src[cur.start_byte : cur.end_byte] == wanted:
+                return cur.start_point[0] + 1
+        elif not any(kind in cur.type for kind in _BEFORE_NAME):
+            stack.extend(reversed(cur.children))
+    return 0
+
+
 def _new_symbol(
     src: bytes,
     node: Node,
@@ -3118,6 +3151,9 @@ def _new_symbol(
         bases=bases_list,
         base_details=base_details,
     )
+    line = _name_line(src, node, name)
+    if line > start_line:
+        sym.name_line = line
     if lang in BINDING_LANGS:
         ret = node.child_by_field_name("return_type")
         if ret is not None:
@@ -3368,7 +3404,7 @@ class ChunkedParsedFile(ParsedFile):
 # Bump whenever extraction output or a cache entry's shape changes: an older
 # cache is ignored wholesale, never half-read, so an incremental build can never
 # differ from a full one. The per-version history is in git.
-PARSE_CACHE_FORMAT = 39  # 39: Scala `new X()` is a call of `X`, Kotlin `import a.b as c` records its alias, PHP calls and JS `new` record a namespaced name as written, C# `a?.M()` records its receiver, Swift `.x()` is marked an implicit member, line-based redaction rules for config, data and document files, `local` on a call of a declared local (compiled languages), Rust turbofish qualifiers inside macros, redaction of C array secrets, Jenkins parameter and Jinja defaults, SDK SecureString, wrapped kubernetes_secret maps, secrets passed by position (password fields, hash, HMAC and account calls), vendor-prefixed tokens, pairs, paren-less calls, decorated literals, comparisons, annotations, column defaults and getter bodies; 38: redaction of dotted and XML qualified keys, kubernetes_secret maps, camelCase flags, more secret-store commands, commented JWT calls; 37: redaction of qualified key names, #define, Terraform secret blocks, JWT calls, secret-manager commands, test Stripe keys, DSN passwords with @; 36: redaction of any secret-named flag, XML name/value attributes, Windows setters, pipes into secret stores, more escapes; 35: structural secret redaction (defaults, YAML subtrees, escaped tokens); 34: Kotlin `object : X by y() {}` reparse; 33: Rust lifetimes are no literal when redacting; 32: C++ `new X()` is a call of `X`; 31: C macro end_line; 30: string literals emptied in receiver heads, bases and other call facts; tokens inside names redacted; 29: preprocessor-blanked reparse (Swift/C# #if, C/C++ export macros), no keyword names; 28: default exports, TS ambient, PHP ?->, Ruby bare calls/DSL, @overload; 27: review round 3 (Swift extension kind; Rust generic impl names, type/union/macro_rules; C macros, `a::b` namespaces; Go/TS/Rust method signatures; Go func vars; Scala type/given); 26: route paths redacted, more secret rules; 25: review round 2 extraction (C/C++ operators, includes, typedefs; C# ctors, enums, members; PHP traits, enums, grouped use, include; Ruby mixins; Bash source; Swift init, protocols, modules; Java/Kotlin/Scala imports, annotations, Scala defs, Lua assigned functions); 24: 23's restriction undone (it dropped `got.extend` and zod's `inst._zod.parse`); 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
+PARSE_CACHE_FORMAT = 39  # 39: the line of a symbol's name when below its first line; Scala `new X()` is a call of `X`, Kotlin `import a.b as c` records its alias, PHP calls and JS `new` record a namespaced name as written, C# `a?.M()` records its receiver, Swift `.x()` is marked an implicit member, line-based redaction rules for config, data and document files, `local` on a call of a declared local (compiled languages), Rust turbofish qualifiers inside macros, redaction of C array secrets, Jenkins parameter and Jinja defaults, SDK SecureString, wrapped kubernetes_secret maps, secrets passed by position (password fields, hash, HMAC and account calls), vendor-prefixed tokens, pairs, paren-less calls, decorated literals, comparisons, annotations, column defaults and getter bodies; 38: redaction of dotted and XML qualified keys, kubernetes_secret maps, camelCase flags, more secret-store commands, commented JWT calls; 37: redaction of qualified key names, #define, Terraform secret blocks, JWT calls, secret-manager commands, test Stripe keys, DSN passwords with @; 36: redaction of any secret-named flag, XML name/value attributes, Windows setters, pipes into secret stores, more escapes; 35: structural secret redaction (defaults, YAML subtrees, escaped tokens); 34: Kotlin `object : X by y() {}` reparse; 33: Rust lifetimes are no literal when redacting; 32: C++ `new X()` is a call of `X`; 31: C macro end_line; 30: string literals emptied in receiver heads, bases and other call facts; tokens inside names redacted; 29: preprocessor-blanked reparse (Swift/C# #if, C/C++ export macros), no keyword names; 28: default exports, TS ambient, PHP ?->, Ruby bare calls/DSL, @overload; 27: review round 3 (Swift extension kind; Rust generic impl names, type/union/macro_rules; C macros, `a::b` namespaces; Go/TS/Rust method signatures; Go func vars; Scala type/given); 26: route paths redacted, more secret rules; 25: review round 2 extraction (C/C++ operators, includes, typedefs; C# ctors, enums, members; PHP traits, enums, grouped use, include; Ruby mixins; Bash source; Swift init, protocols, modules; Java/Kotlin/Scala imports, annotations, Scala defs, Lua assigned functions); 24: 23's restriction undone (it dropped `got.extend` and zod's `inst._zod.parse`); 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
 
 
 def cache_entry(
@@ -3408,7 +3444,7 @@ def cache_entry(
                 {
                     k: v
                     for k, v in asdict(s).items()
-                    if k not in ("refs", "frameworks", "returns", "attr_types") or v
+                    if k not in ("refs", "frameworks", "returns", "attr_types", "name_line") or v
                 }
                 for s in pf.symbols
             ],

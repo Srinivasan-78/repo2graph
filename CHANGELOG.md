@@ -68,6 +68,20 @@ makes keeping it current a release-blocking step rather than a good intention.
 - `diff --affected-tests` with a mistyped index directory is an error.
 - `repo_blast_radius` also lists tests, pytest fixture users, injectors, routes, readers, writers, type
   references and related models, and gives each row's confidence.
+- `--git-history` on a subdirectory of a checkout uses that directory's own paths (it gave other files'
+  co-change edges and authors), and names holding quotes keep their history.
+- A shallow clone's boundary commits no longer count as having written every file; the build warns.
+- `--scip` matches a definition on the line of the name, so annotated and multi-line declarations resolve.
+- A garbled or cut-off LLM or Neo4j reply, a model that cannot load or encode, and a refused `github` ref or
+  output directory are one-line errors instead of tracebacks.
+- An answer the provider cut off (length limit, mid-stream error, stream ending early) exits with status 3,
+  and is no longer used for HyDE or answer verification.
+- `build --watch` reports a failed rebuild and keeps watching.
+- File and symbol names render as written in the generated Markdown.
+- Credentials in `OLLAMA_HOST`, `GITHUB_SERVER_URL` or a Neo4j URI are refused without being printed, and are
+  removed from the recorded remote URL.
+- A clean subdirectory holding its own index is no longer recorded as dirty.
+
 - Redaction now catches many more secrets written in source code: vendor tokens recognised by
   their own prefix with no name beside them; `"password" to`/`->` pairs; UUID secrets in
   comparisons and arguments; calls without parentheses; raw, triple-quoted and other decorated
@@ -103,6 +117,9 @@ makes keeping it current a release-blocking step rather than a good intention.
   edited class attribute selects the code reading it, and an edited protocol method such as
   `__repr__` marks the selection incomplete. More selections are marked incomplete and more test
   files are selected than before.
+- `diff --affected-tests` follows a JS/TS file that exports a name it imported to that file's
+  importers, and no longer counts a guessed caller as knowing who calls a Go standard-library
+  interface method such as `Unwrap`.
 - A Python function-local import with the enclosing function's name (`def pager(): from ._impl
   import pager`) now links the call to the import, and no longer breaks calls to `pkg.pager()`.
 

@@ -1397,10 +1397,21 @@ class FakeGitProc:
         return self.returncode
 
 
+def git_log_z(*commits):
+    """`_read_git_log`'s NUL-separated output for commits given as path lists."""
+    return "".join(
+        f"\x01{n:040x}\0\0\n" + "".join(p + "\0" for p in paths) + "\0"
+        for n, paths in enumerate(commits, 1)
+    ).encode("utf8")
+
+
 def fake_git_popen(stdout: bytes, returncode: int = 0, seen=None):
-    """A Popen replacement that always yields `stdout`, recording the argv."""
+    """A Popen replacement that yields `stdout` for `git log`, recording the argv."""
+    real = subprocess.Popen
 
     def _popen(cmd, **kwargs):
+        if "log" not in cmd:  # the shallow-clone probe
+            return real(cmd, **kwargs)
         if seen is not None:
             seen.append(cmd)
         return FakeGitProc(stdout, returncode)
@@ -1410,14 +1421,14 @@ def fake_git_popen(stdout: bytes, returncode: int = 0, seen=None):
 
 def test_add_cochange_splits_git_log_on_newline_only(monkeypatch):
     """Verify add_cochange must split
-    `git log` output on "\\n" only. With core.quotepath=false git emits a path
-    containing a raw U+2028; str.splitlines() would cut that path in two so
+    `git log -z` output on NUL only. git emits a path containing a raw U+2028 as
+    it is; str.splitlines() would cut that path in two so
     neither fragment matches file_index and the CO_CHANGE edge vanishes."""
     from repo2graph.graph import Graph, add_cochange
 
     sep = "\u2028"  # U+2028 LINE SEPARATOR, as a source escape not a raw code point
     a, b = f"pkg/a{sep}x.py", "pkg/b.py"
-    log = "".join(f"{h}\n{a}\n{b}\n\n" for h in ("H1", "H2", "H3"))
+    log = "".join(f"\x01{h * 40}\0\0\n{a}\0{b}\0\0" for h in "123")
     monkeypatch.setattr("repo2graph.cochange.subprocess.Popen", fake_git_popen(log.encode("utf8")))
 
     g = Graph(Path("."), "root")
@@ -2324,7 +2335,7 @@ def test_cochange_commits_skipped_counter(monkeypatch):
 
     # 26 files in one commit
     files = [f"f{i}.py" for i in range(26)]
-    log = "H1\n" + "\n".join(files) + "\n\n"
+    log = "\x01" + "1" * 40 + "\0\0\n" + "\0".join(files) + "\0"
     monkeypatch.setattr("repo2graph.cochange.subprocess.Popen", fake_git_popen(log.encode("utf8")))
 
     g = Graph(Path("."), "root")
@@ -2819,7 +2830,7 @@ def test_add_cochange_caps_output_bytes_independent_of_commit_count(monkeypatch)
     import repo2graph.cochange as cochange_mod
     from repo2graph.graph import MAX_COCHANGE_BYTES, Graph, add_cochange
 
-    huge = b"H1\n" + b"\n".join(f"f{i}.py".encode() for i in range(3)) + b"\n\n"
+    huge = git_log_z([f"f{i}.py" for i in range(3)])
     huge += b"pad " * (MAX_COCHANGE_BYTES // 4 + 1024)  # push stdout past the cap
 
     monkeypatch.setattr(cochange_mod.subprocess, "Popen", fake_git_popen(huge))
@@ -2835,7 +2846,7 @@ def test_add_cochange_no_stat_when_output_is_within_the_byte_cap(monkeypatch):
     from repo2graph.graph import Graph, add_cochange
 
     monkeypatch.setattr(
-        cochange_mod.subprocess, "Popen", fake_git_popen(b"H1\nf0.py\nf1.py\n\n" * 3)
+        cochange_mod.subprocess, "Popen", fake_git_popen(git_log_z(*[["f0.py", "f1.py"]] * 3))
     )
     g = Graph(Path("."), "x")
     add_cochange(g, Path("."), 1, {"f0.py", "f1.py"})
@@ -2850,29 +2861,9 @@ def test_add_cochange_byte_cap_drops_trailing_partial_commit(monkeypatch):
     import repo2graph.cochange as cochange_mod
     from repo2graph.graph import Graph, add_cochange
 
-    c1 = b"H1\nf0.py\nf1.py\n\n"
+    c1 = git_log_z(["f0.py", "f1.py"])
     noise_files = [f"noise{i}.py" for i in range(30)]
-    c2 = b"H2\n" + b"\n".join(f.encode() for f in noise_files) + b"\n\n"
-    cap = len(c1) + 40
-    monkeypatch.setattr(cochange_mod, "MAX_COCHANGE_BYTES", cap)
-    monkeypatch.setattr(cochange_mod.subprocess, "Popen", fake_git_popen(c1 + c2))
-    g = Graph(Path("."), "x")
-    add_cochange(g, Path("."), 1, {"f0.py", "f1.py", *noise_files}, min_pairs=1)
-
-    co_edges = [e for e in g.edges if e["type"] == "CO_CHANGE"]
-    assert len(co_edges) == 1
-    assert co_edges[0]["src"] == "file:f0.py"
-    assert co_edges[0]["dst"] == "file:f1.py"
-
-
-def test_add_cochange_byte_cap_drops_trailing_partial_commit_crlf(monkeypatch):
-    """Ensure the cochange byte cap correctly handles Windows CRLF output (\r\n\r\n)."""
-    import repo2graph.cochange as cochange_mod
-    from repo2graph.graph import Graph, add_cochange
-
-    c1 = b"H1\r\nf0.py\r\nf1.py\r\n\r\n"
-    noise_files = [f"noise{i}.py" for i in range(30)]
-    c2 = b"H2\r\n" + b"\r\n".join(f.encode() for f in noise_files) + b"\r\n\r\n"
+    c2 = git_log_z(noise_files)
     cap = len(c1) + 40
     monkeypatch.setattr(cochange_mod, "MAX_COCHANGE_BYTES", cap)
     monkeypatch.setattr(cochange_mod.subprocess, "Popen", fake_git_popen(c1 + c2))
