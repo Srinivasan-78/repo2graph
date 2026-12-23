@@ -22,6 +22,7 @@ from ..query import Index
 from ..security import _is_secret_path
 from ..tasks import AUTO_BUILD_FORMATS as AUTO_BUILD_FORMATS
 from ..tasks import AUTO_BUILD_GITIGNORE, SECRET_RULES, build_index
+from ..viz import EDGE_TYPES, FRAMEWORK_EDGE_TYPES, REFERENCE_EDGE_TYPES
 
 # --- Guardrail constants, clamping, and token/query bounds for MCP tools.
 
@@ -82,7 +83,8 @@ MCP_MAX_PATHS = 10
 MCP_MAX_PATH_VISITED = 4000
 
 DEFAULT_PATH_EDGE_TYPES = ("CALLS", "DEFINES", "IMPORTS")
-PATH_EDGE_TYPES = frozenset({"CALLS", "DEFINES", "IMPORTS", "INHERITS", "CONTAINS", "CO_CHANGE"})
+# Every edge type a graph can hold, so a new one is followed once it has a description.
+PATH_EDGE_TYPES = frozenset({*EDGE_TYPES, *REFERENCE_EDGE_TYPES, *FRAMEWORK_EDGE_TYPES})
 
 MCP_IMPACT_HOPS = 3
 MCP_MAX_IMPACT_HOPS = 6

@@ -58,6 +58,18 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- GitHub Action: a set input is passed to the CLI even at its default, so it beats the repo's
+  config file, and `limit-policy: fail` (the default) now fails on a truncated index. `git-history`,
+  `secret-policy` and `max-call-candidates` default to blank; blank `secret-policy` still redacts
+  unless the config file asks for the stricter `exclude-file`.
+- GitHub Action: `incremental: true` with `repo:` no longer fails the build; it is ignored with a notice.
+- VS Code extension: build and status commands act on the folder the view shows; unsaved edits are
+  noted; a removed workspace folder's server is stopped; Index Status reports an incomplete or
+  damaged index.
+- `USES_FIXTURE` edges are listed in `manifest.json`, followed by `repo_path_between` when named, and
+  shown by `repo_neighbours`. Both MCP tools now cover the reference and framework edge types too.
+  Default retrieval still does not follow `USES_FIXTURE`.
+- The npm launcher's README states its version pin.
 - VS Code extension: rows for external modules are plain text instead of links that only warned, and a late reply no longer replaces the message for the file now in the editor. Docs and the CLI help now say Django `urlpatterns` routes get `ROUTES_TO` edges, and the environment variable table, the MCP `kind` filter and the module table are corrected.
 - `diff --affected-tests` no longer selects every reader of a class when only the inside of one of its methods changed, and it now follows a module-level call through a longer dotted path (`app.u.build_table()`) and a Rust associated constant initialised by a call. It also no longer misses the tests reading a field deleted beside an edited method, a PHP class constant read from the same namespace without a `use`, or an edited Rust associated constant.
 - Secrets passed by position are now redacted: passwords typed into password fields in UI tests, literals given to password hashing and verification calls, HMAC keys (Go, PHP, Ruby, Python, .NET, Rust), `create_user`, Firebase sign-in and LDAP bind passwords, and the .NET and Ruby forms of an SSM `SecureString` parameter.

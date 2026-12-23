@@ -21,6 +21,15 @@ import {
 import { isPageCommand, makeNonce, type PageCommand, renderBody, shellHtml, type Target, type ViewState } from "./core/render";
 import { buildArgs, mapArgs, parseStatus, serverArgs, statusArgs, summarizeStatus } from "./core/status";
 
+const UNSAVED_NOTE =
+  "This file has unsaved changes. The cursor's line is matched against the index of the saved file, " +
+  "so the symbol shown may not be the one under the cursor. Save the file, then rebuild the index.";
+
+/** `model` as shown for `document`: with a note while its lines may not match the index. */
+function annotate(model: Neighbourhood, document: vscode.TextDocument): Neighbourhood {
+  return document.isDirty ? { ...model, notes: [UNSAVED_NOTE, ...model.notes] } : model;
+}
+
 interface Settings {
   cli: string;
   server: string;
@@ -103,7 +112,9 @@ class Controller implements vscode.WebviewViewProvider {
   private timer: NodeJS.Timeout | undefined;
   private sequence = 0;
   private targets: Target[] = [];
-  private current: { session: Session; model: Neighbourhood } | undefined;
+  private current: { session: Session; model: Neighbourhood; document: vscode.TextDocument } | undefined;
+  /** The workspace folder the view is showing, kept while focus is not on a file. */
+  private shown: vscode.Uri | undefined;
   private building = false;
   private state: ViewState = { kind: "idle", message: "Place the cursor in a source file." };
 
@@ -135,6 +146,24 @@ class Controller implements vscode.WebviewViewProvider {
   reset(): void {
     this.dispose();
     this.current = undefined;
+    this.schedule(0);
+  }
+
+  /** Stop the servers of folders that left the workspace and drop what they showed. */
+  removeFolders(removed: readonly vscode.WorkspaceFolder[]): void {
+    for (const folder of removed) {
+      const key = folder.uri.toString();
+      this.sessions.get(key)?.dispose();
+      this.sessions.delete(key);
+      if (this.current?.session.folder.uri.toString() === key) {
+        this.current = undefined;
+      }
+      if (this.shown?.toString() === key) {
+        this.shown = undefined;
+        this.sequence++; // a reply in flight is for a folder that is gone
+        this.render({ kind: "idle", message: "Place the cursor in a source file." });
+      }
+    }
     this.schedule(0);
   }
 
@@ -183,6 +212,7 @@ class Controller implements vscode.WebviewViewProvider {
     const seq = ++this.sequence; // before any early return: it supersedes a reply in flight
     const file = editor.document.uri.fsPath;
     const session = this.sessionFor(editor.document.uri);
+    this.shown = session?.folder.uri;
     if (!session) {
       this.render({ kind: "idle", message: "This file is not in a workspace folder." });
       return;
@@ -212,8 +242,8 @@ class Controller implements vscode.WebviewViewProvider {
         this.render({ kind: "notIndexed", path: rel });
         return;
       }
-      this.current = { session, model };
-      this.render({ kind: "neighbourhood", model, elapsedMs: Date.now() - started });
+      this.current = { session, model, document: editor.document };
+      this.render({ kind: "neighbourhood", model: annotate(model, editor.document), elapsedMs: Date.now() - started });
     } catch (error) {
       if (seq !== this.sequence) {
         return;
@@ -268,13 +298,24 @@ class Controller implements vscode.WebviewViewProvider {
     await vscode.window.showTextDocument(doc, { selection: new vscode.Range(position, position), viewColumn: column });
   }
 
+  /**
+   * The folder a command acts on: the active file's, else the one the view is
+   * showing, else the only one. Says so when there is none.
+   */
   private activeSession(): Session | undefined {
     const editor = vscode.window.activeTextEditor;
-    if (editor) {
-      return this.sessionFor(editor.document.uri);
+    const folders = vscode.workspace.workspaceFolders ?? [];
+    const uri =
+      editor?.document.uri.scheme === "file"
+        ? editor.document.uri
+        : (this.shown ?? (folders.length === 1 ? folders[0].uri : undefined));
+    const session = uri && this.sessionFor(uri);
+    if (!session) {
+      void vscode.window.showWarningMessage(
+        "repo2graph: open a file in the workspace folder you mean, then run the command again.",
+      );
     }
-    const folder = vscode.workspace.workspaceFolders?.[0];
-    return folder ? this.sessionFor(folder.uri) : undefined;
+    return session;
   }
 
   async command(command: PageCommand): Promise<void> {
@@ -309,7 +350,7 @@ class Controller implements vscode.WebviewViewProvider {
             return; // the cursor moved on while this was in flight
           }
           this.current = { ...this.current, model };
-          this.render({ kind: "neighbourhood", model });
+          this.render({ kind: "neighbourhood", model: annotate(model, this.current.document) });
         }
         return;
     }
@@ -325,6 +366,9 @@ class Controller implements vscode.WebviewViewProvider {
         const navigator = await session.ready();
         const model = await navigator.at(rel, editor.selection.active.line + 1);
         if (model) {
+          if (editor.document.isDirty) {
+            void vscode.window.showWarningMessage(`repo2graph: ${UNSAVED_NOTE}`);
+          }
           return { session, node: model.node, model };
         }
       }
@@ -431,11 +475,12 @@ class Controller implements vscode.WebviewViewProvider {
     const config = settings(session.folder.uri);
     try {
       const result = await run(config.cli, statusArgs(session.indexDir, session.repoRoot), { cwd: session.repoRoot });
-      if (result.code !== 0) {
+      // A damaged index is exit code 1 with the report still on stdout.
+      if (result.code !== 0 && !result.stdout.trimStart().startsWith("{")) {
         throw new Error(result.stderr.trim() || `exit code ${result.code}`);
       }
       const summary = summarizeStatus(parseStatus(result.stdout));
-      const show = summary.status === "stale" ? vscode.window.showWarningMessage : vscode.window.showInformationMessage;
+      const show = summary.warn ? vscode.window.showWarningMessage : vscode.window.showInformationMessage;
       const choice = await show(summary.headline, "Rebuild index", "Show report");
       if (choice === "Rebuild index") {
         await this.build(true);
@@ -451,7 +496,11 @@ class Controller implements vscode.WebviewViewProvider {
 
   async build(incremental: boolean): Promise<void> {
     const session = this.activeSession();
-    if (!session || this.building) {
+    if (!session) {
+      return;
+    }
+    if (this.building) {
+      void vscode.window.showInformationMessage("repo2graph: a build is already running.");
       return;
     }
     const config = settings(session.folder.uri);
@@ -528,6 +577,9 @@ export function activate(context: vscode.ExtensionContext): void {
     ...commands.map(([id, fn]) => vscode.commands.registerCommand(id, fn)),
     vscode.window.onDidChangeTextEditorSelection(() => controller.schedule()),
     vscode.window.onDidChangeActiveTextEditor(() => controller.schedule()),
+    // Saving moves no cursor, but it is when the unsaved-changes note must go.
+    vscode.workspace.onDidSaveTextDocument(() => controller.schedule()),
+    vscode.workspace.onDidChangeWorkspaceFolders((event) => controller.removeFolders(event.removed)),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration("repo2graph")) {
         controller.reset();
