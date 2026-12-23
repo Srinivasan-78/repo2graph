@@ -2655,11 +2655,31 @@ def _value_users(
                 continue
             if f.endswith(".go"):  # `type Shape interface{ Area() float64 }` declares, never calls
                 code = re.sub(r"\binterface\s*\{[^{}]*\}", "interface{}", code)
-            hits = (_value_line(r, code, names) for r in [*rxs, _call_re([*names])])
+            regexes = [*rxs, _call_re([*names])]
+            hits = (_value_line(r, code, names) for r in regexes)
             if (ln := next(filter(None, hits), None)) is not None:
                 out.add(f"file:{f}")
                 walk.holder_lines[f].add(ln)
+                kept = code
+                if f == path and f.endswith(_JS_SOURCE_EXTS):
+                    kept = _without_own_export(code, name)
+                held = kept == code or any(_value_line(r, kept, names) for r in regexes)
+                (walk.holds if held else walk.exports).add(f)
     return out
+
+
+def _without_own_export(code: str, name: str) -> str:
+    """`code` without the CommonJS statements exporting `name` under that name
+    (`module.exports = {a, b: b}`, `exports.a = a`), what ESM writes as `export {a}`."""
+    n = re.escape(name)
+    code = re.sub(
+        rf"\b(?:module\.)?exports\.{n}[ \t]*=[ \t]*{n}[ \t]*(?=;|$)", "", code, flags=re.M
+    )
+    return re.sub(
+        r"\bmodule\.exports\s*=\s*\{[^{}]*\}",
+        lambda m: re.sub(rf"(?<=[{{,])\s*(?:{n}\s*:\s*)?{n}(?=\s*[,}}])", "", m[0]),
+        code,
+    )
 
 
 #: A class injected by FastAPI: `Depends(Pager)`, `p: Pager = Depends()`,
@@ -3517,6 +3537,9 @@ class _TestWalk:
         # Module-level lines holding a reached function's result (`CONFIG = load()`), by file.
         self.holder_lines: dict[str, set[str]] = defaultdict(set)
         self.packages: list[tuple[list[str], set[str], str]] | None = None  # `_package_importers`
+        # Files `_value_users` found holding a value, or only exporting it (CommonJS).
+        self.holds: set[str] = set()
+        self.exports: set[str] = set()
         # Reached handlers a framework calls (`@bp.route`, a Django view class), not code.
         self.registered: set[str] = set()
         for e in index.edges:
@@ -4550,15 +4573,18 @@ def _walk_held_values(
     until nothing new is found. Returns (reasons, unexpanded frontier)."""
     frontier: list[str] = []
     attr_users = _edited_attr_readers(index, walk, spans, modified, root)
-    held: set[str] = set()  # modules already reported as holding an edited value
+    held: set[str] = set()  # modules whose importers were walked
+    others: set[str] = set()  # those some other reader holds a value in
     pending, looked = near, set(near)
     for _ in range(max_hops + 1):
-        raw = _value_users(index, walk, pending, root, looked) | attr_users
-        attr_users = set()
-        raw |= _load_time_members(index, pending, root)
-        raw |= _class_attr_readers(index, walk, pending, root, spans, modified)
-        raw |= _dynamic_importers(index, pending)
-        raw |= _js_dynamic_importers(walk, pending, root)
+        raw = _value_users(index, walk, pending, root, looked)
+        other, attr_users = attr_users, set()
+        other |= _load_time_members(index, pending, root)
+        other |= _class_attr_readers(index, walk, pending, root, spans, modified)
+        other |= _dynamic_importers(index, pending)
+        other |= _js_dynamic_importers(walk, pending, root)
+        others |= {u.removeprefix("file:") for u in other if u.startswith("file:")}
+        raw |= other
         if users := {u for u in raw if u.startswith("file:")} | (raw - walk.visited):
             # Module code holds it (`HANDLERS = {"up": fmt}`): what imports that file reads it.
             files = {u.removeprefix("file:") for u in users if u.startswith("file:")}
@@ -4592,11 +4618,13 @@ def _walk_held_values(
         looked |= pending
     else:
         frontier += sorted(pending)  # still finding holders: flag the walk as unfinished
-    if not held:
+    # A module that only exports the function by its name holds nothing to warn about.
+    shown = held - (walk.exports - walk.holds - others)
+    if not shown:
         return [], frontier
     return [
-        f"{len(held)} module(s) hold an edited function in a module-level value "
-        f"({', '.join(sorted(held)[:5])}); every importer of them was walked"
+        f"{len(shown)} module(s) hold an edited function in a module-level value "
+        f"({', '.join(sorted(shown)[:5])}); every importer of them was walked"
     ], frontier
 
 
