@@ -556,7 +556,10 @@ def cmd_embed(args: argparse.Namespace) -> int | None:
     from .query import read_jsonl
 
     out = Path(args.out)
-    chunks = read_jsonl(_require_index(out, "chunks.jsonl"))
+    try:
+        chunks = read_jsonl(_require_index(out, "chunks.jsonl"))
+    except ValueError as exc:
+        raise _corrupt_index(out, exc) from None
     view = getattr(args, "embed_view", "full") or "full"
     quantize = getattr(args, "quantize", "float32") or "float32"
     dim_truncate = int(getattr(args, "dim", 0) or 0)

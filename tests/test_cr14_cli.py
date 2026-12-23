@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from repo2graph import cli_build
+from repo2graph.cli import main
 from repo2graph.lock import BuildLock
 from repo2graph.mcp import common, retrieval
 from repo2graph.mcp.server import run_tool
@@ -190,3 +191,14 @@ def test_the_server_setup_configures_does_not_import_the_projects_modules(tmp_pa
     )
     assert said.returncode == 0, said.stderr
     assert not (tmp_path / "ran").exists()
+
+
+def test_embed_names_a_corrupt_index_instead_of_a_traceback(tmp_path):
+    repo, out = tmp_path / "repo", tmp_path / "idx"
+    repo.mkdir()
+    (repo / "m.py").write_text("def f():\n    return 1\n", encoding="utf8")
+    build_index(repo, out)
+    with open(out / "agent" / "chunks.jsonl", "a", encoding="utf8") as fh:
+        fh.write("{cut short\n")
+    with pytest.raises(SystemExit, match=r"(?s)corrupt index at .*rebuild it with"):
+        main(["embed", "-o", str(out)])

@@ -60,6 +60,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 - Security: `setup` starts the MCP server with `python -P` when it uses this interpreter, so a
   project folder holding `mcp/` or `json.py` is no longer imported, and run, by the server.
+- `embed` on a damaged `chunks.jsonl` says the index is corrupt and how to rebuild it, instead of
+  printing a traceback.
 - A qualified name (`Calc.add`) with several definitions: `repo_find_symbol` lists them all, and the
   graph tools and `explain` say they answered for the first and name the others.
 - MCP `repo_search` replies cut to fit the budget no longer cite more lines than they show in the
