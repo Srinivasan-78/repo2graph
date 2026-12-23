@@ -56,6 +56,8 @@ LEAKS = [
     ("a.m", f'- (NSString *)password {{\n    return @"{X}";\n}}'),
     ("a.m", f'+ (NSString *)password\n{{\n    return @"{X}";\n}}'),
     ("a.m", f'NSString *Password(void) {{\n    return @"{X}";\n}}'),
+    ("a.m", f'[req setValue:@"{X}" forHTTPHeaderField:@"Authorization"];'),
+    ("a.m", f'[req addValue:@"Token {X}"\n    forHTTPHeaderField:@"X-Api-Key"];'),
     # a service's `pass`
     ("a.py", f'def get_smtp_pass():\n    return "{X}"'),
     ("a.go", f'func GetSmtpPass() string {{\n\treturn "{X}"\n}}'),
@@ -84,6 +86,7 @@ KEPT = [
     ("a.sh", "SECRET_NAMES=(db_password api_key)"),
     ("a.sh", 'PASSWORDS=("$A" $B)'),
     ("a.sh", "TOKENS=(alpha beta gamma)"),
+    ("a.m", f'[req setValue:@"{X}" forHTTPHeaderField:@"Content-Type"];'),
 ]
 
 

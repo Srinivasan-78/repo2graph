@@ -1155,6 +1155,9 @@ CLI_SECRET_RES = tuple(
         # Scala `"X-Api-Key" -> "X"`.
         r"""(?i)["'](?P<name>[\w-]{0,60}?(?:password|passwd|secret|token|api[-_]?key)[\w-]{0,40})["']"""
         r"""[ \t]*->[ \t]*["'](?P<value>[^"'\s]{6,1024})["']""",
+        # ObjC `[req setValue:@"X" forHTTPHeaderField:@"Authorization"]`: the name comes last.
+        r"""(?i)\b(?:set|add)Value:\s{0,30}@"(?P<value>[^"\n]{6,1024})"\s{0,30}forHTTPHeaderField:\s{0,30}"""
+        r"""@"[\w-]{0,40}?(?:authorization|api-?key|token|secret)""",
         # AWS CDK `SecretValue.unsafePlainText('X')`.
         r"""\bSecretValue\.(?:unsafePlainText|plainText)\([ \t]*["'`](?P<value>[^"'`\s]{6,1024})["'`]""",
         # Auth helpers: reqwest `.bearer_auth("X")`, `.basic_auth("u", Some("X"))`, Play
