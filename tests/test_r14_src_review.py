@@ -93,3 +93,31 @@ def test_source_forms_that_name_a_secret(path: str, source: str) -> None:
 def test_a_variable_or_dotted_name_in_quotes_stays(value: str) -> None:
     source = f'PAIRS = [("password", "{value}")]'
     assert redact_content(source, path="a.py") == (source, 0)
+
+
+@pytest.mark.parametrize(
+    ("path", "source"),
+    [
+        ("a.py", f'client.login(\n    "admin",\n    "{X}",\n)'),
+        ("a.py", f'smtp.login(\n    user,\n    "{X}")'),
+        ("a.py", f'hmac.new(\n    b"{X}",\n    msg)'),
+        ("a.js", f'crypto.createHmac(\n  "sha256",\n  "{X}"\n)'),
+        ("a.java", f'DriverManager.getConnection(\n    url,\n    "sa",\n    "{X}");'),
+        ("a.php", f"$pdo = new PDO(\n    'mysql:host=db',\n    'bob',\n    '{X}'\n);"),
+        ("a.py", f'password = (\n    os.environ.get("P")\n    or "{X}"\n)'),
+        ("a.js", f'const password = process.env.P\n  ? process.env.P\n  : "{X}";'),
+        ("a.js", f'app.use(cookieParser("{X}"));'),
+        ("a.js", f'const client = twilio(accountSid, "{X}");'),
+        ("a.rb", f'Net::SMTP.start("h", 25, "d", "bob", "{X}", :plain)'),
+        ("a.py", f'ok = cfg.password == B"{X}"'),
+    ],
+)
+def test_wrapped_and_positional_secrets(path: str, source: str) -> None:
+    out, _ = redact_content(source, path=path)
+    assert X not in out
+    assert out.count("\n") == source.count("\n")
+
+
+def test_a_wrapped_statement_takes_no_literal_of_the_next_one() -> None:
+    source = 'if password == expected:\n    mode = "Strict9Checking"\n'
+    assert redact_content(source, path="a.py") == (source, 0)

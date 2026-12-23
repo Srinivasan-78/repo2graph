@@ -1207,9 +1207,9 @@ CLI_SECRET_RES = tuple(
         r"""(?P<value>[^\s"'`|]{6,256})(?P=vq)""",
         r"""\b(?:CURLOPT_|pycurl\.)USERPWD[ \t]*(?:,|=>)[ \t]*["'][^"':\n]{1,80}:(?P<value>[^"'\s]{6,256})["']""",
         # requests/httpx: `auth=("user", "X")`, `s.auth = ("user", "X")`, `BasicAuth("user", "X")`.
-        r"""(?:\b(?:basic_|http_)?auth[ \t]*=[ \t]*(?:basic_auth)?\(|\b(?:HTTP)?(?:Basic|Digest|Proxy)Auth\()[ \t]*"""
-        r"""(?:["'][^"'\n]{0,80}["']|[\w.]{1,80}(?:\([^()\n]{0,80}\)|\[[^\[\]\n]{0,80}\])?)[ \t]*,"""
-        r"""[ \t]*["'](?P<value>[^"'\n]{6,256})["']""",
+        r"""(?:\b(?:basic_|http_)?auth\s{0,30}=\s{0,30}(?:basic_auth)?\(|\b(?:HTTP)?(?:Basic|Digest|Proxy)Auth\()\s{0,30}"""
+        r"""(?:["'][^"'\n]{0,80}["']|[\w.]{1,80}(?:\([^()\n]{0,80}\)|\[[^\[\]\n]{0,80}\])?)\s{0,30},"""
+        r"""\s{0,30}["'](?P<value>[^"'\n]{6,256})["']""",
         # PHP `define('DB_PASSWORD', 'X')`.
         r"""(?i)\bdefine\([ \t]*["'][\w.]{0,60}?(?:password|passwd|pass|secret|token|key|salt)[\w.]{0,40}["']"""
         r"""[ \t]*,[ \t]*["'](?P<value>[^"'\n]{6,256})["']""",
@@ -1218,13 +1218,13 @@ CLI_SECRET_RES = tuple(
         # The password argument of a connect call: `new PDO(dsn, "root", "X")`,
         # `pymysql.connect("host", "root", "X")`, `new Sequelize('db', 'root', 'X')`.
         r"""\b(?:new[ \t]+(?:PDO|mysqli|Sequelize)|mysqli_connect|(?:pymysql|MySQLdb|mysql\.connector"""
-        r"""|psycopg2?|pg8000)\.connect)\([ \t]*(?:["'][^"'\n]*["']|\$?[\w.]{1,80})[ \t]*,[ \t]*(?:["'][^"'\n]*["']|\$?[\w.]{1,80})[ \t]*,"""
-        r"""[ \t]*["'](?P<value>[^"'\n]{6,256})["']""",
+        r"""|psycopg2?|pg8000)\.connect)\(\s{0,30}(?:["'][^"'\n]*["']|\$?[\w.]{1,80})\s{0,30},\s{0,30}(?:["'][^"'\n]*["']|\$?[\w.]{1,80})\s{0,30},"""
+        r"""\s{0,30}["'](?P<value>[^"'\n]{6,256})["']""",
         # `r.SetBasicAuth("u", "X")`, `new UsernamePasswordAuthenticationToken("u", "X")`.
         r"""\b(?:[Ss]etBasicAuth|basicAuthentication|UsernamePasswordAuthenticationToken"""
         r"""|UsernamePasswordCredentials|PasswordAuthentication|PlainCredentials"""
-        r"""|PlainTextAuthProvider|HttpBasicAuthenticator)\([ \t]*"""
-        r"""(?:["'][^"'\n]{0,80}["']|[\w.]{1,80}(?:\([^()\n]{0,80}\)|\[[^\[\]\n]{0,80}\])?)[ \t]*,[ \t]*["'](?P<value>[^"'\n]{6,256})["']""",
+        r"""|PlainTextAuthProvider|HttpBasicAuthenticator)\(\s{0,30}"""
+        r"""(?:["'][^"'\n]{0,80}["']|[\w.]{1,80}(?:\([^()\n]{0,80}\)|\[[^\[\]\n]{0,80}\])?)\s{0,30},\s{0,30}["'](?P<value>[^"'\n]{6,256})["']""",
         # Terraform `variable "db_password" { default = "X" }`, past nested `validation {}`
         # blocks, and a heredoc default's first line.
         r"""(?i)\bvariable[ \t]+"(?P<name>[\w-]{0,60}?(?:password|passwd|secret|token|api[-_]?key|private[-_]?key)"""
@@ -1289,14 +1289,14 @@ CLI_SECRET_RES = tuple(
         _BUILDER_VALUE + r"""(?=""" + _SAME_BUILDER + _BUILDER_TYPE + r""")""",
         _BUILDER_TYPE + _SAME_BUILDER + _BUILDER_VALUE,
         # Perl `DBI->connect($dsn, 'user', 'X')`.
-        r"""\bDBI->connect\([^,()\n]{1,200},[ \t]*["'][^"'\n]*["'][ \t]*,[ \t]*["'](?P<value>[^"'\n]{6,256})["']""",
+        r"""\bDBI->connect\(\s{0,30}[^,()\n]{1,200},\s{0,30}["'][^"'\n]*["']\s{0,30},\s{0,30}["'](?P<value>[^"'\n]{6,256})["']""",
         # Positional key or password arguments: `jwt.encode(p, "X")`, `hmac.new(b"X", ...)`,
         # `smtp.login("u", "X")`, `new NetworkCredential("u", "X")`, `.auth().basic("u", "X")`.
-        r"""\bcreateHmac\([ \t]*["'][^"'\n]{1,40}["'][ \t]*,[ \t]*["'](?P<value>[^"'\s]{6,1024})["']""",
-        r"""\b(?:hmac\.new|Fernet|AES\.new|DES3?\.new)\([ \t]*b?["'](?P<value>[^"'\s]{6,1024})["']""",
-        r"""(?:\.login|\bNetworkCredential|\.basic|\.preemptive\(\)\.basic)\([ \t]*"""
-        r"""(?:["'][^"'\n]{0,120}["']|[\w.]{1,80}(?:\[[^\]\n]{0,60}\])?)[ \t]*,"""
-        r"""[ \t]*["'](?P<value>[^"'\n]{6,256})["']""",
+        r"""\bcreateHmac\(\s{0,30}["'][^"'\n]{1,40}["']\s{0,30},\s{0,30}["'](?P<value>[^"'\s]{6,1024})["']""",
+        r"""\b(?:hmac\.new|Fernet|AES\.new|DES3?\.new)\(\s{0,30}b?["'](?P<value>[^"'\s]{6,1024})["']""",
+        r"""(?:\.login|\bNetworkCredential|\.basic|\.preemptive\(\)\.basic)\(\s{0,30}"""
+        r"""(?:["'][^"'\n]{0,120}["']|[\w.]{1,80}(?:\[[^\]\n]{0,60}\])?)\s{0,30},"""
+        r"""\s{0,30}["'](?P<value>[^"'\n]{6,256})["']""",
         r"""\.(?:load|getKey)\([^()\n]{0,120}"(?P<value>[^"\s]{6,256})"\.toCharArray\(\)""",
         # Devise `config.pepper = 'X'`.
         r"""\.pepper[ \t]*=[ \t]*["'](?P<value>[^"'\s]{6,1024})["']""",
@@ -1366,10 +1366,10 @@ CLI_SECRET_RES = tuple(
         # `EMAIL_HOST_PASSWORD = 'xkqz plmw rtyb vncd'`.
         r"""(?i:password|passwd|pass|pwd)\w{0,20}["']?[ \t]*[:=][ \t]*["'](?P<value>[a-z]{4}(?: [a-z]{4}){3})["']""",
         # Go `smtp.PlainAuth("", user, "X", host)`, `gomail.NewDialer(host, 587, user, "X")`.
-        r"""\bPlainAuth\([ \t]*"[^"\n]*"[ \t]*,[ \t]*(?:"[^"\n]*"|[\w.]{1,80})[ \t]*,[ \t]*"(?P<value>[^"\n]{6,256})\"""",
-        r"""\bNewDialer\([^,\n]{1,120},[^,\n]{1,40},[^,\n]{1,120},[ \t]*"(?P<value>[^"\n]{6,256})\"""",
+        r"""\bPlainAuth\(\s{0,30}"[^"\n]*"\s{0,30},\s{0,30}(?:"[^"\n]*"|[\w.]{1,80})\s{0,30},\s{0,30}"(?P<value>[^"\n]{6,256})\"""",
+        r"""\bNewDialer\([^,\n]{1,120},[^,\n]{1,40},[^,\n]{1,120},\s{0,30}"(?P<value>[^"\n]{6,256})\"""",
         # JDBC `DriverManager.getConnection(url, "user", "X")`.
-        r"""\bgetConnection\([^,()\n]{1,300},[ \t]*"[^"\n]{0,80}",[ \t]*"(?P<value>[^"\n]{6,256})\"""",
+        r"""\bgetConnection\(\s{0,30}[^,()\n]{1,300},\s{0,30}"[^"\n]{0,80}",\s{0,30}"(?P<value>[^"\n]{6,256})\"""",
         # A literal fallback or branch: `api_key = args.api_key or "X"`, `opts.apiKey ?? "X"`,
         # `isProd ? "X" : "dev"`, Rust `env::var("P").unwrap_or("X".to_string())`.
         r"""(?i)(?<![\w.$])(?P<name>[\w.$]{0,40}?(?:password|passwd|(?<![a-z])pass(?![a-z])|pwd|secret|token|api_?key)\w{0,40})["'\]]?[ \t]*(?::=|=)(?!=)[ \t]*(?!["'`])"""
@@ -3275,6 +3275,7 @@ _CONTEXT_REFERENCE_RE = re.compile(
     # algorithm and encoding names: `PBKDF2WithHmacSHA256`, `aes-256-gcm`, `base64`
     r"|^(?i:pbkdf2|hmac|sha|aes|rsa|md5|ecdsa|hs|rs|es|utf|base|oauth)[-_]?\d*(?:(?i:with)\w+|[-_][\w-]+)?$"
 )
+_STRING_PREFIX_RE = re.compile(r"(?:(?<!\w)[brfuBRFU]{1,2}|@)$")
 _DOLLAR_NAME_RE = re.compile(r"\$[A-Za-z_]\w*")
 #: Separators of a name's parts: `db-credentials`, `auth.token.v2`, `/api/v1/token`.
 _LABEL_SPLIT_RE = re.compile(r"[-_./:|,= ]+|\\")
@@ -3329,7 +3330,7 @@ _CONTEXT_MESSAGE_RE = re.compile(
 _CONTEXT_KEY_LITERAL_RE = re.compile(r"[\w.:-]*")
 #: Where a value sits: after an operator, an opener, or a `(` attached to its callee. A
 #: backticked one only after those attached forms, since prose quotes names in backticks.
-_VALUE_BEFORE_RE = re.compile(r"(?:[=:,\[{(+?]|<-|\|\||\breturn|\beq)$")
+_VALUE_BEFORE_RE = re.compile(r"(?:[=:,\[{(+?]|<-|\|\||\breturn|\beq|\bor)$")
 _BACKTICK_BEFORE_RE = re.compile(r"(?:[=:\[{]|\w\()$")
 _VALUE_AFTER_RE = re.compile(r"[=!]==?|\.(?:equals|to_string|into|toCharArray)\b")
 #: `Addr: "..."`, `encoding="..."`: the literal belongs to the field or keyword before it.
@@ -3345,6 +3346,9 @@ _COMMENT_LINE_RE = re.compile(
 #: A name that makes a passphrase of a hyphenated value.
 _PASSWORD_WORD_RE = re.compile(r"(?i)passw|passphrase|pwd")
 _CONTEXT_REACH = 200
+#: A statement that goes on: a line ending on an operator, or the next one starting with one.
+_OPEN_END_RE = re.compile(r"(?:\|\||\?\?|[ \t]\?|=|\+|\bor)[ \t]*\r?$")
+_CARRIED_ON_RE = re.compile(r"[ \t]*(?:\|\||\?|:(?!:)|\+|or\b)")
 _CONTEXT_SPAN_CHARS = 4000
 
 
@@ -3440,8 +3444,8 @@ def _context_literal(text: str, m: re.Match[str]) -> tuple[int, int] | None:
     # a backticked value shares its line with what precedes it: a wrapped one is prose
     before = text[max(0, m.start() - 60) : m.start()].rstrip(" \t" if group == "b" else None)
     after = text[m.end() : m.end() + 16].lstrip()
-    if before[-1:] in ("b", "r", "f", "u", "@"):  # `b"X"`, `@"X"`
-        before = before[:-1].rstrip(" \t")
+    if prefix := _STRING_PREFIX_RE.search(before):  # `b"X"`, `@"X"`
+        before = before[: prefix.start()].rstrip(" \t")
     body = before.endswith("=>") and _EXPRESSION_PROPERTY_RE.search(before) is not None
     if before.endswith("=>") and not body:
         return None  # `(token) => "x"` returns it; hash rockets have their own rule
@@ -3516,6 +3520,22 @@ def _context_line_spans(text: str, start: int, end: int, names: list[int]) -> li
     return out
 
 
+def _statement_end(text: str, start: int, end: int) -> int:
+    """`end`, moved past the lines the statement on `text[start:end]` wraps onto."""
+    for _ in range(4):
+        if end >= len(text):
+            break
+        nl = text.find("\n", end + 1)
+        nl = len(text) if nl < 0 else nl
+        if not (
+            _OPEN_END_RE.search(text, max(start, end - 8), end)
+            or _CARRIED_ON_RE.match(text, end + 1, nl)
+        ):
+            break
+        end = nl
+    return end
+
+
 def _context_spans(text: str) -> list[tuple[str, int, int]]:
     spans: list[tuple[int, int]] = []
     scanned = 0  # bracket bodies already read
@@ -3526,7 +3546,7 @@ def _context_spans(text: str) -> list[tuple[str, int, int]]:
         names = _context_names(line)
         if not names:
             continue
-        spans += _context_line_spans(text, start, end, names)
+        spans += _context_line_spans(text, start, _statement_end(text, start, end), names)
         opener = _context_opener(line, names[0]) if start >= scanned else None
         if opener is not None:
             body, scanned = _context_body(text, start + opener)
@@ -4136,6 +4156,10 @@ _POSITIONAL_SECRETS: tuple[tuple[tuple[str, ...], re.Pattern[str], int | _Picker
         (("simple_bind",), r"\bsimple_bind(?:_s)?", 1),
         (("ldap_bind",), r"\bldap_bind", 2),
         (("put_parameter",), r"\bput_parameter", _secure_parameter),
+        # Cookie signing, Twilio's auth token, Ruby's `Net::SMTP.start(host, port, helo, user, x)`.
+        (("cookieparser",), r"\bcookieParser", 0),
+        (("twilio",), r"(?<![\w.])twilio", 1),
+        (("smtp.start",), r"\bSMTP\.start", 4),
     )
 )
 #: Capybara, which needs no parentheses.

@@ -58,6 +58,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- A password argument is now redacted when the call's arguments wrap onto more lines, and so is a fallback after `or` or in a wrapped `? :` expression.
+- The secret passed to `cookieParser`, `twilio` and Ruby's `Net::SMTP.start` by position is now redacted.
 - Passwords after a `b`, `r`, `u` or `@` string prefix, assigned with R's `<-`, set as an Elixir module attribute, or far before the name they are compared with are now redacted.
 - A quoted secret shaped like `$Name` or a dotted path, with letters that are no words, is now redacted.
 - A secret written inside an exported JS or TS function, class or default object no longer stays in the parse cache as a module name or as the text of an import.
