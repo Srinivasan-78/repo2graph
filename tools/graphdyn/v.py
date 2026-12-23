@@ -1,0 +1,17 @@
+exec(open('SCRATCH/graphdyn/p2.py').read().split('other=')[0])
+L={"src/logger.js":"export function flush(){}\n"}
+case("3 js noimport samedir",{**L,"src/u.js":"export function run(logger){ logger.flush(); }\n"},"src/u")
+case("3 js noimport otherdir",{**L,"a/u.js":"export function run(logger){ logger.flush(); }\n"},"a/u")
+case("3 js default import",{"src/api.js":"export default class A {}\nexport function f(){}\n","src/u.js":"import api from './api';\nexport function run(api){ api.f(); }\n"},"src/u")
+P={"pkg/__init__.py":"","pkg/config.py":"def load_all():\n    pass\n"}
+case("3 py method param",{**P,"main.py":"from pkg import config\nclass C:\n    def run(self, config):\n        config.load_all()\n"})
+case("3 py with target",{**P,"main.py":"from pkg import config\ndef run():\n    with open('x') as config:\n        config.load_all()\n"})
+case("3 py lambda",{**P,"main.py":"from pkg import config\ndef run(x):\n    return map(lambda config: config.load_all(), x)\n"})
+case("5 php implements method",{"L/R.php":"<?php\nnamespace App\\L;\ninterface Renders {}\n","W/U.php":"<?php\nnamespace App\\W;\nuse App\\L\\Renders as R;\nclass U implements R {}\n"},"W/U")
+case("5 php no psr4",{"lib/x.php":"<?php\nnamespace App\\Lib;\nclass Client { function ping(){} }\n","web/y.php":"<?php\nuse App\\Lib\\Client as BaseClient;\nclass U extends BaseClient { function run(){ parent::ping(); $this->ping(); } }\n"},"web/y")
+case("6 rb zsuper in singleton",{"a.rb":"class B\n  def self.make\n  end\nend\nclass C < B\n  def self.make\n    super\n  end\nend\n"},"a.rb::C")
+case("6 rb ext base",{"a.rb":"class C < ActiveRecord::Base\n  def save\n    super\n  end\nend\n"},"a.rb::C")
+case("7 module.exports = named function",{"mod.js":"module.exports = function name(){};\n","main.js":"const x = require('./mod');\nfunction run(){ x(); }\n","o.js":"function x(){}\n"})
+case("7 exports.g alias",{"mod.js":"function f(){}\nexports.g = f;\n","main.js":"const m = require('./mod');\nfunction run(){ m.g(); }\n","o.js":"function g(){}\n"})
+case("8 import os as f",{"a.py":"def f():\n    pass\ndef run():\n    import os as f\n    f()\n"},"a.py::run")
+case("8 ts nested",{"a.ts":"function a() { function f() {} }\nfunction run() { f(); }\n","b.ts":""},"a.ts::run")

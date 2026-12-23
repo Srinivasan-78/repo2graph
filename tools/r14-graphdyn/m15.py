@@ -1,0 +1,11 @@
+from h import *
+T=("CALLS","INHERITS")
+case("rb X::",{"z.rb":"class Client\n  def self.build; end\nend\nmodule Errors\n  class Base; end\nend\n","a.rb":"def run\n  HTTP::Client.build\nend\nclass E < ActiveModel::Errors::Base\nend\n"},types=T)
+case("rb X:: deep",{"z.rb":"class Base\n  def self.connection; end\nend\n","a.rb":"def run\n  ActiveRecord::Base.connection\nend\nclass E < ActiveRecord::Base\nend\n"},types=T)
+case("php ns ext",{"z.php":"<?php\nnamespace Z;\nclass Client { static function build(){} }\n","a.php":"<?php\nfunction run(){ \\Vendor\\Client::build(); Vendor\\Client::build(); }\nclass E extends \\Vendor\\Client {}\n"},types=T)
+case("py ext",{"z.py":"class Client:\n    @staticmethod\n    def build(): pass\n","a.py":"import http_lib\nfrom vendor import Client as C\ndef run():\n    http_lib.Client.build()\n    C.build()\nclass E(http_lib.Client): pass\n"},types=T)
+case("js ext",{"z.js":"export class Client { static build(){} }\n","a.js":"import * as h from 'http-lib';\nimport {Client as C} from 'vendor';\nexport function run(){ h.Client.build(); C.build() }\nexport class E extends h.Client {}\n"},types=T)
+case("js ext same name import",{"z.js":"export class Client { static build(){} }\nexport function Router(){}\n","a.js":"import {Client, Router} from 'vendor';\nexport function run(){ Client.build(); new Client(); Router() }\nexport class E extends Client {}\n"},types=T)
+case("js require ext same name",{"z.js":"function Router(){}\nfunction debounce(){}\nmodule.exports={Router,debounce}\n","a.js":"const {Router} = require('express');\nconst debounce = require('lodash/debounce');\nfunction run(){ Router(); debounce() }\n"},types=T)
+case("js global ext",{"z.js":"export class Map { get(){} }\nexport function fetch(){}\n","a.js":"export function run(){ new Map(); fetch() }\nexport class E extends Error {}\n"},types=T)
+case("py ext same name",{"z.py":"class Path: \n    def exists(self): pass\ndef sleep(): pass\n","a.py":"from pathlib import Path\nfrom time import sleep\ndef run():\n    Path('x').exists()\n    sleep(1)\nclass P(Path): pass\n"},types=T)

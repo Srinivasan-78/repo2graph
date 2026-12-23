@@ -1,0 +1,8 @@
+import sys
+sys.path.insert(0,"/home/user/wt/rev-sec")
+from repo2graph.security import _is_secret_path, SECRET_EXACT_NAMES, SECRET_PATH_SUFFIXES
+names=sorted(SECRET_EXACT_NAMES)+list(SECRET_PATH_SUFFIXES)+[".env",".env.local",".env.production","env.production","prod.env","app.env",".envrc","production.tfvars","terraform.tfstate","terraform.tfstate.backup","x.pem","server.key","x.p12","x.pfx","x.jks","x.keystore","secrets.yaml","secrets.yml","secret.toml","credentials","credentials.json","secrets/db.txt","credentials/a.json",".ssh/config",".aws/config","appsettings.Production.json","service-account.json","x-firebase-adminsdk-1.json","my.ovpn",".netrc.bak",".NPMRC","x.kdbx","x.ppk",".pgpass.orig","vault-password.txt","vault_password.txt",".vault_password",".vault_pass.txt","vault-pass","api-key.txt","API_KEY.TXT","ApiKey.txt","token.json","Tokens.JSON","passwords.txt","passwd","master.key","gradle.properties","settings.xml","auth.json","auth.toml",".htpasswd.bak","htpasswd.old","secret.env",".env-prod",".env_prod","env.prod","dot.env","config.env",".env.example",".secrets",".secret",".dockerconfigjson",".dev.vars",".flaskenv","rclone.conf","sftp.json","wg0.conf","netrc","shadow.bak","Shadow","SHADOW","kubeconfig.yaml","my.kubeconfig","prod-kubeconfig","secrets.env.example","Web.Config","WEB.CONFIG","ID_RSA","Id_Rsa.bak","PROD.ENV",".Env",".ENV.PRODUCTION","X.PEM","SERVER.KEY","NuGet.Config","Web.Release.config","wp-config.PHP","secrets.tfvars","a.auto.tfvars","override.tfvars"]
+for n in names:
+    for v in dict.fromkeys([n, n.upper(), n.title()]):
+        if not _is_secret_path("x/"+v): print("NOSKIP", v, end=" | ")
+    

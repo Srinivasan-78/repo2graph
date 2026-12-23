@@ -1,0 +1,10 @@
+from h import *
+case("py base value",{"db.py":"from sqlalchemy.orm import declarative_base\nBase = declarative_base()\n","legacy/base.py":"class Base:\n    def save(self): pass\n","app/m.py":"from db import Base\nclass User(Base):\n    def go(self):\n        self.save()\n        super().save()\n"})
+case("py base namedtuple / alias",{"lib/mod.py":"Point = namedtuple('Point','x y')\n","z/p.py":"class Point:\n    def norm(self): pass\n","main.py":"from lib.mod import Point\nclass P3(Point):\n    def f(self): self.norm()\n"})
+case("js base value",{"lib/mod.js":"export const Base = mixin(Object);\n","zzz/o.js":"export class Base { save(){} }\n","app/m.js":"import {Base} from '../lib/mod';\nexport class U extends Base { go(){ this.save(); super.save(); } }\n"})
+case("js new value",{"lib/mod.js":"export const Client = make();\n","zzz/o.js":"export class Client { send(){} }\n","app/m.js":"import {Client} from '../lib/mod';\nexport function run(){ const c = new Client(); c.send(); Client.send() }\n"})
+case("py ctor value",{"lib/mod.py":"Client = make_client_class()\n","zzz/o.py":"class Client:\n    def send(self): pass\n","app/m.py":"from lib.mod import Client\ndef run():\n    c = Client()\n    c.send()\n\ndef run2():\n    Client.send(None)\n"})
+case("py typed value",{"lib/mod.py":"Client = make_client_class()\n","zzz/o.py":"class Client:\n    def send(self): pass\n","app/m.py":"from lib.mod import Client\ndef run(c: Client):\n    c.send()\n"})
+case("py external reexport base",{"compat.py":"try:\n    from urllib.parse import Base\nexcept ImportError:\n    Base = None\n","zzz/o.py":"class Base:\n    def save(self): pass\n","m.py":"from compat import Base\nclass U(Base):\n    def go(self): self.save()\n"})
+case("export as",{"lib/mod.js":"const q = wrap(x);\nexport { q as f };\n","app/main.js":"import {f} from '../lib/mod';\nexport function run(){ f() }\n"})
+case("cjs esm .mjs specifier",{"lib/mod.mts":"export function f(){}\n","app/main.mts":"import {f} from '../lib/mod.mjs';\nexport function run(){ f() }\n"})

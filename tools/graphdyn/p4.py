@@ -1,0 +1,7 @@
+exec(open('SCRATCH/graphdyn/p2.py').read().split('other=')[0])
+case("py base",{"z.py":"class Base:\n    pass\n","pkg/__init__.py":"","pkg/mod.py":"Base = make()\n","pkg/main.py":"from .mod import Base\nclass C(Base):\n    pass\n"},"pkg/main")
+case("js base",{"z/o.js":"export class Base {}\n","lib/mod.js":"export const Base = makeBase();\n","app/main.js":"import {Base} from '../lib/mod';\nexport class C extends Base {}\n"},"app/main")
+case("py ctor",{"z.py":"class K:\n    pass\n","pkg/__init__.py":"","pkg/mod.py":"K = namedtuple('K','a')\n","pkg/main.py":"from .mod import K\ndef run():\n    K()\n"},"pkg/main")
+case("js ctor",{"z/o.js":"export class K {}\n","lib/mod.js":"export const K = mk();\n","app/main.js":"import {K} from '../lib/mod';\nexport function run(){ new K(); }\n"},"app/main")
+case("py member",{"z.py":"def f():\n    pass\n","pkg/__init__.py":"","pkg/mod.py":"f = make()\n","pkg/main.py":"from . import mod\ndef run():\n    mod.f()\n"},"pkg/main")
+case("js member",{"z/o.js":"export function f(){}\nexport class Q { f(){} }\n","lib/mod.js":"export const f = mk();\n","app/main.js":"import * as m from '../lib/mod';\nexport function run(){ m.f(); }\n"},"app/main")

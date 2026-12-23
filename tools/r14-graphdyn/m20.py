@@ -1,0 +1,11 @@
+from h import *
+T=("CALLS","INHERITS")
+case("same-named files",{"a/utils.py":"def f(): pass\n","b/utils.py":"def f(): pass\n","b/main.py":"from utils import f\ndef run():\n    f()\n","a/__init__.py":""},types=T)
+case("stdlib vs nested module",{"pkg/__init__.py":"","pkg/logging.py":"def getLogger(n): pass\n","pkg/m.py":"import logging\ndef run():\n    logging.getLogger('x')\n"},types=T)
+case("class body call",{"a.py":"def f(): pass\nclass C:\n    def f(self): pass\n    x = f(None)\n"},types=T)
+case("dataclass field shadow",{"a.py":"def helper(): pass\nclass C:\n    def run(self, helper):\n        helper()\n"},types=T)
+case("conditional class",{"a.py":"import sys\nif sys:\n    class B:\n        def m(self): pass\nelse:\n    class B:\n        def m(self): pass\nclass C(B):\n    def r(self): self.m()\n"},types=T)
+case("closure value call",{"z.py":"def cb(): pass\n","a.py":"def mk(cb):\n    def run():\n        cb()\n    return run\n"},types=T)
+case("comprehension/lambda param",{"z.py":"def cb(): pass\n","a.py":"def r(xs):\n    [cb() for cb in xs]\n    (lambda cb: cb())(1)\n    for cb in xs: cb()\n"},types=T)
+case("ts mixins",{"a.ts":"export class A { m(){} }\nexport const M = (B:any) => class extends B {}\nexport class C extends M(A) { r(){ this.m() } }\n","b.ts":"export function M(){}\n"},types=T)
+case("ts generic param named like class",{"z.ts":"export class T { go(){} }\n","a.ts":"export function r<T extends Q>(x: T){ x.go() }\n"},types=T)

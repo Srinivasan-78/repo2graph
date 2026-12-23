@@ -1,0 +1,1 @@
+exec(open("g1.py").read().split("U = {")[0].replace('_ = binding.Default(); Default()', '_ = binding.Other(); Default()').replace('func Default() int { return 7 }\\n', 'func Default() int { return 7 }\\nfunc Other() int { return 8 }\\n'))
