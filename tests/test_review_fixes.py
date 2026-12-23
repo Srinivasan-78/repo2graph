@@ -15,7 +15,7 @@ from repo2graph import cli, fetch
 from repo2graph.chunks import iter_chunks
 from repo2graph.config import ConfigError
 from repo2graph.config import load as load_config
-from repo2graph.discovery import matches_any
+from repo2graph.discovery import discover, matches_any
 from repo2graph.doctor import check_artifact_integrity, check_permissions
 from repo2graph.export import dump_all
 from repo2graph.graph import build
@@ -377,3 +377,11 @@ def test_doctor_does_not_write_through_a_planted_link(tmp_path):
         pytest.skip("cannot create a symlink here")
     assert check_permissions(target).status == "ok"
     assert victim.read_text(encoding="utf8") == "precious"
+
+
+def test_a_junction_loop_in_a_git_tree_lists_each_file_once(tmp_path):
+    (tmp_path / "a.py").write_text("A = 1\n", encoding="utf8")
+    if subprocess.run(["git", "-C", str(tmp_path), "init", "-q"], capture_output=True).returncode:
+        pytest.skip("git unavailable")
+    _link_dir(tmp_path / "loop", tmp_path)
+    assert [rel for rel, _ in discover(tmp_path) if rel.endswith(".py")] == ["a.py"]

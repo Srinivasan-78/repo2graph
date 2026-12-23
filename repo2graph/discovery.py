@@ -477,16 +477,25 @@ def _say_nothing(message: str) -> None:
 def _drop_linked_out(
     candidates: list[tuple[str, Path]], root: Path, stats: dict[str, Any] | None
 ) -> list[tuple[str, Path]]:
-    """`candidates` without those reached through a directory link out of `root`."""
+    """`candidates` without those reached through a directory link: one out of `root`
+    leaks, and one back into it lists the same files again (a junction loop, many times)."""
     real_root = Path(os.path.realpath(root))
     inside: dict[Path, bool] = {}
+    linked: dict[Path, bool] = {root: False}
+
+    def _linked(folder: Path) -> bool:
+        if folder not in linked:
+            linked[folder] = _linked(folder.parent) or _is_dir_link(str(folder))
+        return linked[folder]
+
     kept = []
     for rp, abspath in candidates:
         parent = abspath.parent
         if parent not in inside:
             inside[parent] = Path(os.path.realpath(parent)).is_relative_to(real_root)
         if inside[parent]:
-            kept.append((rp, abspath))
+            if not _linked(parent):  # as the walk, which never enters one
+                kept.append((rp, abspath))
         elif stats is not None:
             stats["skipped_outside"] = stats.get("skipped_outside", 0) + 1
     return kept
