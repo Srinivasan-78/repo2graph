@@ -772,6 +772,8 @@ class ParsedFile:
     import_lines: list[int] = field(default_factory=list)
     # "timeout" or "crash" when the parse worker gave up on this file (#81).
     parse_skipped: str = ""
+    # Redaction found a secret in the file: its chunks are scrubbed of it too.
+    has_secrets: bool = False
 
 
 def _js_member_assignment(src: bytes, node: Node) -> tuple[str, str] | None:
@@ -1502,55 +1504,80 @@ def _used_as_code(text: str, value: str) -> bool:
     )
 
 
-def _found_secrets(source: bytes, lang: str) -> list[str]:
-    """What redacting the whole file takes out of it."""
+def _found_secrets(source: bytes, lang: str) -> tuple[list[str], list[str]]:
+    """What redacting the whole file takes out of it: `(secrets, named)`, the second being
+    those the file also writes as a name, which stay where they stand as one."""
     text = source.decode("utf-8", errors="replace")
     spans = scan_content_secrets(text, "x.tf" if lang == "hcl" else "")
     found = {text[a:b].strip().strip("\"'`") for _type, a, b in spans}
     # longest first: a secret inside another must not leave the rest behind
-    return sorted(
-        (v for v in found if len(v) >= _MIN_SCRUBBED and not _used_as_code(text, v)),
-        key=len,
-        reverse=True,
-    )
+    ordered = sorted((v for v in found if len(v) >= _MIN_SCRUBBED), key=len, reverse=True)
+    named = [v for v in ordered if _used_as_code(text, v)]
+    return [v for v in ordered if v not in named], named
 
 
-def _without(value: Any, secrets: list[str]) -> Any:
-    """`value` (a string, or lists and dicts of them) with every one of `secrets` removed."""
+#: Where text is data, not code: a string literal or a comment (an unclosed one to its end).
+_TEXTUAL_RE = re.compile(
+    r'''"""(?s:.*?)(?:"""|\Z)|'{3}(?s:.*?)(?:'{3}|\Z)|"(?:\\.|[^"\\\n])*+"?|'(?:\\.|[^'\\\n])*+'?'''
+    r"""|`(?:\\.|[^`\\])*+`?|(?:#|//)[^\n]*+|/\*(?s:.*?)(?:\*/|\Z)"""
+)
+
+
+def _replace(text: str, secrets: list[str]) -> str:
+    for secret in secrets:
+        if secret not in text:
+            continue
+        if _NAME_RE.fullmatch(secret):  # not inside a longer name
+            text = re.sub(rf"(?<![A-Za-z0-9_]){secret}(?![A-Za-z0-9_])", "[REDACTED]", text)
+        else:
+            text = text.replace(secret, "[REDACTED]")
+    return text
+
+
+def _without(value: Any, secrets: list[str], named: list[str]) -> Any:
+    """`value` (a string, or lists and dicts of them) with every one of `secrets` removed,
+    and `named` removed from the literals and comments in it."""
     if isinstance(value, str):
-        for secret in secrets:
-            if secret not in value:
-                continue
-            if _NAME_RE.fullmatch(secret):  # not inside a longer name
-                value = re.sub(rf"(?<![A-Za-z0-9_]){secret}(?![A-Za-z0-9_])", "[REDACTED]", value)
-            else:
-                value = value.replace(secret, "[REDACTED]")
+        value = _replace(value, secrets)
+        if any(n in value for n in named):
+            value = _TEXTUAL_RE.sub(lambda m: _replace(m[0], named), value)
         return value
     if isinstance(value, list):
-        return [_without(v, secrets) for v in value]
+        return [_without(v, secrets, named) for v in value]
     if isinstance(value, dict):
-        return {k: _without(v, secrets) for k, v in value.items()}
+        return {k: _without(v, secrets, named) for k, v in value.items()}
     return value
+
+
+def file_scrubber(text: str, lang: str) -> Callable[[str], str]:
+    """For a file the parser found secrets in: removes them from any text cut from it."""
+    secrets, named = _found_secrets(text.encode("utf-8", errors="replace"), lang)
+    return lambda cut: _without(cut, secrets, named)
 
 
 def _scrub_parsed(parsed: ParsedFile, source: bytes, redact: bool) -> ParsedFile:
     """A fragment cut from its file has lost the context that marks a secret, so what the
     whole file's redaction found leaves every string that will be written."""
-    secrets = _found_secrets(source, parsed.lang) if redact else []
+    secrets, named = _found_secrets(source, parsed.lang) if redact else ([], [])
+    if not secrets and not named:
+        return parsed
+    parsed.has_secrets = True
     # an imported path or name is already redacted in its own statement, and names an edge
     imported = {v for d in parsed.import_details for v in (d.module, d.name, d.alias)}
+    named += [v for v in secrets if v in imported]
     secrets = [v for v in secrets if v not in imported]
-    if not secrets:
-        return parsed
     for sym in parsed.symbols:
         for name, value in vars(sym).items():
-            setattr(sym, name, _without(value, secrets))
-    parsed.imports = _without(parsed.imports, secrets)
+            if name == "docstring":  # all of it is a comment or a literal
+                sym.docstring = _without(value, secrets + named, [])
+            else:
+                setattr(sym, name, _without(value, secrets, named))
+    parsed.imports = _without(parsed.imports, secrets, [])
     for detail in parsed.import_details:
-        detail.raw = _without(detail.raw, secrets)
-        detail.module = _without(detail.module, secrets)
-        detail.name = _without(detail.name, secrets)
-        detail.alias = _without(detail.alias, secrets)
+        detail.raw = _without(detail.raw, secrets, [])
+        detail.module = _without(detail.module, secrets, [])
+        detail.name = _without(detail.name, secrets, [])
+        detail.alias = _without(detail.alias, secrets, [])
     return parsed
 
 
@@ -3526,7 +3553,7 @@ class ChunkedParsedFile(ParsedFile):
 # cache is ignored wholesale, never half-read, so an incremental build can never
 # differ from a full one. The per-version history is in git.
 # Also in 39: imports and literals of malformed input (unclosed quotes and comments) are read once; values holding the other quote, cmd `set "K=v"` and
-# `curl -u` passwords are redacted in literals.
+# `curl -u` passwords are redacted in literals; `has_secrets` marks a file whose chunks are scrubbed.
 PARSE_CACHE_FORMAT = 39  # 39: what redacting a whole file finds leaves every parsed string, HCL block names never take strings from a block's body, HCL docstrings no longer cross an earlier attribute; the line of a symbol's name when below its first line; Scala `new X()` is a call of `X`, Kotlin `import a.b as c` records its alias, PHP calls and JS `new` record a namespaced name as written, C# `a?.M()` records its receiver, Swift `.x()` is marked an implicit member, line-based redaction rules for config, data and document files, `local` on a call of a declared local (compiled languages), Rust turbofish qualifiers inside macros, redaction of C array secrets, Jenkins parameter and Jinja defaults, SDK SecureString, wrapped kubernetes_secret maps, secrets passed by position (password fields, hash, HMAC and account calls), vendor-prefixed tokens, pairs, paren-less calls, decorated literals, comparisons, annotations, column defaults and getter bodies; 38: redaction of dotted and XML qualified keys, kubernetes_secret maps, camelCase flags, more secret-store commands, commented JWT calls; 37: redaction of qualified key names, #define, Terraform secret blocks, JWT calls, secret-manager commands, test Stripe keys, DSN passwords with @; 36: redaction of any secret-named flag, XML name/value attributes, Windows setters, pipes into secret stores, more escapes; 35: structural secret redaction (defaults, YAML subtrees, escaped tokens); 34: Kotlin `object : X by y() {}` reparse; 33: Rust lifetimes are no literal when redacting; 32: C++ `new X()` is a call of `X`; 31: C macro end_line; 30: string literals emptied in receiver heads, bases and other call facts; tokens inside names redacted; 29: preprocessor-blanked reparse (Swift/C# #if, C/C++ export macros), no keyword names; 28: default exports, TS ambient, PHP ?->, Ruby bare calls/DSL, @overload; 27: review round 3 (Swift extension kind; Rust generic impl names, type/union/macro_rules; C macros, `a::b` namespaces; Go/TS/Rust method signatures; Go func vars; Scala type/given); 26: route paths redacted, more secret rules; 25: review round 2 extraction (C/C++ operators, includes, typedefs; C# ctors, enums, members; PHP traits, enums, grouped use, include; Ruby mixins; Bash source; Swift init, protocols, modules; Java/Kotlin/Scala imports, annotations, Scala defs, Lua assigned functions); 24: 23's restriction undone (it dropped `got.extend` and zod's `inst._zod.parse`); 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
 
 
@@ -3574,6 +3601,7 @@ def cache_entry(
             "import_details": [asdict(d) for d in getattr(pf, "import_details", [])],
             # Index-aligned with "imports"; the IMPORTS edge's evidence.
             "import_lines": list(getattr(pf, "import_lines", []) or []),
+            **({"has_secrets": True} if pf.has_secrets else {}),
         },
     }
 
@@ -3624,6 +3652,7 @@ def entry_read(entry: dict[str, Any]) -> tuple[int, int, ParsedFile | None, str]
                 import_details=import_details,
                 import_lines=import_lines,
             )
+        pf.has_secrets = bool(raw.get("has_secrets"))
         return size, lines, pf, digest
     except (KeyError, TypeError, ValueError):
         return None

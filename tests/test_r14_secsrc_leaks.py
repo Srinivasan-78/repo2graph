@@ -60,6 +60,16 @@ LEAKS = [
     ("Dockerfile", f"RUN useradd -p {X} bob"),
     ("a.sh", f"useradd -m -p '{X}' bob"),
     ("a.js", f'login("admin", "{X}")'),
+    # single quotes never expand
+    ("a.sh", f"curl -u bob:'${X}' u"),
+    ("a.sh", f"tool --password '${X}'"),
+    ("a.ps1", f"ConvertTo-SecureString '${X}' -AsPlainText -Force"),
+    # a header token with a bracket or quote in it
+    ("a.py", f'h = {{"Authorization": "Bearer {X}{{{X}"}}'),
+    ("a.sh", f'curl -H "X-Api-Key: {X}({X}" u'),
+    # a settings file has no calls
+    ("a.yaml", f"password: {X}(word)"),
+    ("app.properties", "password=" + X + "(word)"),
     # call-shaped
     ("c.yaml", f"password: ab14gky({X})"),
     ("u.csv", f'id,password\n1,"abc1def({X})"'),
@@ -97,7 +107,7 @@ def test_digits_over_several_lines(path: str, text: str) -> None:
         ("d.sh", 'tool --password "$DB_PASSWORD"'),
         ("d.sh", 'curl -u "$USER:$PASSWORD" u'),
         ("R.md", "The password is `required` here."),
-        ("c.yaml", "password: get2fa(user)"),
+        ("a.py", "password = get2fa(user)"),
     ],
 )
 def test_references_and_labels_stay(path: str, text: str) -> None:

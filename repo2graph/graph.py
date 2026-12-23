@@ -841,6 +841,8 @@ class Graph:
         self.parse_cache: dict[str, Record] = {}
         # The texts the secret scan found nothing in.
         self.clean_texts = CleanTexts()
+        # {relative path: language} of the parsed files redaction found a secret in.
+        self.secret_files: dict[str, str] = {}
         # Incremental builds only: {"cached": n, "reparsed": m}. Kept out of
         # `stats` so incremental artifacts stay byte-identical to a full build's.
         self.incremental: dict[str, int] | None = None
@@ -1020,6 +1022,7 @@ def _chunk_and_parse(
     all_imports = []
     total_parse_errors = 0
     used_cpp = False
+    has_secrets = False
     undecodable_slices = 0
     grammar_unavailable = False
     # `.h` (#377) and `.m` (#398) are settled from the first decodable slice,
@@ -1095,6 +1098,7 @@ def _chunk_and_parse(
             total_parse_errors += pf.parse_errors
             if pf.used_cpp:
                 used_cpp = True
+            has_secrets = has_secrets or pf.has_secrets
             # Carried out so `build`'s total-failure guard sees chunked files too.
             if pf.grammar_unavailable:
                 grammar_unavailable = True
@@ -1138,6 +1142,7 @@ def _chunk_and_parse(
         parse_errors=total_parse_errors,
         used_cpp=used_cpp,
         is_chunked=True,
+        has_secrets=has_secrets,
         undecodable_slices=undecodable_slices,
         grammar_unavailable=grammar_unavailable,
     )
@@ -1841,6 +1846,8 @@ def _add_file(
     """Add a file's node and directory chain; return its ParsedFile if it has symbols to index."""
     size, lines, pf, digest = read
     g.file_hashes[rel] = digest
+    if pf is not None and pf.has_secrets:
+        g.secret_files[rel] = pf.lang
     skipped = pf is not None and pf.parse_skipped
     if not skipped:
         # Never cached: a later build, maybe with a bigger budget, retries it.

@@ -868,8 +868,11 @@ def _pem_spans(text: str) -> list[tuple[int, int]]:
 # language: an interpolated `{token}` or `" + token` never matches the value class.
 # `Token` (Django REST framework, GitHub) only right after `Authorization`: alone it is a word.
 AUTH_HEADER_RE = re.compile(
-    r"(?i)(?:\b(?:bearer|basic)|authorization[\"']?[ \t]*[:,][ \t]*[\"'`]?token)"
-    r"[ \t]+(?P<value>[A-Za-z0-9._~+/-]{16,1024}=*)"
+    r"(?i)(?:\b(?:bearer|basic)|authorization[\"']?[ \t]*[:,][ \t]*[\"'`]?token"
+    r"|\bx-(?:api-key|auth-token):)"
+    # a quote or bracket glued between token characters is part of the token
+    r"""[ \t]+(?P<value>(?=[^\s]{16})[A-Za-z0-9._~+/-]++"""
+    r"""(?:[(){}\[\]"'](?=[A-Za-z0-9])[A-Za-z0-9._~+/-]++){0,8}+=*)"""
 )
 # A literal fallback for a secret-named environment variable:
 # `os.environ.get("SECRET_KEY", "django-insecure-...")`, `process.env.TOKEN || "..."`.
@@ -2529,11 +2532,18 @@ def _header_and_env_spans(
             group = "value" if m.group("value") is not None else "body"
             if not groups.get("vq", True) and _is_code_expression(m.group(group)):
                 continue  # `token := tokens[i+1]`
-            if _cli_value_ok(m.group(group)) and not (
-                groups.get("flag") and _FLAG_REFERENCE_RE.fullmatch(m.group(group))
-            ):
+            if _cli_literal_ok(groups, m.group(group)):
                 out.append(("CREDENTIAL_ASSIGNMENT", *m.span(group)))
     return out
+
+
+def _cli_literal_ok(groups: dict[str, str | None], value: str) -> bool:
+    """A command-line value that is the credential itself."""
+    if groups.get("vq") == "'" and not _REFERENCE_RE.fullmatch(value):
+        return _json_secret_value_ok(value)  # single quotes never expand: `'$x'` is literal
+    return _cli_value_ok(value) and not (
+        groups.get("flag") is not None and _FLAG_REFERENCE_RE.fullmatch(value) is not None
+    )
 
 
 def _line_local(pattern: str) -> bool:
@@ -5069,7 +5079,7 @@ def _ordinary_value(value: str) -> bool:
     return _is_call(value.rstrip(",;")) or _secret_reference(bare)
 
 
-def _data_secret(name: str, value: str, quoted: bool) -> bool:
+def _data_secret(name: str, value: str, quoted: bool, calls: bool = True) -> bool:
     """The value of an entry `_data_name` accepts is a credential. A quoted value of
     letters only or under eight characters stays: it is usually a label."""
     if value.isdigit():
@@ -5080,6 +5090,8 @@ def _data_secret(name: str, value: str, quoted: bool) -> bool:
         if len(value) < 8 or value.isalpha() or any(c.isspace() for c in value):
             return False
         return _json_secret_value_ok(value) and not _ordinary_value(value)
+    if not calls and _CALL_VALUE_RE.fullmatch(value) and _PASSWORD_NAME_RE.search(name):
+        return True  # `password: word(word)`: a settings file has no calls
     if len(value) < 6 or _ordinary_value(value):
         return False
     # letters only: under a password, or plainly random
@@ -5219,7 +5231,7 @@ def _keyed_spans(text: str, kind: str) -> list[tuple[str, int, int]]:
             and not (_json_secret_value_ok(value) or value.isalpha() or value.isdigit())
         ):
             continue
-        if _data_secret(key, value, quoted):
+        if _data_secret(key, value, quoted, calls=kind not in ("yaml", "conf", "env")):
             out.append(("CREDENTIAL_ASSIGNMENT", a, b))
     return out
 

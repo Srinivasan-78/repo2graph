@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import pytest
+
+from repo2graph.cli import main
 from repo2graph.parse import parse_source
 
 # built at runtime, so no token literal is in this file
@@ -34,3 +39,21 @@ def test_the_secret_alone_never_reaches_a_parsed_string() -> None:
         f'password = "{S}"\n\ndef run():\n    """Log in with {S} today."""\n    pass\n', "python"
     )
     assert S not in repr(p)
+
+
+@pytest.mark.parametrize("jobs", [1, 2])
+def test_a_name_clash_does_not_keep_the_quoted_secret(tmp_path: Path, jobs: int) -> None:
+    src = tmp_path / "src"
+    src.mkdir()
+    code = f'password = "{S}"\n\ndef {S}():\n    pass\n\ndef g(v="{S}"):\n    return v\n'
+    (src / "m.py").write_text(code, encoding="utf-8")
+    (src / "n.py").write_text(
+        f'password = "{S}"\n\ndef h(v="{S}"):\n    return v\n', encoding="utf-8"
+    )
+    for extra in ([], ["--incremental"]):  # the cached parse must scrub the same
+        main(["build", str(src), "-o", str(tmp_path / "out"), "--jobs", str(jobs), *extra])
+        for path in (tmp_path / "out").rglob("*"):
+            if path.is_file() and path.name != "bm25.jsonl":  # its terms are bare words
+                text = path.read_text(encoding="utf-8", errors="replace")
+                assert f'v=\\"{S}' not in text and f'v="{S}' not in text, path.name
+        assert f'"name": "{S}"' in (tmp_path / "out" / "agent" / "nodes.jsonl").read_text("utf-8")
