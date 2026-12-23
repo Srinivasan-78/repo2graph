@@ -4086,17 +4086,12 @@ class _CallResolver:
         return f"{here}.".startswith(f"{home}.")
 
     def _imported_extension(self, rel: str, node: Record) -> bool:
-        """Whether `node` is a Kotlin `fun T.name()` that `rel` imports or shares a package
-        with: it is no member of `T`, and a `this` of that type calls it bare."""
+        """Whether `node` is a Kotlin `fun T.name()` that `rel` imports by name: it is no
+        member of `T`, and a `this` of that type calls it bare."""
         name = str(node.get("name") or "")
-        if not re.search(rf"\bfun\b[^{{=(]*\.{re.escape(name)}\b", str(node.get("signature"))):
-            return False
-        there = _PACKAGE_RE.findall(self._file_text(str(node.get("path"))) or "")
-        package = there[0] if there else ""
-        if _PACKAGE_RE.findall(self._file_text(rel) or "")[:1] == there[:1]:
-            return True
-        imports = " ".join(self.parsed[rel].imports)
-        return bool(re.search(rf"\b{re.escape(package)}\.(?:\*|{re.escape(name)}\b)", imports))
+        return name in self.import_bound.get(rel, {}) and bool(
+            re.search(rf"\bfun\b[^{{=(]*\.{re.escape(name)}\b", str(node.get("signature")))
+        )
 
     def _includes(self, rel: str) -> set[str]:
         """Every file `rel` includes, at any depth."""
