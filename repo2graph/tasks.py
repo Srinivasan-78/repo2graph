@@ -11,6 +11,7 @@ estimated from the file count, capped below 100 until the build finishes.
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 import uuid
@@ -19,6 +20,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from . import safeio
 
 # --- `repo2graph build --watch`: rebuild incrementally when the tree changes (#392).
 
@@ -278,10 +281,7 @@ def build_index(
     # `repo2graph build` keeps the narrower ignore file, because committing an
     # index on purpose is a supported workflow (the Action's commit-branch).
     ignore = out / ".gitignore"
-    if (
-        not ignore.exists()
-        or ignore.read_text(encoding="utf8", errors="replace") in LOCAL_GITIGNORES
-    ):
+    if not os.path.lexists(ignore) or safeio.read_text(ignore) in LOCAL_GITIGNORES:
         with atomic_write(ignore, "w", encoding="utf8", newline="\n") as fh:
             fh.write(AUTO_BUILD_GITIGNORE)
     # As `repo2graph build` does, after the lock (the cache takes it): the server opens it.

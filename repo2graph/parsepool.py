@@ -8,9 +8,14 @@ that holds is a process that can be killed, so a file that may be expensive is
 parsed in a worker the parent watches, and the parent kills the worker when the
 file runs over budget.
 
+The budget is CPU time the parse itself used, not time on the clock: on a loaded
+machine a wall-clock budget dropped ordinary files, so the same repository built
+a different graph. A parse that hangs without using CPU is still stopped, by a
+far longer wall-clock backstop (`wall_backstop`).
+
 The budget is not hypothetical. `x = a<b<a<b<...;` as C++ is quadratic in both
 time and memory: 32 KB takes 1 s and 640 MB, 300 KB was killed by the OOM killer
-at 13.8 GB. Hence two bounds per worker -- wall clock (`PARSE_TIMEOUT_S`, enforced
+at 13.8 GB. Hence two bounds per worker -- CPU time (`PARSE_TIMEOUT_S`, enforced
 by the parent) and memory (`WORKER_MEMORY_MB`, enforced by supervisor RSS polling
 across macOS, Linux and Windows, supplemented on Linux by `RLIMIT_AS` and on Windows
 by Job Objects).
@@ -59,13 +64,19 @@ INPROCESS_MAX_BYTES = 16 * 1024
 #: wedged. Generous: a starved Windows runner can take a minute to spawn workers.
 STALL_S = 120.0
 
+#: The wall-clock limit on one file, as a multiple of the CPU budget and at least
+#: this many seconds: only for a worker that is stuck without using the CPU.
+WALL_BACKSTOP_FACTOR = 30.0
+WALL_BACKSTOP_MIN_S = 60.0
+
 TIMEOUT = "timeout"
 CRASH = "crash"
 
 # Per worker slot in the shared watch array: pid, index of the item being
-# parsed, and when it started (time.monotonic, which is system-wide on every
-# platform CPython supports). A start of 0 means idle.
-_FIELDS = 3
+# parsed, when it started (time.monotonic, which is system-wide on every
+# platform CPython supports) and the worker's CPU seconds at that point. A start
+# of 0 means idle.
+_FIELDS = 4
 _slot = -1
 _watch: Any = None
 
@@ -138,7 +149,7 @@ def _cap_memory(memory_mb: int) -> None:
         if soft == resource.RLIM_INFINITY or soft > limit:
             resource.setrlimit(resource.RLIMIT_AS, (limit, hard))
     except (ImportError, OSError, ValueError, IndexError):
-        pass  # best effort: the wall-clock budget still applies
+        pass  # best effort: the time budget still applies
 
 
 class _ProcTaskInfo(ctypes.Structure):
@@ -307,19 +318,88 @@ def _rss_bytes(pid: int) -> int | None:
     return None
 
 
+def _linux_cpu_seconds(pid: int) -> float | None:
+    try:
+        with open(f"/proc/{pid}/stat", encoding="ascii", errors="replace") as fh:
+            # utime and stime, counted past the parenthesised name, which may hold spaces
+            fields = fh.read().rpartition(")")[2].split()
+        return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+class _MachTimebase(ctypes.Structure):
+    _fields_ = [("numer", ctypes.c_uint32), ("denom", ctypes.c_uint32)]
+
+
+def _darwin_cpu_seconds(pid: int) -> float | None:
+    fn = _get_darwin_proc_pidinfo()
+    if fn is None:
+        return None
+    try:
+        info, base = _ProcTaskInfo(), _MachTimebase()
+        size = ctypes.sizeof(info)
+        if fn(pid, _PROC_PIDTASKINFO, ctypes.c_uint64(0), ctypes.byref(info), size) < size:
+            return None
+        ctypes.CDLL(None).mach_timebase_info(ctypes.byref(base))
+        ticks = info.pti_total_user + info.pti_total_system
+        return float(ticks * base.numer / base.denom / 1e9) if base.denom else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def _win32_cpu_seconds(pid: int) -> float | None:
+    try:
+        windll = getattr(ctypes, "windll", None)
+        if windll is None:
+            return None
+        kernel32 = windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
+        if not handle:
+            return None
+        try:
+            # creation, exit, kernel, user: FILETIMEs, in 100 ns units
+            times = [wintypes.FILETIME() for _ in range(4)]
+            if not kernel32.GetProcessTimes(handle, *[ctypes.byref(t) for t in times]):
+                return None
+            return sum((t.dwHighDateTime << 32) + t.dwLowDateTime for t in times[2:]) / 1e7
+        finally:
+            kernel32.CloseHandle(handle)
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
+def _cpu_seconds(pid: int) -> float | None:
+    """CPU seconds process `pid` has used so far, or None where that cannot be read."""
+    if sys.platform == "darwin":
+        return _darwin_cpu_seconds(pid)
+    if sys.platform == "win32":
+        return _win32_cpu_seconds(pid)
+    return _linux_cpu_seconds(pid)
+
+
+def wall_backstop(timeout: float) -> float:
+    """The wall-clock limit that goes with a CPU budget of `timeout` seconds."""
+    return max(timeout * WALL_BACKSTOP_FACTOR, WALL_BACKSTOP_MIN_S)
+
+
 def run_batch(
     fn: Callable[[Any], Any], batch: list[tuple[int, Any]]
 ) -> list[tuple[int, Any, float]]:
-    """In a worker: `fn` over each item, publishing which one is running and since when."""
+    """In a worker: `fn` over each item, publishing which one is running and since when.
+    Each result carries the CPU seconds it took."""
     out = []
     for idx, item in batch:
-        started = time.monotonic()
+        started = time.process_time()
         if _slot >= 0:
+            # From the same source the parent reads, so the two are comparable.
+            used = _cpu_seconds(os.getpid())
             with _watch.get_lock():
                 _watch[_slot * _FIELDS + 1] = idx
-                _watch[_slot * _FIELDS + 2] = started
+                _watch[_slot * _FIELDS + 2] = time.monotonic()
+                _watch[_slot * _FIELDS + 3] = -1.0 if used is None else used
         try:
-            out.append((idx, fn(item), time.monotonic() - started))
+            out.append((idx, fn(item), time.process_time() - started))
         finally:
             if _slot >= 0:
                 _watch[_slot * _FIELDS + 2] = 0.0
@@ -333,12 +413,12 @@ def _claimed(watch: Any) -> int:
     return sum(1 for k in range(0, len(snap), _FIELDS) if snap[k])
 
 
-def _running(watch: Any) -> list[tuple[int, int, float]]:
-    """(pid, item index, start) for every worker that is mid-item."""
+def _running(watch: Any) -> list[tuple[int, int, float, float]]:
+    """(pid, item index, start, CPU seconds at start) for every worker that is mid-item."""
     with watch.get_lock():
         snap = watch[:]
     return [
-        (int(snap[k]), int(snap[k + 1]), snap[k + 2])
+        (int(snap[k]), int(snap[k + 1]), snap[k + 2], snap[k + 3])
         for k in range(0, len(snap), _FIELDS)
         if snap[k] and snap[k + 2]
     ]
@@ -437,14 +517,14 @@ class _Round:
             if started_up > claimed:  # a slow start-up is not a wedge
                 claimed, progress = started_up, now
             if running:
-                progress = max(progress, max(start for _, _, start in running))
+                progress = max(progress, max(start for _, _, start, _ in running))
             self._kill_over_time(running, now)
             self._kill_over_memory(running)
             if self._broken and not self.overrun and not self.crashed:
                 # Nothing was killed for time or memory, so a worker died on its own
                 # and one of the files in flight did it. (After a kill the
                 # other in-flight files are just collateral: retried as usual.)
-                self.lost = {idx for _, idx, _ in running if idx not in self.finished}
+                self.lost = {idx for _, idx, _, _ in running if idx not in self.finished}
             if self._broken or not self._pending:
                 return False
             if not running and now - progress > stall_after:
@@ -470,20 +550,28 @@ class _Round:
                 self._broken = True
         return bool(done)
 
-    def _kill_over_time(self, running: list[tuple[int, int, float]], now: float) -> None:
+    def _kill_over_time(self, running: list[tuple[int, int, float, float]], now: float) -> None:
         if self._timeout <= 0:
             return
-        for pid, idx, start in running:
-            if now - start > self._timeout and idx not in self.finished:
+        for pid, idx, start, cpu_at_start in running:
+            # Less than the budget on the clock cannot be more than it in CPU.
+            if idx in self.finished or now - start <= self._timeout:
+                continue
+            used = _cpu_seconds(pid) if cpu_at_start >= 0 else None
+            if (
+                used is None  # unreadable here: the clock is all there is
+                or used - cpu_at_start > self._timeout
+                or now - start > wall_backstop(self._timeout)
+            ):
                 _kill(pid)
                 self.overrun.add(idx)
                 self._broken = True
 
-    def _kill_over_memory(self, running: list[tuple[int, int, float]]) -> None:
+    def _kill_over_memory(self, running: list[tuple[int, int, float, float]]) -> None:
         if WORKER_MEMORY_MB <= 0 or self._broken:
             return
         limit_bytes = WORKER_MEMORY_MB * 1024 * 1024
-        for pid, idx, _ in running:
+        for pid, idx, _, _ in running:
             if idx in self.finished or idx in self.crashed:
                 continue
             rss = _rss_bytes(pid)

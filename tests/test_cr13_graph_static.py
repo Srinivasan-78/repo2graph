@@ -737,3 +737,31 @@ def test_own_package_beats_another_one(
     got = calls(tmp_path, files)
     assert own in sure(got)
     assert other not in {target for _, target, _ in got}
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        "function f(M $a) { $a->setFmt(); }",
+        "class K extends A {\n    function f() { $this->setFmt(); }\n}",
+    ],
+)
+def test_php_trait_method_beats_an_interface_declaration(tmp_path: Path, run: str) -> None:
+    head = "<?php\nnamespace X;\n"
+    files = {
+        "I.php": head + "interface I { public function setFmt(); }\n",
+        "T.php": head + "trait T { public function setFmt() {} }\n",
+        "A.php": head + "abstract class A implements I {\n    use T;\n}\n",
+        "M.php": head + "class M extends A {}\n",
+        "R.php": head + run + "\n",
+    }
+    assert "T.php::T.setFmt" in sure(calls(tmp_path, files))
+
+
+def test_common_base_name_is_not_another_files_nested_type(tmp_path: Path) -> None:
+    files = {
+        "Tests/T/A.swift": "struct Throwing {\n  struct Error: Swift.Error {}\n}\n",
+        "Tests/T/B.swift": "struct Failure: Error {}\n",
+    }
+    inherited = calls(tmp_path, files, "INHERITS")
+    assert not [t for s, t, _ in inherited if s.endswith("B.swift") and t.endswith("Error")]

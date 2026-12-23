@@ -149,10 +149,22 @@ makes keeping it current a release-blocking step rather than a good intention.
   interface method such as `Unwrap`.
 - A Python function-local import with the enclosing function's name (`def pager(): from ._impl
   import pager`) now links the call to the import, and no longer breaks calls to `pkg.pager()`.
+
+- The per-file parse budget (`--parse-timeout`) now counts CPU time, so a loaded machine no longer
+  drops ordinary files and builds a different graph; a parse stuck without using the CPU is
+  still stopped after 30 times the budget (at least 60 s).
+- Large files build much faster where many methods share a name, where classes form a deep
+  hierarchy, in Kotlin files with many imports and in Terraform `locals` blocks. A Terraform
+  local no longer takes the comment written above an earlier local.
+- A directory, FIFO, device or deeply nested file under a manifest, config or index name
+  (`go.mod`, `Cargo.toml`, `tsconfig.json`, `agent/nodes.jsonl`, ...) no longer crashes or hangs
+  a build or a query; a `go.mod` with a bare `module` line, and an unparseable jest or vitest
+  JSON config during affected-test selection, no longer raise.
 - VS Code extension: rows for external modules are plain text instead of links that only warned, and a late reply no longer replaces the message for the file now in the editor. Docs and the CLI help now say Django `urlpatterns` routes get `ROUTES_TO` edges, and the environment variable table, the MCP `kind` filter and the module table are corrected.
 - `diff --affected-tests` no longer selects every reader of a class when only the inside of one of its methods changed, and it now follows a module-level call through a longer dotted path (`app.u.build_table()`) and a Rust associated constant initialised by a call. It also no longer misses the tests reading a field deleted beside an edited method, a PHP class constant read from the same namespace without a `use`, or an edited Rust associated constant.
 - A name now binds only what the source can reach. A bare call no longer links to a method or nested type of an unrelated class, to another file's `static`, `private` or unexported symbol, or to a repository symbol that shares its name with an explicitly imported external one (Java, Kotlin, Scala, C#, Rust, C++, PHP, JS/TS and Ruby `Ext::X`); where an unseen base or import could still provide it, the edge is kept at low confidence. A declared receiver type now picks its own method over same-named ones, inherited calls resolve under bases with common names such as `Base` in C#, Scala and Swift, and Scala `new X()` and Kotlin `import a.b as c` calls now have edges.
 - A bare Go call now binds to the caller's own package (or a dot import), never to a same-named function of an imported package, so editing it selects its tests. Likewise a Swift module's and a C++ namespace's own declaration wins over an imported one, and a Java, Kotlin or C# `Foo.bar()` picks the `Foo` imported by name or else the one in its own package.
+- A PHP method a class gets from a trait now wins over the same name in its interface or parent.
 - Typed and qualified receivers narrow the candidates in PHP and Ruby and after Java `instanceof`; a PHP, Ruby or JS name bound to an external module no longer lands on a repository namesake, also through a subclass of an external base.
 - Calls that had lost their edge or confidence are back: Scala package object members, imported Kotlin extension functions, extensions of external types, Kotlin and Java classes with private members, Swift `.member()` calls, C# `a?.M()` and methods of same-named generic classes.
 - Secrets passed by position are now redacted: passwords typed into password fields in UI tests, literals given to password hashing and verification calls, HMAC keys (Go, PHP, Ruby, Python, .NET, Rust), `create_user`, Firebase sign-in and LDAP bind passwords, and the .NET and Ruby forms of an SSM `SecureString` parameter.

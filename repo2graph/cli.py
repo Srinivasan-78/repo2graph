@@ -471,7 +471,7 @@ def _build_out_flags(path_rules: argparse.ArgumentParser) -> argparse.ArgumentPa
         default=PARSE_TIMEOUT_S,
         metavar="SECONDS",
         help=(
-            f"wall-clock budget per file's parse (default: {PARSE_TIMEOUT_S:g}); a file over it "
+            f"CPU-time budget per file's parse (default: {PARSE_TIMEOUT_S:g}); a file over it "
             "keeps its file node, gets no symbols and is counted as skipped_parse_timeout "
             "(0 = no budget)"
         ),

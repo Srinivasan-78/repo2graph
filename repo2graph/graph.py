@@ -7,7 +7,7 @@ import sys
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Container, Iterable, Iterator, Sequence
-from functools import cached_property
+from functools import cached_property, lru_cache
 from itertools import islice
 from pathlib import Path
 from typing import IO, Any, NamedTuple, TypeVar
@@ -390,7 +390,12 @@ def _blank_lines(lines: list[str], spans: Iterable[tuple[int, int]]) -> list[str
 
 def _owner_name(node: Record) -> str:
     """The simple name of the class (or module) that declares `node`; "" for a free one."""
-    parts = re.split(r"\.|::", str(node.get("qualname") or ""))
+    return _qualname_owner(str(node.get("qualname") or ""))
+
+
+@lru_cache(maxsize=1 << 18)  # asked of every candidate at every call of its name
+def _qualname_owner(qualname: str) -> str:
+    parts = re.split(r"\.|::", qualname)
     return parts[-2] if len(parts) > 1 else ""
 
 
@@ -1435,9 +1440,9 @@ def parse_all(
             results = [None] * len(items)
     for i, item in enumerate(results):
         if item is None:
-            started = time.monotonic()
+            started = time.thread_time()  # CPU, as the workers count it
             res = _read_and_parse(items[i])
-            results[i] = _settle(items[i], (res, time.monotonic() - started), timeout)
+            results[i] = _settle(items[i], (res, time.thread_time() - started), timeout)
     if config is not None and config.parse_policy == "strict":
         for rel, _lang, read in results:
             if read is not None and read[2] is not None and read[2].parse_skipped:
@@ -1461,7 +1466,7 @@ def _settle(
 ) -> ReadResult:
     """`parse_all`'s result for one file, from what its parse came back with.
 
-    `outcome` is `(result, seconds)` or parsepool's TIMEOUT / CRASH marker. A
+    `outcome` is `(result, CPU seconds)` or parsepool's TIMEOUT / CRASH marker. A
     parse that finished but over budget is discarded the same as one that had
     to be killed, so where the deadline is noticed never changes the output.
     """
@@ -2252,6 +2257,10 @@ class _CallResolver:
         self.by_name: dict[str, list[str]] = defaultdict(list)
         # class id -> (file, raw base names), for `super().m()` resolution.
         self.class_bases: dict[str, tuple[str, list[str]]] = {}
+        self._last_subtypes: tuple[frozenset[str], set[str]] = (frozenset(), set())
+        self._nested: dict[str, bool] = {}
+        self._kotlin_packages: dict[str, str | None] = {}
+        self._kotlin_imports: dict[str, tuple[dict[str, set[str]], set[str]]] = {}
         for rel, pf in parsed.items():
             for s_ in pf.symbols:
                 if s_.bases:
@@ -2300,6 +2309,7 @@ class _CallResolver:
         self._reader = _reread_as_parsed(g, Path(g.root))
         self._texts: dict[str, str | None] = {}
         self._pkg_names: dict[str, list[str]] = {}
+        self._mixed: dict[str, set[str]] = {}
         self._written: dict[str, dict[str, set[str]]] = {}
         self._import_lists: dict[str, list[tuple[set[str], list[str]]]] = {}
         self._stripped: dict[str, tuple[str | None, dict[str, list[re.Match[str]]]]] = {}
@@ -2362,6 +2372,12 @@ class _CallResolver:
 
     def _nested_in_function(self, nid: str) -> bool:
         """Whether `nid` is a `def` inside a function or method body."""
+        found = self._nested.get(nid)
+        if found is None:
+            found = self._nested[nid] = self._inside_function(nid)
+        return found
+
+    def _inside_function(self, nid: str) -> bool:
         node = self.g.nodes[nid]
         if node.get("lang") in _JS_LANGS and self._js_assigned(nid):
             return False  # `View.prototype.paint = ..` is a member, wherever `View` comes from
@@ -2482,7 +2498,15 @@ class _CallResolver:
             return imp_base[:1], base_cands
         if clean_base not in COMMON_STDLIB_BASES:
             return base_cands[: self.max_call_candidates], base_cands
-        return self._same_package(rel, base_cands)[:1], base_cands
+        near = self._same_package(rel, base_cands)
+        if base.split("<")[0].strip() == clean_base:
+            # Another file's nested type is not what a bare `Error` or `Base` names.
+            near = [
+                c
+                for c in near
+                if not (owner := _owner_name(self.g.nodes[c])) or not self._is_type(owner)
+            ]
+        return near[:1], base_cands
 
     @cached_property
     def _ruby_by_leaf(self) -> dict[str, list[tuple[str, str]]]:
@@ -2577,53 +2601,76 @@ class _CallResolver:
     def _base_methods_with_uncertainty(self, cls_id: str, callee: str) -> tuple[list[str], bool]:
         """(same-named methods on `cls_id`'s bases, whether an earlier external base may shadow)."""
         if self.g.nodes.get(cls_id, {}).get("lang") == "python":
-            chain, complete = self.receivers._chain(cls_id)
-            if complete:
-                for b in chain[1:]:
-                    if found := self._scope_methods(b, callee):
-                        return found, self._has_earlier_external_base(chain, b)
-                return [], False
-            # First resolved direct base comes first in MRO even when later bases are incomplete.
-            crel, bases = self.class_bases.get(cls_id, ("", []))
-            if bases:
-                pscope = self.g.nodes.get(cls_id, {}).get("qualname", "").rpartition(".")[0] or None
-                direct = self.match_bases(crel, bases[0], pscope, exclude_sid=cls_id)[0]
-                if len(direct) == 1:
-                    if found := self._scope_methods(direct[0], callee):
-                        return found, False
-            all_found: list[str] = []
-            seen_m: set[str] = set()
-            for b in chain[1:]:
-                for m in self._scope_methods(b, callee):
-                    if m not in seen_m:
-                        seen_m.add(m)
-                        all_found.append(m)
-            return (all_found, True) if all_found else ([], False)
-        if self.g.nodes.get(cls_id, {}).get("lang") == "php":
-            # An interface only declares: the class or trait that has a body is what runs,
-            # however far up it is.
-            if found := self._bfs_methods(cls_id, callee, skip="interface"):
-                return found, False
-        return self._bfs_methods(cls_id, callee), False
-
-    def _bfs_methods(self, cls_id: str, callee: str, skip: str = "") -> list[str]:
-        """`callee` on the nearest level of `cls_id`'s bases, never through a base of kind `skip`."""
+            return self._python_base_methods(cls_id, callee)
         seen, level = {cls_id}, [cls_id]
+        php = self.g.nodes.get(cls_id, {}).get("lang") == "php"
+        declared: list[str] = []  # by a PHP interface: a signature, not what runs
         for _depth in range(10):
+            # A class's own traits come before anything it inherits.
+            if php and (used := self._trait_methods(level, callee)):
+                return used, False
             nxt: list[str] = []
             for cid in level:
                 crel, bases = self.class_bases.get(cid, ("", []))
                 pscope = self.g.nodes.get(cid, {}).get("qualname", "").rpartition(".")[0] or None
                 for b in bases:
                     for bid in self.match_bases(crel, b, pscope)[0]:
-                        if bid not in seen and self.g.nodes.get(bid, {}).get("kind") != skip:
+                        if bid not in seen:
                             seen.add(bid)
                             nxt.append(bid)
-            found = [m for b in nxt for m in self._scope_methods(b, callee)]
-            if found or not nxt:
-                return found
+            found = []
+            for b in nxt:
+                methods = self._scope_methods(b, callee)
+                if php and self.g.nodes[b].get("kind") == "interface":
+                    declared += methods
+                else:
+                    found += methods
+            if found:
+                return found, False
+            if not nxt:
+                break
             level = nxt
-        return []
+        return declared, False
+
+    def _trait_methods(self, classes: list[str], callee: str) -> list[str]:
+        """`callee` as a trait that one of `classes` uses (at any depth) declares it."""
+        todo, seen = list(classes), set(classes)
+        found: list[str] = []
+        while todo:
+            cid = todo.pop()
+            rel = str(self.g.nodes.get(cid, {}).get("path"))
+            for name in sorted(self._mixins(cid)):
+                for trait in self._class_ids(rel, name):
+                    if trait not in seen:
+                        seen.add(trait)
+                        found += self._scope_methods(trait, callee)
+                        todo.append(trait)
+        return found
+
+    def _python_base_methods(self, cls_id: str, callee: str) -> tuple[list[str], bool]:
+        """`_base_methods_with_uncertainty` along Python's MRO."""
+        chain, complete = self.receivers._chain(cls_id)
+        if complete:
+            for b in chain[1:]:
+                if found := self._scope_methods(b, callee):
+                    return found, self._has_earlier_external_base(chain, b)
+            return [], False
+        # First resolved direct base comes first in MRO even when later bases are incomplete.
+        crel, bases = self.class_bases.get(cls_id, ("", []))
+        if bases:
+            pscope = self.g.nodes.get(cls_id, {}).get("qualname", "").rpartition(".")[0] or None
+            direct = self.match_bases(crel, bases[0], pscope, exclude_sid=cls_id)[0]
+            if len(direct) == 1:
+                if found := self._scope_methods(direct[0], callee):
+                    return found, False
+        all_found: list[str] = []
+        seen_m: set[str] = set()
+        for b in chain[1:]:
+            for m in self._scope_methods(b, callee):
+                if m not in seen_m:
+                    seen_m.add(m)
+                    all_found.append(m)
+        return (all_found, True) if all_found else ([], False)
 
     def base_methods(self, cls_id: str, callee: str) -> list[str]:
         """Same-named methods on `cls_id`'s resolved bases, in Python MRO or BFS."""
@@ -3517,17 +3564,31 @@ class _CallResolver:
 
     def _is_subtype_member(self, nid: str, types: set[str]) -> bool:
         """Whether `nid`'s class extends or implements one of `types`, at any depth."""
-        todo, seen = [_owner_name(self.g.nodes[nid])], set()
-        while todo:
-            for cid in self.by_name.get(todo.pop(), ()):
-                for base in self.class_bases.get(cid, ("", []))[1]:
-                    name = _last_segment(re.split(r"[<(\[]", base)[0].strip())
-                    if name in types:
-                        return True
-                    if name not in seen:
-                        seen.add(name)
+        return _owner_name(self.g.nodes[nid]) in self._subtype_names(frozenset(types))
+
+    def _subtype_names(self, types: frozenset[str]) -> set[str]:
+        """The names of the classes below `types`. Walked down from `types`, once per run of
+        asks: walking up from every same-named method is cubic in a deep hierarchy."""
+        if types != self._last_subtypes[0]:
+            todo, found = list(types), set[str]()
+            while todo:
+                for name in self._subclasses.get(todo.pop(), ()):
+                    if name not in found:
+                        found.add(name)
                         todo.append(name)
-        return False
+            self._last_subtypes = (types, found)
+        return self._last_subtypes[1]
+
+    @cached_property
+    def _subclasses(self) -> dict[str, list[str]]:
+        """Base name -> the names of the classes that list it."""
+        found: dict[str, list[str]] = defaultdict(list)
+        for cid, (_rel, bases) in self.class_bases.items():
+            for base in bases:
+                found[_last_segment(re.split(r"[<(\[]", base)[0].strip())].append(
+                    str(self.g.nodes[cid].get("name"))
+                )
+        return found
 
     def _typed_receiver(
         self, rel: str, sym: Symbol, callee: str, cd: Record, cands: list[str]
@@ -3679,6 +3740,11 @@ class _CallResolver:
         return ""
 
     def _mixins(self, cid: str) -> set[str]:
+        if cid not in self._mixed:
+            self._mixed[cid] = self._read_mixins(cid)
+        return self._mixed[cid]
+
+    def _read_mixins(self, cid: str) -> set[str]:
         node = self.g.nodes[cid]
         body = self._file_lines(str(node.get("path")))[
             int(node.get("start_line") or 1) - 1 : int(node.get("end_line") or 0)
@@ -3714,10 +3780,30 @@ class _CallResolver:
         }
 
     def _kotlin_package(self, rel: str) -> str | None:
-        if (text := self._file_text(rel)) is None:
-            return None
-        m = re.search(r"^[ \t]*package[ \t]+([\w.`]+)", text, re.M)
-        return m[1] if m else ""
+        if rel not in self._kotlin_packages:  # once a file: every bare call asks
+            found = None
+            if (text := self._file_text(rel)) is not None:
+                m = re.search(r"^[ \t]*package[ \t]+([\w.`]+)", text, re.M)
+                found = m[1] if m else ""
+            self._kotlin_packages[rel] = found
+        return self._kotlin_packages[rel]
+
+    def _kotlin_import_table(self, rel: str) -> tuple[dict[str, set[str]], set[str]]:
+        """What the file's imports name, worked out once: simple name -> the packages it is
+        imported from, and every dotted prefix of an imported path (`a`, `a.b`, `a.b.*`)."""
+        table = self._kotlin_imports.get(rel)
+        if table is None:
+            named: dict[str, set[str]] = defaultdict(set)
+            prefixes: set[str] = set()
+            lines = "\n".join(self.parsed[rel].imports)
+            for path in re.findall(r"\bimport\s+([\w.]+\*?)", lines):
+                head, _, last = path.rpartition(".")
+                if head and last not in ("", "*"):
+                    named[last].add(head)
+                parts = path.split(".")
+                prefixes.update(".".join(parts[: i + 1]) for i in range(len(parts)))
+            table = self._kotlin_imports[rel] = (named, prefixes)
+        return table
 
     def _kotlin_unimported(
         self, rel: str, callee: str, sites: Sequence[Record], all_cands: list[str]
@@ -3729,10 +3815,9 @@ class _CallResolver:
             or not all(cd.get("receiver") == "none" for cd in sites)
         ):
             return set()
-        imports = "\n".join(self.parsed[rel].imports)
+        named, imported = self._kotlin_import_table(rel)
         # `import a.load` beats `import b.*`, and a same-package `load`.
-        named = rf"\bimport\s+([\w.]+)\.{re.escape(callee)}(?![\w.])"
-        if packages := set(re.findall(named, imports)):
+        if packages := named.get(callee, set()):
             tops = {
                 c: self._kotlin_package(str(self.g.nodes[c].get("path")))
                 for c in all_cands
@@ -3751,8 +3836,8 @@ class _CallResolver:
             pkg = self._kotlin_package(str(node.get("path")))
             if pkg is None or pkg == own:
                 continue
-            prefix = re.escape(f"{pkg}." if pkg else "")
-            if not re.search(rf"\bimport\s+{prefix}(?:\*|{re.escape(callee)}\b)", imports):
+            prefix = f"{pkg}." if pkg else ""
+            if f"{prefix}*" not in imported and f"{prefix}{callee}" not in imported:
                 out.add(c)
         return out
 
