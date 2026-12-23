@@ -190,6 +190,9 @@ def _work(item):
         time.sleep(value)
     elif kind == "spin":
         _burn(value)
+    elif kind == "die":
+        time.sleep(value)
+        os._exit(3)
     elif kind == "exit":
         os._exit(3)  # a worker that dies under its file, like a parser crash
     elif kind == "mem":
@@ -250,6 +253,16 @@ def test_a_parse_that_keeps_the_cpu_busy_is_stopped():
     items = [("spin", HUNG_S), ("ok", 1)]
     got = supervised_map(_work, items, 2, 0.5, _init)
     assert [g if isinstance(g, str) else g[0] for g in got] == [TIMEOUT, 1]
+
+
+def test_a_worker_that_dies_late_is_a_crash_and_its_pid_is_left_alone(monkeypatch):
+    # Past the budget on the clock but not in CPU: the slot of the dead worker still
+    # names its pid, which the system may already have given to another process.
+    killed = []
+    monkeypatch.setattr(parsepool, "_kill", killed.append)
+    got = supervised_map(_work, [("die", 1.0), ("ok", 1)], 2, 0.3, _init)
+    assert [g if isinstance(g, str) else g[0] for g in got] == [CRASH, 1]
+    assert killed == []
 
 
 def test_supervisor_without_a_time_budget_waits():

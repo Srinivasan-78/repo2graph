@@ -58,6 +58,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- A parse worker that died after its time budget had passed on the clock was reported as a
+  timeout instead of a crash, and its freed process id was sent a kill signal.
 - A C or C++ file could make `build` open any path (`/dev/zero`, a named pipe) through an
   `#include` written behind a comment, a BOM or a form feed, and then never end. The `cpp` retry
   now has no way to include a file, a timeout ends `cc1` as well as `cpp`, and the preprocessor's
