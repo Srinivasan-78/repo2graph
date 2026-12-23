@@ -795,3 +795,33 @@ def test_jvm_package_qualified_type_beats_an_external_import_of_the_name(tmp_pat
         if e["type"] == "CALLS" and e["dst"].startswith("sym:") and e["confidence"] == 1.0
     }
     assert sure == {"W.mine"}
+
+
+def test_php_return_type_of_a_base_method_under_an_external_ancestor(tmp_path: Path) -> None:
+    files = {
+        "R.php": "<?php\nnamespace M;\nclass R { public function toArray(): array { return []; } }\n",
+        "Z.php": "<?php\nnamespace M;\nclass Z { public function toArray(): array { return []; } }\n",
+        "TC.php": "<?php\nnamespace M;\nclass TC extends \\Vendor\\TestCase {\n"
+        "  protected function record(): R { return new R(); }\n}\n",
+        "T.php": "<?php\nnamespace M;\nclass T extends TC {\n  public function run() {\n"
+        "    $m = $this->record();\n    $m->toArray();\n  }\n}\n",
+    }
+    edges = calls(tmp_path, files)
+    assert ("T.php", "R.php::R.toArray", 1.0) in edges
+    assert not any(dst == "Z.php::Z.toArray" for _, dst, _ in edges)
+
+
+def test_kotlin_inherited_call_means_the_actual_of_its_own_source_set(tmp_path: Path) -> None:
+    actual = "package a\nactual abstract class FS {\n  actual fun exists(): Boolean = true\n}\n"
+    edges = calls(
+        tmp_path,
+        {
+            "common/a/FS.kt": "package a\nexpect abstract class FS {\n  fun exists(): Boolean\n}\n",
+            "jvm/a/FS.kt": actual,
+            "js/a/FS.kt": actual,
+            "jvm/a/J.kt": "package a\nclass J : FS() {\n  fun req() { exists() }\n}\n",
+        },
+    )
+    assert {(dst, conf) for _, dst, conf in edges if dst.endswith(".exists")} == {
+        ("jvm/a/FS.kt::FS.exists", 1.0)
+    }

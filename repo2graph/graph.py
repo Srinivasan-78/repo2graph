@@ -2195,6 +2195,9 @@ def _uncallable_and_rust_types(
     return uncallable, rust_types
 
 
+_ONE_SUPERCLASS_LANGS = frozenset({"php", "java", "csharp", "kotlin", "scala", "swift"})
+
+
 class _RepoType(str):
     """A type written with its repository package (`a.b.Document d`): this one is the
     repository's even when the file imports an external type of the same name."""
@@ -3429,7 +3432,16 @@ class _CallResolver:
         if _owner_name(node) == _rust_owner(_last_segment(_untemplated(sym.parent or ""))):
             return True
         cls_id = f"sym:{rel}::{symbol_parent_key(sym)}"
-        return not self._has_unresolved_base(cls_id) and target in self.base_methods(cls_id, name)
+        if target not in self.base_methods(cls_id, name):
+            return False
+        # With one superclass, the repo class that declares it overrides anything an unseen
+        # ancestor has. An interface's default does not.
+        if self.parsed[rel].lang in _ONE_SUPERCLASS_LANGS and not any(
+            self.g.nodes[c].get("kind") in ("interface", "protocol")
+            for c in self.by_name.get(_owner_name(node), ())
+        ):
+            return True
+        return not self._has_unresolved_base(cls_id)
 
     def _external_qualifier(self, rel: str, qualifier: str) -> bool:
         """`strings.` in a Go file, `std::` in C++, another crate's path in Rust."""
@@ -5265,7 +5277,7 @@ class _CallResolver:
                 f"sym:{rel}::{symbol_parent_key(sym)}", callee
             )
             if inherited:
-                return inherited, "base_class", 0, uncertain
+                return self._own_actual(rel, inherited), "base_class", 0, uncertain
         if (own := self._own_type_only(rel, sym, callee, sites, all_cands, in_type)) is not None:
             return own, "same_class" if own else "", 0, False
         tier2 = [c for c in self.by_name_path.get((callee, rel), ()) if c in pool]
@@ -5348,6 +5360,18 @@ class _CallResolver:
         if self._jvm_external_this(rel, sym, callee, sites):
             return []
         return self._rust_self_call(rel, sym, callee, sites, all_cands)
+
+    def _own_actual(self, rel: str, cands: list[str]) -> list[str]:
+        """Kotlin `expect`/`actual`: one method, declared once per source set. A caller
+        beside one of them means that one; else all stay."""
+        if len(cands) < 2 or self.parsed[rel].lang != "kotlin":
+            return cands
+        nodes = [self.g.nodes[c] for c in cands]
+        if len({n.get("qualname") for n in nodes}) != 1:
+            return cands
+        here = rel.rpartition("/")[0]
+        near = [c for c, n in zip(cands, nodes) if str(n.get("path")).rpartition("/")[0] == here]
+        return near or cands
 
     def _super_choice(
         self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record]
