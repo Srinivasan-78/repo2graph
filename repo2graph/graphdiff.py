@@ -2485,7 +2485,11 @@ def _value_users(
                 ):
                     # A parameter or local of that name shadows it (`let price = n + 1`), not
                     # its aliases: `import {a as b}`.
-                    live = [r for x in aliases if (r := _value_ref_re({**node, "name": x, "qualname": x}))]
+                    live = [
+                        r
+                        for x in aliases
+                        if (r := _value_ref_re({**node, "name": x, "qualname": x}))
+                    ]
                 else:
                     live = rxs
                 if (

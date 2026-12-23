@@ -795,7 +795,7 @@ def _js_declarator(b: Bindings, node: Node, owner: Symbol | None) -> None:
     # `var up = require('./m').up` binds an import, as `const { up } = require('./m')` does.
     member = value is not None and value.type == "member_expression"
     imported = member and _is_require(b, value.child_by_field_name("object"))
-    hint = FREE if imported or is_fn and owner is None else _ts_hint(b, node)
+    hint = FREE if imported or (is_fn and owner is None) else _ts_hint(b, node)
     if not hint and value is not None:
         hint = UNKNOWN if is_fn else b.value(value)
     b.bind_all(owner, name, hint)
