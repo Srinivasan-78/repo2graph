@@ -93,6 +93,9 @@ makes keeping it current a release-blocking step rather than a good intention.
   edited class attribute selects the code reading it, and an edited protocol method such as
   `__repr__` marks the selection incomplete. More selections are marked incomplete and more test
   files are selected than before.
+- `diff --affected-tests` follows a JS/TS file that exports a name it imported to that file's
+  importers, and no longer counts a guessed caller as knowing who calls a Go standard-library
+  interface method such as `Unwrap`.
 - A Python function-local import with the enclosing function's name (`def pager(): from ._impl
   import pager`) now links the call to the import, and no longer breaks calls to `pkg.pager()`.
 

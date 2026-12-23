@@ -149,3 +149,40 @@ def test_an_ordinary_edit_stays_complete(tmp_path):
     res = _affected(tmp_path, PROVIDER, "lib/provider.py", "return self.mimetype", "return 'x'")
     assert res["affected_tests"] == TEST
     assert not res["truncated"]
+
+
+BARREL = {
+    "lib/command.js": "export function cfg(k) {\n  return k;\n}\n",
+    "index.js": (
+        "import { cfg } from './lib/command.js';\nexport { cfg as configure };\nexport const make = () => 1;\n"
+    ),
+    "tests/a.test.js": (
+        "import * as commander from '../index.js';\ntest('t', () => {\n  commander.configure('a');\n});\n"
+    ),
+}
+
+
+def test_an_imported_name_exported_again_is_followed_to_its_importers(tmp_path):
+    res = _affected(tmp_path, BARREL, "lib/command.js", "return k", "return [k]")
+    assert res["affected_tests"] == ["tests/a.test.js"]
+
+
+def test_go_stdlib_interface_method_with_only_a_guessed_caller_is_flagged(tmp_path):
+    files = {
+        "go.mod": "module x\n",
+        "e.go": (
+            'package x\n\ntype E struct{ err error }\n\nfunc (e E) Error() string { return "e" }\n\n'
+            "func (e E) Unwrap() error {\n\treturn e.err\n}\n"
+        ),
+        "errors_test.go": (
+            'package x\n\nimport (\n\t"errors"\n\t"io"\n\t"testing"\n)\n\n'
+            "func TestIs(t *testing.T) {\n\terrors.Is(E{io.EOF}, io.EOF)\n}\n"
+        ),
+        "w_test.go": (
+            'package x\n\nimport "testing"\n\n'
+            "func TestW(t *testing.T) {\n\tvar w interface{ Unwrap() error }\n\tw.Unwrap()\n}\n"
+        ),
+    }
+    res = _affected(tmp_path, files, "e.go", "return e.err", "return nil")
+    assert res["truncated"]
+    assert "no callers" in res["incomplete_reason"]
