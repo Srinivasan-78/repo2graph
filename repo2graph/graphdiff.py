@@ -1191,92 +1191,156 @@ def _mocked_module_users(index: Any, walk: _TestWalk, spans: Iterable[str]) -> s
 
 
 _URL_NAME_RE = re.compile(r"""\bname\s*=\s*["']([\w.:-]+)["']""")
+#: A Django URL-table entry's route: `path("sum/",`, `re_path(r"^sum/",`.
+_DJANGO_PATH_RE = re.compile(r"""\b(?:re_path|path|url)\(\s*r?["']\^?/?([^"'$]*)""")
 
 
 #: A Spring handler's path: `@GetMapping("/pay")`, `@RequestMapping(value = "/api")`.
 _JVM_MAPPING_RE = re.compile(
     r"""@(?:Get|Post|Put|Delete|Patch|Request)Mapping\s*\(\s*(?:(?:value|path)\s*=\s*)?[{\[]?\s*["']([^"']*)"""
 )
-#: A Laravel route: `Route::get('/cart/{id}', [CartController::class, 'show'])`.
+_JVM_HANDLER_RE = re.compile(r"@(?:Get|Post|Put|Delete|Patch|Request)Mapping\b")
+#: A Laravel route: `Route::get('/cart/{id}', [CartController::class, 'show'])`, the handlers
+#: it names (`X::class, 'show'`, `'X@show'`) and its `->name('cart.show')`.
 _LARAVEL_ROUTE_RE = re.compile(r"""\bRoute::\w+\(\s*["']([^"']+)""")
+_LARAVEL_ACTION_RE = re.compile(r"""\b(\w+)(?:::class\s*,\s*|@)['"]?(\w+)""")
+_LARAVEL_NAME_RE = re.compile(r"""->name\(\s*["']([\w.:-]+)["']""")
+
+#: Route handler -> (its URL paths, its route names); either may be empty.
+_Routes = dict[str, tuple[set[str], set[str]]]
 
 
-def _handler_paths(index: Any, near: set[str], root: Any) -> set[str]:
-    """URL paths of edited Spring handlers (a class `@RequestMapping` joined to the method's
-    `@GetMapping`) and of Laravel controller methods a `routes/*.php` line names: the parser
+def _jvm_routes(index: Any, nid: str, path: str, cls: str, routes: _Routes) -> None:
+    """A Spring handler: the class `@RequestMapping` joined to the method's `@GetMapping`."""
+    signature = str((index.store.node(nid) or {}).get("signature") or "")
+    if _JVM_HANDLER_RE.search(signature):
+        owner = index.store.node(f"sym:{path}::{cls}") or {}
+        base = _JVM_MAPPING_RE.search(str(owner.get("signature") or ""))
+        m = _JVM_MAPPING_RE.search(signature)
+        url = (base[1].rstrip("/") if base else "") + "/" + (m[1].lstrip("/") if m else "")
+        routes[nid][0].add(url)
+
+
+def _method_routes(index: Any, reached: set[str], root: Any, routes: _Routes) -> None:
+    """Spring handlers and Laravel controller methods a `routes/*.php` line names: the parser
     makes no route edge for either."""
-    out: set[str] = set()
-    for nid in near:
+    php: dict[tuple[str, str], str] = {}
+    for nid in reached:
         node = index.store.node(nid) or {}
         path = str(node.get("path") or "").replace("\\", "/")
         cls, _, meth = str(node.get("qualname") or "").rpartition(".")
         if node.get("kind") != "method" or not cls:
             continue
         if path.endswith((".java", ".kt")):
-            if m := _JVM_MAPPING_RE.search(str(node.get("signature") or "")):
-                owner = index.store.node(f"sym:{path}::{cls}") or {}
-                base = _JVM_MAPPING_RE.search(str(owner.get("signature") or ""))
-                out.add((base[1].rstrip("/") if base else "") + "/" + m[1].lstrip("/"))
+            _jvm_routes(index, nid, path, cls, routes)
         elif path.endswith(".php"):
-            short = cls.rpartition(".")[2]
-            for f in Path(root).glob("routes/*.php") if root else ():
-                for ln in (_source(root, f"routes/{f.name}") or "").splitlines():
-                    if re.search(
-                        rf"\b{re.escape(short)}\b(?:::class\s*,\s*|@)['\"]?{re.escape(meth)}\b", ln
-                    ):
-                        out.update(m[1] for m in _LARAVEL_ROUTE_RE.finditer(ln))
-    return out
+            php[cls.rpartition(".")[2], meth] = nid
+    for f in Path(root).glob("routes/*.php") if php and root else ():
+        for ln in (_source(root, f"routes/{f.name}") or "").splitlines():
+            for action in _LARAVEL_ACTION_RE.findall(ln):
+                if nid := php.get(action, ""):
+                    paths, names = routes[nid]
+                    for url in _LARAVEL_ROUTE_RE.findall(ln):
+                        paths.update((url, "/" + url.lstrip("/")))
+                    names.update(_LARAVEL_NAME_RE.findall(ln))
 
 
-def _url_tests(index: Any, walk: _TestWalk, near: set[str], root: Any) -> set[str]:
-    """Tests that request a reached route by URL (`client.get("/shop/")`) or by its name
-    (`reverse("item-list")`, `url_for("shop.list")`), or run an edited Django management
-    command (`call_command("restock")`): neither leaves a call edge.
-    Routes come from `--framework-edges`; a Django URL table names its views either way."""
-    prefixes: set[str] = set()
-    names: set[str] = set()
-    lines: list[str] = []
+def _django_routes(index: Any, reached: set[str], root: Any, routes: _Routes) -> None:
+    """Views a `urls.py` table beside them names, routes or not: `path("", views.item_list,`."""
+    folders: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+    for nid in reached:
+        node = index.store.node(nid) or {}
+        fn = str(node.get("name") or "")
+        if node.get("kind") in ("function", "class") and fn:
+            folder = str(node.get("path") or "").replace("\\", "/").rpartition("/")[0]
+            folders[folder][fn].append(nid)
+    for folder, views in folders.items():
+        urls = _source(root, f"{folder}/urls.py" if folder else "urls.py") or ""
+        for ln in urls.splitlines():
+            if ln.lstrip().startswith(("from ", "import ", "#")):
+                continue
+            # A route or name that merely spells a function (`name="total"`) is not a view.
+            code = re.sub(r"""(["'])(?:(?!\1).)*\1""", "", ln)
+            for word in set(re.findall(r"\w+", code)) & views.keys():
+                for nid in views[word]:
+                    paths, names = routes[nid]
+                    paths.update("/" + p for p in _DJANGO_PATH_RE.findall(ln))
+                    names.update(_URL_NAME_RE.findall(ln))
+
+
+def _route_handlers(index: Any, walk: _TestWalk, reached: set[str], root: Any) -> _Routes:
+    """The routes of every handler in `reached`; ROUTES_TO edges come from `--framework-edges`."""
+    routes: _Routes = defaultdict(lambda: (set(), set()))
     for e in index.edges:
         if e.get("type") == "ROUTES_TO" and str(e.get("src")) in walk.visited:
-            path = str(e.get("src")).partition(" ")[2]
-            prefix = re.split(r"[<{:*]", path, maxsplit=1)[0]
-            if len(prefix) > 1:
-                prefixes.add(prefix)
+            paths, names = routes[str(e.get("dst"))]
+            paths.add(str(e.get("src")).partition(" ")[2])
             ev = e.get("evidence") or {}
             text = (_source(root, str(ev.get("path") or "")) or "").splitlines()
             line = int(ev.get("line") or 0)
             if 0 < line <= len(text):
-                lines.append(text[line - 1])
-    for nid in near:  # a view in a `urls.py` table, routes or not: `path("", views.item_list,`
-        node = index.store.node(nid) or {}
-        fn = str(node.get("name") or "")
-        folder = str(node.get("path") or "").replace("\\", "/").rpartition("/")[0]
-        if node.get("kind") in ("function", "class") and fn:
-            urls = _source(root, f"{folder}/urls.py" if folder else "urls.py") or ""
-            lines += [ln for ln in urls.splitlines() if re.search(rf"\b{re.escape(fn)}\b", ln)]
-    names |= {m[1] for ln in lines for m in _URL_NAME_RE.finditer(ln)}
-    prefixes |= {
-        p for h in _handler_paths(index, near, root) if len(p := re.split(r"[<{:*]", h)[0]) > 1
+                names.update(_URL_NAME_RE.findall(text[line - 1]))
+    handlers = {nid for nid in reached if not walk._test_like(walk._path_of(nid))}
+    _django_routes(index, handlers, root, routes)
+    _method_routes(index, handlers, root, routes)
+    return {
+        nid: ({p for u in paths if len(p := re.split(r"[<{:*(\[]", u)[0]) > 1}, names)
+        for nid, (paths, names) in routes.items()
     }
+
+
+def _url_tests(
+    index: Any, walk: _TestWalk, reached: set[str], root: Any
+) -> tuple[set[str], list[str]]:
+    """(Tests that request a reached route by URL (`client.get("/shop/")`) or by its name
+    (`reverse("item-list")`, `url_for("shop.list")`), or run a reached Django management
+    command (`call_command("restock")`): neither leaves a call edge; the reached handlers
+    no test was found that way, as incomplete reasons)."""
+    routes = _route_handlers(index, walk, reached, root)
+    prefixes = {p for paths, _ in routes.values() for p in paths}
+    names = {n for _, ns in routes.values() for n in ns}
     commands = {  # Django `call_command("restock")` runs `management/commands/restock.py`
         m[1]
-        for nid in near
+        for nid in reached
         if (m := re.search(r"/management/commands/(\w+)\.py$", walk._path_of(nid) or ""))
     }
-    if not prefixes and not names and not commands:
-        return set()
-    alts = [re.escape(f'"{p}') for p in prefixes] + [re.escape(f"'{p}") for p in prefixes]
-    alts += [
-        rf"""\b(?:reverse|url_for|reverse_lazy|resolve_url)\(\s*["'](?:[\w.-]+[:.])?{re.escape(n)}["']"""
-        for n in names
+
+    def any_of(words: set[str]) -> str:  # longest first, so `/cart/items` beats `/cart/`
+        return "|".join(map(re.escape, sorted(words, key=len, reverse=True)))
+
+    alts = [rf"""["'](?P<url>{any_of(prefixes)})"""] if prefixes else []
+    if names:
+        alts.append(
+            r"""\b(?:reverse|url_for|reverse_lazy|resolve_url|route)\(\s*["'](?:[\w.-]+[:.])?"""
+            rf"""(?P<name>{any_of(names)})["']"""
+        )
+    if commands:
+        alts.append(rf"""\bcall_command\(\s*["'](?:{any_of(commands)})["']""")
+    out: set[str] = set()
+    urls: set[str] = set()
+    named: set[str] = set()
+    if alts:
+        rx = re.compile("|".join(alts))
+        for f in {str(n.get("path") or "").replace("\\", "/") for n in index.nodes.values()}:
+            if not walk._test_like(f):
+                continue
+            for m in rx.finditer(_source(root, f) or ""):
+                out.add(f)
+                found = m.groupdict()
+                urls.add(found.get("url") or "")
+                named.add(found.get("name") or "")
+    unresolved = sorted(
+        nid
+        for nid, (paths, ns) in routes.items()
+        if not ns & named and not any(u.startswith(p) for p in paths for u in urls)
+    )
+    if not unresolved:
+        return out, []
+    return out, [
+        f"{len(unresolved)} reached route handler(s) "
+        f"({', '.join(_format_sym(n) for n in unresolved[:5])}) have no test naming their "
+        "URL path or route name, so a test requesting them may be missed"
     ]
-    alts += [rf"""\bcall_command\(\s*["']{re.escape(c)}["']""" for c in commands]
-    rx = re.compile("|".join(alts))
-    out = set()
-    for f in {str(n.get("path") or "").replace("\\", "/") for n in index.nodes.values()}:
-        if walk._test_like(f) and rx.search(_source(root, f) or ""):
-            out.add(f)
-    return out
 
 
 #: A class named as a value in a test: Java `PayController.class`, Kotlin `Greeter::class`,
@@ -2052,7 +2116,7 @@ def _value_users(index: Any, walk: _TestWalk, near: set[str], root: Any = None) 
                     out.add(_decorated(index, root, f, ln) or str(user))
             # Module code using it: a small file has no chunk for that, and a module-level
             # call (`FLAGS = load_flags()`) leaves no edge.
-            code = _module_code(root, f)
+            code = walk.module_code(root, f)
             if not any(x in code for x in names):
                 continue
             if f.endswith(".go"):  # `type Shape interface{ Area() float64 }` declares, never calls
@@ -2275,13 +2339,19 @@ def _code_of(chunk_text: str) -> str:
 
 
 @lru_cache(maxsize=4096)
-def _module_code(root: Any, path: str) -> str:
+def _module_code(root: Any, path: str, functions: tuple[tuple[int, int, str], ...] = ()) -> str:
     """The module-level statements of `path`: every line outside a `def`, `class` or
     decorator, nested ones included (`if WIN:` then `def getchar():`), or a type's body
-    (`public class Util {`, Kotlin `object Util {`)."""
+    (`public class Util {`, Kotlin `object Util {`). `functions` are the (start, end, name)
+    of indexed functions: `export const f = (x) => ...` defines one, its lines are no module code."""
     if root is None or (text := _source(root, path)) is None:
         return ""
-    src = _TRIPLE_QUOTED_RE.sub('""', text).splitlines()  # a docstring's examples run nowhere
+    # A docstring's examples run nowhere; its newlines stay so line numbers hold.
+    src = _TRIPLE_QUOTED_RE.sub(lambda m: '""' + "\n" * m[0].count("\n"), text).splitlines()
+    for start, end, name in functions:
+        declares = rf"\s*(?:export\s+default\b|(?:export\s+)?(?:const|let|var)\s+{re.escape(name)}(?![\w$]))"
+        if 0 < start <= len(src) and re.match(declares, src[start - 1]):
+            src[start - 1 : end] = [""] * len(src[start - 1 : end])
     out: list[str] = []
     inside: int | None = None  # the indent of the definition being skipped
     for ln in src:
@@ -2894,6 +2964,28 @@ class _TestWalk:
             e.get("type") == "IMPORTS" for e in self.reverse_edges.get(f"file:{path}", ())
         )
 
+    def _runner_runs(self, nid: str) -> bool:
+        """A test function or class in a test file: the runner runs it, no app registers it,
+        even when another test imports the file."""
+        node = self.index.store.node(nid) or {}
+        if not self._test_like(self._path_of(nid)):
+            return False
+        if node.get("kind") == "class":
+            return self._name(nid).startswith("Test") or bool(
+                re.search(r"TestCase\b", str(node.get("signature") or ""))
+            )
+        return self._name(nid).startswith("test")
+
+    def module_code(self, root: Any, path: str) -> str:
+        """`_module_code` without the JS/TS functions assigned at module level."""
+        functions = []
+        if path.endswith(_JS_SOURCE_EXTS):
+            for nid in self.symbols_by_path.get(path, ()):
+                n = self.index.store.node(nid) or {}
+                if n.get("kind") == "function" and n.get("start_line") and n.get("end_line"):
+                    functions.append((int(n["start_line"]), int(n["end_line"]), str(n.get("name"))))
+        return _module_code(root, path, tuple(sorted(functions)))
+
     def _name(self, nid: str) -> str:
         n = self.index.store.node(nid) or {}
         return str(n.get("name") or nid.rsplit("::", 1)[-1].rsplit(".", 1)[-1])
@@ -3065,6 +3157,7 @@ class _TestWalk:
             nid in self.decorated
             and (self.index.store.node(nid) or {}).get("kind") == "function"
             and not self._test_sink(self._path_of(nid))
+            and not self._runner_runs(nid)
         )
 
     def _has_code_caller(self, nid: str) -> bool:
@@ -3093,6 +3186,7 @@ class _TestWalk:
             node.get("kind") == "class"
             and external
             and not self._test_sink(self._path_of(nid))
+            and not self._runner_runs(nid)
             and not self._has_code_caller(nid)
             and not self.factories(nid)
             # A base class is reached through its subclasses' users instead.
@@ -3678,7 +3772,9 @@ def find_affected_tests(
 
     walk.tests.update(_in_source_tests(index, walk, spans))
     root = repo_path or index.repo_root
-    for t in _tests_naming_classes(index, walk, near, root) | _url_tests(index, walk, near, root):
+    # Every handler the walk reached, however far above the edit.
+    url_tests, url_reasons = _url_tests(index, walk, walk.visited | near, root)
+    for t in _tests_naming_classes(index, walk, near, root) | url_tests:
         walk.record_test_path(t)
     walk.tests.update(_rust_mod_users(index, walk))
 
@@ -3745,6 +3841,7 @@ def find_affected_tests(
         reasons += walk.fixture_reasons(conftests)
     reasons += _uncalled_reasons(index, walk)
     reasons += _ruby_reasons(spans, walk)
+    reasons += url_reasons
     reasons += _unreferenced_reasons(index, walk, spans)
     if gone:
         reasons.append(

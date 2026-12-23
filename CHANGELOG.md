@@ -53,6 +53,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- `diff --affected-tests`: URL, route-name and management-command tests are found for every handler the walk reaches, not only the edited function and its direct callers, and Django literal paths are read from `urls.py` without framework edges; a reached handler no test names by URL or route name marks the selection incomplete. A test file another test imports is no longer reported as registered with a framework, and a module-level arrow or function expression in JS/TS is a definition, not a module-level value.
+
 - Secret redaction covers more forms: any command-line flag whose name holds a secret word (passphrase, auth key, account key and the like, with a space or an equals sign); XML elements whose name or key attribute names a secret and carry a value attribute; Windows setx, set and PowerShell environment assignments; literals piped into a secret store; and vendor tokens after a unicode, hex or double percent escape. Several redaction passes that were quadratic on long one-line files or repeated YAML keys are now linear. The parse cache format changes, so the next build reparses.
 - `diff --affected-tests` no longer reads another tool's flag values, loader modules or
   coverage globs in package.json scripts as test paths, and a file wrongly taken for a test no
