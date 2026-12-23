@@ -63,6 +63,13 @@ makes keeping it current a release-blocking step rather than a good intention.
   `init()` now selects the tests of its package and of every package that imports it. A C# static
   field, constant or property edit is searched for in every `.cs` file, whatever its folder, and an
   edited C# static constructor selects the code that uses the type.
+- Calling a local or a parameter in Go, Rust, Kotlin, Swift, Scala, C, C++ or C# (`cancel()` after
+  `ctx, cancel := ...`) no longer draws an edge to an unrelated symbol of that name, a bare Go or
+  Rust call no longer reaches a method, and Rust `Some`/`Ok`/`Err`/`drop` bind only a same-file or
+  imported definition. A written qualifier (C++ `a::helper()`, C# `N.MathUtil.Twice()`, Ruby
+  `Billing::Invoice.build`) now picks the one it names, the parts of a C# `partial` class are one
+  class, a Kotlin explicit import beats a wildcard, and Ruby `JSON.parse` or `YAML.generate` reach
+  no repository method.
 - A PHP `use A\B\Model as BaseModel` base is found by the namespace its file declares, so PSR-4
   layouts keep certain `$this->` calls. A Rust `self.m()` sees the trait defaults of the type's other
   `impl` blocks. Without go.mod, an in-repo import such as `myproj/util` links its package again,

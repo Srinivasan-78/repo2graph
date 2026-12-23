@@ -307,6 +307,119 @@ def _declaration_re(lang: str, name: str) -> str:
     return "|".join(alts)
 
 
+#: Languages where calling a local or parameter is written like calling a function, and
+#: `bindings` records none. Java methods and Ruby/PHP functions live apart from variables.
+_LOCAL_CALL_LANGS = frozenset({"c", "cpp", "csharp", "go", "kotlin", "rust", "scala", "swift"})
+_COMMENT_OR_STRING_RE = re.compile(
+    r"//[^\n]*|/\*[\s\S]*?\*/|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])'"
+)
+#: Rust prelude names callable bare: another file's `struct Some;` needs a `use` to be meant.
+_RUST_PRELUDE_CALLS = frozenset({"Some", "Ok", "Err", "drop"})
+_CS_NAMESPACE_RE = re.compile(r"^[ \t]*namespace[ \t]+([\w.]+)", re.M)
+
+
+def _local_declaration_re(lang: str, name: str) -> str:
+    """`_declaration_re` plus the binding forms only a called local needs."""
+    v = rf"(?<![\w$@.]){re.escape(name)}(?![\w$])"
+    alts = [_declaration_re(lang, name)]
+    if lang == "go":  # a func literal's parameter: `func(run func()) {`
+        alts.append(rf"\bfunc\b[ \t]*\((?:[^()\n]|\([^()\n]*\))*?{v}[ \t]+[\w*\[]")
+    elif lang == "rust":
+        alts.append(rf"\blet\b[^=;\n]*?{v}")
+        alts.append(rf"\([ \t]*(?:(?:ref|mut)[ \t]+)*{v}[ \t]*\)[ \t]*=>")
+        alts.append(rf"\|[ \t\w,&:]*?{v}[ \t\w,&:<>]*\|")
+    elif lang == "swift":
+        alts.append(rf"{v}(?:[ \t]*,[ \t]*\w+)*[ \t]*\)?[ \t]+in\b")
+    elif lang in ("c", "cpp", "csharp"):  # `Callback run = x;`, `void (*run)();`
+        alts.append(
+            rf"(?m:^|[;{{(])[ \t]*(?!(?:return|delete|throw|goto|case|else|new|co_return|co_await"
+            rf"|co_yield|await|yield)\b)(?:[\w:]+(?:<[^;()=\n]*>)?(?:\[\])?[*&? \t]+)+{v}"
+            rf"[ \t]*(?:=(?!=)|;)"
+        )
+        alts.append(rf"\([ \t]*[*^&][ \t]*{v}[ \t]*\)[ \t]*\(")
+    return "|".join(alts)
+
+
+def _declared_ends(lang: str, name: str, code: str) -> list[int]:
+    """Where each local declaration of `name` in `code` has just written the name."""
+    # `const Slice& key`, `let x: Foo = Foo(..)`, `if let Some(f)` declare no `Slice`/`Foo`/`Some`.
+    after = (
+        r"[ \t]*(?:[=;,)\[{:]|$)" if lang in ("c", "cpp", "csharp") else r"(?![ \t]*(?:\(|::|\.))"
+    )
+    ends = []
+    for m in re.finditer(_local_declaration_re(lang, name), code):
+        if name not in m[0]:
+            continue
+        end = m.start() + m[0].rfind(name) + len(name)
+        if re.compile(after, re.M).match(code, end):
+            ends.append(end)
+    return ends
+
+
+def _in_scope_at(lang: str, code: str, end: int, pos: int) -> bool:
+    """Whether a name declared at `end` is still bound at `pos`: its block has not closed, and
+    a Rust closure parameter (`|m|`) lives only as long as the closure's body."""
+    closure = lang == "rust" and re.compile(r"[ \t\w,&:<>]*\|").match(code, end)
+    if closure and re.search(r"\|[^|\n]*$", code[:end]):
+        body = re.compile(r"\s*(?:->[^{\n]*)?").match(code, closure.end())
+        start = body.end() if body else closure.end()
+        braced = code.startswith("{", start)
+        depth = 0
+        for i in range(start, pos):
+            depth += 1 if code[i] in "([{" else -1 if code[i] in ")]}" else 0
+            if depth < 0 or (not depth and (code[i] == "}" if braced else code[i] in ",;")):
+                return False
+        return True
+    depth = 0
+    for c in code[end:pos]:
+        depth += 1 if c == "{" else -1 if c == "}" else 0
+        if depth < 0:
+            return False
+    return True
+
+
+def _parameter_names(lang: str, header: str, function: str) -> set[str]:
+    """The names `function`'s parameter list binds, read from its (comment-free) text."""
+    m = re.search(rf"(?<![\w$]){re.escape(function)}[ \t]*(?:[<\[][^()]*[>\]])?[ \t]*\(", header)
+    if not m:
+        return set()
+    pieces, depth, piece = [], 0, ""
+    for ch in header[m.end() :].replace("->", "  ").replace("=>", "  "):
+        depth += 1 if ch in "([{<" else -1 if ch in ")]}>" else 0
+        if depth < 0:
+            break
+        if ch == "," and not depth:
+            pieces.append(piece)
+            piece = ""
+        else:
+            piece += ch
+    names: set[str] = set()
+    for p in [*pieces, piece]:
+        if lang == "go":
+            names |= set(re.findall(r"^\s*(\w+)", p))
+        elif lang in ("c", "cpp", "csharp"):
+            p = p.split("=")[0].strip()  # `TEST_F(Suite, Name)`: one word is no parameter
+            if found := re.search(r"\(\s*[*&^]\s*(\w+)", p):
+                names.add(found[1])
+            elif found := re.search(r"[\s*&>\]](\w+)\s*(?:\[[^\]]*\])?$", p):
+                names.add(found[1])
+        elif ":" in p:
+            before = re.findall(r"\w+", p.split(":")[0])
+            names |= set(before if lang == "rust" else before[-1:])
+    return names
+
+
+def _in_initialiser(gap: str) -> bool:
+    """Whether a call that follows a declared name by `gap` is in that name's own initialiser
+    (`let has = has(x)`), which runs before the name is bound.
+
+    shortcut: a `{` or `;` ends the statement, so `let f = unsafe { f() };` reads as a local."""
+    if not re.search(r":=|(?<![=!<>+\-*/|&])=(?![=>])", gap) or re.search(r"[;{}]", gap):
+        return False
+    gap = re.sub(r"[ \t]+\n", "\n", gap)
+    return not re.search(r"(?<![=(\[,+\-*/&|.\n])\n(?!\s*[.?)\]&|+])", gap)
+
+
 def _after_parens(text: str, start: int) -> str:
     """What follows the parenthesis group opening at `text[start]`; "" if it never closes."""
     depth = 0
@@ -435,6 +548,11 @@ _JS_GLOBALS = frozenset(
     "JSON Math Object Array Promise Reflect Date Number String Symbol Boolean BigInt Intl "
     "Map Set WeakMap WeakSet RegExp Error URL URLSearchParams Buffer console process "
     "globalThis window document navigator crypto performance Atomics Proxy".split()
+)
+#: Ruby core and stdlib constants; one the repository itself defines is checked first.
+_RUBY_STDLIB_CONSTANTS = frozenset(
+    "JSON YAML CSV ERB URI File Dir IO Time Date Math Kernel Process Digest Base64 "
+    "SecureRandom FileUtils Marshal Logger Shellwords Zlib".split()
 )
 _RECEIVER_ROOT_RE = re.compile(r"(?:new\s+)?([A-Za-z_$][\w$]*)")
 
@@ -2107,6 +2225,10 @@ class _CallResolver:
         self._callees: dict[tuple[str, str, str, tuple[int, int]], str | None] = {}
         self._resolving = 0
         self._module_texts: dict[str, str] = {}
+        # (file, first line, last line) -> the function's text, comments and strings blanked
+        self._code: dict[tuple[str, int, int], str] = {}
+        # (file, first, last, name) -> (whether a parameter, where the body declares it)
+        self._bound: dict[tuple[str, int, int, str], tuple[bool, list[int]]] = {}
         self._module_scans: dict[tuple[str, str, frozenset[str]], set[str]] = {}
         self._pytest: dict[str, dict[str, Any]] = {}
         # file -> callee -> (calling symbol, its parent, its calls of that name)
@@ -2214,6 +2336,7 @@ class _CallResolver:
             tuple[str, str | None, str, str | None], tuple[list[str], list[str]]
         ] = {}
         self._cand_homes: dict[str, set[str]] = {}
+        self._merge_partials()
         self.receivers = ReceiverResolver(
             g, parsed, file_index, ctx, self.members, self.match_bases
         )
@@ -2482,6 +2605,8 @@ class _CallResolver:
         lang = self.parsed[rel].lang
         if lang in ("javascript", "typescript", "tsx") and root in _JS_GLOBALS:
             return True
+        if lang == "ruby" and root in _RUBY_STDLIB_CONSTANTS:
+            return True
         head = cd.get("receiver_head", "")
         if re.fullmatch(r"[A-Z][a-z]\w*", root) and (
             lang in ("java", "kotlin")
@@ -2551,7 +2676,10 @@ class _CallResolver:
         free_only: bool,
         all_cands: list[str],
     ) -> tuple[list[str], str, int, bool] | None:
-        """The verdict when the call's own text settles it: external, or a named type's members."""
+        """The verdict when the call's own text settles it: a local value, external, or a named
+        type's members."""
+        if (bound := self._bare_value(rel, sym, callee, sites, all_cands)) is not None:
+            return bound
         if callee == "new" and (made := self._ruby_new(rel, sym, sites, all_cands)) is not None:
             return made, "static_type" if made else "", 0, False
         if self._stays_external(rel, callee, sites, free_only):
@@ -2776,6 +2904,55 @@ class _CallResolver:
             text = "\n".join(self._file_lines(rel)[first - 1 : last])
             self._span_scans[key] = self._scan(rel, text, name, keep, (first, last))
         return self._span_scans[key]
+
+    def _mark_locals(self, rel: str, sym: Symbol, sites: list[Record]) -> list[Record]:
+        """`sites` with `local` set on each bare call of a parameter or earlier local of an
+        enclosing function: it calls that value, whatever else in the repo has the name."""
+        if self.parsed[rel].lang not in _LOCAL_CALL_LANGS:
+            return sites
+        return [
+            {**cd, "local": True}
+            if cd.get("receiver") == "none"
+            and not cd.get("macro")
+            and self._calls_local(rel, sym, cd["name"], int(cd.get("line") or 0))
+            else cd
+            for cd in sites
+        ]
+
+    def _calls_local(self, rel: str, sym: Symbol, name: str, line: int) -> bool:
+        lang = self.parsed[rel].lang
+        for first, last in self._enclosing(rel, sym):
+            if not first <= line <= last:
+                continue
+            span = (rel, first, last)
+            if span not in self._code:
+                self._code[span] = _COMMENT_OR_STRING_RE.sub(
+                    lambda m: re.sub(r"[^\n]", " ", m[0]),
+                    "\n".join(self._file_lines(rel)[first - 1 : last]),
+                )
+            code = self._code[span]
+            if code.count(name) < 2:  # the binding and the call
+                continue
+            key = (*span, name)
+            if key not in self._bound:
+                function = next(f for a, b, f in self._functions(rel) if (a, b) == (first, last))
+                ends = _declared_ends(lang, name, code)
+                self._bound[key] = name in _parameter_names(lang, code, function), ends
+            param, ends = self._bound[key]
+            start = 0
+            for _ in range(line - first):
+                start = code.find("\n", start) + 1
+            stop = code.find("\n", start)
+            call = rf"(?<![\w$.]){re.escape(name)}(?![\w$])[ \t]*(?:(?:::)?<[^()\n]*>)?[ \t]*[({{]"
+            for m in re.compile(call).finditer(code, start, len(code) if stop < 0 else stop):
+                if param or any(
+                    e <= m.start()
+                    and not _in_initialiser(code[e : m.start()])
+                    and _in_scope_at(lang, code, e, m.start())
+                    for e in ends
+                ):
+                    return True
+        return False
 
     def _declares(self, rel: str, first: int, last: int, name: str) -> bool:
         """Whether the function on those lines declares `name` itself."""
@@ -3059,6 +3236,7 @@ class _CallResolver:
             in_type = bool(sym.parent) and not (
                 parent is not None and parent.kind in ("function", "method")
             )
+            sites = self._mark_locals(rel, sym, sites)
             facts = _call_facts(sites, parent, in_type, lang in IMPLICIT_THIS_LANGS)
             sid = f"sym:{rel}::{symbol_key(sym)}"
             d = self._decide(rel, sym, sid, name, facts, in_type)
@@ -3323,12 +3501,23 @@ class _CallResolver:
         if (
             self.parsed[rel].lang != "kotlin"
             or not sites
-            or callee in self.import_bound.get(rel, {})
             or not all(cd.get("receiver") == "none" for cd in sites)
-            or (own := self._kotlin_package(rel)) is None
         ):
             return set()
         imports = "\n".join(self.parsed[rel].imports)
+        # `import a.load` beats `import b.*`, and a same-package `load`.
+        named = rf"\bimport\s+([\w.]+)\.{re.escape(callee)}(?![\w.])"
+        if packages := set(re.findall(named, imports)):
+            tops = {
+                c: self._kotlin_package(str(self.g.nodes[c].get("path")))
+                for c in all_cands
+                if self.g.nodes[c].get("kind") == "function"
+                and "." not in self.g.nodes[c].get("qualname", "")
+            }
+            if packages & set(tops.values()):
+                return {c for c, pkg in tops.items() if pkg not in packages}
+        if callee in self.import_bound.get(rel, {}) or (own := self._kotlin_package(rel)) is None:
+            return set()
         out = set()
         for c in all_cands:
             node = self.g.nodes[c]
@@ -3373,7 +3562,9 @@ class _CallResolver:
         if self.parsed[rel].lang == "rust":
             return self._rust_type_path(rel, sites, all_cands)
         if self.parsed[rel].lang == "cpp":
-            return self._cpp_std_path(sites, all_cands)
+            if (std := self._cpp_std_path(sites, all_cands)) is not None:
+                return std
+            return self._cpp_qualified(sites, all_cands)
         if self.parsed[rel].lang == "ruby":
             return self._ruby_constant(callee, sites, all_cands)
         if self.parsed[rel].lang not in ("java", "kotlin", "csharp") or not sites:
@@ -3382,6 +3573,16 @@ class _CallResolver:
         if len(heads) != 1 or not all(cd.get("receiver") == "other" for cd in sites):
             return None
         head = heads.pop()
+        if self.parsed[rel].lang == "csharp" and (
+            m := re.fullmatch(r"([A-Z][\w.]*)\.([A-Z]\w*)", head)
+        ):
+            named = [
+                c
+                for c in all_cands
+                if _owner_name(self.g.nodes[c]) == m[2] and self._cs_namespace(c) == m[1]
+            ]
+            if len(named) == 1:
+                return named
         if not re.fullmatch(r"[A-Z]\w*", head) or head not in self.by_name:
             return None
         if own := [c for c in all_cands if head in self._cand_home(c)]:
@@ -3402,6 +3603,55 @@ class _CallResolver:
             if any(not self.match_bases(crel, b, exclude_sid=cid)[0] for b in bases):
                 return None
         return []
+
+    def _cpp_qualified(self, sites: Sequence[Record], all_cands: list[str]) -> list[str] | None:
+        """`a::helper()`, `Base::util()`: the one candidate whose owner ends with the written
+        path. None (the name tiers decide) for none or several."""
+        heads = {_untemplated(str(cd.get("receiver_head") or "")) for cd in sites}
+        if len(heads) != 1 or not all(cd.get("receiver_static") for cd in sites):
+            return None
+        path = "." + heads.pop().lstrip(":").replace("::", ".")
+        named = [
+            c
+            for c in all_cands
+            if (
+                "." + _untemplated(self.g.nodes[c].get("qualname", "")).rpartition(".")[0]
+            ).endswith(path)
+        ]
+        return named if path != "." and len(named) == 1 else None
+
+    def _cs_namespace(self, nid: str) -> str:
+        """The C# namespace a symbol is declared in: the last `namespace` line before it.
+
+        shortcut: nested `namespace A { namespace B {` blocks read as `B`."""
+        node = self.g.nodes[nid]
+        lines = self._file_lines(str(node.get("path")))
+        found = _CS_NAMESPACE_RE.findall("\n".join(lines[: int(node.get("start_line") or 0)]))
+        return found[-1] if found else ""
+
+    def _merge_partials(self) -> None:
+        """The parts of a C# `partial` type are one class: each part gets all its members."""
+        parts: dict[tuple[str, str], set[str]] = defaultdict(set)
+        for rel, pf in self.parsed.items():
+            if pf.lang != "csharp":
+                continue
+            for s_ in pf.symbols:
+                sid = f"sym:{rel}::{symbol_key(s_)}"
+                if re.search(r"\bpartial\b", s_.signature or "") and sid in self.g.nodes:
+                    if scope_id := self.scope_of(rel, s_.qualname):
+                        parts[self._cs_namespace(sid), s_.qualname].add(scope_id)
+        for scopes in parts.values():
+            if len(scopes) < 2:
+                continue
+            merged: dict[str, list[str]] = defaultdict(list)
+            declared: set[str] = set()
+            for scope in sorted(scopes):
+                declared |= self.declared_members.get(scope, set())
+                for name, ids in self.members.get(scope, {}).items():
+                    merged[name] += ids
+            for scope in scopes:
+                self.declared_members[scope] = declared
+                self.members[scope] = merged
 
     def _cpp_std_path(self, sites: Sequence[Record], all_cands: list[str]) -> list[str] | None:
         """`std::move()` is the standard library's: only what the repo itself declares inside
@@ -3427,6 +3677,19 @@ class _CallResolver:
         consts = [m.group(1) for m in found if m]
         if not sites or len(consts) != len(sites):
             return None
+        # `Billing::Invoice.build` is not `Shipping::Invoice`'s.
+        heads = {str(cd.get("receiver_head") or "").lstrip(":") for cd in sites}
+        path = "." + heads.pop().replace("::", ".") if len(heads) == 1 else ""
+        if path.count(".") > 1:
+            named = [
+                c
+                for c in all_cands
+                if ("." + self.g.nodes[c].get("qualname", "").replace("::", "."))
+                .rpartition(".")[0]
+                .endswith(path)
+            ]
+            if len(named) == 1:
+                return named
         targets: dict[str, None] = {}
         for const in dict.fromkeys(consts):
             types = [
@@ -3808,6 +4071,7 @@ class _CallResolver:
             self._externals.clear()
             if typed:
                 details = self._settle(rel, sym, details, settled, scip)
+            details = self._mark_locals(rel, sym, details)
             facts = _call_facts(details, parent_sym, in_type, implicit_this)
             for callee, count in Counter(sym.calls).items():
                 exact: dict[str, Record] = {}
@@ -4047,6 +4311,50 @@ class _CallResolver:
             self._escapes[key] = _name_escapes(*self._stripped[path], key[1])
         return not self._escapes[key]
 
+    def _in_scope(self, sym: Symbol, cands: Iterable[str]) -> list[str]:
+        """Those of `cands` defined directly in `sym` or one of its enclosing scopes."""
+        parts = sym.qualname.split(".")
+        scopes = {".".join(parts[:i]) for i in range(1, len(parts) + 1)}
+        return [
+            c for c in cands if self.g.nodes[c].get("qualname", "").rpartition(".")[0] in scopes
+        ]
+
+    def _bare_value(
+        self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record], cands: list[str]
+    ) -> tuple[list[str], str, int, bool] | None:
+        """The answer for a bare call the name tiers must not see: of a local binding or a
+        Rust prelude name. None for any other."""
+        if not sites or not all(cd.get("receiver") == "none" for cd in sites):
+            return None
+        same_file = self.by_name_path.get((callee, rel), ())
+        # A called local or parameter is that value: only a nested function can be it. Python
+        # and JS/TS are answered after the class tier (`load = self.load` may be the method).
+        if all(cd.get("local") for cd in sites):
+            if self.parsed[rel].lang not in _LOCAL_CALL_LANGS:
+                return None
+            here = [
+                c for c in self._in_scope(sym, same_file) if c in cands and c not in self.methods
+            ]
+        elif (
+            self.parsed[rel].lang == "rust"
+            and callee in _RUST_PRELUDE_CALLS
+            and callee not in self.import_bound.get(rel, {})
+        ):
+            here = [c for c in same_file if c in cands]
+        else:
+            return None
+        return (here, "same_file", 1, False) if here else ([], "", 0, False)
+
+    def _uncallable_bare(self, rel: str, sites: Sequence[Record], cands: list[str]) -> set[str]:
+        """Go and Rust cannot call a method bare: those of `cands` a bare call cannot name."""
+        if (
+            self.parsed[rel].lang not in ("go", "rust")
+            or not sites
+            or not all(cd.get("receiver") == "none" and not cd.get("macro") for cd in sites)
+        ):
+            return set()
+        return {c for c in cands if self.g.nodes[c].get("kind") == "method"}
+
     def _choose(
         self,
         rel: str,
@@ -4067,6 +4375,9 @@ class _CallResolver:
         excluded |= self._kotlin_unimported(rel, callee, sites, all_cands)
         excluded |= self._not_a_member(rel, all_cands, sites)
         excluded |= self.uncallable
+        bare_methods = self._uncallable_bare(rel, sites, all_cands)
+        excluded |= bare_methods
+        recurse_ok = recurse_ok and sid not in bare_methods
         all_cands = [c for c in all_cands if c not in excluded or c == sid]
         pool: Container[str] = _AllExcept(excluded if recurse_ok else {sid, *excluded})
         # Bare, and not through a local alias, so never one of a type's methods.
@@ -4081,6 +4392,7 @@ class _CallResolver:
             return early
         scope_id = self.scope_of(rel, sym.parent)
         scope_members = self.members.get(scope_id, {}).get(callee, []) if scope_id else []
+        scope_members = [c for c in scope_members if c not in bare_methods]
         if callee in facts.super_calls and callee not in facts.self_calls:
             return self._super_choice(rel, sym, callee, sites)
         if recurse_ok and sid in all_cands:
@@ -4119,11 +4431,7 @@ class _CallResolver:
         # same-named definition elsewhere: only a function nested in the caller
         # or one of its enclosing scopes qualifies, else it stays unresolved.
         if sites and all(cd.get("receiver") == "none" and cd.get("local") for cd in sites):
-            parts = sym.qualname.split(".")
-            scopes = {".".join(parts[:i]) for i in range(1, len(parts) + 1)}
-            tier2 = [
-                c for c in tier2 if self.g.nodes[c].get("qualname", "").rpartition(".")[0] in scopes
-            ]
+            tier2 = self._in_scope(sym, tier2)
             return (tier2, "same_file", 1, False) if tier2 else ([], "", 0, False)
         # `app.before_request` is never a `def` nested in another function: only its own
         # enclosing function can name that (two tests each decorating a `before_request`).
@@ -4173,7 +4481,7 @@ class _CallResolver:
             and not self._free_on_attr(rel, c, sites)
         ]
         if len(globals_) == 1:
-            return self._lone_global(rel, globals_, all_cands, sites, attr_only)
+            return self._lone_global(rel, callee, globals_, all_cands, sites, attr_only)
         several = self._jvm_visible(rel, globals_) if globals_ else []
         return several, "ambiguous_global_name" if several else "", 5 if several else 0, False
 
@@ -4316,6 +4624,7 @@ class _CallResolver:
     def _lone_global(
         self,
         rel: str,
+        callee_name: str,
         globals_: list[str],
         all_cands: list[str],
         sites: Iterable[Record],
@@ -4325,6 +4634,9 @@ class _CallResolver:
         is not unique, and a call on a receiver that names no home for it is a guess among them
         (`session.request()`). Nested functions are no definitions an attribute call can reach:
         `app.before_request()` with tests' local `def before_request()` stays unique."""
+        # A bare Go/Rust name that methods share (a macro may declare them) is not unique.
+        if self._uncallable_bare(rel, list(sites), self.by_name.get(callee_name, [])):
+            return globals_, "ambiguous_global_name", 5, True
         if len(self._drop_nested(all_cands, attr_only)) == 1:
             # `factory.init(null)` on a javax type is no call of the repo's lone `CipherSuite.init`.
             guess = self._jvm_neighbour_guess(rel, globals_, sites, attr_only)
