@@ -13,7 +13,7 @@ import hashlib
 import os
 import re
 from bisect import bisect_left, bisect_right
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from itertools import accumulate
 from re import _constants as _sre_constants  # type: ignore[attr-defined]
 from re import _parser as _sre_parse  # type: ignore[attr-defined]
@@ -816,7 +816,7 @@ _ARGS = r"""(?:[^)"']|'[^'\n]{0,200}'|"[^"\n]{0,200}"){0,200}?"""
 _SAME_PARAM = r"""(?:\{[^{}]{0,200}\}|(?!\bType\b|(?i:put_?parameter))[^{}]){0,300}?"""
 _SECURE_TYPE = (
     r"""\bType\b["']?\s{0,40}[:=]\s{0,40}(?:aws\.String\()?"""
-    r"""(?:["'`]SecureString|[\w.]{0,40}ParameterTypeSecureString)"""
+    r"""(?:["'`]SecureString|[\w.]{0,80}ParameterType\.?SecureString)"""
 )
 #: The same for a Java or Kotlin builder chain: it ends at `;`, another `.type(` or request.
 _SAME_BUILDER = r"""(?:"[^"\n]{0,200}"|(?!\.type\(|(?i:put_?parameter))[^;"]){0,300}?"""
@@ -2407,7 +2407,7 @@ _CLI_NEEDLES = {
     for rx in CLI_SECRET_RES
     for marker, needle in (
         (r"\|[ \t]*default\(", "default("),
-        (r"ParameterTypeSecureString", "securestring"),
+        (r"ParameterType\.?SecureString", "securestring"),
         (r"SECURE_STRING", ("securestring", "secure_string")),
         (r"\s{0,40}=>", "=>"),
         (r"(?i:btoa|Buffer", ("btoa", "buffer.from", "base64", "encode")),
@@ -3639,6 +3639,145 @@ def _jwt_spans(text: str) -> list[tuple[str, int, int]]:
     return sorted(out)
 
 
+#: A literal argument, maybe named (`key: "X"`) or wrapped (`[]byte("X")`, `b"X".encode()`).
+_ARG_HEAD_RE = re.compile(
+    r"""\s*+(?:\w{1,40}\s*+(?:=(?![=>])|:(?!:))\s*+)?"""
+    r"""(?:(?:\[\]byte|Buffer\.from|String::from|Encoding\.\w{1,12}\.GetBytes)\(\s*+)?"""
+    r"""(?:[rRbBuU@]{1,2}(?=["']))?"""
+)
+_ARG_TAIL_RE = re.compile(
+    r"""\s*+(?:\)\s*+)?(?:\.(?:encode|getBytes|toCharArray|as_bytes|to_string|into)"""
+    r"""\([^()\n]{0,40}\)\s*+)?"""
+)
+_PASSWORD_WORD_RE = re.compile(r"(?i)passw(?:or)?d|passphrase|pwd")
+#: A selector for the field beside the password one: `#forgot-password-email`.
+_OTHER_FIELD_RE = re.compile(r"(?i)e-?mail|user|hint|search")
+#: The selector call a `.fill(`/`.type(` hangs off: `locator('#password').clear()`.
+_PASSWORD_RECEIVER_RE = re.compile(
+    r"""(?i)(["'`])(?:(?!\1)[^\n]){0,120}?(?:passw(?:or)?d|pwd)(?:(?!\1)[^\n]){0,60}\1"""
+    r"""[\s\])}]{0,6}\)(?:\s{0,40}\.(?:clear|first|last|focus|click|should)\([^()\n]{0,40}\))"""
+    r"""{0,3}\s{0,40}$"""
+)
+_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_PLACEHOLDER_WORD_RE = re.compile(
+    r"(?i)example|change[-_]?me|placeholder|dummy|^your[-_]|x{6}|\*{3}"
+)
+_ALGORITHM_RE = re.compile(r"(?i)(?:sha|md|hs|rs|es|ps|utf|aes|pbkdf2|argon2)[-_]?\w{0,12}")
+
+
+def _argument_literal(text: str, span: tuple[int, int]) -> tuple[int, int] | None:
+    """The span inside the quotes when the argument is one string literal."""
+    head = _ARG_HEAD_RE.match(text, *span)
+    m = _CONTEXT_STRING_RE.match(text, head.end() if head else span[0], span[1])
+    if not m or m.lastgroup is None or not _ARG_TAIL_RE.fullmatch(text, m.end(), span[1]):
+        return None
+    return m.span(m.lastgroup)
+
+
+def _typed_into_password(text: str, start: int, args: list[tuple[int, int]]) -> int | None:
+    """Which argument of a `.fill(`/`.type(` is typed into a password field."""
+    selector = _argument_literal(text, args[0])
+    if selector and len(args) > 1:
+        name = text[slice(*selector)]
+        if _PASSWORD_WORD_RE.search(name) and not _OTHER_FIELD_RE.search(name):
+            return 1
+    before = text[max(0, start - 200) : text.rfind(".", 0, start)]
+    receiver = _PASSWORD_RECEIVER_RE.search(before)
+    return 0 if receiver and not _OTHER_FIELD_RE.search(receiver[0]) else None
+
+
+def _django_password(text: str, _start: int, args: list[tuple[int, int]]) -> int | None:
+    """`create_user(name, email, password)`: only when the second one reads as an email."""
+    if len(args) < 3:
+        return None
+    email = text[slice(*args[1])].strip()
+    return 2 if "@" in email or email in ('""', "''", "None") else None
+
+
+def _secure_parameter(text: str, _start: int, args: list[tuple[int, int]]) -> int | None:
+    """The `value:` of a Ruby `put_parameter(..., type: "SecureString")`."""
+    parts = [text[a:b].strip() for a, b in args]
+    if not any(re.match(r"""type:\s*["':]SecureString""", part) for part in parts):
+        return None
+    return next((i for i, part in enumerate(parts) if part.startswith("value:")), None)
+
+
+_Picker = Callable[[str, int, list[tuple[int, int]]], "int | None"]
+
+#: Calls that take a secret by position: a needle, the callee, and which argument it is
+#: (an index, -1 for the last, or a function of the arguments).
+_POSITIONAL_SECRETS: tuple[tuple[tuple[str, ...], re.Pattern[str], int | _Picker], ...] = tuple(
+    (needles, re.compile(callee + r"[ \t]{0,8}\("), which)
+    for needles, callee, which in (
+        # UI tests typing into a password field.
+        (("pass", "pwd"), r"\.(?:fill|type|setValue|send_keys|sendKeys)", _typed_into_password),
+        # Password hashing and verifying. A bare `hashlib.sha256(x)` is none of these.
+        (("bcrypt",), r"(?i:\bbcrypt)\.(?:hash|hashSync|hashpw|checkpw|compare|compareSync)", 0),
+        (("comparehashandpassword",), r"\bCompareHashAndPassword", 1),
+        (("password_",), r"\b(?:password_hash|password_verify)", 0),
+        (("argon2",), r"\bargon2\.hash", 0),
+        (("argon2",), r"\bargon2\.verify", 1),
+        (("argon2",), r"\bargon2\.(?:IDKey|Key)", 0),
+        (("scrypt",), r"(?:\bhashlib\.scrypt|\bscrypt(?:Sync)?|\bscrypt\.Key)", 0),
+        (("pbkdf2",), r"(?:\bpbkdf2(?:Sync)?|\bpbkdf2\.Key)", 0),
+        (("pbkdf2",), r"\b(?:pbkdf2_hmac|hash_pbkdf2)", 1),
+        (("password",), r"\b(?:make_password|check_password|set_password|verify_password)", 0),
+        (("password",), r"\bgenerate_password_hash", 0),
+        (("check_password_hash",), r"\bcheck_password_hash", 1),
+        (("pwd_context",), r"\bpwd_context\.(?:hash|verify)", 0),
+        (("passwordencoder",), r"(?i:\bpasswordEncoder)\.(?:encode|matches)", 0),
+        # HMAC keys.
+        (("hmac.new",), r"\bhmac\.New", 1),
+        (("hmac.digest",), r"\bhmac\.digest", 0),
+        (("hash_hmac",), r"\bhash_hmac", 2),
+        (("hmac",), r"\bHMAC\.(?:hex|base64)?digest", 1),
+        (("hmacsha",), r"\bHMACSHA(?:1|256|384|512)", 0),
+        (("new_from_slice",), r"\bnew_from_slice", 0),
+        # Account and bind credentials.
+        (("create_",), r"\bcreate_(?:super)?user", _django_password),
+        (("withemailandpassword",), r"\b(?:signIn|createUser)WithEmailAndPassword", -1),
+        (("authenticate",), r"\bauthenticate(?=[ \t]{0,8}\([^(),\n]{0,80}[\"'],)", 1),
+        (("simple_bind",), r"\bsimple_bind(?:_s)?", 1),
+        (("ldap_bind",), r"\bldap_bind", 2),
+        (("put_parameter",), r"\bput_parameter", _secure_parameter),
+    )
+)
+#: Capybara, which needs no parentheses.
+_FILL_IN_RE = re.compile(
+    r"""\bfill_in[ \t(]{1,8}(["'])[^"'\n]{0,80}?(?i:passw(?:or)?d|pwd)[^"'\n]{0,40}\1"""
+    r"""\s{0,8},\s{0,8}with:\s{0,8}(["'])(?P<value>[^"'\n]{6,256})\2"""
+)
+
+
+def _positional_value_ok(value: str) -> bool:
+    """A literal secret, not a variable, template, algorithm name, email or `{enter}` key."""
+    return (
+        len(value) >= 6
+        and value[0] not in "$%<{"
+        and not any(n in value for n in ("${", "#{", "{{"))
+        and not _EMAIL_RE.fullmatch(value)
+        and not _ALGORITHM_RE.fullmatch(value)
+        and not _PLACEHOLDER_WORD_RE.search(value)
+        and _json_secret_value_ok(value)
+    )
+
+
+def _positional_spans(text: str, folded: str) -> list[tuple[str, int, int]]:
+    """Literals passed by position to a call whose name or neighbour says they are secret."""
+    found = [m.span("value") for m in _FILL_IN_RE.finditer(text)] if "fill_in" in folded else []
+    for needles, callee, which in _POSITIONAL_SECRETS:
+        if not any(n in folded for n in needles):
+            continue
+        for call in callee.finditer(text):
+            args = _call_arguments(text, call.end())
+            if not args:
+                continue
+            i = which if isinstance(which, int) else which(text, call.end(), args)
+            if i is not None and i < len(args) and (span := _argument_literal(text, args[i])):
+                found.append(span)
+    return [("CREDENTIAL_ASSIGNMENT", a, b) for a, b in found if _positional_value_ok(text[a:b])]
+
+
 #: A shell command with its `\` or PowerShell backtick continuation lines.
 _COMMAND_RE = re.compile(r"(?m)^(?:[^\n]*[\\`]\r?\n){0,30}[^\n]*")
 _SECRET_VERB_RE = re.compile(
@@ -3788,6 +3927,7 @@ def scan_content_secrets(text: str, *, _unescaped: bool = False) -> list[tuple[s
     findings.extend(_define_spans(text))
     findings.extend(_hcl_spans(text))
     findings.extend(_jwt_spans(text))
+    findings.extend(_positional_spans(text, folded))
     findings.extend(_command_spans(text, folded))
     if '\\"' in text and not _unescaped:  # one level: a backslash run must not recurse
         findings.extend(_escaped_quote_spans(text, findings))
