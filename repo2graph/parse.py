@@ -35,7 +35,12 @@ from .bindings import (
 )
 from .events import diagnostic
 from .parsepool import PARSE_TIMEOUT_S
-from .security import MAX_QUALNAME_CHARS, clean_identifier, redact_content
+from .security import (
+    MAX_QUALNAME_CHARS,
+    clean_identifier,
+    redact_content,
+    scan_content_secrets,
+)
 
 # Shared with graph._IMPORT_RE so the two readers of an import line cannot drift.
 PY_FROM_IMPORT_RE = re.compile(r"^from\s+(\.*[\w.]*)\s+import\s+([\w\s,*()]+)")
@@ -1437,10 +1442,16 @@ def _safe_name(name: str, redact: bool) -> str:
     return redact_content(name)[0] if redact and _LONG_WORD_RE.fullmatch(name) else name
 
 
+#: What gives a statement a context to judge a value in: a quote, `=`, a comment, a line.
+_IMPORT_CONTEXT_RE = re.compile(r"""["'`=\n#]|//|/\*""")
+
+
 def _safe_import(raw: str, lang: str) -> str:
-    """An import statement without secrets."""
-    if lang == "bash" or '"' in raw or "'" in raw:
-        return redact_content(raw)[0]
+    """An import or export statement without secrets."""
+    if lang == "bash" or _IMPORT_CONTEXT_RE.search(raw):
+        raw = redact_content(raw)[0]
+        if lang == "bash" or '"' in raw or "'" in raw:
+            return raw
     # Without quotes, judge word by word: Rust's `use token::parser` and C#'s
     # `using Token = A.B` would read as `key: value`.
     return _LONG_WORD_RE.sub(lambda m: redact_content(m.group())[0], raw)
@@ -1452,6 +1463,51 @@ _LITERAL_RE = re.compile(r"""(["'`])(?:\\.|(?!\1)[^\\])*(\1|$)""")
 
 # Rust: `'a` with no closing quote is a lifetime, not the start of a literal.
 _RUST_LITERAL_RE = re.compile(r"""(["`]|'(?![A-Za-z_]\w*(?![\w'])))(?:\\.|(?!\1)[^\\])*(\1|$)""")
+
+
+#: Below this a "secret" is a word that code repeats.
+_MIN_SCRUBBED = 8
+
+
+def _found_secrets(source: bytes, lang: str) -> list[str]:
+    """What redacting the whole file takes out of it."""
+    text = source.decode("utf-8", errors="replace")
+    spans = scan_content_secrets(text, "x.tf" if lang == "hcl" else "")
+    found = {text[a:b].strip().strip("\"'`") for _type, a, b in spans}
+    # longest first: a secret inside another must not leave the rest behind
+    return sorted((v for v in found if len(v) >= _MIN_SCRUBBED), key=len, reverse=True)
+
+
+def _without(value: Any, secrets: list[str]) -> Any:
+    """`value` (a string, or lists and dicts of them) with every one of `secrets` removed."""
+    if isinstance(value, str):
+        for secret in secrets:
+            if secret in value:
+                value = value.replace(secret, "[REDACTED]")
+        return value
+    if isinstance(value, list):
+        return [_without(v, secrets) for v in value]
+    if isinstance(value, dict):
+        return {k: _without(v, secrets) for k, v in value.items()}
+    return value
+
+
+def _scrub_parsed(parsed: ParsedFile, source: bytes, redact: bool) -> ParsedFile:
+    """A fragment cut from its file has lost the context that marks a secret, so what the
+    whole file's redaction found leaves every string that will be written."""
+    secrets = _found_secrets(source, parsed.lang) if redact else []
+    if not secrets:
+        return parsed
+    for sym in parsed.symbols:
+        for name, value in vars(sym).items():
+            setattr(sym, name, _without(value, secrets))
+    parsed.imports = _without(parsed.imports, secrets)
+    for detail in parsed.import_details:
+        detail.raw = _without(detail.raw, secrets)
+        detail.module = _without(detail.module, secrets)
+        detail.name = _without(detail.name, secrets)
+        detail.alias = _without(detail.alias, secrets)
+    return parsed
 
 
 def _scrub(value: Any, literal: re.Pattern[str] = _LITERAL_RE) -> Any:
@@ -3255,7 +3311,7 @@ def parse_source(
             detail.line = raw_line
             import_details.append(detail)
 
-    return ParsedFile(
+    parsed = ParsedFile(
         import_lines=[line for _raw, line in imports_full],
         lang=lang,
         symbols=symbols,
@@ -3264,6 +3320,7 @@ def parse_source(
         used_cpp=used_cpp,
         import_details=import_details,
     )
+    return _scrub_parsed(parsed, source, redact)
 
 
 # `discover` and `explain_path` moved to discovery.py (#315). Kept importable
@@ -3312,7 +3369,7 @@ class ChunkedParsedFile(ParsedFile):
 # Bump whenever extraction output or a cache entry's shape changes: an older
 # cache is ignored wholesale, never half-read, so an incremental build can never
 # differ from a full one. The per-version history is in git.
-PARSE_CACHE_FORMAT = 39  # 39: HCL block names never take strings from a block's body, line-based redaction rules for config, data and document files, C array secrets, Jenkins parameter and Jinja defaults, SDK SecureString, wrapped kubernetes_secret maps, secrets passed by position (password fields, hash, HMAC and account calls), vendor-prefixed tokens, pairs, paren-less calls, decorated literals, comparisons, annotations, column defaults and getter bodies; 38: redaction of dotted and XML qualified keys, kubernetes_secret maps, camelCase flags, more secret-store commands, commented JWT calls; 37: redaction of qualified key names, #define, Terraform secret blocks, JWT calls, secret-manager commands, test Stripe keys, DSN passwords with @; 36: redaction of any secret-named flag, XML name/value attributes, Windows setters, pipes into secret stores, more escapes; 35: structural secret redaction (defaults, YAML subtrees, escaped tokens); 34: Kotlin `object : X by y() {}` reparse; 33: Rust lifetimes are no literal when redacting; 32: C++ `new X()` is a call of `X`; 31: C macro end_line; 30: string literals emptied in receiver heads, bases and other call facts; tokens inside names redacted; 29: preprocessor-blanked reparse (Swift/C# #if, C/C++ export macros), no keyword names; 28: default exports, TS ambient, PHP ?->, Ruby bare calls/DSL, @overload; 27: review round 3 (Swift extension kind; Rust generic impl names, type/union/macro_rules; C macros, `a::b` namespaces; Go/TS/Rust method signatures; Go func vars; Scala type/given); 26: route paths redacted, more secret rules; 25: review round 2 extraction (C/C++ operators, includes, typedefs; C# ctors, enums, members; PHP traits, enums, grouped use, include; Ruby mixins; Bash source; Swift init, protocols, modules; Java/Kotlin/Scala imports, annotations, Scala defs, Lua assigned functions); 24: 23's restriction undone (it dropped `got.extend` and zod's `inst._zod.parse`); 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
+PARSE_CACHE_FORMAT = 39  # 39: what redacting a whole file finds leaves every parsed string, HCL block names never take strings from a block's body, line-based redaction rules for config, data and document files, C array secrets, Jenkins parameter and Jinja defaults, SDK SecureString, wrapped kubernetes_secret maps, secrets passed by position (password fields, hash, HMAC and account calls), vendor-prefixed tokens, pairs, paren-less calls, decorated literals, comparisons, annotations, column defaults and getter bodies; 38: redaction of dotted and XML qualified keys, kubernetes_secret maps, camelCase flags, more secret-store commands, commented JWT calls; 37: redaction of qualified key names, #define, Terraform secret blocks, JWT calls, secret-manager commands, test Stripe keys, DSN passwords with @; 36: redaction of any secret-named flag, XML name/value attributes, Windows setters, pipes into secret stores, more escapes; 35: structural secret redaction (defaults, YAML subtrees, escaped tokens); 34: Kotlin `object : X by y() {}` reparse; 33: Rust lifetimes are no literal when redacting; 32: C++ `new X()` is a call of `X`; 31: C macro end_line; 30: string literals emptied in receiver heads, bases and other call facts; tokens inside names redacted; 29: preprocessor-blanked reparse (Swift/C# #if, C/C++ export macros), no keyword names; 28: default exports, TS ambient, PHP ?->, Ruby bare calls/DSL, @overload; 27: review round 3 (Swift extension kind; Rust generic impl names, type/union/macro_rules; C macros, `a::b` namespaces; Go/TS/Rust method signatures; Go func vars; Scala type/given); 26: route paths redacted, more secret rules; 25: review round 2 extraction (C/C++ operators, includes, typedefs; C# ctors, enums, members; PHP traits, enums, grouped use, include; Ruby mixins; Bash source; Swift init, protocols, modules; Java/Kotlin/Scala imports, annotations, Scala defs, Lua assigned functions); 24: 23's restriction undone (it dropped `got.extend` and zod's `inst._zod.parse`); 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
 
 
 def cache_entry(

@@ -498,7 +498,7 @@ language has been exercised against real code".
 | **typescript** | Tier 1 | **94 (A)** | 95 (A) | 100 (A) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 9 funcs |
 | **javascript** | Tier 1 | **90 (A-)** | 95 (A) | 80 (B) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 14 funcs |
 | **python** | Tier 1 | **85 (B+)** | 95 (A) | 55 (D) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 27 funcs |
-| **go** | Tier 2 | **74 (B-)** | 95 (A) | 75 (B-) | 55 (D) | 100 (A) | 86 (B+) | 0 (F) | 36 funcs |
+| **go** | Tier 2 | **74 (B-)** | 95 (A) | 75 (B-) | 55 (D) | 100 (A) | 86 (B+) | 0 (F) | 37 funcs |
 | **java** | Tier 2 | **73 (B-)** | 90 (A-) | 65 (C+) | 75 (B-) | 80 (B) | 92 (A-) | 20 (F) | 18 funcs |
 | **kotlin** | Tier 2 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 18 funcs |
 | **php** | Tier 3 | **79 (B)** | 90 (A-) | 90 (A-) | 80 (B) | 90 (A-) | 94 (A) | 0 (F) | 18 funcs |
@@ -511,7 +511,7 @@ language has been exercised against real code".
 | **swift** | Tier 4 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 9 funcs |
 | **objc** | Tier 4 | **67 (C+)** | 85 (B+) | 85 (B+) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 2 funcs |
 | **bash** | Tier 4 | **57 (D)** | 85 (B+) | 35 (F) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 4 funcs |
-| **hcl** | Tier 4 | **46 (F)** | 85 (B+) | 10 (F) | 55 (D) | 50 (D) | 56 (D) | 0 (F) | 3 funcs |
+| **hcl** | Tier 4 | **46 (F)** | 85 (B+) | 10 (F) | 55 (D) | 50 (D) | 56 (D) | 0 (F) | 4 funcs |
 | **lua** | Tier 4 | **43 (F)** | 85 (B+) | 45 (F) | 55 (D) | 0 (F) | 56 (D) | 0 (F) | 4 funcs |
 <!-- END GENERATED: language-scorecard -->
 

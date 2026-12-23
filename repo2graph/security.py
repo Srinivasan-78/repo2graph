@@ -1573,6 +1573,7 @@ _DOTTED_PATH_RE = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+")
 # Not `tokenization_secret` or `tokenizer_api_key`: a secret word after it still counts.
 _NEVER_SECRET_KEY_RE = re.compile(
     r"(?i)tokeni[sz](?:e[rd]?|ing|ation)(?![\w.-]{0,40}?(?:secret|passw|key))|logging_token"
+    r"|public[-_]?key[-_]?token"
 )
 _FILE_KEY_RE = re.compile(r"(?i)[_.-](?:file|path|dir)$")
 _INTEGER_RE = re.compile(r"\d[\d_]*")
@@ -1706,6 +1707,10 @@ _SECRET_REF_OR_HEADER_RE = re.compile(
 )
 
 
+#: A passphrase ending in a number of two digits or more.
+_NUMBERED_PASSPHRASE_RE = re.compile(r"(?:[a-z]+[-_]){3,}\d{2,}")
+
+
 def _json_secret_value_ok(value: str) -> bool:
     """True if a value under a secret-ish key looks like a real credential.
 
@@ -1714,6 +1719,8 @@ def _json_secret_value_ok(value: str) -> bool:
     """
     if _EVM_ADDRESS_RE.fullmatch(value):
         return False
+    if _NUMBERED_PASSPHRASE_RE.fullmatch(value) and _is_passphrase(value, False):
+        return True  # `horse-battery-staple-42`, though shaped like a header name
     if _JSON_PLACEHOLDER_RE.match(value) or _SECRET_REF_OR_HEADER_RE.match(value):
         return False
     lower = any(c.islower() for c in value)
@@ -2499,7 +2506,8 @@ def _header_and_env_spans(
         if VENDOR_KEY_RE in live
         else ()
     ):
-        if _key_shaped(m.group("value")) and not _camel_label(m.group("value")):
+        value = m.group("value")
+        if _key_shaped(value) and not (_camel_label(value) or _is_code_expression(value)):
             out.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
     for rx in CLI_SECRET_RES:
         if rx not in live:
@@ -2509,6 +2517,8 @@ def _header_and_env_spans(
             if not _cli_name_ok(groups):
                 continue
             group = "value" if m.group("value") is not None else "body"
+            if not groups.get("vq", True) and _is_code_expression(m.group(group)):
+                continue  # `token := tokens[i+1]`
             if _cli_value_ok(m.group(group)) and not (
                 groups.get("flag") and _FLAG_REFERENCE_RE.fullmatch(m.group(group))
             ):
@@ -2868,6 +2878,36 @@ def _flow_value(text: str, start: int, value: str) -> str:
     return value
 
 
+#: A whole type or reference: `[String]`, `Token::Ident`, `jinja2.contextfunction`,
+#: `gin.H{`, `tokens[pos_1]`, `{$this->token}`, `string|null`, a Swift selector.
+_CODE_EXPRESSION_RE = re.compile(
+    r"\[[\w.: ]*\]\??|\[\.\.\.\][\w.]+\{.*|\{?\$\w+(?:->\w+)+\}?.*"
+    r"|&?(?:[A-Za-z_]\w*::)+[A-Za-z_]\w*(?:\(.*)?"
+    r"|(?:[A-Za-z_]+\d{0,2}\.)+[A-Za-z_]+\d{0,2}(?:\{.*|\[.*)?"
+    r"|[a-z_]+\[[\w+\- ]*\]?|[A-Za-z]+\|(?:null|undefined|None)|(?:[a-z]+:)+(?=$)"
+)
+#: `TokenStream,`, `MalformedKey)`: a type's name as an item of a list, told by its ending.
+#: `CorrectHorseBatteryStaple,` is a password.
+_LISTED_TYPE_RE = re.compile(
+    r"(?:[A-Z]+[a-z]*\d?)*(?:Token|Key|Secret|Password|Credentials?|Stream|Tree|Array|Buffer"
+    r"|Bytes|Kind|Type|Field|Info|Data|List)[,)\]}>{]+"
+)
+
+
+def _is_code_expression(value: str, key: str = "") -> bool:
+    bare = value.rstrip(",;)}>")
+    return (
+        _CODE_EXPRESSION_RE.fullmatch(bare) is not None
+        or _LISTED_TYPE_RE.fullmatch(value) is not None
+        # `tokens: Tokens,`: the type named like its field
+        or (
+            value.endswith(",")
+            and bare[:1].isupper()
+            and bare.lower().rstrip("s") == key.lower().rstrip("s")
+        )
+    )
+
+
 def _unquoted_spans(text: str, matches: Iterable[re.Match[str]]) -> list[tuple[str, int, int]]:
     """Unquoted `key=value` credentials (`UNQUOTED_SECRET_RE` or `_DATA_LINE_RE` matches),
     code and markup left out."""
@@ -2924,7 +2964,11 @@ def _unquoted_spans(text: str, matches: Iterable[re.Match[str]]) -> list[tuple[s
         head = value.split(",", 1)[0].rstrip(")")
         if "[" in head and _CODE_SHAPED_VALUE_RE.fullmatch(head):
             continue
-        if _is_code_argument(text, m, value) or _is_annotation_or_reference(text, m, value):
+        if (
+            _is_code_argument(text, m, value)
+            or _is_annotation_or_reference(text, m, value)
+            or _is_code_expression(value, m.group("key"))
+        ):
             continue
         if _names_something_else(m, value):
             continue
@@ -3165,7 +3209,8 @@ def _multiline_secret_spans(
 # string literals candidates; `_context_value_ok` carries the precision.
 _CONTEXT_HINT_RE = re.compile(r"(?i)pass|pwd|secret|token|key|auth|credential")
 _CONTEXT_NAME_RE = re.compile(
-    r"(?i)(?:password|passwd|pwd|secret|token(?!i[sz])|api[-_]?key|(?:access|private|session)[-_]?key"
+    r"(?i)(?:password|passwd|pwd|secret|token(?!i[sz])|api[-_]?key"
+    r"|(?:access|private|session|signing|encryption)[-_]?key"
     rf"|credential|auth(?![a-z])|authorization|{_QUALIFIED_KEY})s?"
 )
 _CONTEXT_COUNT_RE = re.compile(
@@ -3181,18 +3226,54 @@ _CONTEXT_STRING_RE = re.compile(
 _CONTEXT_BRACKET_RE = re.compile(rf"{_CONTEXT_STRING_RE.pattern}|[\[\](){{}}]")
 #: A `{` that opens a collection (`= {`, `([{`, `[]string{`), not a code block.
 _COLLECTION_BRACE_RE = re.compile(r"(?:[=:(\[{,]|\breturn|\]\s{0,8}\*?[\w.]{0,60})\s{0,8}$")
-_CONTEXT_REJECT_RE = re.compile(
-    r"^(?:[$%/~<{#.\[]|\d{4}-\d\d-\d\d)"  # reference, path, selector, date
-    r"|[-_.]$|^[\w.-]*:\d+$"  # a prefix constant, a host:port
-    r"|^[A-Za-z]+(?:/[A-Za-z]+)+$|^(?:[A-Z][a-z]+){2,}$|^[A-Za-z_]+\[[A-Za-z_]*$|<\w+>|[\w.]\(.*\)"  # words, code
-    r"|://|\\|\{[^{}]*\}|%[-\d.]*[sdvqwxf]\b|\$\{|\[[^\]]*[-=][^\]]*\]"  # URL, regex, format, selector
-    r"|[:=]$|^[A-Za-z]+[#|]|\|[a-z]+:|^X-[\w-]+$"  # a label, a selector, a rule list, a header name
-    r"|^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$"  # an env var or constant name
-    r"|^[a-z]+/[\w.+-]+$"  # a MIME type
-    r"|(?i:example|change[-_]?me|placeholder|dummy|^your[-_]|x{6}|\*{3})"
+#: What a literal beside a secret name is when it is not the secret: a reference, a
+#: placeholder, a type or code. Labels and names are told apart by their words (`_is_label`).
+_CONTEXT_REFERENCE_RE = re.compile(
+    r"^(?:\$\{?[A-Za-z_]\w*(?:->\w+)*\}?$|%[A-Za-z_]\w*%$|\{.*\}$|<.*>$|\[.*\]$|\d{4}-\d\d-\d\d)"
+    r"|://|\$\{|\{\$|#\{|\{[^{}]*\}|%[-\d.]*[sdvqwxf]\b|<\w+>|\[[^\]]*[-=][^\]]*\]"  # format, selector
+    r"|\\[nrtdwsbDSWB.()\[\]{}^$*+?|/\\-]"  # escapes of a regex, a message or an interpolation
+    r"|^[A-Za-z_][\w.:]*\(.*\)$|^[A-Za-z_]+\[[A-Za-z_]*$"  # code
+    r"|^[a-z0-9-]+(?:\.[a-z0-9-]+)*:\d{1,5}$"  # host:port
+    r"|^(?:application|text|image|audio|video|multipart|font)/[\w.+-]+$"  # a MIME type
+    r"|(?i:example|change[-_]?me|placeholder|dummy|^your[-_]|x{6}|\*{3}|\[REDACTED)"
     # algorithm and encoding names: `PBKDF2WithHmacSHA256`, `aes-256-gcm`, `base64`
     r"|^(?i:pbkdf2|hmac|sha|aes|rsa|md5|ecdsa|hs|rs|es|utf|base|oauth)[-_]?\d*(?:(?i:with)\w+|[-_][\w-]+)?$"
 )
+#: Separators of a name's parts: `db-credentials`, `auth.token.v2`, `/api/v1/token`.
+_LABEL_SPLIT_RE = re.compile(r"[-_./:|,= ]+|\\")
+#: One part: a word, words run together, a constant, or either with a short number.
+_LABEL_PART_RE = re.compile(r"(?:[A-Z]?[a-z]+(?:[A-Z][a-z]+)*|[A-Z]+)\d{0,3}")
+#: Three or more lowercase words and numbers joined: a passphrase when a password names it.
+_PASSPHRASE_RE = re.compile(r"(?:[a-z]{2,}|\d+)(?:[-_](?:[a-z]{2,}|\d+)){2,}")
+
+
+def _is_label(value: str) -> bool:
+    """A name or a label made of words: `db-credentials-v2`, `X-Api-Key`, `password=`,
+    `/api/v1/oauth2/token`. A random value's parts are not words."""
+    parts = [p for p in _LABEL_SPLIT_RE.split(value.strip("#.:=-_/|@")) if p]
+    if len(parts) == 1:
+        return (parts[0].isalpha() and _word_like(parts[0])) or _camel_label(parts[0])
+    for part in parts:
+        if part.isdigit() and len(part) <= 4:
+            continue
+        letters = part.rstrip("0123456789")
+        if len(part) <= 6 and part.isalnum() and part.islower():
+            continue  # `cl100k`, `int8`
+        if not (_LABEL_PART_RE.fullmatch(part) and (len(letters) <= 4 or _word_like(letters))):
+            return False
+    return bool(parts)
+
+
+def _is_passphrase(value: str, password: bool) -> bool:
+    """`correct-horse-battery-staple-42`: three words and a number beside any secret name,
+    or four words where a password is named."""
+    if not _PASSPHRASE_RE.fullmatch(value) or re.search(r"pass|pwd|secret|token|key", value):
+        return False
+    parts = re.split(r"[-_]", value)
+    words = sum(p.isalpha() for p in parts)
+    return (words >= 3 and words < len(parts)) or (password and words >= 4)
+
+
 #: `curl -H "Authorization: X"`: the header and its value are one literal.
 _CONTEXT_HEADER_RE = re.compile(
     r"(?i)\bauthorization:[ \t]+(?:(?:bearer|basic|token|apikey)[ \t]+)?(?P<value>[^\s\"'`]{6,512})"
@@ -3220,11 +3301,12 @@ _FIELD_BEFORE_RE = re.compile(
 )
 #: `f($token = "a", $channel = "b")`: a later item of a list is assigned to its own name.
 _NEXT_ASSIGNED_RE = re.compile(r"[(,;]\s*(?:[\w\\?|]+\s+)?\$?([A-Za-z_]\w*)\s*=\s*$")
-_COMMENT_LINE_RE = re.compile(r"[ \t]*(?:#|//|/\*|\*)")
-#: One letter case, separated words, none of them long: a name (`tiktoken:cl100k_base`).
-_CONTEXT_NAME_VALUE_RE = re.compile(
-    r"(?=.*[_./=:-])(?!.*[A-Za-z0-9]{21})(?:[A-Z0-9_./=:,-]+|[a-z0-9_./=:,-]+)"
+# `#[test]`, `#define`, Swift's `#expect` and `*ptr ==` are code
+_COMMENT_LINE_RE = re.compile(
+    r"[ \t]*(?:#(?!\[|(?:define|expect|require)\b)|//|/\*|\*(?=[ \t/]|\r?$))"
 )
+#: A name that makes a passphrase of a hyphenated value.
+_PASSWORD_WORD_RE = re.compile(r"(?i)passw|passphrase|pwd")
 _CONTEXT_REACH = 200
 _CONTEXT_SPAN_CHARS = 4000
 
@@ -3233,20 +3315,30 @@ _CONTEXT_SPAN_CHARS = 4000
 _PAGE_TOKEN_RE = re.compile(r"(?i)(?:page|next|continuation|sync)[-_]?token")
 
 
+#: C#: `public string Password => "x";`
+_EXPRESSION_PROPERTY_RE = re.compile(r"\b(?:string|String)\??[ \t]+\w+[ \t]*=>$")
+#: `{ get; set; }`: its `;` ends no statement.
+_BRACED_RE = re.compile(r"\{[^{}]*\}")
+_SHORT_HASH_RE = re.compile(r"[0-9a-f]{7,12}")
 _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
-def _context_value_ok(value: str) -> bool:
-    """A literal that reads as a secret's value: not prose, a name, a placeholder or a path."""
-    return (
-        8 <= len(value) <= 512
-        and not any(c.isspace() for c in value)
-        and not _CONTEXT_REJECT_RE.search(value)
-        # a UUID reads as a name, but next to a secret name it is the secret
-        and (_UUID_RE.fullmatch(value) is not None or not _CONTEXT_NAME_VALUE_RE.fullmatch(value))
-        and not _DOTTED_PATH_RE.fullmatch(value)
-        and not _camel_label(value)  # `accessTokenV2`: a storage key's name
-        and _json_secret_value_ok(value)
+def _context_value_ok(value: str, password: bool = False) -> bool:
+    """A literal in a secret's context is the secret unless it is recognised as something
+    else: a reference, a placeholder, a label or a type. `password`: one is named."""
+    if not 8 <= len(value) <= 512 or any(c.isspace() for c in value):
+        return False
+    if _is_passphrase(value, password):
+        return True
+    if not _json_secret_value_ok(value):
+        return False
+    if _UUID_RE.fullmatch(value):
+        return True
+    return not (
+        _CONTEXT_REFERENCE_RE.search(value)
+        or _DOTTED_PATH_RE.fullmatch(value)
+        or _ENUM_VALUE_RE.fullmatch(value)
+        or _is_label(value)
     )
 
 
@@ -3258,10 +3350,11 @@ def _context_names(line: str) -> list[int]:
         if not _CONTEXT_KEY_LITERAL_RE.fullmatch(m[m.lastgroup or 0])
     ]
     starts = [a for a, _ in prose]  # sorted and disjoint: one candidate per name
-    out = []
+    out: list[int] = []
+    seen = 0  # the end of the last name judged: a run of secret words is one name
     for m in _CONTEXT_NAME_RE.finditer(line):
         at = bisect_left(starts, m.start())
-        if at and m.start() < prose[at - 1][1]:
+        if m.end() <= seen or (at and m.start() < prose[at - 1][1]):
             continue
         a, b = m.start(), m.end()
         # names are short: a bound keeps a long hyphenated run linear
@@ -3270,7 +3363,7 @@ def _context_names(line: str) -> list[int]:
             a -= 1
         while b < high and (line[b].isalnum() or line[b] in "_-"):
             b += 1
-        name, suffix = line[a:b], line[m.end() : b]
+        name, suffix, seen = line[a:b], line[m.end() : b], b
         if not (
             _CONTEXT_COUNT_RE.search(name)
             or _NEVER_SECRET_KEY_RE.search(name)
@@ -3286,19 +3379,31 @@ def _context_names(line: str) -> list[int]:
 def _context_literal(text: str, m: re.Match[str]) -> tuple[int, int] | None:
     """The span of the string literal `m` when it is a value: not a key, not a message."""
     group = m.lastgroup
-    if group is None or not _context_value_ok(m[group]):
+    if group is None:
         return None
+    # the name is on the literal's line, or on the line that opens its collection
+    head = text[max(0, m.start() - 200) : m.start()]
+    named = _PASSWORD_WORD_RE.search(
+        head[head.rfind("\n", 0, -1) + 1 :]
+    ) or _PASSWORD_WORD_RE.search(text, m.end(), min(len(text), m.end() + 60))
+    if not _context_value_ok(m[group], named is not None):
+        return None
+    if _SHORT_HASH_RE.fullmatch(m[group]) and text.startswith("](", m.end()):
+        return None  # a commit in a Markdown link
     # a backticked value shares its line with what precedes it: a wrapped one is prose
     before = text[max(0, m.start() - 60) : m.start()].rstrip(" \t" if group == "b" else None)
     after = text[m.end() : m.end() + 16].lstrip()
     if before[-1:] in ("b", "r", "f", "u", "@"):  # `b"X"`, `@"X"`
         before = before[:-1]
-    if before.endswith("=>"):
+    body = before.endswith("=>") and _EXPRESSION_PROPERTY_RE.search(before) is not None
+    if before.endswith("=>") and not body:
         return None  # `(token) => "x"` returns it; hash rockets have their own rule
     if after.startswith(":") and before[-1:] in ("", "{", ","):
         return None  # a dict key
+    if after.startswith("=>"):
+        return None  # `['redact_password_fields' => $x]`: a key
     rx = _BACKTICK_BEFORE_RE if group == "b" else _VALUE_BEFORE_RE
-    if not (rx.search(before) or _VALUE_AFTER_RE.match(after)):
+    if not (body or rx.search(before) or _VALUE_AFTER_RE.match(after)):
         return None
     field = _FIELD_BEFORE_RE.search(before) or _NEXT_ASSIGNED_RE.search(before)
     name = field and field[field.lastindex or 0]
@@ -3354,7 +3459,8 @@ def _context_line_spans(text: str, start: int, end: int, names: list[int]) -> li
             abs(m.start() - start - n) <= _CONTEXT_REACH
             and (
                 start + n > m.start()
-                or ";" not in _CONTEXT_STRING_RE.sub("", text[start + n : m.start()])
+                or ";"
+                not in _BRACED_RE.sub("", _CONTEXT_STRING_RE.sub("", text[start + n : m.start()]))
             )
             for n in near
         ):
@@ -3437,7 +3543,11 @@ def _default_spans(text: str) -> list[tuple[str, int, int]]:
             and (_secret_name(m["name"]) or (key is not None and _secret_name(key[1])))
         ) and (
             _json_secret_value_ok(m["value"])
-            and (_UUID_RE.fullmatch(m["value"]) or not _NAME_ITEM_RE.fullmatch(m["value"]))
+            and (
+                _UUID_RE.fullmatch(m["value"])
+                or _is_passphrase(m["value"], False)
+                or not _NAME_ITEM_RE.fullmatch(m["value"])
+            )
         ):
             out.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
     for m in _JINJA_DEFAULT_RE.finditer(text) if "default(" in text else ():
@@ -4079,6 +4189,8 @@ _PAIR_RE = re.compile(
     r"""(?P<kq>["'])(?P<name>[\w.-]{1,80})(?P=kq)(?:\s{1,40}to\s{1,40}|[ \t]*[-=]>\s{0,40})"""
     + _LIT
 )
+#: Ruby's `:signing_key => "x"`.
+_SYMBOL_PAIR_RE = re.compile(r""":(?P<name>\w{1,80})[ \t]*=>[ \t]*""" + _LIT)
 #: A call without parentheses at the start of its line: `config.password "x"`,
 #: `client:set_password "x"`, `Set-ApiKey -Value "x"`, `login "admin", "x"`.
 _PARENLESS_RE = re.compile(
@@ -4119,12 +4231,21 @@ _BARE_PAIR_RE = re.compile(
 )
 #: An annotation or attribute and the declaration it sits on.
 _ANNOTATION_RE = re.compile(
-    r"""(?m)^[ \t]*+(?:@|#?\[)(?P<ann>[\w.]{1,60}+)\((?P<args>[^\n]{0,300}?)\)\]?[ \t]*"""
+    r"""(?m)^[ \t]*+(?:@|#?\[)(?P<ann>[\w.\\]{1,60}+)\((?P<args>[^\n]{0,300}?)\)\]?[ \t]*"""
     r"""(?:\r?\n[ \t]*(?:(?:@|#?\[)[^\n]{0,200}\r?\n[ \t]*){0,3})?(?P<decl>[^\n;={]{0,160})"""
 )
 _VALUE_ANNOTATION_RE = re.compile(r"(?i)(?:[\w.]*\.)?(?:default)?value")
 _FIRST_ARGUMENT_RE = re.compile(r"""[ \t]*""" + _LIT)
-_DEFAULT_ARGUMENT_RE = re.compile(r"""\bdefault(?:Value)?[ \t]*=[ \t]*""" + _LIT)
+_DEFAULT_ARGUMENT_RE = re.compile(r"""\bdefault(?:Value)?["']?[ \t]*(?:=>|[=:])[ \t]*""" + _LIT)
+#: `name: str = \` with the literal on the next line.
+_CONTINUED_ASSIGN_RE = re.compile(
+    r"""(?m)^(?P<name>[^\n]{0,200}?)(?<![=!<>])=[ \t]*\\\r?\n[ \t]*""" + _LIT
+)
+#: Rust: a type between the name and `=`: `: &[u8; 18] = *b"x"`.
+_TYPED_BYTES_RE = re.compile(
+    r"""(?<!\w)(?P<name>\w{1,80})[ \t]*:[ \t]*&?(?:'static[ \t]+)?\[[^\]\n]{0,40}\]"""
+    r"""[ \t]*=[ \t]*[*&]?b?""" + _LIT
+)
 #: Commander: `.option("--password <p>", "description", "v")`.
 _COMMANDER_RE = re.compile(
     r"""\.(?:requiredOption|option)\([ \t]*["'](?P<name>[^"'\n]{0,80})["'][ \t]*,\s{0,40}"""
@@ -4164,8 +4285,8 @@ _GETTER_HEAD_RE = re.compile(
 #: A here-string or heredoc opened after a key, its one-line body on the next line.
 _HEREDOC_RE = re.compile(
     r"""(?<![\w.-])(?P<name>[\w.-]{1,80})["'\]]{0,3}[ \t]*[:=][ \t]*"""
-    r"""(?:@["']|"{3}|'{3}|<<[<~-]?["']?\w{1,20}["']?)[ \t]*\r?\n[ \t]*(?P<value>\S{6,512})"""
-    r"""[ \t]*\r?\n[ \t]*(?:["']@|"{3}|'{3}|\w{1,20}\b)"""
+    r"""(?:@["']|"{3}|'{3}|(?:\$\([ \t]*cat[ \t]*)?<<[<~-]?["']?\w{1,20}["']?)[ \t]*\r?\n[ \t]*(?P<value>\S{6,512}?)"""
+    r"""(?:[ \t]*\r?\n[ \t]*(?:["']@|"{3}|'{3}|\w{1,20}\b)|(?:"{3}|'{3}))"""
 )
 #: Names the wider vocabulary leaves out, being as often settings: the value must look random.
 _EXTRA_NAME = r"(?:(?:aes|crypto|storage|subscription)[-_]?key|passcode|mnemonic|seed[-_]?phrase"
@@ -4213,6 +4334,9 @@ _NAMED_LITERAL_RULES: tuple[tuple[tuple[str, ...], re.Pattern[str]], ...] = (
     (("when",), _CASE_WHEN_RE),
     (("option(",), _COMMANDER_RE),
     (("def ",), _ONE_LINE_DEF_RE),
+    (("\\\n", "\\\r\n"), _CONTINUED_ASSIGN_RE),
+    (("[",), _TYPED_BYTES_RE),
+    (("=>",), _SYMBOL_PAIR_RE),
 )
 
 
@@ -4258,6 +4382,25 @@ def _extra_spans(text: str, folded: str) -> list[tuple[int, int]]:
     return found
 
 
+#: A line between a getter's head and its body: a lone brace (Allman) or a comment.
+_SKIPPED_LINE_RE = re.compile(r"[ \t]*(?:\{|//[^\n]*|#[^\n]*|/\*[^\n]*)?[ \t]*\r?")
+
+
+def _getter_head(text: str, at: int) -> re.Match[str] | None:
+    """The getter head above the line starting at `at`."""
+    for _ in range(5):
+        end = at - 1
+        if end <= 0:
+            return None
+        start = _line_start(text, end, 200)
+        if head := _GETTER_HEAD_RE.search(text, start, end):
+            return head
+        if not _SKIPPED_LINE_RE.fullmatch(text, start, end):
+            return None
+        at = start
+    return None
+
+
 def _syntax_spans(text: str, folded: str) -> list[tuple[str, int, int]]:
     """Literals that the syntax around them hands to a secret name."""
     found: list[tuple[int, int]] = []
@@ -4282,9 +4425,7 @@ def _syntax_spans(text: str, folded: str) -> list[tuple[str, int, int]]:
             else:
                 take(m, m["name"])
         for m in _BODY_LITERAL_RE.finditer(text):
-            end = m.start() - 1
-            head = _GETTER_HEAD_RE.search(text, _line_start(text, max(0, end), 200), max(0, end))
-            if head:
+            if head := _getter_head(text, m.start()):
                 take(m, head["name"] or head["prop"])
         if any(n in folded for n in ('@"', "@'", '"""', "'''", "<<")):
             for m in _HEREDOC_RE.finditer(text):
@@ -4351,6 +4492,64 @@ def _decorated_spans(text: str, unescaped: bool) -> list[tuple[str, int, int]]:
     return out
 
 
+_MARKER_RE = re.compile(r"[\"'`]?(?:\[REDACTED(?::[\w-]+)?\])+[\"'`,;]?")
+
+
+def _after_quote(text: str, at: int) -> int:
+    """Past the closing quote at `at` and the blanks after it."""
+    at += 1
+    while text[at : at + 1] in (" ", "\t"):
+        at += 1
+    return at
+
+
+def _closes_a_literal(text: str, m: re.Match[str]) -> bool:
+    """The quote "opening" `m`'s value closes the literal that holds its key
+    (`'DB_PASSWORD='.$x`), so what follows is code."""
+    at = m.start("value") - 1
+    quote = text[at : at + 1]
+    if quote not in ("'", '"') or text[at + 1 : at + 2] not in (".", "+", ",", ")"):
+        return False
+    return text.count(quote, _line_start(text, at, 2000), at) % 2 == 1
+
+
+def _inside_quotes(text: str, finding: tuple[str, int, int]) -> tuple[str, int, int]:
+    """A value taken with the quotes or backticks around it keeps them."""
+    kind, start, end = finding
+    if end - start > 2 and text[start] in "\"'`" and text[end - 1] == text[start]:
+        return kind, start + 1, end - 1
+    return finding
+
+
+def _without_references(
+    text: str, findings: list[tuple[str, int, int]]
+) -> list[tuple[str, int, int]]:
+    """Drop what names a secret instead of holding it, and what is redacted already."""
+    kept = [
+        _inside_quotes(text, f)
+        for f in findings
+        if not f[0].lower().startswith("credential") or not _is_secret_reference(text, f[1], f[2])
+    ]
+    if "[REDACTED" in text:  # a second pass changes nothing
+        kept = [f for f in kept if not _MARKER_RE.fullmatch(text, f[1], f[2])]
+    return kept
+
+
+def _service_spans(text: str, folded: str) -> list[tuple[str, int, int]]:
+    """Registry logins, k8s Secrets, cookies, SQL and database URLs."""
+    findings: list[tuple[str, int, int]] = []
+    for m in DOCKER_AUTH_RE.finditer(text) if _may_match(DOCKER_AUTH_RE, folded) else ():
+        findings.append(("docker_registry_auth", m.start("value"), m.end("value")))
+    findings.extend(("k8s_secret_data", start, end) for start, end in _k8s_secret_spans(text))
+    findings.extend(_cookie_and_sql_spans(text, folded))
+    if "insert" in folded:
+        findings.extend(_sql_insert_spans(text))
+
+    for m in DB_URL_RE.finditer(text) if _may_match(DB_URL_RE, folded) else ():
+        findings.append(("DATABASE_PASSWORD", m.start(2), m.end(2)))
+    return findings
+
+
 def scan_content_secrets(
     text: str, path: str = "", *, _unescaped: bool = False
 ) -> list[tuple[str, int, int]]:
@@ -4389,15 +4588,7 @@ def scan_content_secrets(
     findings.extend(("ansible_vault_blob", start, end) for start, end in _ansible_vault_spans(text))
 
     folded = _fold(text)
-    for m in DOCKER_AUTH_RE.finditer(text) if _may_match(DOCKER_AUTH_RE, folded) else ():
-        findings.append(("docker_registry_auth", m.start("value"), m.end("value")))
-    findings.extend(("k8s_secret_data", start, end) for start, end in _k8s_secret_spans(text))
-    findings.extend(_cookie_and_sql_spans(text, folded))
-    if "insert" in folded:
-        findings.extend(_sql_insert_spans(text))
-
-    for m in DB_URL_RE.finditer(text) if _may_match(DB_URL_RE, folded) else ():
-        findings.append(("DATABASE_PASSWORD", m.start(2), m.end(2)))
+    findings.extend(_service_spans(text, folded))
     loose_windows = _keyword_windows(text, _LOOSE_HINT_RE)
     findings.extend(_header_and_env_spans(text, loose_windows))
     if _may_match(_LIST_HINT_RE, folded):
@@ -4419,13 +4610,15 @@ def scan_content_secrets(
             _self_named(m.group()[: m.start("value") - m.start()], secret)
             or _fstring_of_fields(text, m.start("value"), secret)
             or _ESCAPES_ONLY_RE.fullmatch(secret)
+            or _closes_a_literal(text, m)
         ):
             continue  # `TOKEN_KEY = "myapp.auth.token.v1"`: a storage key, not the token
-        if not plain and (
-            _NON_SECRET_SUFFIX_RE.match(m.group("suffix"))
-            or _NON_SECRET_QUOTED_RE.search(m.group())
+        if _NON_SECRET_SUFFIX_RE.match(m.group("suffix")) or (
+            not plain and _NON_SECRET_QUOTED_RE.search(m.group())
         ):
             continue  # `token_url = "https://..."`
+        if secret.isupper() and text.startswith("=>", _after_quote(text, m.end("value"))):
+            continue  # `['SQLCMDPASSWORD' => $x]`: a key
         if _json_secret_value_ok(secret):
             findings.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
         elif (
@@ -4463,11 +4656,7 @@ def scan_content_secrets(
         if at < 0 or seen[at][1] < hit[2]:
             findings.append(hit)
     findings.extend(_config_spans(text, path))
-    findings = [
-        f
-        for f in findings
-        if not f[0].lower().startswith("credential") or not _is_secret_reference(text, f[1], f[2])
-    ]
+    findings = _without_references(text, findings)
     findings = _drop_weak_pass_names(text, findings)
     findings.extend(
         _loose_spans(text, loose_windows)
@@ -4590,10 +4779,10 @@ _SECRET_REFERENCE_RE = re.compile(
 )
 
 
-_KEY_BEFORE_RE = re.compile(r"(?P<key>[\w.-]{1,80})[\"']?[ \t]*[:=][ \t]*[\"']?$")
+_KEY_BEFORE_RE = re.compile(r"(?P<key>[\w.-]{1,80})[\"']?[ \t]*(?::=|[:=])[ \t]*[\"']?$")
 #: A key that names where a secret is, or which one, and the values such a name takes.
 _POINTER_NAME_RE = re.compile(
-    r"(?:File|Path|SecretName|SecretRef|PasswordKey|passwordKey|[Ee]xisting[Ss]ecret)$|[_.-](?i:file|path|ref)$"
+    r"(?:File|Path|[Ss]ecretName|SecretRef|PasswordKey|passwordKey|[Ee]xisting[Ss]ecret)$|[_.-](?i:file|path|ref)$"
     r"|(?i:publickeytoken)$"
 )
 _POINTED_VALUE_RE = re.compile(
@@ -4802,7 +4991,10 @@ def _random_value(value: str) -> bool:
 
 def _is_reference(value: str) -> bool:
     """`value` names where a secret is kept, or stands in for one."""
-    return _REFERENCE_RE.fullmatch(value) is not None or "${{" in value
+    # `${{ }}`, and the interpolations of Swift, PHP and Ruby
+    return _REFERENCE_RE.fullmatch(value) is not None or any(
+        opener in value for opener in ("${{", "\\(", "{$", "#{")
+    )
 
 
 def _ordinary_value(value: str) -> bool:

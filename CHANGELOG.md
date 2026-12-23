@@ -67,6 +67,13 @@ makes keeping it current a release-blocking step rather than a good intention.
   `key` entry with a random value are redacted; Anthropic and OpenAI project keys in a file name
   keep the file out of the index; an unterminated SQL string no longer takes quadratic time.
   Metadata under a secret key, and the next statement on a line, stay readable.
+- In source code a literal beside a secret name is redacted unless it reads as a reference, a
+  placeholder, a label or a type: base64 padding, edge punctuation and hyphenated passphrases no
+  longer exempt it. `#[test]`, `#define` and `*ptr` lines are read as code, and typed, continued,
+  attribute-default and Allman-getter declarations are covered. Type and reference expressions,
+  interpolations and `publicKeyToken` stay readable, and redacting twice changes nothing.
+- What redacting a whole source file finds is also removed from the parse cache and graph, which
+  could hold a backtick literal or a commented secret of an import or export statement.
 - A Terraform block's body can no longer become part of a symbol name.
 - A comment closed with `--!>` keeps its end when the secret before it is redacted.
 - Redaction now catches many more secrets written in source code: vendor tokens recognised by
