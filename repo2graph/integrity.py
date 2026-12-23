@@ -353,6 +353,10 @@ def _is_own_transient(porcelain_line: str, root: Path | None = None) -> bool:
 # checkout's own `.git/config`, whose fsmonitor, external diff and hooks run
 # code on a mere `status`/`diff`/`log`; `-c` outranks repo-level config.
 # `core.hooksPath` is the null device: it exists but never holds a hook.
+# Only a hung git should reach it: on a busy or slow disk a short limit turns a good
+# answer into "no provenance", "unchanged unknown" or "unreadable git config".
+LOCAL_GIT_TIMEOUT = 60
+
 GIT_HARDENING_ARGS: tuple[str, ...] = (
     "--no-optional-locks",
     "-c",
@@ -396,7 +400,7 @@ def _repo_filter_keys(root: str | Path, env: Mapping[str, str]) -> list[str] | N
             ["git", *GIT_HARDENING_ARGS, "-C", str(root), "config", *args],
             capture_output=True,
             stdin=subprocess.DEVNULL,
-            timeout=5,
+            timeout=LOCAL_GIT_TIMEOUT,
             env=env,
         )
         return proc.returncode, proc.stdout.decode("utf8").split("\n")
@@ -458,7 +462,7 @@ def run_git(
     root: str | Path,
     args: Sequence[str],
     *,
-    timeout: float = 10.0,
+    timeout: float = LOCAL_GIT_TIMEOUT,
     allow_empty: bool = False,
     scope: dict[str, Any] | None = None,
     strip: bool = True,
@@ -519,7 +523,7 @@ def get_source_provenance(root: str | Path) -> dict[str, Any]:
     provenance: dict[str, Any] = {}
 
     def _run_git(args: list[str]) -> str | None:
-        return run_git(root_path, args, timeout=5)
+        return run_git(root_path, args)
 
     commit = _run_git(["rev-parse", "HEAD"])
     if not commit:
@@ -541,7 +545,10 @@ def get_source_provenance(root: str | Path) -> dict[str, Any]:
     # split("\n"), not splitlines(): a raw path containing U+2028 would count twice.
     scope: dict[str, Any] = {}
     status_out = run_git(
-        root_path, ["status", "--porcelain"], timeout=5, allow_empty=True, scope=scope
+        root_path,
+        ["status", "--porcelain"],
+        allow_empty=True,
+        scope=scope,
     )
     # run_git skips submodule worktrees: a clean verdict is for the superproject only.
     provenance["submodules_checked"] = False
