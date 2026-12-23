@@ -834,3 +834,16 @@ def test_a_called_function_literal_is_no_call_named_by_its_body(tmp_path: Path) 
     )
     names = [e["dst"] for e in build(tmp_path, jobs=1).edges if e["type"] == "CALLS_EXTERNAL"]
     assert not [n for n in names if "}" in n or "\n" in n]
+
+
+def test_php_trait_used_by_a_package_base_keeps_the_guessed_link(tmp_path: Path) -> None:
+    """Testbench's TestCase uses Laravel's own traits, so `$this->m()` may be the repo's."""
+    files = {
+        "src/MakesHttp.php": "<?php\nnamespace Lib;\ntrait MakesHttp {\n"
+        "  public function withAuth() { return 1; }\n}\n",
+        "tests/AuthTest.php": "<?php\nnamespace Tests;\nuse Orchestra\\Testbench\\TestCase;\n"
+        "class AuthTest extends TestCase {\n  public function testA() { $this->withAuth(); }\n}\n",
+    }
+    assert calls(tmp_path, files) == {
+        ("tests/AuthTest.php", "src/MakesHttp.php::MakesHttp.withAuth", 0.5)
+    }

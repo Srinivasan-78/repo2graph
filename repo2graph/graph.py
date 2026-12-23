@@ -2432,6 +2432,11 @@ class _CallResolver:
             and n.get("lang") in ("javascript", "typescript", "tsx")
         )
 
+    def _cjs_export(self, nid: str) -> bool:
+        """`exports.up = function ..`: no member of a type, an import binds it by name."""
+        qual = self.g.nodes[nid].get("qualname", "")
+        return qual.rpartition(".")[0] in ("exports", "module.exports")
+
     @cached_property
     def macros(self) -> dict[str, list[str]]:
         """Rust `macro_rules!` by name: only `name!()` reaches them."""
@@ -4822,22 +4827,16 @@ class _CallResolver:
         self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record]
     ) -> bool:
         """`this.m()` that the class neither declares nor inherits from the repository, under a
-        base the graph cannot see (`ArrayList`): it is that base's `m`."""
+        base the graph cannot see (`ArrayList`): it is that base's `m`. Not PHP, where a
+        package's base class uses the repository's own traits (Testbench and Laravel)."""
         scope_id = self.scope_of(rel, sym.parent) or ""
         cls_id = f"sym:{rel}::{symbol_parent_key(sym)}"
         return (
-            self.parsed[rel].lang in ("java", "kotlin", "csharp", "php")
+            self.parsed[rel].lang in ("java", "kotlin", "csharp")
             and bool(sites)
-            and all(cd.get("receiver_head") in ("this", "$this") for cd in sites)
+            and all(cd.get("receiver_head") == "this" for cd in sites)
             and callee not in self.declared_members.get(scope_id, ())
             and self._has_unresolved_base(cls_id)
-            # PHP aliases hide a repo base from `match_bases`: ask for an external one.
-            and (
-                self.parsed[rel].lang != "php"
-                or any(
-                    self._bound_outside(rel, b) for b in self.class_bases.get(cls_id, ("", []))[1]
-                )
-            )
             and not self._base_methods_with_uncertainty(cls_id, callee)[0]
         )
 
@@ -4893,7 +4892,7 @@ class _CallResolver:
         if alias is not None:
             cands = self.named_in(alias[1] or callee, imported)
             return (cands, "import_alias") if cands else ([], "")
-        cands = [c for c in self.named_in(callee, imported) if c in pool]
+        cands = [c for c in self.named_in(callee, imported) if c in pool or self._cjs_export(c)]
         # A JS barrel's `export *` makes another file's `callee` importable
         # from it too, beside (or instead of) a same-named local declaration.
         cands += [

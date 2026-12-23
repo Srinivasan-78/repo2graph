@@ -59,6 +59,11 @@ makes keeping it current a release-blocking step rather than a good intention.
 ### Fixed
 
 - Builds spend less time resolving calls, with the same graph, and deeply nested Ruby methods no longer take quadratic time.
+- `diff --affected-tests` marks the selection incomplete when it reaches a Rust trait method that has
+  no certain caller (`Display::fmt`, a visitor's `expecting`), instead of silently selecting nothing.
+- PHP `$this->m()` in a class whose base comes from a package keeps its guessed link to a
+  repository method, so editing a trait that package uses still selects those tests.
+- Affected tests read the shell scripts a test command runs, noxfile `session.run` calls and the `addopts` of a `pytest -c` file, and say the selection is incomplete when one cannot be read.
 - VS Code: a build that ends while focus is off the editor no longer leaves the view saying it is still building.
 - External call names are plain identifiers again, not chunks of source text from anonymous classes, subscripted calls and immediately invoked functions.
 - A call into an external package no longer counts as evidence for a same-named call beside it in the same function.
@@ -187,6 +192,15 @@ makes keeping it current a release-blocking step rather than a good intention.
   interface method such as `Unwrap`.
 - A Python function-local import with the enclosing function's name (`def pager(): from ._impl
   import pager`) now links the call to the import, and no longer breaks calls to `pkg.pager()`.
+- `diff --affected-tests` no longer silently misses tests for a JS function bound with
+  `var up = require('./util').up`, or for a function held under an import alias as a parameter default.
+- `diff --affected-tests` walks callers until nothing new is found (`--affected-tests-max-hops`
+  now defaults to 100, was 4), so tests more than four calls away are selected.
+- `diff --affected-tests` follows a Go type whose method a standard-library interface names (`Open`,
+  `ServeHTTP`) to the functions that build it.
+- `diff --affected-tests` selects a test file the index does not hold, applies a readable jest
+  `testRegex` or vitest `include` instead of marking the selection incomplete, and forwards nothing
+  through a type-only import.
 
 - The per-file parse budget (`--parse-timeout`) now counts CPU time, so a loaded machine no longer
   drops ordinary files and builds a different graph; a parse stuck without using the CPU is
