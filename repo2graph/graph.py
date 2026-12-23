@@ -2642,7 +2642,11 @@ class _CallResolver:
             return made, "static_type" if made else "", 0, False
         if self._stays_external(rel, callee, sites, free_only):
             return [], "", 0, False
-        typed = self._type_qualified(rel, callee, sites, all_cands)
+        typed = (
+            self._ruby_lexical(rel, sym, callee, sites, all_cands)
+            or self._php_named(rel, sites, all_cands)
+            or self._type_qualified(rel, callee, sites, all_cands)
+        )
         return None if typed is None else (typed, "static_type", 0, False)
 
     def _receiver_types(
@@ -2656,7 +2660,12 @@ class _CallResolver:
 
         shortcut: textual; a scope is the enclosing functions, then the class's fields
         (in any file), then, borrowed, the whole file. No block scopes."""
+        if self.parsed[rel].lang == "php":
+            head = self._php_leaves(rel, head)
         key = (rel, head, symbol_key(sym), keep)
+        if key not in self._receiver_memo and self.parsed[rel].lang == "ruby":
+            if held := self._ruby_held(rel, head, sym):
+                self._receiver_memo[key] = held, False
         if key not in self._receiver_memo:
             types, borrowed = {_constructed_type(head)}, False
             if self.parsed[rel].lang == "rust":
@@ -2668,6 +2677,100 @@ class _CallResolver:
                 types |= named
             self._receiver_memo[key] = types - {""}, borrowed
         return self._receiver_memo[key]
+
+    def _php_named(self, rel: str, sites: Sequence[Record], cands: list[str]) -> list[str]:
+        """`\\App\\Lib\\f()`, `new Lib\\A()`, `Lib\\A::s()`: the candidates the written namespace
+        holds. Empty when the call writes none, or no candidate is there."""
+        if self.parsed[rel].lang != "php" or not sites:
+            return []
+        static = [str(cd.get("receiver_head") or "") for cd in sites]
+        written = {str(cd.get("qualified") or cd.get("receiver_head") or "") for cd in sites}
+        name = next(iter(written))
+        if len(written) != 1 or not re.fullmatch(r"\\?\w+(?:\\\w+)*", name) or "\\" not in name:
+            return []
+        text = self._file_text(rel) or ""
+        head, _, rest = name.removeprefix("\\").partition("\\")
+        imported = {
+            imp.alias or imp.module.strip("\\").rpartition("\\")[2]: imp.module.strip("\\")
+            for imp in getattr(self.parsed[rel], "import_details", [])
+        }
+        if not name.startswith("\\"):
+            space = _PHP_NAMESPACE_RE.findall(text)
+            if head in imported:
+                head = imported[head]
+            elif space:
+                head = f"{space[0]}\\{head}"
+        fqn = f"{head}\\{rest}" if rest else head
+        space_of, _, leaf = fqn.rpartition("\\")
+        member = any(static) and not any(cd.get("qualified") for cd in sites)
+        found = []
+        for c in cands:
+            node = self.g.nodes[c]
+            if self._php_namespace(str(node.get("path"))) != space_of:
+                continue
+            owner = _owner_name(node)
+            if (owner == leaf) if member else (node.get("name") == leaf and c not in self.methods):
+                found.append(c)
+        return found
+
+    def _ruby_lexical(
+        self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record], cands: list[str]
+    ) -> list[str]:
+        """`A.s` inside `module P`: Ruby looks `A` up in the lexical scope first, so `P::A`."""
+        if self.parsed[rel].lang != "ruby" or callee == "new":
+            return []
+        heads = {str(cd.get("receiver_head") or "") for cd in sites}
+        head = next(iter(heads), "")
+        if len(heads) != 1 or not re.fullmatch(r"[A-Z]\w*", head):
+            return []
+        scope = re.split(r"\.|::", sym.qualname)[:-1]
+        for depth in range(len(scope), 0, -1):
+            want = ".".join([*scope[:depth], head, callee])
+            if found := [c for c in cands if self.g.nodes[c].get("qualname") == want]:
+                return found
+        return []
+
+    def _ruby_held(self, rel: str, head: str, sym: Symbol) -> set[str]:
+        """The class a Ruby receiver surely holds: `self.class`; `@x`, a constant or a
+        memoising reader that is only ever assigned `A.new` (or nil); else nothing."""
+        if head == "self.class":
+            return {_last_segment(sym.parent)} if sym.parent else set()
+        span = 1, len(self._file_lines(rel))
+        for cid in self.by_name.get(_last_segment(sym.parent or ""), ()):
+            node = self.g.nodes[cid]
+            if node.get("path") == rel and node.get("start_line", 0) <= sym.start_line:
+                span = int(node.get("start_line") or 1), int(node.get("end_line") or 0)
+        lines = self._file_lines(rel)
+        if head.isidentifier() and head[:1].islower():  # `def a; @a ||= A.new; end`
+            if any(
+                self._declares(rel, a, b, head) for a, b in self._enclosing(rel, sym)
+            ) or not (
+                reader := re.search(
+                    rf"^[ \t]*def[ \t]+{head}[ \t]*(?:\(\))?[ \t]*\n\s*(@\w+)[ \t]*\|\|=[^\n]*\n[ \t]*end\b",
+                    "\n".join(lines[span[0] - 1 : span[1]]),
+                    re.M,
+                )
+            ):
+                return set()
+            head = reader[1]
+        if not re.fullmatch(r"@\w+|[A-Z]\w*", head):
+            return set()
+        text = self._prepare(rel, "\n".join(lines[span[0] - 1 : span[1]]), frozenset())
+        values = re.findall(
+            rf"(?<![\w@$.:]){re.escape(head)}[ \t]*(?:\|\||&&)?=(?![=~>])[ \t]*([^\n#;]*)", text
+        )
+        found: set[str] = set()
+        for value in values:
+            made = re.fullmatch(
+                r"(?:[A-Z]\w*::)*([A-Z]\w*)\.new(?:[ \t]*\((?:[^()]|\([^()]*\))*\))?[ \t]*"
+                r"(?:(?:if|unless)\b.*)?",
+                value.strip(),
+            )
+            if made:
+                found.add(made[1])
+            elif value.strip() != "nil":
+                return set()
+        return found
 
     def _enclosing(self, rel: str, sym: Symbol) -> list[tuple[int, int]]:
         """The lines of the functions `sym` is, or is nested in, innermost first."""
@@ -2984,10 +3087,12 @@ class _CallResolver:
         elif lang == "rust":
             text = re.sub(r"&[ \t]*'\w+", "&", text)
 
-        if lang in _QUALIFIED_NAME_RE:  # `Ext::Client.new`, `\Vendor\Client $c`: no repo class
+        if lang == "ruby":  # `Ext::Client.new`: no repo class
             text = _QUALIFIED_NAME_RE[lang].sub(
                 lambda m: "ExternalType__" if self._bound_outside(rel, m[0]) else m[0], text
             )
+        elif lang == "php":
+            text = self._php_leaves(rel, text)
 
         def unwrap(m: re.Match[str]) -> str:
             """`Arc<Repo>` -> `Repo`, unless the repo declares its own `Arc`."""
@@ -2999,6 +3104,15 @@ class _CallResolver:
             if text == before:
                 break
         return text
+
+    def _php_leaves(self, rel: str, text: str) -> str:
+        """`Lib\\A $x` declares an `A`; `\\Vendor\\A $x` declares no repository class."""
+        return _QUALIFIED_NAME_RE["php"].sub(
+            lambda m: "ExternalType__"
+            if self._bound_outside(rel, m[0])
+            else m[0].rpartition("\\")[2],
+            text,
+        )
 
     def _call_result(self, name: str) -> bool:
         """Whether `x = name()` leaves `x` untyped: a repo function's result. A class is a
@@ -3109,7 +3223,7 @@ class _CallResolver:
                 cd
                 for cd in calls
                 if span[0] <= (cd.get("line") or 0) <= span[1]
-                and str(cd.get("receiver_head") or "").lstrip("$") == head
+                and str(cd.get("receiver_head") or "").rpartition("\\")[2].lstrip("$") == head
             ]
             if sites:
                 found.add(self._sure_target(rel, sym, parent, name, sites))
@@ -3221,18 +3335,30 @@ class _CallResolver:
         if self.parsed[rel].lang not in _DECLARED_TYPE_LANGS or not sites:
             return [], False
         heads = {str(cd.get("receiver_head") or "") for cd in sites}
-        head = next(iter(heads))
-        if (
-            len(heads) != 1
-            or (head[:1].isupper() and not _constructed_type(head))  # Ruby `A.new.m`
-            or not all(cd.get("receiver") == "other" for cd in sites)
-            or not (
-                _constructed_type(head)
-                or re.fullmatch(r"(?:(?:this|self|\$this)(?:\.|->))?[$@]?\w+", head)
-            )
-        ):
+        if not all(cd.get("receiver") == "other" for cd in sites):
             return [], False
-        types, borrowed = self._receiver_types(rel, head, sym, _wrappers_owning(callee))
+        ruby = self.parsed[rel].lang == "ruby"
+        types: set[str] = set()
+        borrowed = False
+        guards = False
+        for head in sorted(heads):  # `x.m(); y.m()`: every receiver must say its type
+            if self.parsed[rel].lang == "php":
+                head = self._php_leaves(rel, head)
+            if (
+                head[:1].isupper() and not _constructed_type(head) and not ruby  # Ruby `X = A.new`
+            ) or not (
+                _constructed_type(head)
+                or (ruby and head == "self.class")
+                or re.fullmatch(r"(?:[$@]?\w+(?:\.|->))?[$@]?\w+", head)
+            ):
+                return [], False
+            found, far = self._receiver_types(rel, head, sym, _wrappers_owning(callee))
+            if guarded := self._php_instanceof(rel, head, sym, sites):
+                found, far, guards = (set() if far else found) | guarded, False, True
+            if not found:
+                return [], False
+            types |= found
+            borrowed = borrowed or far
         typed = self._members_of(types, callee, all_cands, rel)
         if not typed:
             return [], False
@@ -3243,9 +3369,46 @@ class _CallResolver:
             for t in types
             for c in self.by_name.get(t, ())
         )
-        if fits and (structural or len(fits) == len(chosen)):
+        # A guard types the call for this question only: say so even when nothing narrows.
+        if fits and (structural or (len(fits) == len(chosen) and not guards)):
             return [], False
         return list(dict.fromkeys([*typed, *fits])), borrowed
+
+    def _php_instanceof(
+        self, rel: str, head: str, sym: Symbol, sites: Sequence[Record]
+    ) -> set[str]:
+        """The classes `if ($x instanceof A) { .. }`, `assert(..)` or a returning guard make
+        `$x` hold at every one of `sites`; else nothing."""
+        if self.parsed[rel].lang != "php" or not re.fullmatch(r"\$\w+", head):
+            return set()
+        lines = self._file_lines(rel)[sym.start_line - 1 : sym.end_line]
+        text = self._php_leaves(rel, "\n".join(lines))
+        if "instanceof" not in text:
+            return set()
+        test = rf"{re.escape(head)}[ \t]+instanceof[ \t]+(\w+)"
+        spans: list[tuple[str, int, int]] = []  # (class, first line, last line) of the body
+        for m in re.finditer(rf"\bif\s*\(\s*{test}(?![^{{]*\|\|)[^{{;]*\{{", text):
+            depth, end = 1, len(text)
+            for brace in re.finditer(r"[{}]", text[m.end() :]):
+                depth += 1 if brace[0] == "{" else -1
+                if not depth:
+                    end = m.end() + brace.start()
+                    break
+            spans.append((m[1], text.count("\n", 0, m.end()), text.count("\n", 0, end)))
+        guard = (
+            rf"\bassert\s*\(\s*{test}\s*\)"
+            rf"|\bif\s*\(\s*!\s*\(?\s*{test}\s*\)?\s*\)\s*\{{?\s*(?:return|throw|continue)\b"
+        )
+        for m in re.finditer(guard, text):
+            spans.append((m[1] or m[2], text.count("\n", 0, m.end()), len(lines)))
+        found: set[str] = set()
+        for cd in sites:
+            line = int(cd.get("line") or 0) - sym.start_line
+            holding = {name for name, first, last in spans if first <= line <= last}
+            if not holding:
+                return set()
+            found |= holding
+        return found
 
     def _is_subtype_member(self, nid: str, types: set[str]) -> bool:
         """Whether `nid`'s class extends or implements one of `types`, at any depth."""
@@ -3506,6 +3669,8 @@ class _CallResolver:
         if len(heads) != 1 or not all(cd.get("receiver") == "other" for cd in sites):
             return None
         head = heads.pop()
+        if self.parsed[rel].lang == "kotlin" and head not in self.by_name:  # `import a.B as C`
+            head = self.import_aliases.get(rel, {}).get(head, ("", None))[1] or head
         if self.parsed[rel].lang == "csharp" and (
             m := re.fullmatch(r"([A-Z][\w.]*)\.([A-Z]\w*)", head)
         ):
@@ -4093,7 +4258,9 @@ class _CallResolver:
             not cd.get("local")
             and self._bound_outside(
                 rel,
-                callee if cd.get("receiver") == "none" else str(cd.get("receiver_head") or ""),
+                str(cd.get("qualified") or callee)
+                if cd.get("receiver") == "none"
+                else str(cd.get("receiver_head") or ""),
             )
             for cd in sites
         )
@@ -5135,18 +5302,31 @@ class _CallResolver:
             all_cands, choice = self._rust_choice(
                 rel, callee, facts.details.get(callee, []), all_cands
             )
+        elif not all_cands and getattr(self.parsed.get(rel), "lang", None) == "kotlin":
+            # `import a.b as c` then `c()`: the alias names `b` of the imported file.
+            original = self.import_aliases.get(rel, {}).get(callee, ("", None))[1]
+            all_cands = self.by_name.get(original or "", [])
+            if named := self.named_in(original or "", self.imported_files.get(rel) or ()):
+                choice = list(named), "import_alias", 0, False
         if self._claimed_call(rel, callee, facts.details.get(callee, [])):
             choice = [], "", 0, False  # bound outside the repository: no name may match
         if choice is None:
             choice = self._choose(rel, sym, sid, callee, facts, all_cands, in_type)
         chosen, res_kind, scope_dist, uncertain_base = choice
         borrowed = False
-        # Only the location tiers: a repo-wide fan-out may rightly hold the implementations.
-        if res_kind in ("same_file", "same_class", "same_module", *IMPORT_RESOLUTION_KINDS):
+        fan_out = res_kind in ("unique_global_name", "ambiguous_global_name")
+        if fan_out or res_kind in (
+            "same_file",
+            "same_class",
+            "same_module",
+            *IMPORT_RESOLUTION_KINDS,
+        ):
             typed, from_elsewhere = self._declared_target(
                 rel, sym, callee, chosen, facts.details.get(callee, []), all_cands
             )
-            if typed:
+            # A fan-out keeps every candidate unless the source itself names the type
+            # (implementations of it are kept by `_declared_target`).
+            if typed and not (fan_out and from_elsewhere):
                 chosen, res_kind, scope_dist = typed, "static_type", 0
                 borrowed = from_elsewhere
         if getattr(self.parsed.get(rel), "lang", None) == "lua":
