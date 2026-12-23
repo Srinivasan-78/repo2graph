@@ -149,11 +149,30 @@ def test_every_config_reader_takes_any_json_shape(tmp_path):
         for name in names:
             (tmp_path / name).write_text(json.dumps(data), encoding="utf-8")
         for name in names:
-            runner_config._config_refs(name, tmp_path, set(names), names)
-            runner_config._js_patterns(name, tmp_path, names)
-        runner_config._declared_packages(names, tmp_path)
+            _folder, exts, refs = runner_config._config_refs(name, tmp_path, set(names), names)
+            assert refs <= set(names) and all(isinstance(e, str) for e in exts), data
+            found, unsure = runner_config._js_patterns(name, tmp_path, names)
+            assert found <= set(names) and isinstance(unsure, bool), data
+        assert all(isinstance(p, str) for p in runner_config._declared_packages(names, tmp_path))
         for key in runner_config._SETUP_KEYS:
-            runner_config._JsConfig("jest.config.json", tmp_path).values(key)
+            values, unsure = runner_config._JsConfig("jest.config.json", tmp_path).values(key)
+            assert all(isinstance(v, str) for v in values), data
+            assert isinstance(unsure, bool), data
+
+
+def test_the_config_readers_of_the_shape_test_read_a_well_formed_one(tmp_path):
+    names = ["package.json", "jest.config.json", "setup.js"]
+    (tmp_path / "package.json").write_text('{"dependencies": {"left-pad": "1"}}', encoding="utf-8")
+    config = '{"setupFiles": ["<rootDir>/setup.js"]}'
+    (tmp_path / "jest.config.json").write_text(config, encoding="utf-8")
+    (tmp_path / "setup.js").write_text("", encoding="utf-8")
+    _source.cache_clear()
+    assert "left-pad" in runner_config._declared_packages(names, tmp_path)
+    assert (
+        "setup.js" in runner_config._config_refs("jest.config.json", tmp_path, set(names), names)[2]
+    )
+    values = runner_config._JsConfig("jest.config.json", tmp_path).values("setupFiles")
+    assert values == (["<rootDir>/setup.js"], False)
 
 
 @pytest.mark.parametrize("value", ["5", "true", "{a = 1}"])

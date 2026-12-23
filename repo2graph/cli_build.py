@@ -189,17 +189,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     exclude_globs = _effective_exclude(args)
     outdir = _validated_outdir(args, repo_root=repo_path)
     first_build = _check_previous_index(args, repo_path, outdir)
-    if (
-        not first_build
-        and "jsonl" not in formats
-        and not getattr(args, "force", False)
-        and any(artifact_path(outdir, n).is_file() for n in ("nodes.jsonl", "edges.jsonl"))
-    ):
-        raise SystemExit(
-            f"error: {outdir} holds an index and --formats has no jsonl: this build would "
-            "remove its nodes.jsonl and edges.jsonl, which query, rag and doctor need. "
-            "Add jsonl to --formats, or pass --force"
-        )
+    _refuse_dropping_jsonl(args, outdir, formats)
     config = _build_config(args, output_dir=str(outdir), scip_index=scip_index)
     # Before the build, so an edit made while it runs is a change the watch sees.
     baseline = (
@@ -251,6 +241,7 @@ def cmd_build(args: argparse.Namespace) -> int:
         # Again under the lock: a build of another tree may have finished into
         # `outdir` since the check above, and would be silently replaced.
         _refuse_foreign_index(args, repo_path, outdir)
+        _refuse_dropping_jsonl(args, outdir, formats)
         g = build(
             repo_path,
             include=args.include,
@@ -323,6 +314,21 @@ def _check_previous_index(args: argparse.Namespace, repo_path: Path, outdir: Pat
             "in the repo's config file) to keep them"
         )
     return False
+
+
+def _refuse_dropping_jsonl(args: argparse.Namespace, outdir: Path, formats: set[str]) -> None:
+    """Exit when this build has no jsonl and would remove that of the index in `outdir`."""
+    if (
+        artifact_path(outdir, "manifest.json").is_file()
+        and "jsonl" not in formats
+        and not getattr(args, "force", False)
+        and any(artifact_path(outdir, n).is_file() for n in ("nodes.jsonl", "edges.jsonl"))
+    ):
+        raise SystemExit(
+            f"error: {outdir} holds an index and --formats has no jsonl: this build would "
+            "remove its nodes.jsonl and edges.jsonl, which query, rag and doctor need. "
+            "Add jsonl to --formats, or pass --force"
+        )
 
 
 def _refuse_foreign_index(args: argparse.Namespace, repo_path: Path, outdir: Path) -> None:

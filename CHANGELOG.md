@@ -39,7 +39,7 @@ makes keeping it current a release-blocking step rather than a good intention.
   package-level declarations and unambiguous pytest fixtures count as scope; a `self.m()` that only an external
   base can supply is 0.5. Without go.mod, a Go standard-library import links no repo folder.
 - A member call on a receiver whose type is unknown (`x.m()` where nothing declares, constructs or imports `x`'s type) that matches a single repo method by name is now `confidence: 0.5` with `ambiguous: true`, not 1.0: confidence 1.0 means the target is certain. `rag` (default `--min-conf 1.0`) no longer expands through such edges; pass `--min-conf 0.5` to include them. `diff --affected-tests` still walks them. A declared or constructed receiver type now wins over a same-file or same-class method of another type.
-- Methods are `kind: "method"` in every language but Lua; Python, Swift and Kotlin methods used to be
+- Methods are `kind: "method"` in every language but Lua, and interface or trait member signatures `kind: "method_signature"`; Python, Swift and Kotlin methods used to be
   `function`. The parse cache format changes, so the first build after upgrading reparses.
 - Pack blocks are grouped by file in the order their files were first picked, not sorted by path,
   so the best match leads instead of `CHANGELOG.md` or an unrelated module header.
@@ -81,6 +81,12 @@ makes keeping it current a release-blocking step rather than a good intention.
 - Credentials in `OLLAMA_HOST`, `GITHUB_SERVER_URL` or a Neo4j URI are refused without being printed, and are
   removed from the recorded remote URL.
 - A clean subdirectory holding its own index is no longer recorded as dirty.
+- A repository nested a thousand directories deep no longer fails `build` with `RecursionError`; neither does removing such a clone, or `diff --affected-tests` over an equally long chain of test helpers.
+- Lines and files made to defeat a pattern (long runs of quotes, spaces, `by`, unclosed `/*`) are read once instead of once per character, in import, config and declaration parsing.
+- `index-status` names the index in its `doctor` hint, and a path holding a backslash is quoted in printed commands outside Windows.
+- `doctor` and `index-status` report a deleted `nodes.jsonl` even when its checksum entry is gone too, and a build without `jsonl` re-checks under the lock before removing one.
+- MCP: `--secret-keyword` hides a matching directory node, and `stats.json` drops a hub the held index does not know.
+- A whole line that exactly fills a chunk is no longer marked as cut; a split caller whose joined body is too big still shows its declaring part.
 
 - Redaction now catches many more secrets written in source code: vendor tokens recognised by
   their own prefix with no name beside them; `"password" to`/`->` pairs; UUID secrets in

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import time
 from pathlib import Path
+
+from conftest import assert_linear
 
 from repo2graph import graph as graph_mod
 from repo2graph.graph import build
@@ -72,17 +73,17 @@ def test_gr2_js_comment_strip_runs_once_per_file(tmp_path, monkeypatch):
 
 
 def test_gr3_require_heavy_file_parses_in_linear_time():
-    n = 1500  # ~8s before the fix
-    src = (
-        "".join(f"const m{i} = require('./m{i}');\n" for i in range(n))
-        + "".join(f"function f{i}(){{ return m{i}; }}\n" for i in range(n))
-        + "module.exports = {m0};\n"
-    )
-    t = time.perf_counter()
-    pf = parse_source(src.encode(), "javascript", "a.js")
-    assert time.perf_counter() - t < 5
-    assert len(pf.imports) == n
-    assert any("module.exports = " in i for i in pf.imports)  # the exported require is still tagged
+    def run(n):
+        src = (
+            "".join(f"const m{i} = require('./m{i}');\n" for i in range(n))
+            + "".join(f"function f{i}(){{ return m{i}; }}\n" for i in range(n))
+            + "module.exports = {m0};\n"
+        )
+        pf = parse_source(src.encode(), "javascript", "a.js")
+        assert len(pf.imports) == n
+        assert any("module.exports = " in i for i in pf.imports)  # the exported require is tagged
+
+    assert_linear(run, 1500)  # ~8s before the fix
 
 
 def test_gr4_rust_aliased_use_resolves_through_its_module(tmp_path):
@@ -126,14 +127,17 @@ def test_gr5_file_vanishing_mid_build_does_not_raise(tmp_path, monkeypatch):
 
 
 def test_gr6_long_line_declaration_scan_is_linear(tmp_path):
-    junk = "A<B, " * 16000  # 80 KB: ~6s before the fix
-    _java(
-        tmp_path,
-        f'class Use {{\n  // {junk}\n  void m(){{ java.util.List<String> xs = null; xs.add("q"); }}\n}}\n',
-    )
-    t = time.perf_counter()
-    build(str(tmp_path))
-    assert time.perf_counter() - t < 5
+    def run(n):
+        junk = "A<B, " * n
+        root = tmp_path / str(n)
+        root.mkdir()
+        _java(
+            root,
+            f'class Use {{\n  // {junk}\n  void m(){{ java.util.List<String> xs = null; xs.add("q"); }}\n}}\n',
+        )
+        build(str(root))
+
+    assert_linear(run, 16000)  # 80 KB: ~6s before the fix
 
 
 def test_gr6_receiver_file_is_read_once_per_build(tmp_path, monkeypatch):
