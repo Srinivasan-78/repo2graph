@@ -68,11 +68,20 @@ def body_hashes(chunks: Iterable[Record]) -> dict[str, str]:
         lines = (c.get("text") or "").split("\n")
         body = "\n".join(lines[-(end - start + 1) :]) if end >= start else ""
         name = str(nid).rpartition("::")[2].rpartition(".")[2]
-        if name:
-            # Identifiers only: `return "red"` vs `return "blue"` is a real change.
+        # Identifiers only: `return "red"` vs `return "blue"` is a real change.
+        if re.fullmatch(r"\w+", name):
+            # One regex for every plain name: compiling one per symbol dominated the diff.
+            parts = _STRING_OR_WORD_RE.split(body)
+            parts[1::2] = ["\0" if t == name else t for t in parts[1::2]]
+            body = "".join(parts)
+        elif name:  # `empty?`, `operator<<`
             body = _string_or_name_re(name).sub(partial(_mask_name, name), body)
         out[nid] = hashlib.sha256(body.encode("utf8", "surrogateescape")).hexdigest()
     return out
+
+
+_STRING = r""""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'"""
+_STRING_OR_WORD_RE = re.compile(rf"({_STRING}|\w+)")
 
 
 def _mask_name(name: str, m: re.Match[str]) -> str:
@@ -81,7 +90,7 @@ def _mask_name(name: str, m: re.Match[str]) -> str:
 
 def _string_or_name_re(name: str) -> re.Pattern[str]:
     """A string literal (left as is) or a whole-word `name` (masked)."""
-    return re.compile(rf"""("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\b{re.escape(name)}\b)""")
+    return re.compile(rf"({_STRING}|\b{re.escape(name)}\b)")
 
 
 def _edge_key(e: Record) -> tuple[Any, Any, Any]:
@@ -2301,9 +2310,7 @@ def _class_attr_readers(
     ]
     if not types:
         return set()
-    by_path: dict[str, list[Record]] = defaultdict(list)
-    for c in index.chunks:
-        by_path[str(c.get("path") or "").replace("\\", "/")].append(c)
+    by_path = walk.by_path
     out: set[str] = set()
     for nid in types:
         node = index.store.node(nid) or {}
@@ -2346,6 +2353,8 @@ def _class_attr_readers(
         if path.endswith(".cs"):
             static_files, bare = _using_static(by_path, node, root)
         for f in scope:
+            if not (consts or f in static_files or walk.names_in(f, (name,))):
+                continue
             for c in by_path.get(f, ()):
                 user = str(c.get("node_id") or "")
                 text = str(c.get("text") or "")
@@ -2532,10 +2541,12 @@ def _rust_module(path: str) -> str:
     return folder.rpartition("/")[2] if stem == "mod" else stem
 
 
-def _value_line(rx: re.Pattern[str], text: str) -> str | None:
+def _value_line(rx: re.Pattern[str], text: str, names: tuple[str, ...]) -> str | None:
     """The first code line of `text` with a value use: not an import, a def, a comment or
-    inside a string."""
+    inside a string. Every match of `rx` holds one of `names`."""
     for ln in text.splitlines():
+        if not any(map(ln.__contains__, names)):  # far cheaper than the regex
+            continue
         hit = rx.search(ln)
         if hit and _DEF_LINE_RE.match(ln):
             # A one-line body counts: Kotlin `fun f() = xs.map(::g)`, Swift `{ return h(g) }`.
@@ -2588,7 +2599,7 @@ def _value_users(
             rxs = [rx] if rx else []
             rxs += [r for a in aliases if (r := _value_ref_re({**node, "name": a, "qualname": a}))]
             names = (name, *aliases)  # every use regex holds one of these literally
-            for c in by_path.get(f, ()):
+            for c in by_path.get(f, ()) if walk.names_in(f, names) else ():
                 user = c.get("node_id")
                 if not user or user == nid or (user in walk.visited and user[:5] != "file:"):
                     continue
@@ -2602,12 +2613,12 @@ def _value_users(
                     # statements (`serializer_class = UserSerializer`) to the class.
                     code, decorators = _class_level_code(_body(root, holder) or text, f)
                     if (
-                        ln := next(filter(None, (_value_line(r, code) for r in rxs)), None)
+                        ln := next(filter(None, (_value_line(r, code, names) for r in rxs)), None)
                     ) is not None:
                         out.add(str(user))
                         out |= _field_readers(index, walk, str(user), code, ln)
                     for line, method in decorators:  # `@cached(key=cache_key)` on a method
-                        if any(_value_line(r, line) for r in rxs):
+                        if any(_value_line(r, line, names) for r in rxs):
                             mid = f"{user}.{method}"
                             out.add(mid if index.store.node(mid) else str(user))
                     continue
@@ -2634,7 +2645,7 @@ def _value_users(
                 else:
                     live = rxs
                 if (
-                    ln := next(filter(None, (_value_line(r, text) for r in live)), None)
+                    ln := next(filter(None, (_value_line(r, text, names) for r in live)), None)
                 ) is not None:
                     out.add(_decorated(index, root, f, ln) or str(user))
             # Module code using it: a small file has no chunk for that, and a module-level
@@ -2644,7 +2655,7 @@ def _value_users(
                 continue
             if f.endswith(".go"):  # `type Shape interface{ Area() float64 }` declares, never calls
                 code = re.sub(r"\binterface\s*\{[^{}]*\}", "interface{}", code)
-            hits = (_value_line(r, code) for r in [*rxs, _call_re([name, *aliases])])
+            hits = (_value_line(r, code, names) for r in [*rxs, _call_re([*names])])
             if (ln := next(filter(None, hits), None)) is not None:
                 out.add(f"file:{f}")
                 walk.holder_lines[f].add(ln)
@@ -2855,11 +2866,10 @@ def _holder_readers(index: Any, walk: _TestWalk, files: set[str]) -> set[str]:
         if not names:
             continue
         rx = re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(names))) + r")\b")
-        for c in index.chunks:
+        for c in walk.by_path.get(f, ()):
             user = c.get("node_id")
             if (
                 user
-                and str(c.get("path") or "").replace("\\", "/") == f
                 and (index.store.node(user) or {}).get("kind") in ("function", "method")
                 and rx.search(_CHUNK_HEADER_RE.sub("", str(c.get("text") or "")))
             ):
@@ -2933,10 +2943,11 @@ def _dependency_users(
     for f in _value_scope(index, walk, by_path, path):
         for c in by_path.get(f, ()):
             user = c.get("node_id")
-            if user and user not in walk.visited and rx.search(str(c.get("text") or "")):
+            text = str(c.get("text") or "")
+            if user and user not in walk.visited and name in text and rx.search(text):
                 out.add(str(user))
         code = _module_code(root, f)
-        if (ln := _value_line(rx, code) or _value_line(call, code)) is not None:
+        if (ln := _value_line(rx, code, (name,)) or _value_line(call, code, (name,))) is not None:
             out.add(f"file:{f}")
             walk.holder_lines[f].add(ln)
     return out
@@ -3569,6 +3580,8 @@ class _TestWalk:
         self.by_path: dict[str, list[Record]] = defaultdict(list)
         for c in index.chunks:
             self.by_path[str(c.get("path") or "").replace("\\", "/")].append(c)
+        self._file_texts: dict[str, str] = {}  # `names_in`
+        self._module_codes: dict[str, str] = {}  # `module_code`
         # Kept out of `tests`: pytest collects nothing from a conftest, but
         # reaching one means fixture consumers may be invisible (#513).
         self.conftests: set[str] = set()
@@ -3592,6 +3605,14 @@ class _TestWalk:
         for n in index.nodes.values():
             if n.get("type") == "symbol":
                 self.symbols_by_path[(n.get("path") or "").replace("\\", "/")].append(n["id"])
+
+    def names_in(self, path: str, names: tuple[str, ...]) -> bool:
+        """Whether a chunk of `path` holds one of `names`: most files of a scope hold none."""
+        if (text := self._file_texts.get(path)) is None:
+            text = self._file_texts[path] = "\0".join(
+                str(c.get("text") or "") for c in self.by_path.get(path, ())
+            )
+        return any(map(text.__contains__, names))
 
     def record_test_path(self, path: str) -> None:
         parent, _, base = path.rpartition("/")
@@ -3704,13 +3725,16 @@ class _TestWalk:
 
     def module_code(self, root: Any, path: str) -> str:
         """`_module_code` without the JS/TS functions assigned at module level."""
+        if (code := self._module_codes.get(path)) is not None:
+            return code  # asked for every (function, file) pair
         functions = []
         if path.endswith(_JS_SOURCE_EXTS):
             for nid in self.symbols_by_path.get(path, ()):
                 n = self.index.store.node(nid) or {}
                 if n.get("kind") == "function" and n.get("start_line") and n.get("end_line"):
                     functions.append((int(n["start_line"]), int(n["end_line"]), str(n.get("name"))))
-        return _module_code(root, path, tuple(sorted(functions)))
+        code = self._module_codes[path] = _module_code(root, path, tuple(sorted(functions)))
+        return code
 
     def _name(self, nid: str) -> str:
         n = self.index.store.node(nid) or {}
