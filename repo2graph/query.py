@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from . import safeio
 from .edgemeta import is_test_path
 from .embed import CROSS_ENCODER_CANDIDATES, Reranker
 from .embed import rerank as _rerank
@@ -537,7 +538,7 @@ def read_jsonl(path: Path) -> list[Record]:
     if p.is_symlink():
         raise ValueError(f"Refusing to read symlinked artifact: {p}")
     rows: list[Record] = []
-    with open(p, "rb") as fh:
+    with open(p, "rb", opener=safeio.regular_opener) as fh:
         for lineno, raw in enumerate(_iter_raw_lines(fh, MAX_JSONL_LINE_BYTES, str(path)), 1):
             if len(raw) > MAX_JSONL_LINE_BYTES:
                 raise ValueError(
@@ -548,9 +549,12 @@ def read_jsonl(path: Path) -> list[Record]:
             if not line.strip():
                 continue
             try:
-                rows.append(json.loads(line))
-            except json.JSONDecodeError as e:
+                row = safeio.loads(line)
+            except ValueError as e:
                 raise ValueError(f"{path}: line {lineno} is not valid JSON: {e}") from None
+            if not isinstance(row, dict):
+                raise ValueError(f"{path}: line {lineno} is not a JSON object")
+            rows.append(row)
     return rows
 
 
@@ -755,7 +759,7 @@ def read_bm25(
     try:
         from .integrity import MAX_METADATA_BYTES, iter_jsonl_bounded, read_bounded
 
-        meta = json.loads(
+        meta = safeio.loads(
             read_bounded(meta_p, MAX_METADATA_BYTES, what="bm25.meta.json").decode(
                 "utf8", "replace"
             )
@@ -1143,8 +1147,7 @@ class Index:
             if not self._contained(p):
                 continue
             try:
-                with open(p, encoding="utf8", newline="\n") as fh:
-                    return fh.read()
+                return safeio.read_regular(p).decode("utf8")
             except (OSError, UnicodeDecodeError):
                 continue
         return ""
@@ -1154,9 +1157,8 @@ class Index:
         if not self._contained(p):
             return {}
         try:
-            with open(p, encoding="utf8", newline="\n") as fh:
-                data = json.load(fh)
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            data = safeio.loads(safeio.read_regular(p).decode("utf8"))
+        except (OSError, ValueError):
             return {}
         if isinstance(data, dict):
             check_index_format(data)
@@ -2607,7 +2609,9 @@ def _cut_mid_line(chunk: Mapping[str, Any], parts: Sequence[Record]) -> bool:
     cut = {
         p.get("end_line")
         for p in parts
-        if len(text := p.get("text") or "") >= MAX_CHARS
+        # The chunker records it; an older index leaves it to be read off the length.
+        if p.get("cut_line", True)
+        and len(text := p.get("text") or "") >= MAX_CHARS
         and len(_without_header(text).removesuffix("\n").rpartition("\n")[2]) >= MAX_CHARS
     }
     start, end = chunk.get("start_line"), chunk.get("end_line")
@@ -2742,13 +2746,17 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
     ahead = FILL_NEIGHBOURS if more else len(graph_neighbours)
     missed: list[Record] = []
 
-    def oversized(forms: list[Record]) -> bool:
+    def oversized(c: Record) -> bool:
         # A neighbour is context: one caller bigger than half the budget would
         # crowd out the answer and every other neighbour, so it is shown compressed.
-        return bounded and measure(_cite_block(forms[0], forms[0].get("text") or "")) > budget // 2
+        return bounded and measure(_cite_block(c, c.get("text") or "")) > budget // 2
 
     def neighbour(forms: list[Record]) -> None:
-        if not any(shown(c) for c in forms) and (oversized(forms) or not take_any(forms)):
+        if any(shown(c) for c in forms):
+            return
+        # Each form on its own size: the joined body of a split caller may be too
+        # big while its declaring part still fits.
+        if not take_any([c for c in forms if not oversized(c)]):
             missed.append(forms[-1])
 
     for forms in graph_neighbours[:ahead]:

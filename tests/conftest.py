@@ -19,6 +19,7 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 # Before anything imports argparse-driven code. Python 3.14 colourises its own
@@ -461,3 +462,18 @@ def no_ambient_git_config(monkeypatch):
     for key in list(os.environ):
         if key == "GIT_CONFIG_COUNT" or key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")):
             monkeypatch.delenv(key, raising=False)
+
+
+def assert_linear(run, n, floor=0.25):
+    """`run(size)` must not grow faster than its size, judged in CPU seconds at `n // 4`
+    and `n`: linear work costs 4x as much at four times the size, quadratic work 16x. A
+    wall-clock limit instead fails on a loaded or slow machine. `run` should build its
+    input from `size`; a run under `floor` is too short to judge and too short to matter."""
+
+    def cpu(size):
+        start = time.process_time()
+        run(size)
+        return time.process_time() - start
+
+    small, large = cpu(n // 4), cpu(n)
+    assert large < floor or large < 10 * small, f"{small:.3f}s at {n // 4}, {large:.3f}s at {n}"
