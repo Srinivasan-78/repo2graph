@@ -58,6 +58,15 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- `diff --affected-tests` no longer silently misses tests for code run through a value, an instance
+  or an attribute: a callback or class held where nothing calls it by name (decorator arguments,
+  lists of classes, module-level instances, class bodies) is followed until a caller is found, an
+  edited class attribute selects the code reading it, and an edited protocol method such as
+  `__repr__` marks the selection incomplete. More selections are marked incomplete and more test
+  files are selected than before.
+- A Python function-local import with the enclosing function's name (`def pager(): from ._impl
+  import pager`) now links the call to the import, and no longer breaks calls to `pkg.pager()`.
+
 - VS Code extension: rows for external modules are plain text instead of links that only warned, and a late reply no longer replaces the message for the file now in the editor. Docs and the CLI help now say Django `urlpatterns` routes get `ROUTES_TO` edges, and the environment variable table, the MCP `kind` filter and the module table are corrected.
 - `diff --affected-tests` no longer selects every reader of a class when only the inside of one of its methods changed, and it now follows a module-level call through a longer dotted path (`app.u.build_table()`) and a Rust associated constant initialised by a call. It also no longer misses the tests reading a field deleted beside an edited method, a PHP class constant read from the same namespace without a `use`, or an edited Rust associated constant.
 - Secrets passed by position are now redacted: passwords typed into password fields in UI tests, literals given to password hashing and verification calls, HMAC keys (Go, PHP, Ruby, Python, .NET, Rust), `create_user`, Firebase sign-in and LDAP bind passwords, and the .NET and Ruby forms of an SSM `SecureString` parameter.
