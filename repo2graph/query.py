@@ -2734,15 +2734,23 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
         return picked, fitted_seeds, truncated
     ahead = FILL_NEIGHBOURS if more else len(graph_neighbours)
     missed: list[Record] = []
-    for forms in graph_neighbours[:ahead]:
-        if not any(shown(c) for c in forms) and not take_any(forms):
+
+    def oversized(forms: list[Record]) -> bool:
+        # A neighbour is context: one caller bigger than half the budget would
+        # crowd out the answer and every other neighbour, so it is shown compressed.
+        return bounded and measure(_cite_block(forms[0], forms[0].get("text") or "")) > budget // 2
+
+    def neighbour(forms: list[Record]) -> None:
+        if not any(shown(c) for c in forms) and (oversized(forms) or not take_any(forms)):
             missed.append(forms[-1])
+
+    for forms in graph_neighbours[:ahead]:
+        neighbour(forms)
     for forms in more:
         if not any(shown(c) for c in forms):
             take_any(forms)  # cut by the budget: `_omission_tally` counts it omitted
     for forms in graph_neighbours[ahead:]:
-        if not any(shown(c) for c in forms) and not take_any(forms):
-            missed.append(forms[-1])
+        neighbour(forms)
     for c in missed:
         # The compressed view shows one line, so its cite must not claim the
         # whole chunk.
