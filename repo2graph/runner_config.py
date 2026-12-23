@@ -737,6 +737,8 @@ def _script_commands(lines: list[str]) -> Iterator[tuple[str, list[str], list[st
             if "-c" in words[:-1] and {posixpath.basename(w) for w in words} & _SHELLS:
                 yield from _script_commands([words[words.index("-c") + 1]])
                 continue
+            if script := _script_named(words):
+                yield "sh", [script], words
             runner, args = _runner_of(words)
             if runner:
                 yield runner, args, words
@@ -790,6 +792,38 @@ def _recipe_lines(name: str, text: str) -> list[str]:
     return out
 
 
+def _script_named(words: list[str]) -> str:
+    """The shell script a command runs: `sh x`, `source x`, `./x`, `x.sh`."""
+    head = [w for w in words if not re.match(r"\w+=", w)]
+    while head and head[0] in _WRAPPERS:
+        head = head[1:]
+    if head and posixpath.basename(head[0]) in _SHELLS | {"source", "."}:
+        return next((w for w in head[1:] if not w.startswith("-")), "")
+    return head[0] if head and (head[0].endswith((".sh", ".bash")) or head[0][:2] == "./") else ""
+
+
+def _nox_lines(text: str) -> list[str]:
+    """The commands of a noxfile's `session.run(...)` calls; `$VAR` for an argument that
+    is not a literal, so an option or path it hides is reported unread."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return ["pytest $NOXFILE"] if "pytest" in text else []
+    out = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or getattr(node.func, "attr", "") != "run":
+            continue
+        words = [
+            a.value if isinstance(a, ast.Constant) and isinstance(a.value, str) else "$VAR"
+            for a in node.args
+            if not (isinstance(a, ast.Starred) and ast.unparse(a).endswith("posargs"))
+        ]
+        if words[:1] == ["$VAR"] and "pytest" in text:
+            words = ["pytest", "$VAR"]
+        out.append(shlex.join(words))
+    return out
+
+
 def _tox_lines(text: str) -> list[str]:
     """The command lines of a tox.ini's test environments, `{placeholders}` dropped."""
     cp = configparser.ConfigParser(interpolation=None)
@@ -815,6 +849,8 @@ def _file_commands(name: str, text: str) -> tuple[tuple[str, list[str], list[str
         return ((name.lstrip(".").removesuffix(".opts"), words, words),)
     if name == "tox.ini":
         return tuple(_script_commands(_tox_lines(text)))
+    if name == "noxfile.py":
+        return tuple(_script_commands(_nox_lines(text)))
     if name not in _COMMAND_FILES:
         return tuple(_script_commands(_recipe_lines(name, text)))
     try:
@@ -828,15 +864,18 @@ def _file_commands(name: str, text: str) -> tuple[tuple[str, list[str], list[str
     return tuple(_script_commands(lines))
 
 
-_COMMAND_FILES = frozenset({"package.json", "composer.json", "tox.ini", ".rspec", "mocha.opts"})
+_COMMAND_FILES = frozenset(
+    {"package.json", "composer.json", "tox.ini", ".rspec", "mocha.opts", "noxfile.py"}
+)
 
 
 def _commands(root: Any, files: list[str]) -> Iterator[tuple[str, str, list[str], list[str]]]:
     """(folder, runner, arguments, all words) of every test command the repo writes down:
     package.json and composer.json scripts, tox.ini, `mocha.opts`, `.rspec`, Makefile
-    recipes and GitHub workflow steps.
+    recipes, GitHub workflow steps and noxfiles, with the shell scripts they run and the
+    `addopts` of a `pytest -c` file. The runner "unread" names what could not be read.
 
-    shortcut: shell scripts, noxfiles and other CI systems are not read."""
+    shortcut: other CI systems are not read."""
     for rel in files:
         name = posixpath.basename(rel)
         if "node_modules" in rel.split("/") or not (
@@ -847,8 +886,67 @@ def _commands(root: Any, files: list[str]) -> Iterator[tuple[str, str, list[str]
         if name == "mocha.opts":
             folder = posixpath.dirname(folder)
         text = _source(root, rel) or ""
-        for runner, args, words in _file_commands(name, text):
+        yield from _expand(root, folder, _file_commands(name, text), set())
+
+
+def _expand(
+    root: Any,
+    folder: str,
+    commands: Iterable[tuple[str, list[str], list[str]]],
+    seen: set[str],
+) -> Iterator[tuple[str, str, list[str], list[str]]]:
+    """`commands` run from `folder`, followed into the files they name."""
+    for runner, args, words in commands:
+        if runner != "sh":
             yield folder, runner, args, words
+            if runner == "pytest":
+                for kind, _flag, value in read_args(runner, args):
+                    if kind != "config":
+                        continue
+                    path = _JsConfig.join(folder, value)
+                    addopts = _named_addopts(root, path)
+                    if addopts is None:
+                        yield folder, "unread", [f"`pytest -c {value}`"], []
+                    else:
+                        yield folder, "pytest", _addopts_args(addopts), []
+            continue
+        path = _JsConfig.join(folder, args[0])
+        if path in seen or path.startswith(("..", "/")) or "$" in path:
+            continue
+        seen.add(path)
+        text = _source(root, path)
+        if text is None:
+            if (Path(root or ".") / path).is_file():
+                yield folder, "unread", [f"the script {path}"], []
+        elif path.endswith((".sh", ".bash")) or re.match(r"#!.*\b(?:ba|z)?sh\b", text):
+            # `"$@"` passes on what the caller gave, which was read there.
+            text = re.sub(r"""["']?\$\{?[@*\d]\}?["']?""", "", text.replace("\\\n", " "))
+            lines = [line.strip() for line in text.split("\n")]
+            yield from _expand(root, folder, _script_commands(lines), seen)
+
+
+def _named_addopts(root: Any, path: str) -> str | None:
+    """The `addopts` of a config given to `pytest -c`; None when it cannot be read, or
+    names the tests itself."""
+    text = _source(root, path)
+    if text is None:
+        return None
+    try:
+        if path.endswith(".toml"):
+            data = tomllib.loads(text)
+            tool = data.get("tool", {}).get("pytest", {})
+            section = data.get("pytest") or tool.get("ini_options", tool)
+        else:
+            cp = configparser.ConfigParser(interpolation=None)
+            cp.read_string(text)
+            name = next((n for n in ("pytest", "tool:pytest") if cp.has_section(n)), "")
+            section = dict(cp.items(name)) if name else {}
+        if any(k in section for k in ("python_files", "python_classes", "python_functions")):
+            return None
+        value = section.get("addopts", "")
+    except (ValueError, AttributeError, RecursionError, configparser.Error):
+        return None
+    return " ".join(map(str, value)) if isinstance(value, list) else str(value)
 
 
 def _package_refs(root: Any, rel: str) -> tuple[list[str], list[str]]:
@@ -1328,7 +1426,7 @@ class _Command:
 
     def loaded(self, value: str) -> _Matched:
         """A module the run imports: `_referenced_files` follows the file it resolves to."""
-        if value.startswith(("{", "[")):
+        if value.startswith(("{", "[")) or "$" in value:
             return None
         local = value.startswith(("./", "../", "<rootDir>")) and "node_modules" not in value
         if local and not _resolve(value, [self.folder, *self.bases], self.listed, True):
@@ -1359,7 +1457,8 @@ class _Command:
         if config is None:
             return set() if value in ("/dev/null", "NONE") else None
         if self.runner == "pytest":
-            return set() if posixpath.basename(config) in _PYTEST_CONFIGS else None
+            known = posixpath.basename(config) in _PYTEST_CONFIGS
+            return set() if known or _named_addopts(self.root, config) is not None else None
         if self.runner == "phpunit":
             return _php_patterns(config, self.root, self.files)
         if self.runner == "rspec":
@@ -1661,10 +1760,14 @@ def _command_patterns(
     lost: list[tuple[tuple[str, ...], str]] = []
     scripted = [f for f in files if not _is_command_file(f)]
     for folder, runner, args, _ in _commands(root, [f for f in files if _is_command_file(f)]):
-        if runner in OPTIONS:
+        if runner == "unread":
+            lost.append(((".py", *_JS_SOURCE_EXTS), args[0]))
+        elif runner in OPTIONS:
             found |= _Command(folder, runner, args, root, files).tests()[0]
     for folder, runner, args, _ in _commands(root, scripted):
-        if not runner:
+        if runner == "unread":
+            lost.append(((".py", *_JS_SOURCE_EXTS), args[0]))
+        elif not runner:
             lost.append((_JS_SOURCE_EXTS, args[0][:80]))
         elif runner in OPTIONS:
             matched, unread = _Command(folder, runner, args, root, files).tests()
