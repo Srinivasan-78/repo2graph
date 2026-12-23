@@ -714,6 +714,11 @@ def _literal_bodies(text: str, names: frozenset[str]) -> tuple[str, ...]:
     return tuple(_object_literals(text, names))
 
 
+@lru_cache(maxsize=256)
+def _default_exports(text: str) -> tuple[str, ...]:
+    return tuple(re.findall(r"\bexport\s+default\s+([\w$]+)\s*;?\s*$", text, re.M))
+
+
 def _in_module(path: str, module: str) -> bool:
     """Whether `path` is the file of Rust module `module`: `calc.rs` or `calc/mod.rs`."""
     p = Path(path)
@@ -5847,8 +5852,9 @@ class _CallResolver:
             if name not in text:
                 continue  # no literal of it holds the property
             # `const api = {..}; export default api;`
-            exported = re.findall(r"\bexport\s+default\s+([\w$]+)\s*;?\s*$", text, re.M)
-            bound = names | set(exported if f != rel and "default" in names else ())
+            bound = names
+            if f != rel and "default" in names:
+                bound = names | set(_default_exports(text))
             if any(member.search(body) for body in _literal_bodies(text, frozenset(bound))):
                 return True
         return False
