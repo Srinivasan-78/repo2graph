@@ -2342,7 +2342,7 @@ class _CallResolver:
         self._pkg_names: dict[str, list[str]] = {}
         self._mixed: dict[str, set[str]] = {}
         self._written: dict[str, dict[str, set[str]]] = {}
-        self._import_lists: dict[str, list[tuple[set[str], list[str]]]] = {}
+        self._import_owners: dict[str, tuple[set[str], bool, dict[str, set[str]]]] = {}
         self._stripped: dict[str, tuple[str | None, dict[str, list[re.Match[str]]]]] = {}
         # target -> the ambiguous CALLS edge to it from the symbol being resolved.
         self._maybes: dict[str, Record] = {}
@@ -2778,12 +2778,12 @@ class _CallResolver:
         )
 
     def _file_text(self, rel: str) -> str | None:
-        """`rel` as parsed, decoded once per build; None when it vanished or changed."""
+        """`rel` as parsed, decoded once per build, with LF line ends (the patterns here
+        look for `\\n`); None when it vanished or changed."""
         if rel not in self._texts:
             try:
-                data = self._reader(Path(self.g.root) / rel).decode("utf-8", "replace")
-                # The line patterns below end at "\n": a CRLF checkout must read the same.
-                self._texts[rel] = data.replace("\r\n", "\n")
+                text = self._reader(Path(self.g.root) / rel).decode("utf-8", "replace")
+                self._texts[rel] = text.replace("\r\n", "\n")
             except (OSError, ParseError):
                 self._texts[rel] = None
         return self._texts[rel]
@@ -4213,30 +4213,32 @@ class _CallResolver:
         lang = self.parsed[rel].lang
         if lang not in ("java", "kotlin", "scala", "csharp"):
             return set(), False
-        if rel not in self._import_lists:
+        if rel not in self._import_owners:  # indexed by name: a file has many calls
             raws = list(self.parsed[rel].imports)
             if lang == "csharp":
                 raws = [*raws, *self._cs_global_statics]
                 raws = [r for r in raws if re.search(r"\bstatic\b|=", r)]
-            read = []
+            every: set[str] = set()  # whatever the callee is
+            by_name: dict[str, set[str]] = {}
+            unsure = False
             for raw in raws:
                 alias = re.search(r"\b(\w+)\s*=|\bas\s+(\w+)|=>\s*(\w+)", raw)
                 named = {g for g in alias.groups() if g} if alias else set()
-                read.append((named, import_targets(raw, lang)))
-            self._import_lists[rel] = read
-        owners: set[str] = set()
-        unsure = False
-        for named, targets in self._import_lists[rel]:
-            for target in targets:
-                parts = target.split(".")
-                if parts[-1] in ("*", "_"):
-                    owners.update(parts[:-1])
-                    # `import ctx.universe._`: a value's members, of a type not named here.
-                    if lang == "scala" and len(parts) > 1 and parts[-2][:1].islower():
-                        unsure = unsure or parts[-2] not in self._package_parts
-                elif lang == "csharp" or parts[-1] == callee or callee in named:
-                    owners.update(parts)
-        return owners, unsure
+                for target in import_targets(raw, lang):
+                    parts = target.split(".")
+                    if parts[-1] in ("*", "_"):
+                        every.update(parts[:-1])
+                        # `import ctx.universe._`: a value's members, of a type not named here.
+                        if lang == "scala" and len(parts) > 1 and parts[-2][:1].islower():
+                            unsure = unsure or parts[-2] not in self._package_parts
+                    elif lang == "csharp":
+                        every.update(parts)
+                    else:
+                        for name in {parts[-1], *named}:
+                            by_name.setdefault(name, set()).update(parts)
+            self._import_owners[rel] = every, unsure, by_name
+        every, unsure, by_name = self._import_owners[rel]
+        return every | by_name.get(callee, set()), unsure
 
     def _unreachable_members(
         self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record], all_cands: list[str]
