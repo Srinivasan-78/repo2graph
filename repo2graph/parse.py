@@ -1195,12 +1195,13 @@ def _callee_name(src: bytes, node: Node) -> str | None:
     # Strip only leading pointer/deref and trailing macro !
     txt = txt.strip().lstrip("*& \t\n").removesuffix("!").strip()
     # What is left of `x[k]()`, `func(){..}()` or `f("a.b")()` is source text, not a name.
-    # Kotlin backticked names hold spaces.
-    if txt[:1] != "`" and _NOT_A_NAME.search(txt):
+    # Kotlin backticked names hold spaces; `[]` is an operator method.
+    if txt[:1] != "`" and txt not in _BRACKET_NAMES and _NOT_A_NAME.search(txt):
         return None
     return txt or None
 
 
+_BRACKET_NAMES = frozenset({"[]", "[]=", "operator[]"})
 _NOT_A_NAME = re.compile(r"""[\s"'()\[\]{}]""")
 
 

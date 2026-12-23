@@ -856,3 +856,8 @@ def test_members_assigned_before_the_object_is_exported(tmp_path):
         "zz/o.js": "export function f(){}\n",
     }
     assert _edges_of(edges(tmp_path, files)) == {("main.js::run", "lib/mod.js::api.f"): 1.0}
+
+
+def test_a_ruby_operator_method_called_by_name(tmp_path):
+    files = {"a.rb": "class A\n  def [](k)\n  end\n  def run\n    self.[](1)\n  end\nend\n"}
+    assert _edges_of(edges(tmp_path, files)) == {("a.rb::A.run", "a.rb::A.[]"): 1.0}
