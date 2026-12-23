@@ -401,6 +401,8 @@ class DiffSpans(dict[str, list[tuple[int, int]]]):
     removed_defs: dict[str, set[str]]
     #: path -> (name, old line) of each of those, to tell `A.f` from `B.f` in one file.
     removed_at: dict[str, set[tuple[str, int]]]
+    #: path -> spans of hunks that remove more lines than they add.
+    shrunk: dict[str, list[tuple[int, int]]]
 
     def __init__(self) -> None:
         super().__init__()
@@ -408,6 +410,7 @@ class DiffSpans(dict[str, list[tuple[int, int]]]):
         self.incomplete = []
         self.removed_defs = {}
         self.removed_at = {}
+        self.shrunk = {}
 
 
 # The line-comment marker of a file type, for hunks that change no code.
@@ -552,6 +555,9 @@ def _close_hunk(
         # Blank lines around an added function lie outside every symbol and
         # read as module code, which marked the file's every symbol modified.
         current[-1:] = runs
+    removed, added = (sum(ln[:1] == sign and bool(ln[1:].strip()) for ln in body) for sign in "-+")
+    if removed > added > 0:  # a pure deletion's span already straddles its gap
+        spans.shrunk.setdefault(path, []).append(current[-1])
     return False
 
 
@@ -740,6 +746,7 @@ def _under_prefix(spans: DiffSpans, prefix: str) -> DiffSpans:
     out.incomplete = list(spans.incomplete)
     out.removed_defs = {rel(p): v for p, v in getattr(spans, "removed_defs", {}).items()}
     out.removed_at = {rel(p): v for p, v in getattr(spans, "removed_at", {}).items()}
+    out.shrunk = {rel(p): v for p, v in getattr(spans, "shrunk", {}).items()}
     return out
 
 
@@ -787,6 +794,9 @@ def _spans_to_check(
         }
         given.removed_at = {
             p.replace("\\", "/"): v for p, v in getattr(modified_spans, "removed_at", {}).items()
+        }
+        given.shrunk = {
+            p.replace("\\", "/"): v for p, v in getattr(modified_spans, "shrunk", {}).items()
         }
         return given
     if base_commit is not None:
@@ -923,6 +933,7 @@ def _drop_index_output(
         p: v for p, v in getattr(spans, "removed_defs", {}).items() if not output(p)
     }
     out.removed_at = {p: v for p, v in getattr(spans, "removed_at", {}).items() if not output(p)}
+    out.shrunk = {p: v for p, v in getattr(spans, "shrunk", {}).items() if not output(p)}
     return out
 
 
@@ -1965,8 +1976,10 @@ _TYPE_KINDS = frozenset(
 def _only_members_edited(
     index: Any, walk: _TestWalk, nid: str, spans: Any, modified: set[str]
 ) -> bool:
-    """Whether every changed line inside `nid` is inside an edited member of it: its own
-    body (a field, a constant) is untouched, so what its readers read is too."""
+    """Whether every changed span touching `nid` lies inside one edited member of it: its own
+    body (a field, a constant) is untouched, so what its readers read is too. A span running
+    past a member's end is a change there: a deleted field leaves only the two lines around
+    the gap."""
     node = index.store.node(nid) or {}
     path = str(node.get("path") or "").replace("\\", "/")
     start, end = node.get("start_line") or 0, node.get("end_line") or 0
@@ -1977,13 +1990,39 @@ def _only_members_edited(
         if m != nid and start <= a and b <= end and (a, b) != (start, end):
             inner.append((a, b))
     changed = [
-        ln
+        (s, e)
         for p, line_spans in spans.items()
         if p.replace("\\", "/") == path
         for s, e in line_spans
-        for ln in range(max(s, start), min(e, end) + 1)
+        if s <= end and e >= start
     ]
-    return bool(changed) and all(any(a <= ln <= b for a, b in inner) for ln in changed)
+    return bool(changed) and all(any(a <= s and e <= b for a, b in inner) for s, e in changed)
+
+
+def _shrunk_types(index: Any, walk: _TestWalk, spans: Any) -> set[str]:
+    """Types where a line-removing hunk touches a member's first or last line: git merges a
+    field deleted beside a one-line or re-declared method into that method's hunk, and only
+    the new method line is left to show for it."""
+    out: set[str] = set()
+    for p, hunks in getattr(spans, "shrunk", {}).items():
+        nodes = [
+            index.store.node(n) or {} for n in walk.symbols_by_path.get(p.replace("\\", "/"), ())
+        ]
+        for s, e in hunks:
+            edges = [
+                line
+                for n in nodes
+                if n.get("kind") in ("method", "function")
+                for line in (n.get("start_line") or 0, n.get("end_line") or 0)
+                if s <= line <= e
+            ]
+            out.update(
+                str(n["id"])
+                for n in nodes
+                if n.get("kind") in _TYPE_KINDS | {"impl"}
+                and any((n.get("start_line") or 0) < ln < (n.get("end_line") or 0) for ln in edges)
+            )
+    return out
 
 
 #: A Rust associated `const` / `static` (not a `const fn`), its name.
@@ -2007,11 +2046,12 @@ def _class_attr_readers(
         for n in near
         if _static_ctor(index, n, root) or _static_property(index, n)
     }
+    gapped = _shrunk_types(index, walk, spans)
     types = [
         n
-        for n in near | built
+        for n in near | built | gapped
         if (index.store.node(n) or {}).get("kind") in _TYPE_KINDS | {"impl"}
-        and (n in built or not _only_members_edited(index, walk, n, spans, modified))
+        and (n in built | gapped or not _only_members_edited(index, walk, n, spans, modified))
     ]
     if not types:
         return set()
@@ -2031,7 +2071,7 @@ def _class_attr_readers(
                 if c.get("node_id") == nid
                 for m in _RUST_ASSOC_RE.findall(_code_of(str(c.get("text") or "")))
             ]
-        if not name or (node.get("kind") == "impl" and not consts):
+        if not name:
             continue
         scope = _value_scope(index, walk, by_path, path)
         if path.endswith(".cs"):
@@ -2053,6 +2093,8 @@ def _class_attr_readers(
         if consts:
             scope |= {f for f in by_path if f.endswith(".rs")}
             rx = re.compile(rf"{rx.pattern}|::[ \t]*(?:{'|'.join(consts)})\b")
+        if path.endswith(".php"):
+            scope |= _php_namespace_files(by_path, path, name, root)
         static_files: set[str] = set()
         bare: frozenset[str] = frozenset()
         if path.endswith(".cs"):
@@ -2069,6 +2111,26 @@ def _class_attr_readers(
                     re.findall(r"(?<![\w.])[A-Za-z_]\w*", _code_of(text))
                 ):
                     out.add(user)
+    return out
+
+
+_PHP_NAMESPACE_RE = re.compile(r"(?m)^[ \t]*(?:<\?php[ \t]+)?namespace[ \t]+([\w\\]+)")
+
+
+def _php_namespace_files(files: Iterable[str], path: str, name: str, root: Any) -> set[str]:
+    """The `.php` files that can name `path`'s class with no import: those declaring its
+    namespace, and those writing it in full (`\\App\\Name`)."""
+    found = _PHP_NAMESPACE_RE.search(_source(root, path) or "")
+    ns = found[1] if found else ""
+    full = f"{ns}\\{name}"
+    out: set[str] = set()
+    for f in files:
+        if not f.endswith(".php"):
+            continue
+        src = _source(root, f) or ""
+        other = _PHP_NAMESPACE_RE.search(src)
+        if (other[1] if other else "") == ns or full in src:
+            out.add(f)
     return out
 
 
