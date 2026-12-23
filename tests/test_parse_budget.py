@@ -287,22 +287,33 @@ def test_a_worker_that_dies_late_is_a_crash_and_its_pid_is_left_alone(monkeypatc
     assert killed == []
 
 
-def test_a_dead_worker_not_yet_reaped_is_not_a_timeout(monkeypatch):
-    # macOS: the pid of a zombie still answers, and its CPU time cannot be read.
-    killed = []
+def _exit_when_told(ready, told):
+    ready.set()
+    told.wait(60)
+
+
+@pytest.mark.parametrize("dead", [True, False], ids=["dead", "exiting"])
+def test_a_dead_worker_not_yet_reaped_is_not_a_timeout(monkeypatch, dead):
+    # macOS: the pid of a zombie still answers, and its CPU time cannot be read, from a
+    # moment before its sentinel closes.
+    ctx = multiprocessing.get_context("spawn")
+    ready, told, killed = ctx.Event(), ctx.Event(), []
+    proc = ctx.Process(target=_exit_when_told, args=(ready, told))
+    proc.start()
+    assert ready.wait(60)
+    if dead:
+        told.set()
+        assert multiprocessing.connection.wait([proc.sentinel], 60)
     monkeypatch.setattr(parsepool, "_kill", killed.append)
     monkeypatch.setattr(parsepool, "_is_pid_alive", lambda pid: True)
-    monkeypatch.setattr(parsepool, "_cpu_seconds", lambda pid: None)
-    proc = multiprocessing.get_context("spawn").Process(target=int)
-    proc.start()
-    assert multiprocessing.connection.wait([proc.sentinel], 60)
+    monkeypatch.setattr(parsepool, "_cpu_seconds", lambda pid: told.set())
     this = SimpleNamespace(
         _timeout=0.3,
         _pool=SimpleNamespace(_processes={proc.pid: proc}),
         finished={},
         overrun=set(),
     )
-    this._died = lambda pid: parsepool._Round._died(this, pid)
+    this._died = lambda *args: parsepool._Round._died(this, *args)
     parsepool._Round._kill_over_time(this, [(proc.pid, 0, 0.0, 0.0)], 100.0)
     proc.join()
     assert (killed, this.overrun) == ([], set())

@@ -65,6 +65,9 @@ INPROCESS_MAX_BYTES = 16 * 1024
 #: wedged. Generous: a starved Windows runner can take a minute to spawn workers.
 STALL_S = 120.0
 
+#: How long a worker whose CPU time stopped being readable has to finish exiting.
+EXIT_GRACE_S = 5.0
+
 #: The wall-clock limit on one file, as a multiple of the CPU budget and at least
 #: this many seconds: only for a worker that is stuck without using the CPU.
 WALL_BACKSTOP_FACTOR = 30.0
@@ -574,12 +577,12 @@ class _Round:
                 self._broken = True
         return bool(done)
 
-    def _died(self, pid: int) -> bool:
+    def _died(self, pid: int, grace: float) -> bool:
         from multiprocessing.connection import wait
 
         proc = (getattr(self._pool, "_processes", None) or {}).get(pid)
         # The sentinel, not the pid: a dead child keeps its pid until it is reaped.
-        return bool(wait([proc.sentinel], 0)) if proc else not _is_pid_alive(pid)
+        return bool(wait([proc.sentinel], grace)) if proc else not _is_pid_alive(pid)
 
     def _kill_over_time(self, running: list[tuple[int, int, float, float]], now: float) -> None:
         if self._timeout <= 0:
@@ -588,9 +591,11 @@ class _Round:
             # Less than the budget on the clock cannot be more than it in CPU.
             if idx in self.finished or now - start <= self._timeout:
                 continue
-            if self._died(pid):  # by itself: the pool reports that, and the pid may be reused
-                continue
             used = _cpu_seconds(pid) if cpu_at_start >= 0 else None
+            # Readable before and not now: it is exiting, a moment before its sentinel says so.
+            exiting = used is None and cpu_at_start >= 0
+            if self._died(pid, EXIT_GRACE_S if exiting else 0):
+                continue  # by itself: the pool reports that, and the pid may be reused
             if (
                 used is None  # unreadable here: the clock is all there is
                 or used - cpu_at_start > self._timeout
