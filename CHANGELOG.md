@@ -216,6 +216,7 @@ makes keeping it current a release-blocking step rather than a good intention.
   `REPO2GRAPH_NO_RUST`, `make build-rust`, the doctor "Rust Core" check and the `rust-core` CI job are
   gone.
 - CI has one `CI gate` job for branch protection, and publishing pins `build` and `twine`.
+- Docs list every edge `resolution_kind` and say that each package's `tsconfig.json` is read.
 
 An index built before this release rebuilds once on its next `--incremental` build, because
 rediscovery now records the new counters.
