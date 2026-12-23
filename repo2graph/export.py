@@ -1507,9 +1507,11 @@ def load_parse_cache_report(outdir: Path, config: Any = None) -> tuple[dict[str,
     current = parse_cache_identity(config)
     if not isinstance(recorded, dict):
         return {}, "cache predates the parse-option key"
-    changed = [k for k in sorted(current) if recorded.get(k) != current[k]]
+    # Both sides: an option that is off leaves no key, so it can only be seen as dropped.
+    keys = sorted(current.keys() | recorded.keys())
+    changed = [k for k in keys if recorded.get(k) != current.get(k)]
     if changed:
-        return {}, "; ".join(f"{k} {recorded.get(k)} -> {current[k]}" for k in changed)
+        return {}, "; ".join(f"{k} {recorded.get(k)} -> {current.get(k)}" for k in changed)
     files = data.get("files")
     return (files, None) if isinstance(files, dict) else ({}, "parse.cache.json has no files")
 
