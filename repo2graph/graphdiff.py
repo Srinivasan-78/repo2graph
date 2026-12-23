@@ -3821,6 +3821,8 @@ class _TestWalk:
         if (
             _has_sure_caller(self.reverse_edges, nid)
             and not self._called_only_within(nid, holder)
+            # A protocol method is run with no call whoever else calls it: `closing(res)`.
+            and self._name(nid) not in _IMPLICIT_METHODS
             # A method of a module-level instance, or one the language or a base class's
             # framework runs (`emit`, `to_s`), that only tests call by name.
             and (

@@ -70,6 +70,26 @@ def test_a_method_only_tests_call_by_name_is_reached_through_its_class(tmp_path,
     assert not _missed(tmp_path, files, "lib/m.py", "sorted(o)", "sorted(o)[::-1]", *needed)
 
 
+@pytest.mark.parametrize(
+    ("method", "use"),
+    [("write", "print('b', file=Res())"), ("close", "contextlib.closing(Res()).__exit__()")],
+)
+def test_a_protocol_method_also_called_in_its_class_is_reached_through_it(tmp_path, method, use):
+    files = {
+        "lib/m.py": (
+            f"class Res:\n    def {method}(self, s='a'):\n        return s\n\n"
+            f"    def show(self):\n        return self.{method}()\n"
+        ),
+        "lib/app.py": (
+            f"import contextlib\nfrom lib.m import Res\n\n\ndef run():\n    {use}\n    return 1\n"
+        ),
+        TEST: _py("from lib.app import run", "run() == 1"),
+        "tests/test_unit.py": _py("from lib.m import Res", "Res().show()"),
+    }
+    needed = (TEST, "tests/test_unit.py")
+    assert not _missed(tmp_path, files, "lib/m.py", "return s", "raise OSError(s)", *needed)
+
+
 def test_a_mixin_method_overrides_the_other_bases_of_its_class(tmp_path):
     files = {
         "lib/base.py": (

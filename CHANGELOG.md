@@ -62,7 +62,8 @@ makes keeping it current a release-blocking step rather than a good intention.
   changed outside a function; before, a test importing only a submodule was left out.
 - `diff --affected-tests` follows a method that only tests call by name up to its class too, so a
   framework override (`JSONEncoder.default`), a duck-typed hook (`write`) or a Ruby `to_s` reaches the
-  tests that only build the class, and a mixin method reaches the callers of the bases it overrides.
+  tests that only build the class, and a mixin method reaches the callers of the bases it overrides. A
+  protocol method (`write`, `close`) is followed this way even when other code calls it too.
 - `diff --affected-tests` follows two-letter functions used as values, Kotlin and Scala `object`s
   passed as values, C++ destructors and JavaScript `await import()` callers, instead of selecting
   nothing for them.
