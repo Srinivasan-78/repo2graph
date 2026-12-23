@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from . import safeio
 from .edgemeta import is_test_path
 from .embed import CROSS_ENCODER_CANDIDATES, Reranker
 from .embed import rerank as _rerank
@@ -537,7 +538,7 @@ def read_jsonl(path: Path) -> list[Record]:
     if p.is_symlink():
         raise ValueError(f"Refusing to read symlinked artifact: {p}")
     rows: list[Record] = []
-    with open(p, "rb") as fh:
+    with open(p, "rb", opener=safeio.regular_opener) as fh:
         for lineno, raw in enumerate(_iter_raw_lines(fh, MAX_JSONL_LINE_BYTES, str(path)), 1):
             if len(raw) > MAX_JSONL_LINE_BYTES:
                 raise ValueError(
@@ -548,9 +549,12 @@ def read_jsonl(path: Path) -> list[Record]:
             if not line.strip():
                 continue
             try:
-                rows.append(json.loads(line))
-            except json.JSONDecodeError as e:
+                row = safeio.loads(line)
+            except ValueError as e:
                 raise ValueError(f"{path}: line {lineno} is not valid JSON: {e}") from None
+            if not isinstance(row, dict):
+                raise ValueError(f"{path}: line {lineno} is not a JSON object")
+            rows.append(row)
     return rows
 
 
@@ -755,7 +759,7 @@ def read_bm25(
     try:
         from .integrity import MAX_METADATA_BYTES, iter_jsonl_bounded, read_bounded
 
-        meta = json.loads(
+        meta = safeio.loads(
             read_bounded(meta_p, MAX_METADATA_BYTES, what="bm25.meta.json").decode(
                 "utf8", "replace"
             )
@@ -1143,8 +1147,7 @@ class Index:
             if not self._contained(p):
                 continue
             try:
-                with open(p, encoding="utf8", newline="\n") as fh:
-                    return fh.read()
+                return safeio.read_regular(p).decode("utf8")
             except (OSError, UnicodeDecodeError):
                 continue
         return ""
@@ -1154,9 +1157,8 @@ class Index:
         if not self._contained(p):
             return {}
         try:
-            with open(p, encoding="utf8", newline="\n") as fh:
-                data = json.load(fh)
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            data = safeio.loads(safeio.read_regular(p).decode("utf8"))
+        except (OSError, ValueError):
             return {}
         if isinstance(data, dict):
             check_index_format(data)

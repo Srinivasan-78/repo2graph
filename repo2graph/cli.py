@@ -471,7 +471,7 @@ def _build_out_flags(path_rules: argparse.ArgumentParser) -> argparse.ArgumentPa
         default=PARSE_TIMEOUT_S,
         metavar="SECONDS",
         help=(
-            f"wall-clock budget per file's parse (default: {PARSE_TIMEOUT_S:g}); a file over it "
+            f"CPU-time budget per file's parse (default: {PARSE_TIMEOUT_S:g}); a file over it "
             "keeps its file node, gets no symbols and is counted as skipped_parse_timeout "
             "(0 = no budget)"
         ),
@@ -1195,6 +1195,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise
         diagnostic(f"repo2graph: error: {exc}")
         return 1
+    except OSError as exc:  # a path that cannot be read or written: report it, no traceback
+        if os.environ.get("REPO2GRAPH_DEBUG"):
+            raise
+        diagnostic(f"repo2graph: error: {exc}")
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

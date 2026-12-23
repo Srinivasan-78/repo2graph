@@ -299,6 +299,7 @@ class _JsConfig:
         self.folder = posixpath.dirname(rel)
         self.data: Any = None
         self.text = ""
+        self.base = self.folder
         src = _source(root, rel) or ""
         if rel.endswith(".json"):
             try:
