@@ -58,6 +58,17 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- `diff --affected-tests` selects the tests that import any module of a package whose `__init__.py`
+  changed outside a function; before, a test importing only a submodule was left out.
+- `diff --affected-tests` follows a method that only tests call by name up to its class too, so a
+  framework override (`JSONEncoder.default`), a duck-typed hook (`write`) or a Ruby `to_s` reaches the
+  tests that only build the class, and a mixin method reaches the callers of the bases it overrides.
+- `diff --affected-tests` follows two-letter functions used as values, Kotlin and Scala `object`s
+  passed as values, C++ destructors and JavaScript `await import()` callers, instead of selecting
+  nothing for them.
+- Ruby `Money.new` is now a call of class `Money` when it defines no `self.new`, so editing
+  `initialize` reaches the code that builds it.
+- `diff --affected-tests` recognises Go `heap.Push` and `fs.File.Stat()` as standard-library methods.
 - `diff --affected-tests` marks the selection incomplete when it reaches a Rust trait method that has
   no certain caller (`Display::fmt`, a visitor's `expecting`), instead of silently selecting nothing.
 - PHP `$this->m()` in a class whose base comes from a package keeps its guessed link to a

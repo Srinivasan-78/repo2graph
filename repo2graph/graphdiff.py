@@ -1923,12 +1923,13 @@ _GO_STDLIB_PARAMS = {
     **dict.fromkeys(
         "Get Type Value Pop Len Done Err String Error Close Flush Header".split(), (0,)
     ),
-    **dict.fromkeys("Set Open Stat ReadDir ReadFile Sub Glob Read Write Is As".split(), (1,)),
-    **dict.fromkeys(("Scan", "Push"), (1, 2)),
+    **dict.fromkeys("Set Open ReadDir ReadFile Sub Glob Read Write Is As".split(), (1,)),
+    "Stat": (0, 1),  # `fs.File.Stat()`, `fs.StatFS.Stat(name)`
+    **dict.fromkeys(("Scan", "Push"), (1, 2)),  # `heap.Push(x)`, `http.Pusher.Push(t, o)`
 }
 
 _GO_STDLIB_FAILS = frozenset(
-    "Set Open Stat ReadDir ReadFile Sub Glob Read Write Scan Push Close".split()
+    "Set Open Stat ReadDir ReadFile Sub Glob Read Write Scan Close".split()
 )  # and these return an error
 
 
@@ -2031,6 +2032,27 @@ def _uncalled_rust_trait_methods(walk: _TestWalk) -> list[str]:
     return sorted(out)
 
 
+def _package_init_tests(index: Any, walk: _TestWalk, module_level: set[str]) -> set[str]:
+    """The tests that run a changed `__init__.py`: importing any module of its package does,
+    with no import edge to the `__init__.py` itself."""
+    packages = tuple(p[: -len("__init__.py")] for p in module_level if p.endswith("/__init__.py"))
+    if not packages:
+        return set()
+    files = {
+        path
+        for n in index.nodes.values()
+        if (path := str(n.get("path") or "").replace("\\", "/")).startswith(packages)
+    }
+    queue = list(files)
+    while queue:
+        for e in walk.reverse_edges.get(f"file:{queue.pop()}", ()):
+            src = str(e.get("src") or "").removeprefix("file:")
+            if e.get("type") == "IMPORTS" and src not in files:
+                files.add(src)
+                queue.append(src)
+    return {f for f in files if walk._test_like(f)}
+
+
 def _go_init_tests(index: Any, walk: _TestWalk, spans: Any) -> set[str]:
     """The tests of each package whose `init` was reached, and of its transitive
     importers: `init` runs on import, so no call edge leads from it to a test.
@@ -2120,7 +2142,10 @@ def _value_ref(
     name: str, path: str, kind: Any, qual: str, local: bool, module: str | None
 ) -> re.Pattern[str] | None:
     # Kotlin's `::g` is unambiguous at any length.
-    short = len(name) < 3 and not (path.endswith((".kt", ".kts")) and kind == "function")
+    short = len(name) < 2 and not (path.endswith((".kt", ".kts")) and kind == "function")
+    if kind == "object" and path.endswith((".kt", ".kts", ".scala", ".sc")) and not short:
+        # A singleton passed as a value: `xs.sorted(ByLength)`, `register(Handler)`.
+        return re.compile(rf"[(,{{=][ \t]*{re.escape(name)}\b[ \t]*(?=[,)\]}};]|$)")
     if kind not in ("function", "method", "class") or not name or short or is_test_path(path):
         return None
     if kind == "class":
@@ -2161,6 +2186,16 @@ def _value_ref(
     return re.compile(r"(?:[(,=\[{:]|\breturn)[ \t]*" + ref + r"[ \t]*(?=[,)\]};]|$)")
 
 
+#: Methods the language or its standard library runs with no call naming them: duck-typed
+#: streams (`print(file=x)`), JS, Java, C# and Ruby protocols, Kotlin operator functions.
+_IMPLICIT_METHODS = frozenset(
+    "write writelines read readline flush close keys toString toJSON valueOf then next "
+    "equals hashCode compareTo compare run call apply iterator hasNext invoke plus minus "
+    "times div contains ToString Equals GetHashCode Dispose CompareTo GetEnumerator "
+    "to_s to_str to_a to_ary to_h to_proc inspect each hash coerce".split()
+)
+#: A declaration naming a base: `extends`, `implements`, `: Base`, Ruby's `< Base`.
+_BASE_CLAUSE_RE = re.compile(r"\b(?:extends|implements)\b|(?<!:):(?!:)|<[ \t]+[A-Z]")
 _CONSTRUCTORS = frozenset({"__init__", "__new__", "__post_init__", "constructor"})
 #: Files where a class names its type in a value position: a dispatch table
 #: (`{"gzip": GzipDecoder}`), a default (`retry_cls=Retry`), an argument, a `return`.
@@ -2390,6 +2425,38 @@ def _dynamic_importers(index: Any, near: set[str]) -> set[str]:
         and "import_module" in (c.get("text") or "")
         and rx.search(c.get("text") or "")
     }
+
+
+def _js_dynamic_importers(walk: _TestWalk, near: set[str], root: Any) -> set[str]:
+    """Code loading an edited JS/TS module with `import('./x')` (`React.lazy`, `.then`):
+    what it takes from the module has no call edge."""
+    out: set[str] = set()
+    for path in {walk._path_of(n) for n in near}:
+        if not path.endswith(_JS_SOURCE_EXTS):
+            continue
+        folder, _, base = path.rpartition("/")
+        stem = base.rsplit(".", 1)[0]
+        if stem == "index":
+            stem = folder.rpartition("/")[2] or stem
+        rx = re.compile(
+            rf"\bimport\(\s*['\"`][^'\"`\n]*\b{re.escape(stem)}(?:/index)?(?:\.\w+)?['\"`]"
+        )
+        for e in walk.reverse_edges.get(f"file:{path}", ()):
+            if e.get("type") != "IMPORTS":
+                continue
+            importer = str(e.get("src") or "").removeprefix("file:")
+            src = _source(root, importer) or ""
+            for m in rx.finditer(src) if "import(" in src else ():
+                line = src.count("\n", 0, m.start()) + 1
+                holders = {
+                    str(c["node_id"])
+                    for c in walk.by_path.get(importer, ())
+                    if c.get("node_id")
+                    and c.get("kind") in ("function", "method")
+                    and (c.get("start_line") or 0) <= line <= (c.get("end_line") or 0)
+                }
+                out |= holders or {f"file:{importer}"}
+    return out
 
 
 def _value_scope(index: Any, walk: _TestWalk, by_path: dict[str, Any], path: str) -> set[str]:
@@ -3494,6 +3561,7 @@ class _TestWalk:
         }
         self._test_paths: dict[str, bool] = {}
         self._load_built: dict[str, bool] = {}
+        self._mixed: dict[str, list[str]] = {}
         # (class, attribute) -> readers, and file -> its chunks.
         self.attr_readers: dict[tuple[str, str], set[str]] = {}
         self.by_path: dict[str, list[Record]] = defaultdict(list)
@@ -3717,7 +3785,11 @@ class _TestWalk:
 
     def _note_constructed(self, nid: str, frontier: list[str]) -> None:
         """A reached `Foo.Foo` is run by whoever calls `Foo`: no call edge names it."""
-        name = same_name_constructor(self.index.store.node(nid) or {})
+        node = self.index.store.node(nid) or {}
+        name = same_name_constructor(node)
+        if not name and node.get("lang") == "cpp":  # `~Guard` runs where a Guard dies
+            name = str(node.get("name") or "").removeprefix("~")
+            name = name if name != node.get("name") else None
         if not name:
             return
         owner = constructor_class(nid, self.index.store.node)
@@ -3749,14 +3821,37 @@ class _TestWalk:
         if (
             _has_sure_caller(self.reverse_edges, nid)
             and not self._called_only_within(nid, holder)
-            # A method of a module-level instance that only tests call by name.
-            and (self._has_code_caller(nid) or not self._built_at_load(holder))
+            # A method of a module-level instance, or one the language or a base class's
+            # framework runs (`emit`, `to_s`), that only tests call by name.
+            and (
+                self._has_code_caller(nid)
+                or not (self._built_at_load(holder) or self._runs_implicitly(nid, holder))
+            )
         ):
             return None
         hk = (self.index.store.node(holder) or {}).get("kind")
         if hk in ("function", "method") or (kind == "method" and hk in _CLASS_KINDS):
             return holder
         return None
+
+    def _runs_implicitly(self, nid: str, cls: str) -> bool:
+        """Whether something may run `nid` with no call naming it: an operator or protocol
+        name, or a method of a class that declares a base (`Enc(json.JSONEncoder)`)."""
+        name = self._name(nid)
+        if (
+            name in _IMPLICIT_METHODS
+            or not re.fullmatch(r"\w+[?!=]?", name)  # `<=>`, `operator<<`
+            or (name[:1] == name[-1:] == "_" and name[:2] != "__")  # Enum `_missing_`
+        ):
+            return True
+        node = self.index.store.node(cls) or {}
+        signature = str(node.get("signature") or "")
+        if str(node.get("path") or "").endswith((".py", ".pyi")):
+            bases = _CLASS_BASES_RE.search(signature)
+            named = re.split(r"[\s,]+", bases[1]) if bases else []
+            return any(b.rpartition(".")[2] not in _PLAIN_BASES for b in named if b)
+        # Without the constructor's parameters: Kotlin `class V(val n: Int)`.
+        return _BASE_CLAUSE_RE.search(re.sub(r"\([^()]*\)", "", signature)) is not None
 
     def _built_at_load(self, cls: str) -> bool:
         """Whether non-test module code holds an instance, `serializer = Serializer()`:
@@ -3919,7 +4014,7 @@ class _TestWalk:
     def overridden(self, nid: str) -> list[str]:
         """The base-class methods `nid` overrides, nearest first (`Square.area` -> `Shape.area`)."""
         cls, dot, name = nid.rpartition(".")
-        if not dot or "::" not in cls or not self.bases.get(cls):
+        if not dot or "::" not in cls:
             return []
         if (name.startswith("__") and name.endswith("__")) or name in ("constructor", "new"):
             # `Base(...)` never runs `Sub.__init__`, and every sibling's `super().__init__()`
@@ -3927,7 +4022,7 @@ class _TestWalk:
             return []
         out: list[str] = []
         seen = {cls}
-        queue = list(self.bases[cls])
+        queue = [*self.bases.get(cls, ()), *self._mixed_with(cls)]
         while queue:
             base = queue.pop(0)
             if base in seen:
@@ -3937,6 +4032,22 @@ class _TestWalk:
                 out.append(f"{base}.{name}")
             queue.extend(self.bases.get(base, ()))
         return out
+
+    def _mixed_with(self, cls: str) -> list[str]:
+        """The other bases of the classes that mix `cls` in: `class App(Mixin, Base)` has
+        `Base.run`'s `self.hook()` run `Mixin.hook`."""
+        if (known := self._mixed.get(cls)) is None:
+            seen, queue = {cls}, [cls]
+            found: dict[str, None] = {}
+            while queue:
+                sub = queue.pop()
+                for e in self.reverse_edges.get(sub, ()):
+                    if e.get("type") == "INHERITS" and e["src"] not in seen:
+                        seen.add(e["src"])
+                        queue.append(e["src"])
+                        found.update(dict.fromkeys(b for b in self.bases[e["src"]] if b != sub))
+            known = self._mixed[cls] = list(found)
+        return known
 
     def note_test_importers(self, path: str) -> None:
         """Record the test files that import `path`."""
@@ -4388,6 +4499,7 @@ def _walk_held_values(
         raw |= _load_time_members(index, pending, root)
         raw |= _class_attr_readers(index, walk, pending, root, spans, modified)
         raw |= _dynamic_importers(index, pending)
+        raw |= _js_dynamic_importers(walk, pending, root)
         if users := {u for u in raw if u.startswith("file:")} | (raw - walk.visited):
             # Module code holds it (`HANDLERS = {"up": fmt}`): what imports that file reads it.
             files = {u.removeprefix("file:") for u in users if u.startswith("file:")}
@@ -4560,6 +4672,8 @@ def find_affected_tests(
         frontier += walk.run(builders, max_hops)
     walk.tests.update(_rust_mod_users(index, walk))
     walk.tests.update(_go_init_tests(index, walk, spans))
+    for t in _package_init_tests(index, walk, module_level):
+        walk.record_test_path(t)
 
     walk.tests.update(_doctest_modules(walk, spans))
     reasons_early += _framework_reasons(index, walk, spans, module_level, root)
