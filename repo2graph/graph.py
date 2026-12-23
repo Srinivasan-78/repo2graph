@@ -234,6 +234,48 @@ _NEVER_CALLED = frozenset({"property", "extension", "method_signature", "macro"}
 _DECLARED_TYPE_LANGS = frozenset({"java", "csharp", "kotlin", "go", "swift", "scala", "cpp", "php"})
 
 
+# Wrappers whose type argument is what `x.m()` / `x->m()` calls on.
+_WRAPPER_RE = re.compile(
+    r"(?<![\w$.:])(?:\w+(?:::|\.))*(\w+)[ \t]*<[ \t]*(?:dyn[ \t]+)?"
+    r"((?:[^<>;{}=\n]|<[^<>;{}\n]{0,100}>)*?)[ \t]*>"
+)
+_WRAPPERS = frozenset(
+    "unique_ptr shared_ptr weak_ptr Arc Rc Box RefCell Cell Mutex RwLock Option Optional Lazy"
+    " LazyLock OnceCell OnceLock Readonly".split()
+)
+#: Methods the wrapper itself has: `ptr.reset()` is not the pointee's `reset`.
+_WRAPPER_METHODS = frozenset("get reset release swap clone lock unwrap borrow take".split())
+_RUST_UNWRAPPING_RE = re.compile(
+    r"(?:\.(?:lock|unwrap|borrow|borrow_mut|as_ref|as_mut|expect)\((?:\"\"|'')?\)|\?|\.await)+$"
+)
+#: Languages where a bare name in a method may be a field of its class.
+_IMPLICIT_FIELD_LANGS = frozenset({"java", "csharp", "kotlin", "swift", "scala", "cpp"})
+_CONSTRUCTORS = frozenset({"__init__", "__construct", "constructor", "init", "new", "initialize"})
+
+
+#: Words that precede a name in running code and declare nothing (`return app`, `with app:`).
+_NOT_TYPES = frozenset(
+    "mut let var val const auto final static range return yield in not with if and or await else elif while for case del assert raise throw go"
+    " defer is as lambda typeof print echo nil null none None true false True False".split()
+)
+
+
+def _untemplated(name: str) -> str:
+    """`SkipList<Key, Cmp>.Insert` -> `SkipList.Insert`."""
+    n = 1
+    while n:
+        name, n = re.subn(r"<[^<>]*>", "", name)
+    return name
+
+
+def _blank_lines(lines: list[str], spans: Iterable[tuple[int, int]]) -> list[str]:
+    """`lines` with the 1-based, inclusive `spans` emptied."""
+    out = list(lines)
+    for start, end in spans:
+        out[start - 1 : end] = [""] * len(out[start - 1 : end])
+    return out
+
+
 def _owner_name(node: Record) -> str:
     """The simple name of the class (or module) that declares `node`; "" for a free one."""
     parts = re.split(r"\.|::", str(node.get("qualname") or ""))
@@ -1947,6 +1989,9 @@ class _CallResolver:
         self.ctx = ctx
         self._declared_types: dict[tuple[str, str], str | None] = {}  # (file, receiver) -> type
         self._head_types: dict[tuple[str, str], set[str]] = {}  # (file, receiver) -> its types
+        # The same, scoped to the calling symbol: (file, receiver, its line, unwrap).
+        self._receiver_memo: dict[tuple[str, str, int, bool], set[str]] = {}
+        self._spans: dict[str, list[tuple[int, int, str]]] = {}  # file -> its functions
         self.imported_files: dict[str, set[str]] = defaultdict(set)
         for e in g.edges:
             if (
@@ -2386,28 +2431,167 @@ class _CallResolver:
         typed = self._type_qualified(rel, callee, sites, all_cands)
         return None if typed is None else (typed, "static_type", 0, False)
 
-    def _receiver_types(self, rel: str, head: str) -> set[str]:
-        """Names the receiver `head` is declared, assigned or constructed as in `rel`:
-        `Pool p`, `p: Pool`, `p = new Pool()`, `p := &pkg.Pool{}`, `new Pool().m()`.
+    def _receiver_types(self, rel: str, head: str, sym: Symbol, unwrap: bool = True) -> set[str]:
+        """Names the receiver `head` of a call in `sym` is declared, assigned or constructed
+        as: `Pool p`, `p: Pool`, `p = new Pool()`, `p := &pkg.Pool{}`, `new Pool().m()`.
 
-        shortcut: textual and file-wide, not scoped; only names of repo types matter to
-        callers. A per-scope binding pass (as bindings.py for Python/JS) if that misleads."""
-        key = (rel, head)
-        if key not in self._head_types:
-            types = {_constructed_type(head)} - {""}
-            if m := re.fullmatch(r"(?:[$@]?\w+(?:\.|->))*([$@]?\w+)(?:!!)?", head):
-                h = re.escape(m[1])
-                # Go writes `p Pool` with nothing between; elsewhere that is prose.
-                sep = "?" if self.parsed[rel].lang == "go" else ""
-                for a, b in re.findall(
-                    rf"\b(\w+)(?:<[^;(){{}}=\n]{{0,200}}>)?[ \t&*?\[\]]+(?={h}(?![\w$]))"
-                    rf"|(?<![\w$@]){h}[ \t]*(?::[ \t]*|:?=[ \t]*|[ \t](?=[*&])){sep}"
-                    rf"(?:(?:new|mut)[ \t]+|[&*])*(?:\w+(?:\.|::))*(\w+)(?!\w|\.(?!new\b)|::(?!new\b))",
-                    self._file_text(rel) or "",
-                ):
-                    types.add(a or b)
-            self._head_types[key] = types
-        return self._head_types[key]
+        shortcut: textual; a scope is the enclosing functions, then the class's fields
+        (in any file), then the whole file. No block scopes."""
+        key = (rel, head, sym.start_line, unwrap)
+        if key not in self._receiver_memo:
+            types = {_constructed_type(head)}
+            if self.parsed[rel].lang == "rust":
+                head = _RUST_UNWRAPPING_RE.sub("", head)
+            if m := re.fullmatch(r"((?:[$@]?\w+(?:\.|->))*)([$@]?\w+)(?:!!)?", head):
+                types |= self._name_types(rel, m[1].rstrip("->."), m[2], sym, unwrap)
+            self._receiver_memo[key] = types - {""}
+        return self._receiver_memo[key]
+
+    def _name_types(self, rel: str, prefix: str, name: str, sym: Symbol, unwrap: bool) -> set[str]:
+        """Declared types of `name` (`prefix` empty) or of the field `prefix.name`."""
+        lang = self.parsed[rel].lang
+        if prefix:
+            if prefix in ("self", "this", "$this"):
+                owners = {_rust_owner(_last_segment(_untemplated(sym.parent or "")))} - {""}
+            else:
+                owners = self._receiver_types(rel, prefix, sym)
+            fields = [self._field_types(rel, o, name, unwrap) for o in owners]
+            if found := set().union(*(f for f in fields if f)):
+                return found
+        else:
+            lines = (self._file_text(rel) or "").split("\n")
+            enclosing = [(a, b) for a, b, _ in self._functions(rel) if a <= sym.start_line <= b]
+            implicit = lang in _IMPLICIT_FIELD_LANGS
+            local: set[str] = set()
+            for a, b in sorted(enclosing, key=lambda s: s[1] - s[0]):
+                if local := self._scan(rel, "\n".join(lines[a - 1 : b]), name, unwrap):
+                    break
+            # `node_ = x;` declares nothing where a bare name may be a field: the field's
+            # type then says, unless the function itself names a repo or external type.
+            if local and (not implicit or any(not t or t in self.by_name for t in local)):
+                return local
+            if implicit:
+                for owner in reversed(re.split(r"\.|::", _untemplated(sym.qualname))[:-1]):
+                    if found := self._field_types(rel, owner, name, unwrap):
+                        return found
+            if local:
+                return local
+        # Nothing in scope says: a fixture or a call result, typed as elsewhere in the file.
+        return self._scan(rel, self._file_text(rel) or "", name, unwrap)
+
+    def _functions(self, rel: str) -> list[tuple[int, int, str]]:
+        """(first line, last line, name) of every function and method in `rel`."""
+        if rel not in self._spans:
+            self._spans[rel] = [
+                (s.start_line, s.end_line, s.name)
+                for s in self.parsed[rel].symbols
+                if s.kind in ("function", "method")
+            ]
+        return self._spans[rel]
+
+    def _class_ids(self, rel: str, name: str) -> list[str]:
+        """Types called `name` whose fields code in `rel` may mean."""
+        ids = [
+            c
+            for c in self.by_name.get(name, ())
+            if self.g.nodes[c].get("kind") not in ("function", "method", "impl", "extension")
+        ]
+        if self.parsed[rel].lang == "go":  # one package is one directory
+            home = rel.rpartition("/")[0]
+            return [c for c in ids if str(self.g.nodes[c].get("path")).rpartition("/")[0] == home]
+        return [c for c in ids if self.g.nodes[c].get("path") == rel] or ids
+
+    def _field_types(self, rel: str, owner: str, name: str, unwrap: bool) -> set[str]:
+        """Declared types of the field `name` of `owner` or its bases, wherever those are
+        declared (a C++ header, another Go file, a Rust struct)."""
+        todo, seen = [owner], set()
+        while todo:
+            cls = todo.pop()
+            if cls in seen:
+                continue
+            seen.add(cls)
+            found: set[str] = set()
+            for cid in self._class_ids(rel, cls):
+                found |= self._scan(rel, self._class_text(cid, name), name, unwrap)
+                todo += [
+                    _last_segment(re.split(r"[<(\[]", b)[0].strip())
+                    for b in self.class_bases.get(cid, ("", []))[1]
+                ]
+            if found:
+                return found
+        return set()
+
+    def _class_text(self, cid: str, name: str) -> str:
+        """The class's declaration without its methods' bodies (constructors kept), plus
+        every `self.name =` in it."""
+        node = self.g.nodes[cid]
+        rel = str(node.get("path"))
+        first, last = int(node.get("start_line") or 1), int(node.get("end_line") or 0)
+        lines = (self._file_text(rel) or "").split("\n")
+        keep = _CONSTRUCTORS | {str(node.get("name"))}
+        inner = [
+            (a, b)
+            for a, b, fn in self._functions(rel)
+            if first <= a and b <= last and fn not in keep
+        ]
+        assigned = re.compile(rf"(?:self|this)(?:\.|->){re.escape(name.lstrip('$'))}\s*[:=]")
+        return "\n".join(
+            _blank_lines(lines, inner)[first - 1 : last]
+            + [ln for ln in lines[first - 1 : last] if assigned.search(ln)]
+        )
+
+    def _scan(self, rel: str, text: str, name: str, unwrap: bool) -> set[str]:
+        """Types `name` is declared or built with in `text`. A package-qualified external
+        type (`strings.Builder`) yields "": declared, but no repo type."""
+        lang = self.parsed[rel].lang
+        if name.lstrip("$@") not in text:
+            return set()
+        if lang == "cpp":
+            text = re.sub(r"\bconst\b", " ", text)
+        elif lang == "rust":
+            text = re.sub(r"&[ \t]*'\w+", "&", text)
+        while unwrap and "<" in text:  # innermost wrappers first, until none is left
+            text, before = _WRAPPER_RE.sub(self._unwrap, text), text
+            if text == before:
+                break
+        h = re.escape(name.removeprefix("$")) if lang == "php" else re.escape(name)
+        var = rf"\$?{h}" if lang == "php" else h
+        # Go writes `p Pool` with nothing between; elsewhere that is prose.
+        sep = "?" if lang == "go" else ""
+        # `p, q *DB`, `var a, b T`: every name of a Go group has the type (not `a, b := f()`).
+        group = r"(?:(?:[ \t]*,[ \t]*\w+)+(?=[ \t]+[*&\[\w]))?" if lang == "go" else ""
+        types: set[str] = set()
+        for q1, a, q2, b in re.findall(
+            rf"\b((?:\w+(?:\.|::))*)((?:\w+[ \t]*\|[ \t]*)*\w+)(?:<[^;(){{}}=\n]{{0,200}}>)?"
+            rf"[ \t&*?\[\]]+(?={var}(?![\w$]|[ \t]*(?:\.|->)))"  # `T x`, never `&& x.m()`
+            rf"|(?<![\w$@]){var}(?![\w$]){group}[ \t]*(?::[ \t]*|:?=[ \t]*|[ \t](?=[*&])){sep}"
+            rf"(?:(?:new|mut)[ \t]+|[&*])*((?:\w+(?:\.(?!new\b)|::(?!new\b)))*)(\w+)(?!\w|->|\.(?!new\b)|::(?!new\b))"
+            # `T::new()` is a `T`; `T::new().build()` is whatever `build` returns.
+            rf"(?!::new\((?:[^()]|\([^()]*\))*\)\s*\.)",
+            text,
+        ):
+            qualifier, names = (q1, a.split("|")) if a else (q2, [b])
+            if self._external_qualifier(rel, qualifier):
+                types.add("")
+            else:
+                types.update({t.strip() for t in names} - _NOT_TYPES)
+        return types
+
+    def _unwrap(self, m: re.Match[str]) -> str:
+        """`Arc<Repo>` -> `Repo`, unless the repo declares its own `Arc`."""
+        return m[2] if m[1] in _WRAPPERS and m[1] not in self.by_name else m[0]
+
+    def _external_qualifier(self, rel: str, qualifier: str) -> bool:
+        """`strings.` in a Go file, `std::` in C++, another crate's path in Rust."""
+        if not qualifier:
+            return False
+        root = re.split(r"\.|::", qualifier)[0]
+        lang = self.parsed[rel].lang
+        if lang == "cpp":
+            return root == "std"
+        if lang == "rust":
+            return self._rust_external_path(rel, f"{qualifier}_")
+        return root in self.external_names.get(rel, ())
 
     def _members_of(self, types: set[str], callee: str, cands: list[str]) -> list[str]:
         """`cands` that a value of one of `types` has: declared there or inherited."""
@@ -2423,6 +2607,7 @@ class _CallResolver:
     def _declared_target(
         self,
         rel: str,
+        sym: Symbol,
         callee: str,
         chosen: list[str],
         sites: Sequence[Record],
@@ -2442,7 +2627,7 @@ class _CallResolver:
             or not (_constructed_type(head) or re.fullmatch(r"\$?\w+", head))
         ):
             return []
-        types = self._receiver_types(rel, head)
+        types = self._receiver_types(rel, head, sym, callee not in _WRAPPER_METHODS)
         typed = self._members_of(types, callee, all_cands)
         if not typed or any(c in typed or self._is_subtype_member(c, types) for c in chosen):
             return []
@@ -2462,7 +2647,9 @@ class _CallResolver:
                         todo.append(name)
         return False
 
-    def _typed_receiver(self, rel: str, callee: str, cd: Record, cands: list[str]) -> bool:
+    def _typed_receiver(
+        self, rel: str, sym: Symbol, callee: str, cd: Record, cands: list[str]
+    ) -> bool:
         """Whether something says what the receiver of `cd` is, for one of `cands`."""
         if cd.get("receiver") != "other" or cd.get("receiver_static"):
             return True
@@ -2472,7 +2659,14 @@ class _CallResolver:
         if head in _OWN_CLASS_HEADS:
             return True
         hint = str(cd.get("receiver_type") or "").partition(":")[2].rpartition(".")[2]
-        types = self._receiver_types(rel, head) | ({hint} - {""})
+        types = self._receiver_types(rel, head, sym, callee not in _WRAPPER_METHODS)
+        types = types | ({hint} - {""})
+        # `class Index(View)` inside a function, then `Index.as_view()`: the head is a class.
+        if any(
+            self.g.nodes[c].get("kind") not in ("function", "method")
+            for c in self.by_name_path.get((head, rel), ())
+        ):
+            types.add(head)
         if self._members_of(types, callee, cands):
             return True
         return self.parsed[rel].lang in _JS_LANGS and any(
@@ -2480,7 +2674,13 @@ class _CallResolver:
         )
 
     def _unknown_receiver(
-        self, rel: str, callee: str, chosen: list[str], res_kind: str, sites: Sequence[Record]
+        self,
+        rel: str,
+        sym: Symbol,
+        callee: str,
+        chosen: list[str],
+        res_kind: str,
+        sites: Sequence[Record],
     ) -> bool:
         """Every call is `x.m()` on a value nothing types: matching it by name is a guess."""
         return (
@@ -2489,7 +2689,7 @@ class _CallResolver:
             and res_kind not in ("static_type", "base_class", "self_recursive")
             # A Lua candidate is already held to the table the call names (`_lua_reachable`).
             and self.parsed[rel].lang != "lua"
-            and not any(self._typed_receiver(rel, callee, cd, chosen) for cd in sites)
+            and not any(self._typed_receiver(rel, sym, callee, cd, chosen) for cd in sites)
         )
 
     def _not_a_member(self, rel: str, cands: list[str], sites: Sequence[Record]) -> set[str]:
@@ -2701,7 +2901,11 @@ class _CallResolver:
         """A receiver that is visibly another object: a constructor call, a name of a
         declared type, an attribute chain. An untyped name or a call result is not."""
         head = str(cd.get("receiver_head") or "")
-        if head.startswith("new ") or re.match(r"(?:\w+(?:\.|::))*[A-Z]\w*(?:<[^()]*>)?\(", head):
+        if (
+            head.startswith("new ")
+            or _constructed_type(head)
+            or re.match(r"(?:\w+(?:\.|::))*[A-Z]\w*(?:<[^()]*>)?\(", head)
+        ):
             return True
         # `ann:T` is declared; `new:fn` is an object only when `fn` is a class, not `copy.copy`.
         kind, _, hint = str(cd.get("receiver_type") or "").partition(":")
@@ -3746,7 +3950,7 @@ class _CallResolver:
         # Only the location tiers: a repo-wide fan-out may rightly hold the implementations.
         if res_kind in ("same_file", "same_class", "same_module") and (
             typed := self._declared_target(
-                rel, callee, chosen, facts.details.get(callee, []), all_cands
+                rel, sym, callee, chosen, facts.details.get(callee, []), all_cands
             )
         ):
             chosen, res_kind, scope_dist = typed, "static_type", 0
@@ -3764,7 +3968,9 @@ class _CallResolver:
         unknown = (
             len(chosen) == 1
             and not guessed_call
-            and self._unknown_receiver(rel, callee, chosen, res_kind, facts.details.get(callee, []))
+            and self._unknown_receiver(
+                rel, sym, callee, chosen, res_kind, facts.details.get(callee, [])
+            )
         )
         common: dict[str, Any] = dict(
             count=count,

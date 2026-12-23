@@ -126,7 +126,7 @@ def _addopts(root: Any, files: list[str]) -> Iterator[tuple[str, list[str]]]:
                 value = shlex.split(value)
             except ValueError:
                 value = value.split()
-        yield folder, [str(v) for v in value]
+        yield folder, [str(v) for v in value] if isinstance(value, list) else []
 
 
 def _option_values(args: list[str], flag: str) -> Iterator[str]:
@@ -304,7 +304,7 @@ class _JsConfig:
         if rel.endswith(".json"):
             try:
                 self.data = json.loads(src)
-            except ValueError:
+            except (ValueError, RecursionError):
                 return
             if posixpath.basename(rel) == "package.json":
                 self.data = self.data.get("jest") if isinstance(self.data, dict) else None
@@ -427,7 +427,7 @@ def _declared_packages(files: list[str], root: Any) -> set[str]:
             continue
         try:
             data = json.loads(_source(root, f) or "{}")
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         for key, value in data.items() if isinstance(data, dict) else ():
             if key.lower().endswith("dependencies") and isinstance(value, dict):
@@ -554,7 +554,7 @@ def _strings(data: Any) -> Iterator[str]:
 def _load_json(root: Any, rel: str) -> dict[str, Any]:
     try:
         data = json.loads(_source(root, rel) or "{}")
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -588,8 +588,9 @@ def _angular_refs(root: Any, rel: str) -> list[str]:
     projects = _load_json(root, rel).get("projects")
     for project in projects.values() if isinstance(projects, dict) else ():
         if isinstance(project, dict):
-            targets = project.get("architect") or project.get("targets") or {}
-            out += _strings((targets.get("test") or {}).get("options"))
+            targets = project.get("architect") or project.get("targets")
+            test = targets.get("test") if isinstance(targets, dict) else None
+            out += _strings(test.get("options") if isinstance(test, dict) else None)
     return out
 
 
