@@ -192,18 +192,10 @@ def constructor_class(node_id: str, node: Any) -> str | None:
 def same_name_constructor(node: Any) -> str | None:
     """The class name a Java, C# or C++ constructor (`Foo.Foo`) builds, else None.
 
-    No call edge targets one: `new Foo()` calls the class. C++ out-of-line `Foo::Foo()`
-    definitions are kind "function".
+    No call edge targets one: `new Foo()` calls the class. The parser tells a
+    constructor from a method or function that only shares the name.
     """
-    lang, name = node.get("lang"), str(node.get("name") or "")
-    kinds = ("method", "function") if lang == "cpp" else ("method",)
-    if (
-        lang in ("java", "csharp", "cpp")
-        and node.get("kind") in kinds
-        and str(node.get("qualname") or "").split(".")[-2:] == [name] * 2
-    ):
-        return name
-    return None
+    return str(node.get("name") or "") or None if node.get("ctor") else None
 
 
 def file_of(node_id: str) -> str | None:

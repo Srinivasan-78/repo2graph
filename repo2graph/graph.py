@@ -423,6 +423,26 @@ def _return_type(lang: str, signature: str, name: str) -> str:
 _RUST_UNWRAPPING_RE = re.compile(
     r"(?:\.(?:lock|unwrap|borrow|borrow_mut|as_ref|as_mut|expect)\((?:\"\"|'')?\)|\?|\.await)+$"
 )
+
+
+def _rust_opened(chain: str) -> set[str]:
+    """The wrapper layers `.lock().unwrap()` or `?` takes off; the ones under them stay."""
+    opened: set[str] = set()
+    result = False  # `lock()` hands out a Result, which the next `unwrap` consumes
+    for op in re.findall(r"\.(\w+)\(|(\?)", chain):
+        name = op[0] or op[1]
+        if name == "lock":
+            opened.add("Mutex")
+            result = True
+        elif name in ("borrow", "borrow_mut"):
+            opened.add("RefCell")
+        elif name in ("unwrap", "expect", "?"):
+            if not result:
+                opened |= {"Option", "Optional"}
+            result = False
+    return opened
+
+
 #: Languages where a bare name in a method may be a field of its class.
 _IMPLICIT_FIELD_LANGS = frozenset({"java", "csharp", "kotlin", "swift", "scala", "cpp"})
 _CONSTRUCTORS = frozenset({"__init__", "__construct", "constructor", "init", "new", "initialize"})
@@ -486,18 +506,10 @@ def _rust_owner(name: str) -> str:
     return re.sub(r"^&\s*(?:'\w+\s+)?(?:mut\s+)?", "", name)
 
 
-def _never_called(kind: str | None, lang: str | None, name: str, qualname: str) -> bool:
-    # `new X()` is one call of the class `X`, not a split with its constructors
-    # (C++ out-of-line `X::X()` definitions are kind "function").
-    ctor_kinds = ("method", "function") if lang == "cpp" else ("method",)
-    if (
-        kind in ctor_kinds
-        and lang in ("java", "csharp", "cpp")
-        and qualname.split(".")[-2:] == [name] * 2
-    ):
-        return True
+def _never_called(kind: str | None, lang: str | None, ctor: object) -> bool:
+    # `new X()` is one call of the class `X`, not a split with its constructors.
     # A Go type is called (a conversion); a Rust or Scala type alias never is.
-    return kind in _NEVER_CALLED or (kind == "type" and lang in ("rust", "scala"))
+    return bool(ctor) or kind in _NEVER_CALLED or (kind == "type" and lang in ("rust", "scala"))
 
 
 _JS_LANGS = ("javascript", "typescript", "tsx")
@@ -661,11 +673,11 @@ def _rust_use_module(prefix: str) -> str:
 
 def _rust_aliases(
     parsed: dict[str, Any],
-) -> tuple[dict[str, dict[str, str]], dict[str, tuple[str, str]]]:
+) -> tuple[dict[str, dict[str, str]], dict[str, tuple[str, str, str]]]:
     """`use path::name as alias` renames: per file (alias -> name), and the crate's
     `pub use` re-exports (alias -> name, module), which other files and tests reach by the alias."""
     per_file: dict[str, dict[str, str]] = defaultdict(dict)
-    public: dict[str, tuple[str, str]] = {}
+    public: dict[str, tuple[str, str, str]] = {}
     rust = [rel for rel, pf in parsed.items() if pf.lang == "rust"]
     # Only paths into this crate: `use serde_json::to_string as json` names no repo function.
     local = {"crate", "self", "super"} | {
@@ -680,14 +692,18 @@ def _rust_aliases(
                 if m[1] not in ("self", "super", "crate") and m[2] != "_":
                     per_file[rel][m[2]] = m[1]
                     if raw.lstrip().startswith("pub"):
-                        public.setdefault(m[2], (m[1], _rust_use_module(raw[: m.start()])))
+                        public.setdefault(m[2], (m[1], _rust_use_module(raw[: m.start()]), rel))
     return per_file, public
+
+
+_JS_LITERAL_RE = re.compile(r"""(["'`])(?:\\.|(?!\1)[^\\\n])*\1""")
 
 
 def _object_literals(text: str, names: Iterable[str]) -> Iterator[str]:
     """The own-level text of each object literal bound to one of `names` (`default` also
     covers `module.exports`): brackets and everything nested in them dropped."""
     text = _sub_comments(_BLOCK_OR_LINE_RE, _LINE_ONLY_RE, lambda m: "", text)
+    text = _JS_LITERAL_RE.sub(r"\1\1", text)  # `label: "}"` closes nothing
     heads = [
         rf"\b(?:const|let|var)\s+{re.escape(n)}\s*(?::[^=;]+)?=|\bexports\.{re.escape(n)}\s*="
         for n in names
@@ -1981,6 +1997,7 @@ def _add_symbols(g: Graph, rel: str, lang: str | None, pf: ParsedFile) -> None:
             # Secret-bearing text: redacted here, where it enters every export.
             signature=_redact_metadata(sym.signature, g),
             docstring=_redact_metadata(sym.docstring, g),
+            **({"ctor": True} if sym.ctor else {}),
         )
         g.stats[f"symbol:{sym.kind}"] += 1
         # A Go method / Kotlin extension names a receiver type that may be
@@ -2019,7 +2036,10 @@ def _add_imports(
         inline_mods = 0
         if lang == "rust" and imp_line is not None:
             inline_mods = sum(
-                s.kind == "module" and s.start_line <= imp_line <= s.end_line for s in pf.symbols
+                s.kind == "module"
+                and s.start_line <= imp_line <= s.end_line
+                and not s.signature.endswith(";")  # `mod child;` has no body to be inside
+                for s in pf.symbols
             )
         for target in import_targets(raw_imp, lang):
             path = rust_outside_inline_mods(target, inline_mods)
@@ -2372,7 +2392,7 @@ class _CallResolver:
                 if (scope_id := self.scope_of(rel, scope)) is not None:
                     self.declared_members[scope_id].add(s_.name)
                     # A C# property is never called: `new Color()` is not `Color Color`.
-                    if sid in g.nodes and not _never_called(s_.kind, pf.lang, s_.name, s_.qualname):
+                    if sid in g.nodes and not _never_called(s_.kind, pf.lang, s_.ctor):
                         self.members[scope_id][s_.name].append(sid)
         # Same-named symbols per file and per directory, so the scoped tiers
         # never filter every same-named symbol in the repo (#456).
@@ -2383,7 +2403,7 @@ class _CallResolver:
             # By name alone, never an ambient declaration or an anonymous default export.
             if (
                 n["type"] == "symbol"
-                and not _never_called(n.get("kind"), n.get("lang"), n["name"], n["qualname"])
+                and not _never_called(n.get("kind"), n.get("lang"), n.get("ctor"))
                 and n.get("kind") != "signature"
                 and not (
                     n["name"] == "default" and n.get("lang") in ("javascript", "typescript", "tsx")
@@ -2543,7 +2563,7 @@ class _CallResolver:
             # `< Clearance.configuration.parent_controller` is a value, not a class name.
             if not _RUBY_CONSTANT_RE.fullmatch(base.strip()):
                 return [], []
-            if full := [c for c in self._ruby_classes(clean_base, base) if c != exclude_sid]:
+            if full := [c for c in self._ruby_classes(clean_base, base, scope, exclude_sid)]:
                 return full[: self.max_call_candidates], full
         # `Base = declarative_base()` elsewhere, imported here: no other file's `Base`.
         if (
@@ -2616,9 +2636,17 @@ class _CallResolver:
                 found[full.rpartition("::")[2]].append((full, nid))
         return found
 
-    def _ruby_classes(self, leaf: str, base: str) -> list[str]:
+    def _ruby_classes(
+        self, leaf: str, base: str, scope: str | None, exclude_sid: str | None
+    ) -> list[str]:
         want = base.strip().removeprefix("::")
-        named = self._ruby_by_leaf.get(leaf, [])
+        named = [x for x in self._ruby_by_leaf.get(leaf, []) if x[1] != exclude_sid]
+        # Ruby looks a constant up in the enclosing modules first, innermost outwards.
+        parts = scope.split(".") if scope and not base.strip().startswith("::") else []
+        for depth in range(len(parts), 0, -1):
+            inner = "::".join([*parts[:depth], want])
+            if found := [nid for full, nid in named if full == inner]:
+                return found
         exact = [nid for full, nid in named if full == want]
         return exact or [nid for full, nid in named if full.endswith(f"::{want}")]
 
@@ -2921,9 +2949,10 @@ class _CallResolver:
                 span = sym.start_line, sym.end_line
                 types.add(self._returned_type(factory[1], "this", "", keep, rel, span))
             if self.parsed[rel].lang == "rust":
+                m_head = head
                 head, unwrapped = _RUST_UNWRAPPING_RE.subn("", head)
                 if unwrapped:  # `m.lock().unwrap().get_mut()` is past the wrapper
-                    keep = frozenset()
+                    keep -= _rust_opened(m_head[len(head) :])
             if m := re.fullmatch(r"((?:[$@]?\w+(?:\.|->))*)([$@]?\w+)(?:!!)?", head):
                 named, borrowed = self._name_types(rel, m[1].rstrip("->."), m[2], sym, keep)
                 types |= named
@@ -4003,8 +4032,13 @@ class _CallResolver:
             cd.get("receiver") != "other" or cd.get("receiver_head") == "self.class" for cd in sites
         ):
             own = f"sym:{rel}::{symbol_parent_key(sym)}"
-            found += self._members_of({_last_segment(sym.parent or "")} - {""}, "new", all_cands)
-            found += self._base_methods_with_uncertainty(own, "new")[0]
+            # By full name: `B::Factory.new` is not what `A::Factory` calls.
+            full = (sym.parent or "").replace("::", ".")
+            found += [
+                c
+                for c in all_cands
+                if self.g.nodes[c].get("qualname", "").rpartition(".")[0].replace("::", ".") == full
+            ] or self._base_methods_with_uncertainty(own, "new")[0]
         return list(dict.fromkeys(found))
 
     def _type_qualified(
@@ -6139,7 +6173,9 @@ class _CallResolver:
             return cands, ([], "", 0, False), False  # `local log = ngx.log`
         return cands, None, False
 
-    def _lua_reachable(self, sym: Symbol, cands: list[str], sites: Sequence[Record]) -> list[str]:
+    def _lua_reachable(
+        self, rel: str, sym: Symbol, cands: list[str], sites: Sequence[Record]
+    ) -> list[str]:
         """`cands` a Lua call can name: a table's field only through that table, and a
         stdlib table (`table.insert`) only when the repo defines that very table."""
 
@@ -6148,6 +6184,12 @@ class _CallResolver:
             name, qualname = node["name"], node.get("qualname", "")
             table = qualname[: -len(name) - 1] if qualname != name else ""
             head = cd.get("lua_table", "")
+            outer = self.g.nodes.get(nid.rpartition(".")[0], {})
+            if table and outer.get("kind") in _CALLABLE_KINDS:  # nested in a function, no table
+                if not head and self._lua_is_local(nid):
+                    inside = f"{sym.qualname}.".startswith(f"{table}.")
+                    return inside and nid.startswith(f"sym:{rel}::")
+                table = ""
             if head == "self":
                 return not table or table == sym.parent
             if head.split(".")[0] in _LUA_STDLIB:
@@ -6164,9 +6206,9 @@ class _CallResolver:
         # The file's own `use ... as op` names `op` even over a same-named repo function;
         # a crate `pub use ... as dbl` only when nothing else is called that.
         orig = self.rust_aliases.get(rel, {}).get(callee)
-        module = None
+        module = source = None
         if orig is None and not all_cands:
-            orig, module = self.rust_pub_aliases.get(callee, (None, None))
+            orig, module, source = self.rust_pub_aliases.get(callee, (None, None, None))
         macros = self.macros.get(callee, [])
         if macros and sites and all(cd.get("macro") for cd in sites):
             here = [m for m in macros if g.nodes[m]["path"] == rel]
@@ -6174,7 +6216,7 @@ class _CallResolver:
             res_kind = "same_file" if here else "unique_global_name"
             if len(chosen) > 1:
                 res_kind = "ambiguous_global_name"
-            return all_cands, (chosen, res_kind, 1 if here else 4, False)
+            return chosen, (chosen, res_kind, 1 if here else 4, False)
         if not orig:
             return all_cands, None
         # `pub use calc::double_it as dbl;` then `rsone::dbl(3)`: the alias names `double_it`.
@@ -6183,7 +6225,13 @@ class _CallResolver:
         if module is None:
             via_use = self.named_in(orig, self.imported_files.get(rel) or ())
         else:  # the caller's imports say nothing about what a crate re-export names
-            via_use = [c for c in all_cands if _in_module(g.nodes[c]["path"], module)]
+            # An inline `mod calc {}` of the re-exporting file comes before any `calc.rs`.
+            via_use = [
+                c
+                for c in all_cands
+                if g.nodes[c]["path"] == source
+                and f".{g.nodes[c]['qualname']}".endswith(f".{module}.{orig}")
+            ] or [c for c in all_cands if _in_module(g.nodes[c]["path"], module)]
         return all_cands, (list(via_use or all_cands), "import_alias", 0, False)
 
     def _imported_answer(
@@ -6279,8 +6327,9 @@ class _CallResolver:
             if typed and not (fan_out and from_elsewhere):
                 chosen, res_kind, scope_dist = typed, "static_type", 0
                 borrowed = from_elsewhere
+                uncertain_base = False  # the declared type, not the base, picked these
         if lang == "lua" and res_kind != "imported_symbol":
-            chosen = self._lua_reachable(sym, chosen, facts.details.get(callee, []))
+            chosen = self._lua_reachable(rel, sym, chosen, facts.details.get(callee, []))
         untyped_builtin, shadowed_builtin = self._guesses(rel, callee, chosen, res_kind, facts)
         if untyped_builtin and self._library_receiver(rel, facts.details.get(callee, [{}])):
             chosen = []  # `List<String> xs; xs.add(s)` is no call of a repo `Calc.add`

@@ -97,7 +97,11 @@ SCORED_ENTRYPOINTS = 200  # exact reach is a BFS each, so only rank the busiest
 def _built_constructors(g: Graph, called: set[str]) -> set[str]:
     """Constructors of a called class: `new X()` is an edge to `X`, never to `X.X`."""
     # shortcut: a C++ out-of-line `X::X` is matched to its header's class by name alone.
-    cpp = {g.nodes[c].get("name") for c in called if g.nodes.get(c, {}).get("lang") == "cpp"}
+    cpp = {
+        n.get("name")
+        for c in called
+        if (n := g.nodes.get(c, {})).get("lang") == "cpp" and n.get("kind") in ("class", "struct")
+    }
     out = set()
     for nid, n in g.nodes.items():
         name = same_name_constructor(n)
