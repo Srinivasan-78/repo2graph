@@ -565,3 +565,31 @@ def test_a_server_url_with_credentials_is_refused(monkeypatch, tmp_path, capsys)
     with pytest.raises(SystemExit, match="must not carry credentials") as err:
         main(["github", "o/r", "-o", str(tmp_path / "out")])
     assert PASSWORD not in str(err.value) + capsys.readouterr().err
+
+
+def test_history_of_a_subdirectory_counts_only_its_own_commits(tmp_path):
+    from repo2graph.cochange import add_cochange
+    from repo2graph.graph import Graph
+
+    def git(*args: str) -> None:
+        identity = ["-c", "user.name=T", "-c", "user.email=t@example.com"]
+        off = ["-c", "commit.gpgsign=false"]
+        subprocess.run(["git", "-C", str(tmp_path), *identity, *off, *args], check=True)
+
+    git("init", "-q")
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    for i in range(3):
+        for name in ("a.py", "b.py"):
+            (sub / name).write_text(f"x = {i}\n", encoding="utf-8")
+        git("add", ".")
+        git("commit", "-qm", f"both {i}")
+    for i in range(12):
+        (tmp_path / "other.py").write_text(f"x = {i}\n", encoding="utf-8")
+        git("add", ".")
+        git("commit", "-qm", f"other {i}")
+
+    graph = Graph(sub, "x")
+    add_cochange(graph, sub, 10, {"a.py", "b.py"}, min_pairs=3)
+    assert graph.stats["cochange_sampled_commits"] == 3
+    assert [e["type"] for e in graph.edges] == ["CO_CHANGE"]

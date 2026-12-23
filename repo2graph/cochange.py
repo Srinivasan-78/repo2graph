@@ -78,6 +78,13 @@ _COMMIT_HEADER = re.compile("\x01([0-9a-f]{40}|[0-9a-f]{64})")
 MAX_FILE_AUTHORS = 5
 
 
+def _only_below(root: Path) -> list[str]:
+    """Limits `git log` to commits touching `root`, when it is a checkout's subdirectory:
+    others would use up the commit limit and dilute the confidence. `--full-history`
+    keeps the commits of a merged branch that path simplification would drop."""
+    return ["--full-history", "--", "."] if run_git(root, ["rev-parse", "--show-prefix"]) else []
+
+
 def _read_git_log(root: Path, commits: int, authors: bool) -> tuple[bytes, bool] | None:
     """`(output, capped)` of a bounded `git log --name-only`, or None on any failure.
 
@@ -109,6 +116,7 @@ def _read_git_log(root: Path, commits: int, authors: bool) -> tuple[bytes, bool]
                 # is personal data, and these artifacts are published (#394).
                 "--pretty=format:%x01%H%x00" + ("%aN" if authors else "") + "%x00",
                 "--no-merges",
+                *_only_below(root),
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
