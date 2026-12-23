@@ -58,6 +58,11 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- Java, C# and C++ constructors are told from methods and functions that only share the class or namespace name: `A()` reaches method `A.A`, `H::H()` reaches the namespace's function, and entrypoints list them correctly.
+- Calls resolve to the lexical or declared target for Ruby superclasses, bare `new` and block parameters, C# receivers typed beside an external base, Lua nested local functions, Rust inline-module re-exports and `super` after `mod x;`, and object literals with a bracket in a string.
+- Rust `lock().unwrap()` takes off only the layers it opens, so an `Option` under a `Mutex` keeps its own `take`. Macro call edges count their candidates.
+- A `.mocharc.json` with comments is read, and a runner config that does not parse no longer crashes affected tests.
+- Signatures and docstrings from CRLF files hold no carriage returns, route paths keep their quotes, and `alias_method(*pair)` no longer drops a Ruby file's symbols.
 - VS Code: a build that ends while focus is off the editor no longer leaves the view saying it is still building.
 - External call names are plain identifiers again, not chunks of source text from anonymous classes, subscripted calls and immediately invoked functions.
 - A call into an external package no longer counts as evidence for a same-named call beside it in the same function.

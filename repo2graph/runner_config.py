@@ -342,9 +342,13 @@ class _JsConfig:
         self.data: Any = None
         self.text = ""
         self.base = self.folder
+        self.bases = [self.folder]
         src = _source(root, rel) or ""
         if rel.endswith(".json"):
             try:
+                # Mocha reads its JSON config as JSONC.
+                if posixpath.basename(rel).startswith(".mocharc"):
+                    src = _js_uncomment(src)
                 self.data = json.loads(src)
             except (ValueError, RecursionError):
                 return
