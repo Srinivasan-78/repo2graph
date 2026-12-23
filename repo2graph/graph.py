@@ -521,8 +521,8 @@ def _external_names(
 
 def _required_names(path: Path, pf: Any, external_specs: Iterable[str]) -> set[str]:
     """`const Client = require('pg')`: names a whole external module is bound to."""
-    wanted = {s for s in external_specs if any("require" in r and s in r for r in pf.imports)}
-    if not wanted:
+    wanted = set(external_specs)
+    if not wanted or not any("require" in r for r in pf.imports):
         return set()
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -2282,6 +2282,9 @@ class _CallResolver:
         # Per-build file text, read once through the hash-checked reader (None: unreadable).
         self._reader = _reread_as_parsed(g, Path(g.root))
         self._texts: dict[str, str | None] = {}
+        self._pkg_names: dict[str, list[str]] = {}
+        self._written: dict[str, dict[str, set[str]]] = {}
+        self._import_lists: dict[str, list[tuple[set[str], list[str]]]] = {}
         self._stripped: dict[str, tuple[str | None, dict[str, list[re.Match[str]]]]] = {}
         # target -> the ambiguous CALLS edge to it from the symbol being resolved.
         self._maybes: dict[str, Record] = {}
@@ -3984,28 +3987,53 @@ class _CallResolver:
             if re.match(r"global\s+using\s+static\b", raw.lstrip())
         ]
 
+    def _packages_in(self, rel: str) -> list[str]:
+        """The `package` clauses of `rel`, read once per build."""
+        if rel not in self._pkg_names:
+            self._pkg_names[rel] = _PACKAGE_RE.findall(self._file_text(rel) or "")
+        return self._pkg_names[rel]
+
+    def _written_qualifiers(self, rel: str) -> dict[str, set[str]]:
+        """name -> everything `rel` writes it after (`Outer.name`, `Outer<T>::name`), read
+        once per build."""
+        if rel not in self._written:
+            text = self._file_text(rel) or ""
+            if self.parsed[rel].lang == "kotlin":
+                text = re.sub(r"\bfun\b[^\n(=]*\(", "(", text)  # `fun T.name(`: declared, not used
+            found: dict[str, set[str]] = {}
+            for q, name in re.findall(r"\b(\w+)(?:<[^<>()]*>)?(?:\.|::)(?=(\w+))", text):
+                found.setdefault(name, set()).add(q)
+            self._written[rel] = found
+        return self._written[rel]
+
     def _imported_owners(self, rel: str, callee: str) -> tuple[set[str], bool]:
         """Types an import of `rel` makes `callee` a bare name from (`import static a.B.m`,
         `using static B`, `import a.Obj._`); whether a wildcard names no type we can see."""
         lang = self.parsed[rel].lang
-        raws = list(self.parsed[rel].imports)
-        if lang == "csharp":
-            raws = [r for r in [*raws, *self._cs_global_statics] if re.search(r"\bstatic\b|=", r)]
-        elif lang not in ("java", "kotlin", "scala"):
+        if lang not in ("java", "kotlin", "scala", "csharp"):
             return set(), False
+        if rel not in self._import_lists:
+            raws = list(self.parsed[rel].imports)
+            if lang == "csharp":
+                raws = [*raws, *self._cs_global_statics]
+                raws = [r for r in raws if re.search(r"\bstatic\b|=", r)]
+            read = []
+            for raw in raws:
+                alias = re.search(r"\b(\w+)\s*=|\bas\s+(\w+)|=>\s*(\w+)", raw)
+                named = {g for g in alias.groups() if g} if alias else set()
+                read.append((named, import_targets(raw, lang)))
+            self._import_lists[rel] = read
         owners: set[str] = set()
         unsure = False
-        for raw in raws:
-            alias = re.search(r"\b(\w+)\s*=|\bas\s+(\w+)|=>\s*(\w+)", raw)
-            named = alias is not None and callee in alias.groups()
-            for target in import_targets(raw, lang):
+        for named, targets in self._import_lists[rel]:
+            for target in targets:
                 parts = target.split(".")
                 if parts[-1] in ("*", "_"):
                     owners.update(parts[:-1])
                     # `import ctx.universe._`: a value's members, of a type not named here.
                     if lang == "scala" and len(parts) > 1 and parts[-2][:1].islower():
                         unsure = unsure or parts[-2] not in self._package_parts
-                elif lang == "csharp" or parts[-1] == callee or named:
+                elif lang == "csharp" or parts[-1] == callee or callee in named:
                     owners.update(parts)
         return owners, unsure
 
@@ -4051,10 +4079,7 @@ class _CallResolver:
             ):
                 return none
         # `new Outer.Item()` is recorded bare: a name the file writes qualified reaches.
-        text = self._file_text(rel) or ""
-        if self.parsed[rel].lang == "kotlin":
-            text = re.sub(r"\bfun\b[^\n(=]*\(", "(", text)  # `fun T.name(`: declared, not used
-        reach |= set(re.findall(rf"\b(\w+)(?:<[^<>()]*>)?(?:\.|::){re.escape(callee)}\b", text))
+        reach |= self._written_qualifiers(rel).get(callee, set())
         out = set()
         for c in all_cands:
             if c not in self.methods:
@@ -4091,8 +4116,8 @@ class _CallResolver:
         text = self._file_text(path) or ""
         if not re.search(rf"\bpackage[ \t]+object[ \t]+{re.escape(owner)}\b", text):
             return False
-        home = ".".join([*_PACKAGE_RE.findall(text), owner])
-        here = ".".join(_PACKAGE_RE.findall(self._file_text(rel) or ""))
+        home = ".".join([*self._packages_in(path), owner])
+        here = ".".join(self._packages_in(rel))
         return f"{here}.".startswith(f"{home}.")
 
     def _kotlin_extension(self, rel: str, node: Record) -> str:
@@ -4104,8 +4129,8 @@ class _CallResolver:
             return ""
         if name in self.import_bound.get(rel, {}):
             return "imported"
-        there = _PACKAGE_RE.findall(self._file_text(str(node.get("path"))) or "")[:1]
-        if there == _PACKAGE_RE.findall(self._file_text(rel) or "")[:1]:
+        there = self._packages_in(str(node.get("path")))[:1]
+        if there == self._packages_in(rel)[:1]:
             return ""
         wildcard = rf"\b{re.escape(there[0])}\.\*" if there else r"(?!)"
         return "" if re.search(wildcard, " ".join(self.parsed[rel].imports)) else "hidden"
