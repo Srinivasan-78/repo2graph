@@ -343,9 +343,8 @@ def test_architecture_module_reference_names_every_module():
     and `watch.py`, every one added in #477-#481, eight of them appearing
     nowhere in the file at all (#486).
 
-    Completeness is what is gated, not the `Lines` column: a test on the exact
-    counts would make every PR that touches a module edit the doc too, and the
-    table's own preamble calls the sizes "a rough guide ... not a target".
+    Completeness is what is gated: the table carries no line counts, which would
+    go stale with every change to a module.
     """
     doc = ARCHITECTURE_PATH.read_text(encoding="utf-8")
     pkg = REPO_ROOT / "repo2graph"

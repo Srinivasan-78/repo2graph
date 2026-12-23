@@ -401,6 +401,8 @@ class DiffSpans(dict[str, list[tuple[int, int]]]):
     removed_defs: dict[str, set[str]]
     #: path -> (name, old line) of each of those, to tell `A.f` from `B.f` in one file.
     removed_at: dict[str, set[tuple[str, int]]]
+    #: path -> spans of hunks that remove more lines than they add.
+    shrunk: dict[str, list[tuple[int, int]]]
 
     def __init__(self) -> None:
         super().__init__()
@@ -408,6 +410,7 @@ class DiffSpans(dict[str, list[tuple[int, int]]]):
         self.incomplete = []
         self.removed_defs = {}
         self.removed_at = {}
+        self.shrunk = {}
 
 
 # The line-comment marker of a file type, for hunks that change no code.
@@ -552,6 +555,9 @@ def _close_hunk(
         # Blank lines around an added function lie outside every symbol and
         # read as module code, which marked the file's every symbol modified.
         current[-1:] = runs
+    removed, added = (sum(ln[:1] == sign and bool(ln[1:].strip()) for ln in body) for sign in "-+")
+    if removed > added > 0:  # a pure deletion's span already straddles its gap
+        spans.shrunk.setdefault(path, []).append(current[-1])
     return False
 
 
@@ -740,6 +746,7 @@ def _under_prefix(spans: DiffSpans, prefix: str) -> DiffSpans:
     out.incomplete = list(spans.incomplete)
     out.removed_defs = {rel(p): v for p, v in getattr(spans, "removed_defs", {}).items()}
     out.removed_at = {rel(p): v for p, v in getattr(spans, "removed_at", {}).items()}
+    out.shrunk = {rel(p): v for p, v in getattr(spans, "shrunk", {}).items()}
     return out
 
 
@@ -787,6 +794,9 @@ def _spans_to_check(
         }
         given.removed_at = {
             p.replace("\\", "/"): v for p, v in getattr(modified_spans, "removed_at", {}).items()
+        }
+        given.shrunk = {
+            p.replace("\\", "/"): v for p, v in getattr(modified_spans, "shrunk", {}).items()
         }
         return given
     if base_commit is not None:
@@ -923,6 +933,7 @@ def _drop_index_output(
         p: v for p, v in getattr(spans, "removed_defs", {}).items() if not output(p)
     }
     out.removed_at = {p: v for p, v in getattr(spans, "removed_at", {}).items() if not output(p)}
+    out.shrunk = {p: v for p, v in getattr(spans, "shrunk", {}).items() if not output(p)}
     return out
 
 
@@ -1962,20 +1973,86 @@ _TYPE_KINDS = frozenset(
 )
 
 
-def _class_attr_readers(index: Any, walk: _TestWalk, near: set[str], root: Any) -> set[str]:
+def _only_members_edited(
+    index: Any, walk: _TestWalk, nid: str, spans: Any, modified: set[str]
+) -> bool:
+    """Whether every changed span touching `nid` lies inside one edited member of it: its own
+    body (a field, a constant) is untouched, so what its readers read is too. A span running
+    past a member's end is a change there: a deleted field leaves only the two lines around
+    the gap."""
+    node = index.store.node(nid) or {}
+    path = str(node.get("path") or "").replace("\\", "/")
+    start, end = node.get("start_line") or 0, node.get("end_line") or 0
+    inner = []
+    for m in modified.intersection(walk.symbols_by_path.get(path, ())):
+        n = index.store.node(m) or {}
+        a, b = n.get("start_line") or 0, n.get("end_line") or 0
+        if m != nid and start <= a and b <= end and (a, b) != (start, end):
+            inner.append((a, b))
+    changed = [
+        (s, e)
+        for p, line_spans in spans.items()
+        if p.replace("\\", "/") == path
+        for s, e in line_spans
+        if s <= end and e >= start
+    ]
+    return bool(changed) and all(any(a <= s and e <= b for a, b in inner) for s, e in changed)
+
+
+def _shrunk_types(index: Any, walk: _TestWalk, spans: Any) -> set[str]:
+    """Types where a line-removing hunk touches a member's first or last line: git merges a
+    field deleted beside a one-line or re-declared method into that method's hunk, and only
+    the new method line is left to show for it."""
+    out: set[str] = set()
+    for p, hunks in getattr(spans, "shrunk", {}).items():
+        nodes = [
+            index.store.node(n) or {} for n in walk.symbols_by_path.get(p.replace("\\", "/"), ())
+        ]
+        for s, e in hunks:
+            edges = [
+                line
+                for n in nodes
+                if n.get("kind") in ("method", "function")
+                for line in (n.get("start_line") or 0, n.get("end_line") or 0)
+                if s <= line <= e
+            ]
+            out.update(
+                str(n["id"])
+                for n in nodes
+                if n.get("kind") in _TYPE_KINDS | {"impl"}
+                and any((n.get("start_line") or 0) < ln < (n.get("end_line") or 0) for ln in edges)
+            )
+    return out
+
+
+#: A Rust associated `const` / `static` (not a `const fn`), its name.
+_RUST_ASSOC_RE = re.compile(r"\b(?:const|static)\s+(?:mut\s+)?([A-Za-z_]\w*)\s*:")
+
+
+def _class_attr_readers(
+    index: Any, walk: _TestWalk, near: set[str], root: Any, spans: Any, modified: set[str]
+) -> set[str]:
     """Code reading a member of an edited type (`Cfg.MAX`,
     `Color.Red`, `Cfg::LIMIT`): an edit to the type's body changes what it reads, and an
     attribute read leaves no edge. Looked for where the type can be named, and for Java and
     Kotlin in every file of its package (`src/test/...` shares the package of `src/main/...`).
     C# `using A;` names no file, so every `.cs` file is searched; an edited static
     constructor or static property counts as an edit to the type's body. After
-    `using static A.Sq;` a member is read bare, so any member's name counts there."""
+    `using static A.Sq;` a member is read bare, so any member's name counts there.
+    A Rust `impl` or `trait` constant (`const TABLE: T = build();`) is read as `X::TABLE`
+    through any implementor or generic, so it is looked for by name in every `.rs` file."""
     built = {
         n.rpartition(".")[0]
         for n in near
         if _static_ctor(index, n, root) or _static_property(index, n)
     }
-    types = [n for n in near | built if (index.store.node(n) or {}).get("kind") in _TYPE_KINDS]
+    gapped = _shrunk_types(index, walk, spans)
+    types = [
+        n
+        for n in near | built | gapped
+        if (index.store.node(n) or {}).get("kind") in _TYPE_KINDS | {"impl"}
+        and (n in built | gapped or not _only_members_edited(index, walk, n, spans, modified))
+    ]
     if not types:
         return set()
     by_path: dict[str, list[Record]] = defaultdict(list)
@@ -1986,6 +2063,14 @@ def _class_attr_readers(index: Any, walk: _TestWalk, near: set[str], root: Any) 
         node = index.store.node(nid) or {}
         name = str(node.get("name") or "")
         path = str(node.get("path") or "").replace("\\", "/")
+        consts: list[str] = []
+        if path.endswith(".rs") and node.get("kind") in ("impl", "trait"):
+            consts = [
+                m
+                for c in by_path.get(path, ())
+                if c.get("node_id") == nid
+                for m in _RUST_ASSOC_RE.findall(_code_of(str(c.get("text") or "")))
+            ]
         if not name:
             continue
         scope = _value_scope(index, walk, by_path, path)
@@ -2004,6 +2089,12 @@ def _class_attr_readers(index: Any, walk: _TestWalk, near: set[str], root: Any) 
             # A Go interface or constraint is used as a type (`s st.Store`, `[T Number]`),
             # never through a member: an edit to it changes what satisfies it.
             rx = re.compile(rf"(?<![\w.]){re.escape(name)}\b|\b[A-Za-z_]\w*\.{re.escape(name)}\b")
+        # shortcut: by constant name alone, so another type's `X::TABLE` selects too.
+        if consts:
+            scope |= {f for f in by_path if f.endswith(".rs")}
+            rx = re.compile(rf"{rx.pattern}|::[ \t]*(?:{'|'.join(consts)})\b")
+        if path.endswith(".php"):
+            scope |= _php_namespace_files(by_path, path, name, root)
         static_files: set[str] = set()
         bare: frozenset[str] = frozenset()
         if path.endswith(".cs"):
@@ -2014,12 +2105,32 @@ def _class_attr_readers(index: Any, walk: _TestWalk, near: set[str], root: Any) 
                 text = str(c.get("text") or "")
                 if not user or user == nid or user.startswith(nid + "."):
                     continue
-                if name in text and rx.search(_code_of(text)):
+                if (consts or name in text) and rx.search(_code_of(text)):
                     out.add(user)
                 elif f in static_files and not bare.isdisjoint(
                     re.findall(r"(?<![\w.])[A-Za-z_]\w*", _code_of(text))
                 ):
                     out.add(user)
+    return out
+
+
+_PHP_NAMESPACE_RE = re.compile(r"(?m)^[ \t]*(?:<\?php[ \t]+)?namespace[ \t]+([\w\\]+)")
+
+
+def _php_namespace_files(files: Iterable[str], path: str, name: str, root: Any) -> set[str]:
+    """The `.php` files that can name `path`'s class with no import: those declaring its
+    namespace, and those writing it in full (`\\App\\Name`)."""
+    found = _PHP_NAMESPACE_RE.search(_source(root, path) or "")
+    ns = found[1] if found else ""
+    full = f"{ns}\\{name}"
+    out: set[str] = set()
+    for f in files:
+        if not f.endswith(".php"):
+            continue
+        src = _source(root, f) or ""
+        other = _PHP_NAMESPACE_RE.search(src)
+        if (other[1] if other else "") == ns or full in src:
+            out.add(f)
     return out
 
 
@@ -2356,9 +2467,9 @@ def _imports_module(root: Any, importer: str, path: str) -> bool:
 
 
 def _call_re(names: list[str]) -> re.Pattern[str]:
-    """A call of any of `names`, bare or through a module: `load_flags()`, `cfg.load()`."""
+    """A call of any of `names`, bare or through a module: `load_flags()`, `app.cfg.load()`."""
     alt = "|".join(map(re.escape, names))
-    return re.compile(rf"(?<![\w$.])(?:[A-Za-z_$][\w$]*\.)?(?:{alt})[ \t]*\(")
+    return re.compile(rf"(?<![\w$.])(?:[A-Za-z_$][\w$]*\.)*(?:{alt})[ \t]*\(")
 
 
 def _dependency_users(
@@ -3860,7 +3971,9 @@ def find_affected_tests(
     reasons_early += _alias_imports(index, walk, spans, repo_path or index.repo_root)
     raw = _value_users(index, walk, near, repo_path or index.repo_root)
     raw |= _load_time_members(index, near, repo_path or index.repo_root)
-    raw |= _class_attr_readers(index, walk, near, repo_path or index.repo_root)
+    raw |= _class_attr_readers(
+        index, walk, near, repo_path or index.repo_root, spans, modified_sym_ids
+    )
     raw |= _dynamic_importers(index, near)
     if users := {u for u in raw if u.startswith("file:")} | (raw - walk.visited):
         # Module code holds it (`HANDLERS = {"up": fmt}`): what imports that file reads it.
