@@ -437,13 +437,21 @@ def _js_stem_cands(base: str, lang: str) -> list[str]:
 GO_PACKAGE_MAX_FILES = 100
 
 
+#: First path element of the standard library's packages (and cgo's `C`).
+_GO_STDLIB = frozenset(
+    "C archive bufio builtin bytes cmp compress container context crypto database debug "
+    "embed encoding errors expvar flag fmt go hash html image index io iter log maps math "
+    "mime net os path plugin reflect regexp runtime slices sort strconv strings structs sync "
+    "syscall testing text time unicode unique unsafe weak".split()
+)
+
+
 def go_package_files(target: str, ctx: dict[str, Any]) -> list[str]:
     """The non-test .go files of the package an import path names (first N, sorted)."""
     module = ctx.get("go_module")
     if not module:
-        # A path whose first element has no dot is the standard library's (`net/http`),
-        # never a repo `http/` folder.
-        if "." not in target.split("/")[0]:
+        # The standard library's `net/http` is never a repo `http/` folder.
+        if target.split("/")[0] in _GO_STDLIB:
             return []
         # Without go.mod the directory is a guess by last segment: one file, as before,
         # not a fan-out over a namesake directory.

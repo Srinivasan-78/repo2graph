@@ -3220,7 +3220,7 @@ class _CallResolver:
         """Whether `cls_id` has a base outside the repository and `target` is in none of the
         repo classes, traits (`use HasEvents;`) or modules (`include X`) it is made of."""
         owner = _owner_name(self.g.nodes[target])
-        todo, seen, external = [cls_id], set(), False
+        todo, seen, external = [cls_id, *self._rust_sibling_impls(cls_id)], set(), False
         while todo:
             cid = todo.pop()
             if cid in seen:
@@ -3243,19 +3243,41 @@ class _CallResolver:
                 todo += matched
         return external
 
+    def _rust_sibling_impls(self, cls_id: str) -> list[str]:
+        """The other blocks of an impl's type: `self.m()` in `impl Display for Foo` may be a
+        default method of the trait in `impl Greet for Foo`."""
+        node = self.g.nodes.get(cls_id, {})
+        if node.get("lang") != "rust" or node.get("kind") != "impl":
+            return []
+        same = self.by_name.get(node["name"], ())
+        # Two types of one name: only the blocks of this file are known to be this one's.
+        if sum(self.g.nodes[c].get("kind") in ("struct", "enum", "union") for c in same) > 1:
+            return [c for c in same if self.g.nodes[c].get("path") == node.get("path")]
+        return list(same)
+
     def _php_base(self, rel: str, base: str, matched: list[str], named: list[str]) -> list[str]:
         """A PHP base for lineage: `use A\\B\\Model as Eloquent;` names its file, and a name
         with no alias is first its own namespace's (directory's) class."""
         if alias := self.import_aliases.get(rel, {}).get(base):
-            tail = "/".join(str(alias[0]).split("\\")[-2:]) + ".php"
+            fqn = str(alias[0]).strip("\\")
+            tail = "/".join(fqn.split("\\")[-2:]) + ".php"
+            space = fqn.rpartition("\\")[0]
             return matched or [
                 c
                 for c in self.by_name.get(alias[1] or "", ())
+                # PSR-4 need not mirror the namespace in directories; the file declares it.
                 if str(self.g.nodes[c].get("path")).endswith(tail)
+                or (space and self._php_namespace(str(self.g.nodes[c].get("path"))) == space)
             ]
         home = rel.rpartition("/")[0]
         near = [c for c in named if str(self.g.nodes[c].get("path")).rpartition("/")[0] == home]
         return near or matched or named
+
+    def _php_namespace(self, rel: str) -> str:
+        for line in self._file_lines(rel):
+            if m := re.match(r"\s*(?:<\?php\s+)?namespace\s+([\w\\]+)\s*[;{]", line):
+                return m[1]
+        return ""
 
     def _mixins(self, cid: str) -> set[str]:
         node = self.g.nodes[cid]

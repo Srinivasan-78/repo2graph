@@ -37,7 +37,7 @@ makes keeping it current a release-blocking step rather than a good intention.
   borrowed from elsewhere in the file gives 0.5 and `ambiguous: true`, `x = f()` is typed only when `f()`
   itself resolves at 1.0, and a Go standard-library import no longer matches a repo folder of the same name. Module- and
   package-level declarations and unambiguous pytest fixtures count as scope; a `self.m()` that only an external
-  base can supply is 0.5. Without go.mod, a Go import path with no dot links no repo folder.
+  base can supply is 0.5. Without go.mod, a Go standard-library import links no repo folder.
 - A member call on a receiver whose type is unknown (`x.m()` where nothing declares, constructs or imports `x`'s type) that matches a single repo method by name is now `confidence: 0.5` with `ambiguous: true`, not 1.0: confidence 1.0 means the target is certain. `rag` (default `--min-conf 1.0`) no longer expands through such edges; pass `--min-conf 0.5` to include them. `diff --affected-tests` still walks them. A declared or constructed receiver type now wins over a same-file or same-class method of another type.
 - Methods are `kind: "method"` in every language but Lua; Python, Swift and Kotlin methods used to be
   `function`. The parse cache format changes, so the first build after upgrading reparses.
@@ -58,6 +58,10 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- A PHP `use A\B\Model as BaseModel` base is found by the namespace its file declares, so PSR-4
+  layouts keep certain `$this->` calls. A Rust `self.m()` sees the trait defaults of the type's other
+  `impl` blocks. Without go.mod, an in-repo import such as `myproj/util` links its package again,
+  so affected-test selection follows calls into it.
 - Secret redaction closes more leaks: qualified key names in XML elements and name attributes and in dotted property keys; a PyJWT signing key passed by keyword, or behind a comment inside a multi-line call; every value in a Terraform Kubernetes secret's data maps; C `#define` names holding PSK, salt, pepper or ending in AUTH; camelCase secret command-line flags; and values stored by an SSM SecureString parameter, a secret-store `secrets set` or `vault write`.
 - Secret redaction covers more shapes: names where `key` follows a qualifier (server, jwt, app, webhook, session and the like); C and Arduino `#define` values; value attributes in Terraform secret blocks; literal secrets passed to JWT sign, verify, encode and decode calls; values handed to secret-manager commands and npm or yarn token settings; `net user` passwords; Stripe test keys; literals piped into upper-case secret names; and Go or host-and-port DSN passwords that contain `@`. The parse cache format changes, so the next build reparses.
 - `diff --affected-tests`: URL, route-name and management-command tests are found for every handler the walk reaches, not only the edited function and its direct callers, and Django literal paths are read from `urls.py` without framework edges; a reached handler no test names by URL or route name marks the selection incomplete. A test file another test imports is no longer reported as registered with a framework, and a module-level arrow or function expression in JS/TS is a definition, not a module-level value.
