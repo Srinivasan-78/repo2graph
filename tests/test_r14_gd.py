@@ -117,3 +117,21 @@ def test_ruby_override_hides_the_inherited_method_only_when_sure(
     calls = _calls(tmp_path, files, "a.rb::go")
     assert ("p.rb::P.f" not in calls) is certain
     assert "c.rb::C.f" in calls
+
+
+@pytest.mark.parametrize(
+    "module",
+    [
+        "module.exports = {\n  f: function () {},\n  h: () => {},\n};\n",
+        "const api = {\n  f: function () {},\n  h: () => {},\n};\nmodule.exports = api;\n",
+    ],
+)
+def test_destructured_require_reaches_an_object_property_function(
+    tmp_path: Path, module: str
+) -> None:
+    files = {
+        "m.js": module,
+        "decoy/other.js": "function f() {}\nmodule.exports = { f };\n",
+        "a.js": "const { f, h } = require('./m');\nfunction go() {\n  f();\n  h();\n}\n",
+    }
+    assert _calls(tmp_path, files, "a.js::go") == {"m.js::f": 1.0, "m.js::h": 1.0}

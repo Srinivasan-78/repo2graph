@@ -1242,7 +1242,11 @@ def _cjs_object(
             found[method[1]].add(method[1])
             if not defs.get(method[1]):
                 defs[method[1]].extend(
-                    s for s in symbols if s.qualname == method[1] and s.kind == "method"
+                    s
+                    for s in symbols
+                    # `{ f: function () {} }` is kind "function": no name of the module,
+                    # but the one `const { f } = require(..)` takes from this export.
+                    if s.qualname == method[1] and s.kind in ("method", "function")
                 )
 
 
@@ -1284,6 +1288,11 @@ def _load_commonjs(
             forwards[key].append(ImportDetail("", forward[1], forward[2] or "="))
         elif named := _CJS_CLASS_RE.match(code, at) or _CJS_NAME_RE.match(code, at):
             found[key].add(named[1])
+            # `const api = {..}; module.exports = api` hands out what the object holds.
+            held = rf"^(?:const|let|var)\s+{re.escape(named[1])}\s*=\s*(?=\{{)"
+            if key == "=" and (literal := re.search(held, code, re.M)):
+                entries = _object_members(code, literal.end())
+                _cjs_object(entries, member, symbols, defs, found, forwards)
         elif _CJS_FUNCTION_RE.match(code, at):
             found[key].add(lhs)
         elif key == "=" and code.startswith("{", at):
