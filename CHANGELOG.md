@@ -58,6 +58,9 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- Large files build much faster where many methods share a name, where classes form a deep
+  hierarchy, in Kotlin files with many imports and in Terraform `locals` blocks. A Terraform
+  local no longer takes the comment written above an earlier local.
 - A directory, FIFO, device or deeply nested file under a manifest, config or index name
   (`go.mod`, `Cargo.toml`, `tsconfig.json`, `agent/nodes.jsonl`, ...) no longer crashes or hangs
   a build or a query; a `go.mod` with a bare `module` line, and an unparseable jest or vitest
