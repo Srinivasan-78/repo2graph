@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -38,13 +40,17 @@ def test_the_outside_link_check_takes_a_tree_deeper_than_the_recursion_limit(tmp
 @pytest.mark.skipif(os.name == "nt", reason="Windows path length limit")
 def test_a_deep_tree_is_walked_and_removed(tmp_path, monkeypatch):
     # Before 3.12 `os.walk`, and before 3.13 `shutil.rmtree`, recurse once per level.
+    # macOS has no path over 1024 characters, so the limit comes down to the tree instead.
+    levels = 300
     top = tmp_path / "deep"
     top.mkdir()
     here = str(top)
-    for _ in range(DEEP):
+    for _ in range(levels):
         here = os.path.join(here, "a")
         os.mkdir(here)
     Path(here, "x.py").write_text("x = 1\n", encoding="utf8")
+    limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(len(inspect.stack(0)) + levels - 50)
     try:
         assert [p.name for p in discovery._walk_files(top)] == ["x.py"]
 
@@ -55,6 +61,7 @@ def test_a_deep_tree_is_walked_and_removed(tmp_path, monkeypatch):
         fetch._rmtree(top)
         assert not top.exists()
     finally:
+        sys.setrecursionlimit(limit)
         monkeypatch.undo()
         if top.exists():
             fetch._remove_deep(str(top))
