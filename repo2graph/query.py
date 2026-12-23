@@ -807,7 +807,7 @@ def read_bm25(
             postings[term] = pairs
         # A file cut at a line boundary, or one whose lines are not postings, parses
         # cleanly and would answer "no matches". A chunk with no terms has length 1.
-        if any(got != want and (got, want) != (0, 1) for got, want in zip(seen, lengths)):
+        if any(got != want and (got, want) != (0, 1) for got, want in zip(seen, lengths, strict=True)):
             return None
         return postings, list(lengths), float(avgdl)
     except (OSError, ValueError, KeyError, TypeError):
