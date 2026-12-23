@@ -63,6 +63,7 @@ makes keeping it current a release-blocking step rather than a good intention.
 - Rust `lock().unwrap()` takes off only the layers it opens, so an `Option` under a `Mutex` keeps its own `take`. Macro call edges count their candidates.
 - A `.mocharc.json` with comments is read, and a runner config that does not parse no longer crashes affected tests.
 - Signatures and docstrings from CRLF files hold no carriage returns, route paths keep their quotes, and `alias_method(*pair)` no longer drops a Ruby file's symbols.
+- Affected tests read the shell scripts a test command runs, noxfile `session.run` calls and the `addopts` of a `pytest -c` file, and say the selection is incomplete when one cannot be read.
 - VS Code: a build that ends while focus is off the editor no longer leaves the view saying it is still building.
 - External call names are plain identifiers again, not chunks of source text from anonymous classes, subscripted calls and immediately invoked functions.
 - A call into an external package no longer counts as evidence for a same-named call beside it in the same function.
@@ -112,6 +113,7 @@ makes keeping it current a release-blocking step rather than a good intention.
   writes there are skipped.
 - A test file that `--include` rescued from an excluded folder is no longer reported as left out of
   the index, and a build's own lock file no longer counts as a skipped dotfile.
+- A killed or interrupted build no longer leaves parse workers running. They waited forever and held the build's error stream open, so a script capturing its output hung.
 - On a busy or slow machine, local git calls no longer give up after 5 seconds and report an unreadable git config, no provenance or an unknown index state.
 - Files with Windows line ends no longer lose the type of a Ruby memoising reader, and a file with thousands of Kotlin, Java or Scala imports builds in linear time.
 - An output name the filesystem rejects (such as `a<b` on Windows) is reported at once instead of

@@ -118,7 +118,28 @@ def claim_slot(watch: Any) -> None:
                 watch[k * _FIELDS] = os.getpid()
                 _slot, _watch = k, watch
                 break
+    _exit_with_parent()
     _cap_memory(memory_mb)
+
+
+def _exit_with_parent() -> None:
+    """In a worker: exit once the build that started it is gone.
+
+    A killed build left its workers waiting on the task queue for ever, holding
+    its stderr, so whoever captured the build's output never saw it end.
+    """
+    import multiprocessing
+    import threading
+
+    parent = multiprocessing.parent_process()
+    if parent is None:
+        return
+
+    def watch_parent() -> None:
+        parent.join()
+        os._exit(1)
+
+    threading.Thread(target=watch_parent, daemon=True).start()
 
 
 _worker_job: int | None = None

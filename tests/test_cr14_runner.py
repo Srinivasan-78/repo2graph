@@ -487,3 +487,57 @@ def test_a_broken_runner_config_still_has_a_base(tmp_path):
 
     (tmp_path / "jest.config.json").write_text("{", encoding="utf-8")
     assert _JsConfig("jest.config.json", tmp_path).bases == [""]
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"package.json": _scripts(test="sh s/run.sh"), "s/run.sh": "pytest -p s.x \"$@\"\n"},
+        {"Makefile": _recipe("./s/run"), "s/run": "#!/usr/bin/env bash\nexec pytest -p s.x\n"},
+        {".github/workflows/ci.yml": "steps:\n  - run: bash s/a.sh\n", "s/a.sh": "sh s/b.sh\n",
+         "s/b.sh": "python -m pytest -p s.x\n"},
+        {"noxfile.py": "def t(session):\n    session.run('pytest', '-p', 's.x', *session.posargs)\n"},
+        {"Makefile": _recipe("pytest -c s/custom.ini"), "s/custom.ini": "[pytest]\naddopts = -p s.x\n"},
+        {"package.json": _scripts(test="pytest -c s/c.toml"),
+         "s/c.toml": "[tool.pytest.ini_options]\naddopts = ['-p', 's.x']\n"},
+    ],
+)  # fmt: skip
+def test_a_plugin_named_in_a_file_a_command_runs_selects_the_tests(tmp_path, files):
+    files = {
+        "tests/test_a.py": "def test_a():\n    pass\n",
+        "s/__init__.py": "",
+        "s/x.py": "def f():\n    return 1\n",
+        **files,
+    }
+    result = _affected(tmp_path, files, "s/x.py")
+    assert result["affected_tests"] == ["tests/test_a.py"] and not result["truncated"], result
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"noxfile.py": "def t(session):\n    session.run('pytest', '-p', PLUGIN)\n"},
+        {"noxfile.py": "def t(session):\n    session.run(*CMD)  # pytest\n"},
+        {"Makefile": _recipe("pytest -c s/custom.ini")},
+        {"package.json": _scripts(test="sh s/run.sh"), "s/run.sh": "pytest -p $PLUGIN\n"},
+    ],
+)
+def test_a_test_command_that_cannot_be_read_is_flagged(tmp_path, files):
+    files = {
+        "lib.py": "def f():\n    return 1\n",
+        "tests/test_a.py": "from lib import f\ndef test_a():\n    f()\n",
+        **files,
+    }
+    result = _affected(tmp_path, files, "lib.py")
+    assert result["truncated"], result
+
+
+def test_a_script_no_test_command_runs_is_not_read(tmp_path):
+    files = {
+        "lib.py": "def f():\n    return 1\n",
+        "tests/test_a.py": "from lib import f\ndef test_a():\n    f()\n",
+        "s/deploy.sh": "pytest -p $PLUGIN\n",
+        "noxfile.py": "def t(session):\n    session.run(*CMD)\n",
+    }
+    result = _affected(tmp_path, files, "lib.py")
+    assert not result["truncated"], result
