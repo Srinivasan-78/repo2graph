@@ -3488,9 +3488,16 @@ class _TestWalk:
 
     def note_test_importers(self, path: str) -> None:
         """Record the test files that import `path`."""
-        file_id = f"file:{path}"
-        self.visited.add(file_id)
-        for e in self.reverse_edges.get(file_id, []):
+        # A stack, not recursion: a chain of helpers importing helpers can be 1000 long.
+        pending = [path]
+        while pending:
+            pending += self._note_importers_of(pending.pop())
+
+    def _note_importers_of(self, path: str) -> list[str]:
+        """Record the test files that import `path`; return the paths to walk next."""
+        self.visited.add(f"file:{path}")
+        more: list[str] = []
+        for e in self.reverse_edges.get(f"file:{path}", []):
             if e.get("type") != "IMPORTS":
                 continue
             imp_src = e.get("src", "")
@@ -3503,10 +3510,9 @@ class _TestWalk:
                 # Walked even when recorded: what imports a "test" depends on it.
                 if imp_src not in self.visited:
                     # A helper (`spec/spec_helper.rb`, `test/helpers.ts`): the tests that load it.
-                    self.note_test_importers(imp_path)
+                    more.append(imp_path)
                     if imp_path in self.rspec_requires:  # `.rspec`: `--require spec_helper`
                         self.tests.update(_rspec_files(self.index))
-                self.visited.add(imp_src)
             elif (
                 imp_path
                 and imp_src not in self.visited
@@ -3515,7 +3521,11 @@ class _TestWalk:
                 # A package's `__init__` re-exports for callers the call edges already find.
                 and not imp_path.endswith("__init__.py")
             ):
-                self.note_test_importers(imp_path)
+                more.append(imp_path)
+            else:
+                continue
+            self.visited.add(imp_src)
+        return more
 
     def run(self, start: set[str], max_hops: int) -> list[str]:
         """Walk up to `max_hops`; return the frontier still unexpanded at the limit."""
