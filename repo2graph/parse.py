@@ -3731,6 +3731,8 @@ class ChunkedParsedFile(ParsedFile):
 # Also in 39: imports and literals of malformed input (unclosed quotes and comments) are read once.
 # Also in 39: a JS/TS export without a `from` names no module, and import details drop quoted
 # copies of a secret that is also a name.
+# Also in 39: redaction of wrapped call arguments, accessor and ObjC getters, `smtp_pass`-style
+# names in code, and arrays and profile files of a shell.
 # Also in 39: values holding the other quote, cmd `set "K=v"` and `curl -u` passwords are redacted
 # in literals; what redacting a whole file finds leaves every parsed string, and `has_secrets`
 # marks a file whose chunks are scrubbed; HCL block names take no strings from a block's body.

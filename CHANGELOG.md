@@ -107,6 +107,10 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 #### Secret redaction
 
+- Secrets are redacted when a call's arguments are wrapped over lines, when a statement wraps after
+  `or \`, `?:` or `.unwrap_or(`, and in more getter shapes (Kotlin, C#, Swift, Objective-C, assigned
+  JavaScript and Lua functions). `smtp_pass`, `dbPass` and similar names count as secrets in code and
+  Spring XML. Shell profile files, `.ksh` scripts and unquoted bash arrays follow the shell rules.
 - Many more secrets are redacted: in config, data and document files, read by their format (keys
   anywhere on a line, YAML blocks and lists, XML and plist elements, tables, SQL, Terraform,
   Kubernetes, CI files, notebooks); on command lines (`curl -u`, `mysql -p`, `docker login`,
