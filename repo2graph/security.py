@@ -763,7 +763,7 @@ def _k8s_secret_spans(text: str) -> list[tuple[int, int]]:
     A multi-document file holding any Secret is treated whole, so a ConfigMap
     beside it is redacted too; over-redaction is the safe side of that line.
     """
-    if not _K8S_SECRET_KIND_RE.search(text):
+    if "Secret" not in text or not _K8S_SECRET_KIND_RE.search(text):
         return []
     spans: list[tuple[int, int]] = []
     for flow in _K8S_FLOW_RE.finditer(text):
@@ -1819,7 +1819,7 @@ def _hint_lines(text: str, hint: re.Pattern[str]) -> Iterable[tuple[int, int]]:
     words = _HINT_WORDS.get(hint)
     if words is None:
         words = _HINT_WORDS[hint] = _plain_words(hint)
-    if not words or not text.isascii():
+    if not words:
         pos = 0
         while (m := hint.search(text, pos)) is not None:
             start = text.rfind("\n", 0, m.start()) + 1
@@ -1828,7 +1828,7 @@ def _hint_lines(text: str, hint: re.Pattern[str]) -> Iterable[tuple[int, int]]:
             yield start, end
             pos = end + 1
         return
-    lowered = text.lower()
+    lowered = _fold(text)  # offsets kept; holds an ASCII word where `(?i)` matches it
     starts: set[int] = set()
     for word in words:
         at = lowered.find(word)
@@ -2382,7 +2382,13 @@ def _live_rules(folded: str) -> set[re.Pattern[str]]:
     """The rules in `_NEEDLES` that can match the text `folded` came from: those with no
     needle, or one needle in it. One test per distinct needle, not per rule."""
     return set(_NO_NEEDLE_RULES).union(
-        *[rules for needle, rules in _NEEDLE_RULES if needle in folded]
+        *[
+            rules
+            for piece, group in _NEEDLE_GROUPS
+            if piece in folded
+            for needle, rules in group
+            if needle in folded
+        ]
     )
 
 
@@ -2523,7 +2529,7 @@ def _header_and_env_spans(
             out.append(("CREDENTIAL_ASSIGNMENT", *m.span(group)))
     for m in (
         _rule_matches(NAME_VALUE_RE, text, folded, windows, kw_starts)
-        if NAME_VALUE_RE in live
+        if NAME_VALUE_RE in live and _gate_open(NAME_VALUE_RE, folded)
         else ()
     ):
         name = m.group("name").rpartition("/")[2]  # SSM `/prod/db/password`: the last segment
@@ -2555,8 +2561,9 @@ def _header_and_env_spans(
         value = m.group("value")
         if _key_shaped(value) and not (_camel_label(value) or _is_code_expression(value)):
             out.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
+    live_ids = set(map(id, live))  # hashing a pattern reads all its compiled code
     for rx in CLI_SECRET_RES:
-        if rx not in live:
+        if id(rx) not in live_ids:
             continue
         for m in _rule_matches(rx, text, folded, windows, kw_starts):
             groups = m.groupdict()
@@ -2635,7 +2642,11 @@ _CLI_NEEDLES = {
         (r"\|[ \t]*default[ \t]+", ("default",)),
         (r"\]?[ \t]*[:=][ \t]*[fFrR$@]?", ("authorization",)),
         (r"\bdef[ \t]+(?P<name>", ("return",)),
-        (r"(?:\{|=>)[ \t]*(?:return", ("{", "=>")),
+        (r"(?:\{|=>)[ \t]*(?:return", ("passw", "secret", "token", "apikey", "api_key")),
+        (r"""(?:["']-p["']""", "-p"),
+        (r"(?i:password|passwd|pass|pwd)\w{0,20}", ("pass", "pwd")),
+        (r"(?:(?:tcp|unix|udp)", "@"),
+        (r"(?:pymysql|MySQL", (".connect", "mysqli", "pdo", "sequelize")),
     )
     if marker in rx.pattern
 }
@@ -2676,7 +2687,14 @@ _RULES_BY_NEEDLE: dict[str, list[re.Pattern[str]]] = {}
 for _rx, _needles in _NEEDLES.items():
     for _n in _needles or ():
         _RULES_BY_NEEDLE.setdefault(_n, []).append(_rx)
-_NEEDLE_RULES = tuple(_RULES_BY_NEEDLE.items())
+#: Each needle under the first piece it holds: a text without the piece holds none of them.
+#: Sets, not lists: a union of sets does not hash each pattern again.
+_NEEDLE_PIECES = ("(", "pass", "secret", "key", "token", "auth", "set", "_", ".", "-", "")
+_GROUPED: dict[str, list[tuple[str, frozenset[re.Pattern[str]]]]] = {}
+for _n, _rules in _RULES_BY_NEEDLE.items():
+    _piece = next(p for p in _NEEDLE_PIECES if p in _n)
+    _GROUPED.setdefault(_piece, []).append((_n, frozenset(_rules)))
+_NEEDLE_GROUPS = tuple(_GROUPED.items())
 
 #: The rules whose matches never leave their line, with a needle that holds no line break.
 _NEEDLE_LOCAL_RULES = frozenset(
@@ -3436,6 +3454,8 @@ def _random_token(value: str) -> bool:
 
 def _context_names(line: str) -> list[int]:
     """Where `line` names a secret, in code or in a key-like literal (never in prose)."""
+    if not _CONTEXT_NAME_RE.search(line):
+        return []
     prose = [
         m.span()
         for m in _CONTEXT_STRING_RE.finditer(line)
@@ -3925,7 +3945,7 @@ _COMMA_RE = re.compile(r"[ \t]*,[ \t]*")
 def _tuple_spans(text: str) -> list[tuple[str, int, int]]:
     """Literals assigned by position to secret names in a tuple assignment."""
     out = []
-    for m in _TUPLE_RE.finditer(text):
+    for m in _TUPLE_RE.finditer(text) if _gate_open(_TUPLE_RE, text) else ():
         pos = m.end()
         for name in m["names"].split(","):
             item = _TUPLE_ITEM_RE.match(text, pos)
@@ -4014,7 +4034,7 @@ def _hcl_map_spans(text: str, start: int, end: int) -> list[tuple[str, int, int]
 
 def _hcl_spans(text: str) -> list[tuple[str, int, int]]:
     """A secret-holding Terraform block's value attributes, whatever lies between."""
-    heads = list(_HCL_BLOCK_RE.finditer(text))
+    heads = list(_HCL_BLOCK_RE.finditer(text)) if _gate_open(_HCL_BLOCK_RE, text) else []
     out: list[tuple[str, int, int]] = []
     for i, m in enumerate(heads):
         if not _HCL_SECRET_BLOCK_RE.search(f"{m['type']} {m['name']}"):
@@ -4065,7 +4085,9 @@ def _call_arguments(text: str, start: int) -> list[tuple[int, int]]:
 
 def _jwt_spans(text: str) -> list[tuple[str, int, int]]:
     """A literal signing secret (second argument, or `key=`), however the payload is written."""
-    calls = [call.end() for call in _JWT_CALL_RE.finditer(text)]
+    folded = _fold(text)
+    named = "jwt" in folded or "jsonwebtoken" in folded
+    calls = [call.end() for call in _JWT_CALL_RE.finditer(text)] if named else []
     views = [text]
     # Blanked copy, offsets kept. The text itself is read too: `//` is division in Python.
     if calls and ("//" in text or "/*" in text or "#" in text):
@@ -4275,7 +4297,10 @@ def _command_spans(text: str, folded: str) -> list[tuple[str, int, int]]:
     """Values handed to a secret manager's command (`az keyvault secret set --value X`,
     `vault kv put p k=v`) and `npm config set <...authToken> X`."""
     out: list[tuple[str, int, int]] = []
-    if not any(n in folded for n in ("secret", "keyvault", "vault", "config", "put-parameter")):
+    if not (
+        any(n in folded for n in ("secret", "vault", "put-parameter"))
+        or _gate_open(_CONFIG_SET_RE, folded)
+    ):
         return out
     for command in _COMMAND_RE.finditer(text):
         a, b = command.span()
@@ -4464,6 +4489,36 @@ _NAMED_LITERAL_RULES: tuple[tuple[tuple[str, ...], re.Pattern[str]], ...] = (
 )
 
 
+#: rule (or content type) -> a cheaper pattern that every match of the rule holds, opening
+#: with a literal or a small set so `re` skips to it: no gate match, no rule match. A gate
+#: for a `(?i)` rule reads the folded text. A rule change must be checked against its gate
+#: (test_a_gated_rule_is_checked_again_when_it_changes).
+_GATES: dict[str | re.Pattern[str], re.Pattern[str]] = {
+    key: re.compile(gate)
+    for key, gate in (
+        ("telegram_bot_token", r":[A-Za-z0-9_-]{35}"),
+        ("discord_bot_token", r"\.[A-Za-z\d_-]{6}\."),
+        (NAME_VALUE_RE, r"""[,\n]\s*+["']?(?:value|parametervalue)["']?[ \t]*+[:=]"""),
+        (_TYPED_BYTES_RE, r"\][ \t]*+="),
+        (_BARE_PAIR_RE, r"""to\s{1,40}["']"""),
+        (_SHELL_TEST_RE, r"""\$\{?\w++\}?"?[ \t]++[=!]"""),
+        (_REVERSED_TEST_RE, r"""=[ \t]++"?\$"""),
+        (_COMPARE_RE, r"(?:-c?(?:eq|ne)|should(?:Be|Equal|[ \t]+(?:be|equal)))(?![\w=])"),
+        (_CASE_WHEN_RE, r"""when[ \t]++["']"""),
+        (_EXTRA_CALL_RE, r"""set[\w-]{1,40}+[ \t]*+\([ \t]*+["']"""),
+        (_TUPLE_RE, r",[ \t]*+\$?[A-Za-z_][\w.]*+[ \t]*+[)\]]?[ \t]*+:?=(?!=)"),
+        (_HCL_BLOCK_RE, r"""(?:resource|data)[ \t]++\""""),
+        (_CONFIG_SET_RE, r"config[ \t]++set[ \t]"),
+    )
+}
+
+
+def _gate_open(key: str | re.Pattern[str], source: str) -> bool:
+    """False when the rule `key` cannot match `source`: its gate is not in it."""
+    gate = _GATES.get(key)
+    return gate is None or gate.search(source) is not None
+
+
 #: A name for the text about a secret (`password_label`, `tokenError`), not the secret.
 _ABOUT_SECRET_RE = re.compile(
     r"(?i)(?:label|title|message|msg|error|help|hint|placeholder|selector|column|regex|pattern)s?$"
@@ -4496,7 +4551,8 @@ def _extra_spans(text: str, folded: str) -> list[tuple[int, int]]:
     """S9: the names judged only with a random-looking value or a seed phrase."""
     found: list[tuple[int, int]] = []
     for needles, rule in _EXTRA_RULES:
-        for m in rule.finditer(text) if any(n in folded for n in needles) else ():
+        ready = any(n in folded for n in needles) and _gate_open(rule, folded)
+        for m in rule.finditer(text) if ready else ():
             value = m["value"]
             if _SEED_WORDS_RE.fullmatch(value) or (
                 _syntax_value_ok(value)
@@ -4586,10 +4642,10 @@ def _syntax_spans(text: str, folded: str) -> list[tuple[str, int, int]]:
             found.append((offset + m.start("value"), offset + m.end("value")))
 
     for needles, rule in _NAMED_LITERAL_RULES:
-        if any(n in folded for n in needles):
+        if any(n in folded for n in needles) and _gate_open(rule, text):
             for m in rule.finditer(text):
                 take(m, m["name"])
-    if _CONTEXT_HINT_RE.search(text) or "login" in folded:
+    if next(iter(_hint_lines(text, _CONTEXT_HINT_RE)), None) or "login" in folded:
         for m in _PARENLESS_RE.finditer(text):
             if m["name"].lower() in _LOGIN_VERBS:
                 if m["first"] and _syntax_value_ok(m["value"]):
@@ -4785,9 +4841,12 @@ def _scan_content_secrets(text: str, path: str, *, _unescaped: bool) -> list[tup
         needles = _PATTERN_NEEDLES.get(stype)
         if needles and present.isdisjoint(needles):
             continue
-        for m in pattern.finditer(
-            bounded if stype not in _PERCENT_TYPES and pattern.pattern.startswith(r"\b") else text
-        ):
+        source = text
+        if stype not in _PERCENT_TYPES and pattern.pattern.startswith(r"\b"):
+            source = bounded
+        if not _gate_open(stype, source):
+            continue
+        for m in pattern.finditer(source):
             findings.append(
                 (stype, m.start(), _putty_end(text, m) if stype == "putty_private_key" else m.end())
             )
