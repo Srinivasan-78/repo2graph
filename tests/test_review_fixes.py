@@ -9,6 +9,7 @@ import subprocess
 import time
 
 import pytest
+from conftest import assert_linear
 
 import repo2graph.export as export
 from repo2graph import cli, fetch
@@ -168,13 +169,14 @@ def test_an_attribute_typed_by_itself_does_not_crash_the_build(tmp_path, name, b
 
 
 def test_a_name_reassigned_from_itself_parses_in_linear_time():
-    steps = "    df = df.step(1)\n" * 400
     mutual = "".join(f"    v{i} = v{j}\n" for i in range(8) for j in range(8))
-    src = f"def f(df):\n{steps}    df.done()\n\n\ndef g():\n{mutual}    v0.run()\n"
-    started = time.perf_counter()
-    parsed = parse_source(src.encode(), "python")
-    assert time.perf_counter() - started < 5
-    assert {s.name for s in parsed.symbols} == {"f", "g"}
+
+    def run(n):
+        steps = "    df = df.step(1)\n" * n
+        src = f"def f(df):\n{steps}    df.done()\n\n\ndef g():\n{mutual}    v0.run()\n"
+        assert {s.name for s in parse_source(src.encode(), "python").symbols} == {"f", "g"}
+
+    assert_linear(run, 400)
 
 
 def test_a_long_chain_of_or_keeps_its_file(tmp_path):
@@ -333,16 +335,17 @@ def test_resolving_receivers_is_bounded(tmp_path):
 
 
 def test_a_name_rebound_thousands_of_times_is_not_rescanned():
-    src = "def f():\n" + "    x = q()\n    x.f()\n" * 8000
-    started = time.perf_counter()
-    parse_source(src.encode(), "python")
-    assert time.perf_counter() - started < 8
+    assert_linear(
+        lambda n: parse_source(("def f():\n" + "    x = q()\n    x.f()\n" * n).encode(), "python"),
+        8000,
+    )
 
 
 def test_repeated_directory_wildcards_do_not_backtrack():
-    started = time.perf_counter()
-    assert not matches_any("a/" * 35 + "a", ["**/" * 12 + "b"])
-    assert time.perf_counter() - started < 1
+    def run(n):
+        assert not matches_any("a/" * n + "a", ["**/" * 12 + "b"])
+
+    assert_linear(run, 35)
 
 
 @pytest.mark.parametrize(

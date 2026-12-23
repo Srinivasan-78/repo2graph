@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
+from . import safeio
 from .cli_common import MAX_NODES as MAX_NODES
 from .security import HIDDEN_UNICODE_RE
 
@@ -62,6 +63,7 @@ AGG_EDGE_TYPES = (
     "ROUTES_TO",
     "INJECTS",
     "MODELS",
+    "USES_FIXTURE",
 )
 AGG_TOP_MEMBERS = 8
 # Directory groups in the summary: past this a summary stops being one.
@@ -120,6 +122,7 @@ FRAMEWORK_EDGE_TYPES = {
         "(Django `ForeignKey`/`ManyToManyField`, SQLAlchemy `relationship`); "
         "carries `relation` and the declaring `field`"
     ),
+    "USES_FIXTURE": "pytest test or fixture -> a fixture it receives or names",
 }
 
 # Only with `build --framework-edges`.
@@ -428,12 +431,12 @@ class LoadedGraph:
         overview = artifact_path(outdir, "overview.md")
         try:
             # human/overview.md opens with "# Repo overview: <name>".
-            first = overview.read_text(encoding="utf8").split("\n", 1)[0]
+            first = safeio.read_regular(overview).decode("utf8").split("\n", 1)[0]
             self.name = first.removeprefix("# Repo overview:").strip() or self.name
         except (OSError, ValueError):
             pass
         try:
-            meta = json.loads(artifact_path(outdir, "index.json").read_text(encoding="utf8"))
+            meta = safeio.loads(safeio.read_regular(artifact_path(outdir, "index.json")))
         except (OSError, ValueError):
             meta = None
         if isinstance(meta, dict) and isinstance(meta.get("repo"), str):

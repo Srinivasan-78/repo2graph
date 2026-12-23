@@ -14,6 +14,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -22,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 from typing import IO, Any
 
+from . import safeio
 from .security import sanitize_url
 
 
@@ -168,7 +170,7 @@ def read_bounded(path: Path | str, limit: int, *, what: str = "file") -> bytes:
     Raises:
         ValueError: When the file is larger than `limit`.
     """
-    with open(path, "rb") as fh:
+    with safeio.open_regular(path) as fh:
         size = os.fstat(fh.fileno()).st_size
         if size > limit:
             raise ValueError(f"{path}: {what} is {size} bytes, over the {limit}-byte limit")
@@ -243,7 +245,7 @@ def iter_jsonl_bounded(
         line is not valid JSON. Never lets a lower-level exception escape.
     """
     total = 0
-    with open(path, "rb") as fh:
+    with safeio.open_regular(path) as fh:
         for lineno, raw in enumerate(_iter_raw_lines(fh, max_line_bytes, str(path)), 1):
             total += len(raw)
             if len(raw) > max_line_bytes:
@@ -260,8 +262,8 @@ def iter_jsonl_bounded(
             if not line.strip():
                 continue
             try:
-                rec = json.loads(line)
-            except json.JSONDecodeError as e:
+                rec = safeio.loads(line)
+            except ValueError as e:
                 raise ValueError(f"{path}: line {lineno} is not valid JSON: {e}") from None
             yield lineno, rec
 
@@ -270,7 +272,7 @@ def compute_file_checksum(path: Path | str) -> str:
     """Compute sha256 checksum of a file formatted as 'sha256:<hex>'."""
     p = Path(path)
     hasher = hashlib.sha256()
-    with open(p, "rb") as fh:
+    with safeio.open_regular(p) as fh:
         while chunk := fh.read(65536):
             hasher.update(chunk)
     return f"sha256:{hasher.hexdigest()}"
@@ -290,6 +292,36 @@ def _is_index_dir(path: Path) -> bool:
     except OSError:
         return False
     return all(n in _INDEX_TOP or n.startswith("graph.sqlite") for n in names)
+
+
+def hide_userinfo(url: str) -> str:
+    """`url` with everything before its last "@" masked, for a value that is about
+    to be refused or echoed. Coarse on purpose: a password holding "/" or "#"
+    breaks URL parsing, so nothing before the "@" can be assumed to be harmless.
+    """
+    scheme, sep, rest = url.partition("://")
+    if not sep:
+        scheme, rest = "", url
+    if "@" not in rest:
+        return url
+    return f"{scheme}{sep}[redacted:userinfo]@{rest.rsplit('@', 1)[1]}"
+
+
+def _stored_remote_url(url: str) -> str:
+    """A remote URL as the artifacts record it, without credentials."""
+    cleaned = sanitize_url(url)
+
+    def userinfo(m: re.Match[str]) -> str:
+        info = m[2]
+        # Kept: plain account names, and what sanitize_url already redacted --
+        # unless the "password" is GitHub's filler, so the name is the token.
+        redacted = info == "[redacted:userinfo]" or info.endswith(":[redacted:password]")
+        filler = url.partition("@")[0].endswith((":x-oauth-basic", ":"))
+        if info in ("git", "oauth2") or (redacted and not filler):
+            return m[0]
+        return f"{m[1]}[redacted:userinfo]@"
+
+    return re.sub(r"^((?:[^/?#:]*:)?//)([^/?#]*)@", userinfo, cleaned)
 
 
 def _is_own_transient(porcelain_line: str, root: Path | None = None) -> bool:
@@ -517,10 +549,10 @@ def get_source_provenance(root: str | Path) -> dict[str, Any]:
         provenance["dirty"] = None
         provenance["status_error"] = True
     else:
+        # Porcelain paths are relative to the top of the checkout, not to `root`.
+        top = Path(_run_git(["rev-parse", "--show-toplevel"]) or root_path)
         dirty_lines = [
-            ln
-            for ln in status_out.split("\n")
-            if ln.strip() and not _is_own_transient(ln, root_path)
+            ln for ln in status_out.split("\n") if ln.strip() and not _is_own_transient(ln, top)
         ]
         provenance["dirty"] = bool(dirty_lines)
         if dirty_lines and scope.get("filters_disabled"):
@@ -556,7 +588,7 @@ def get_source_provenance(root: str | Path) -> dict[str, Any]:
 
     remote_url = _run_git(["config", "--get", "remote.origin.url"])
     if remote_url:
-        provenance["remote_url"] = sanitize_url(remote_url)
+        provenance["remote_url"] = _stored_remote_url(remote_url)
 
     return provenance
 
@@ -732,9 +764,15 @@ def verify_artifacts(outdir: str | Path) -> IntegrityReport:
         limits = manifest.get("limits_hit") or {}
         report.warnings.append(f"Index is marked incomplete due to resource limits: {limits}")
 
-    # Only what the build wrote: `--formats html` has no jsonl. No checksums: an old index.
-    sums = manifest.get("checksums")
-    listed = {str(k).rsplit("/", 1)[-1] for k in sums} if isinstance(sums, dict) else set()
+    # Only what the build wrote: `--formats html` has no jsonl. Neither list: an old index.
+    # `written` as well, so dropping a file's checksum does not drop the file from the check.
+    sums, written = manifest.get("checksums"), manifest.get("written")
+    listed = {
+        str(k).rsplit("/", 1)[-1]
+        for names in (sums, written)
+        if isinstance(names, dict | list)
+        for k in names
+    }
     for req in ("nodes.jsonl", "edges.jsonl", "chunks.jsonl"):
         if (not listed or req in listed) and not (agent_dir / req).exists():
             report.status = "partial"

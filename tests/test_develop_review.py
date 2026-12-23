@@ -477,14 +477,14 @@ def test_a_failed_ann_write_leaves_the_index_valid(
         raise OSError("disk full")
 
     monkeypatch.setattr(embed, "write_ann_index", full_disk)
-    with pytest.raises((OSError, SystemExit)):
-        main(["embed", "-o", str(mini_index)])
+    assert main(["embed", "-o", str(mini_index)]) == 1  # said in one line, no traceback
     assert verify_artifacts(mini_index).status == "valid"
 
 
 def test_a_cut_short_completion_is_not_used(monkeypatch) -> None:
     line = b'data: {"choices": [{"delta": {"content": "partial"}}]}\n'
-    monkeypatch.setattr(answer._OPENER, "open", lambda *a, **k: io.BytesIO(line * 5))
+    stop = b'data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}\n'
+    monkeypatch.setattr(answer._OPENER, "open", lambda *a, **k: io.BytesIO(line * 5 + stop))
     env = {"OPENAI_API_KEY": "made-up"}
     assert answer.hyde_query("why?", env=env) == "partial" * 5
     monkeypatch.setattr(answer, "MAX_ANSWER_CHARS", 10)

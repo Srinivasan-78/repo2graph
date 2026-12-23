@@ -20,6 +20,7 @@ from .bindings import (
     REF_LANGS,
     VALUE_KINDS,
     Bindings,
+    LocalNames,
     _finish_refs,
     _js_ref,
     _js_value_kind,
@@ -43,10 +44,10 @@ from .security import (
 )
 
 # Shared with graph._IMPORT_RE so the two readers of an import line cannot drift.
-PY_FROM_IMPORT_RE = re.compile(r"^from\s+(\.*[\w.]*)\s+import\s+([\w\s,*()]+)")
+PY_FROM_IMPORT_RE = re.compile(r"^from\s+(?=[\w.])(\.*(?:\w[\w.]*)?)\s+import\s+([\w\s,*()]+)")
 PY_IMPORT_RE = re.compile(r"^import\s+([\w\.,\s]+)")
 JAVA_IMPORT_RE = re.compile(r"import\s+(?:static\s+)?([\w\.\*]+)")
-RUBY_REQUIRE_RE = re.compile(r"""(?:require_relative|require|load)\s*\(?\s*['"]([^'"]+)['"]""")
+RUBY_REQUIRE_RE = re.compile(r"""(?:require_relative|require|load)\s*(?:\(\s*)?['"]([^'"]+)['"]""")
 
 
 class ParseError(RuntimeError):
@@ -457,7 +458,7 @@ LANG_CFG: dict[str, LangConfig] = {
             "type_definition": "type",
             "given_definition": "object",
         },
-        "call_types": {"call_expression"},
+        "call_types": {"call_expression", "instance_expression"},  # `new X()`
         "import_types": {"import_declaration"},
         "doc": "line",
     },
@@ -715,6 +716,9 @@ class Symbol:
     # names, and a class's attributes as `{name: hint}`.
     returns: str = ""
     attr_types: dict[str, str] = field(default_factory=dict)
+    # The line holding the name, where it is below `start_line` (annotations,
+    # modifiers or a return type on lines of their own); 0 otherwise.
+    name_line: int = 0
 
 
 def symbol_key(sym: Symbol) -> str:
@@ -1166,6 +1170,8 @@ def _callee_name(src: bytes, node: Node) -> str | None:
             fn = node.named_children[0]
         else:
             return None
+    if node.type == "instance_expression" and fn.type == "template_body":
+        return None  # Scala `new { ... }` names no type
     if node.type == "type_conversion_expression" and fn.type != "generic_type":
         return None  # Go `[]byte(x)`: a conversion; `util.Box[int](x)` is a call
     if node.type == "new_expression" and fn.type in ("primitive_type", "sized_type_specifier"):
@@ -1251,7 +1257,16 @@ def _receiver_of(src: bytes, node: Node) -> tuple[str, bool]:
         fn = node.child_by_field_name("type")
     if fn is None:
         return "", False
-    return _split_receiver_text(_text(src, _generic_callee(fn)).strip())
+    text = _text(src, _generic_callee(fn)).strip()
+    # C# `a?.M()`, `a?.B()?.M()`: the receiver sits outside the call, up the chain.
+    at, up = node, node.parent
+    while text.startswith(".") and up is not None:
+        if up.type == "conditional_access_expression" and up.named_child_count:
+            held = up.child_by_field_name("condition") or up.named_children[0]
+            if not held.start_byte <= at.start_byte < held.end_byte:
+                text = _text(src, held).strip() + text
+        at, up = up, up.parent
+    return _split_receiver_text(text)
 
 
 def _classify_receiver(
@@ -1458,11 +1473,12 @@ def _safe_import(raw: str, lang: str) -> str:
 
 
 # A string literal, or one cut off by a length cap (no closing quote).
-_LITERAL_RE = re.compile(r"""(["'`])(?:\\.|(?!\1)[^\\])*(\1|$)""")
+# The closer takes a lone last `\` too: failing there, every quote after it was rescanned.
+_LITERAL_RE = re.compile(r"""(["'`])(?:\\.|(?!\1)[^\\])*(\1|\\?$)""")
 
 
 # Rust: `'a` with no closing quote is a lifetime, not the start of a literal.
-_RUST_LITERAL_RE = re.compile(r"""(["`]|'(?![A-Za-z_]\w*(?![\w'])))(?:\\.|(?!\1)[^\\])*(\1|$)""")
+_RUST_LITERAL_RE = re.compile(r"""(["`]|'(?![A-Za-z_]\w*(?![\w'])))(?:\\.|(?!\1)[^\\])*(\1|\\?$)""")
 
 
 #: Below this a "secret" is a word that code repeats.
@@ -1564,8 +1580,11 @@ def _docstring(src: bytes, node: Node, lang: str, redact: bool = False) -> str:
                 return _clip(body_txt.strip(), 600, redact)
         return ""
     # otherwise: comment lines immediately above the definition, skipping attributes/annotations
+    # In HCL `attribute` is `x = y`, not an annotation: walking back over them gave a later
+    # local the comment of an earlier one, and was quadratic in a `locals` block.
+    skip = _COMMENT_TYPES if lang == "hcl" else _ATTR_OR_COMMENT_TYPES
     out, prev = [], node.prev_sibling
-    while prev is not None and prev.type in _ATTR_OR_COMMENT_TYPES:
+    while prev is not None and prev.type in skip:
         if prev.type in _COMMENT_TYPES:
             out.append(_text(src, prev))
         prev = prev.prev_sibling
@@ -2100,19 +2119,20 @@ _JS_STRING_OR_COMMENT_RE = re.compile(
     # template literal would rescan everything after it.
     # An unterminated string runs to the end for the same reason: each `\"` in a
     # long template literal would otherwise start a search for a closer.
-    r"""("(?:\\.|[^"\\])*(?:"|\Z)|'(?:\\.|[^'\\])*(?:'|\Z))|//[^\n]*|/\*.*?(?:\*/|\Z)""",
+    r"""("(?:\\.|[^"\\])*(?:"|\\?\Z)|'(?:\\.|[^'\\])*(?:'|\\?\Z))|//[^\n]*|/\*.*?(?:\*/|\Z)""",
     re.S,
 )
-_JS_NAMED_RE = re.compile(r"\{([^}]+)\}")
+# An unclosed `{` takes the rest (group 2 empty), so no later `{` rescans it.
+_JS_NAMED_RE = re.compile(r"\{([^}]+)(\}|\Z)")
 _JS_NAMESPACE_RE = re.compile(r"\*\s+as\s+(\w+)")
 _JS_DEFAULT_RE = re.compile(r"^import\s+(\w+)(?:\s*,|\s+from)")
-_JS_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
-_GO_IMPORT_RE = re.compile(r"""(?:(\w+|\.)\s+)?['"]([^'"]+)['"]""")
+_JS_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?(?:\*/|\Z)", re.S)
+_GO_IMPORT_RE = re.compile(r"""(?:((?<!\w)\w+|\.)\s+)?['"]([^'"]+)['"]""")
 _USING_PREFIX_RE = re.compile(r"^(?:using|use)\s+(?:function\s+|const\s+|static\s+)?")
 _CS_ALIAS_RE = re.compile(r"^(\w+)\s*=\s*([\w.\\]+)$")
 _PHP_ALIAS_RE = re.compile(r"^([\w.\\]+)\s+as\s+(\w+)$")
 _HCL_SOURCE_RE = re.compile(r'source\s*=\s*"([^"]+)"')
-_C_INCLUDE_RE = re.compile(r"""([<"])([^>"]+)[>"]""")
+_C_INCLUDE_RE = re.compile(r"""([<"])([^<>"]+)[>"]""")
 #: lang -> (regex, group holding the module) for `_one_module_detail`.
 _ONE_MODULE_RE: dict[str, tuple[re.Pattern[str], int]] = {
     "go": (_GO_IMPORT_RE, 2),
@@ -2259,9 +2279,10 @@ def _js_import_details(raw: str) -> list[ImportDetail]:
     m = _JS_MODULE_RE.search(uncommented)
     module = m.group(1) if m else ""
     named = _JS_NAMED_RE.search(raw)
+    named = named if named and named[2] else None
     names = _JS_COMMENT_RE.sub("", named.group(1)) if named else ""
     if names and not raw.lstrip().startswith(("import", "export")):
-        names = re.sub(r"\s*:\s*", " as ", names)  # `{ add: plus } = require(...)`
+        names = re.sub(r"(?<!\s)\s*:\s*", " as ", names)  # `{ add: plus } = require(...)`
     details = _named_imports(raw, names, module)
     ns = _JS_NAMESPACE_RE.search(raw)
     if ns:
@@ -2279,10 +2300,12 @@ def _jvm_import_details(raw: str) -> list[ImportDetail] | None:
     if not m:
         return None
     full = m.group(1)
+    renamed = re.match(r"\s+as\s+(\w+)", raw[m.end() :])  # Kotlin
+    alias = renamed[1] if renamed else None
     module, sep, name = full.rpartition(".")
     if not sep:
-        return [ImportDetail(raw=raw, module=full, name=None)]
-    return [ImportDetail(raw=raw, module=module, name=name)]
+        return [ImportDetail(raw=raw, module=full, name=None, alias=alias)]
+    return [ImportDetail(raw=raw, module=module, name=name, alias=alias)]
 
 
 def scala_import_paths(raw: str) -> list[tuple[str, str | None]]:
@@ -2454,7 +2477,7 @@ _C_MACRO_RES = (
     # Alone on its line, and not the continuation of a `#define`.
     re.compile(rb"(?<!\\\n)(?<!\\\r\n)^[ \t]*" + _MACRO + rb"[ \t]*(?=\r?$)", re.M),
     # A pragma-style call alone on its line: `FMT_PRAGMA_GCC(optimize("O1"))`.
-    re.compile(rb"^[ \t]*" + _MACRO + rb'\([^\r\n]*"[^\r\n]*\)[ \t]*(?=\r?$)', re.M),
+    re.compile(rb"^[ \t]*" + _MACRO + rb'\([^"\r\n]*"[^\r\n]*\)[ \t]*(?=\r?$)', re.M),
     # Before a declaration keyword, or between `class`/`struct` and the name.
     re.compile(
         rb"^[ \t]*" + _MACRO + rb"(?=[ \t]+(?:enum|class|struct|union|template|namespace)\b)", re.M
@@ -2471,7 +2494,35 @@ _C_MACRO_RES = (
 
 # Kotlin `object : X by delegate() {}`: the grammar gives up on the body after `by`, and
 # two of them in one function lose the enclosing class.
-_KOTLIN_DELEGATE_RE = re.compile(rb"(\bobject\s*:[^{}=\n]*?)(\bby\b[^{}\n]*?)(?=[ \t]*\{)")
+# One token each, so a header is read once however many `object :` or `by` it holds.
+_KOTLIN_DELEGATE_RE = re.compile(rb"\bobject\s*:|\bby\b|[{}=\n]")
+
+
+def _blank_delegates(source: bytes) -> bytes:
+    """`source` with the `by ...` of each `object : X by y {` header blanked."""
+    out: list[bytes] = []
+    done = 0
+    header = False  # after `object :`, with no `{`, `}`, `=` or newline since
+    by = -1  # where the header's first `by` starts
+    for m in _KOTLIN_DELEGATE_RE.finditer(source):
+        token = m.group()
+        if token == b"by":
+            if header and by < 0:
+                by = m.start()
+        elif token == b"=":
+            header = header and by >= 0  # `by lazy(x = 1)` is still the delegate
+        elif token in (b"{", b"}", b"\n"):
+            if token == b"{" and by >= 0:
+                end = m.start()
+                while source[end - 1] in b" \t":
+                    end -= 1
+                out += (source[done:by], _blank(source[by:end]))
+                done = end
+            header, by = False, -1
+        else:
+            header = True
+    out.append(source[done:])
+    return b"".join(out)
 
 
 def _blank(text: bytes) -> bytes:
@@ -2501,7 +2552,7 @@ def _preprocessor_variants(source: bytes, lang: str) -> Iterator[bytes]:
         yield _blank_conditionals(source, drop_else=False)
         yield _blank_conditionals(source, drop_else=True)
     elif lang == "kotlin":
-        yield _KOTLIN_DELEGATE_RE.sub(lambda m: m[1] + _blank(m[2]), source)
+        yield _blank_delegates(source)
     elif lang in ("c", "cpp"):
         for pattern in _C_MACRO_RES:
             source = pattern.sub(lambda m: _blank(m.group()), source)
@@ -2703,6 +2754,20 @@ def _import_statements(
     return [raw] if raw else []
 
 
+def _qualified_callee(node: Node, lang: str) -> Node | None:
+    """The namespaced name a PHP call or `new`, or a JS `new`, writes: `\\A\\f()`,
+    `new Lib\\A`, `new Sentry.Client()`."""
+    if lang == "php":
+        fn = node.child_by_field_name("function") or next(
+            (c for c in node.named_children if node.type == "object_creation_expression"), None
+        )
+        return fn if fn is not None and fn.type == "qualified_name" else None
+    if lang not in ("javascript", "typescript", "tsx") or node.type != "new_expression":
+        return None
+    fn = node.child_by_field_name("constructor")
+    return fn if fn is not None and fn.type == "member_expression" else None
+
+
 def _record_call(
     src: bytes,
     node: Node,
@@ -2710,6 +2775,7 @@ def _record_call(
     lang: str,
     self_names: frozenset[str],
     binds: Bindings,
+    local_names: LocalNames,
     redact: bool = False,
 ) -> None:
     callee = _callee_name(src, node)
@@ -2731,6 +2797,10 @@ def _record_call(
     }
     if node.type == "macro_invocation":
         detail["macro"] = True  # `m!()` may name a `macro_rules!`; `m()` never does
+    if recv_head == "" and (written := _qualified_callee(node, lang)) is not None:
+        detail["qualified"] = _safe_name(_text(src, written)[:200], redact)
+    if lang == "swift" and src[node.start_byte : node.start_byte + 1] == b".":
+        detail["implicit_member"] = True  # `.delay(1)`: a member of the expected type
     if (
         lang == "lua"
         and (target := node.child_by_field_name("name")) is not None
@@ -2738,10 +2808,18 @@ def _record_call(
     ):
         # Its own key: `receiver` stays "none", so name resolution is otherwise unchanged.
         detail["lua_table"] = _text(src, table)[:200]
+    elif (
+        recv_head == ""
+        and "macro" not in detail  # `vec![]` is no call of a local `vec`
+        and src[node.start_byte : node.start_byte + 1] not in (b".", b":")  # `.zz()`, `::zz()`
+        and node.type not in ("new_expression", "object_creation_expression")
+        and local_names.covers(callee, node.start_byte)
+    ):
+        detail["local"] = True  # calls that value, whatever else has the name
     owner.call_details.append(detail)
     binds.call(owner, detail, node)
     if node.type == "macro_invocation":
-        _record_macro_calls(src, node, owner, redact)
+        _record_macro_calls(src, node, owner, local_names, redact)
 
 
 _JSX_ELEMENTS = frozenset({"jsx_self_closing_element", "jsx_opening_element"})
@@ -2758,12 +2836,30 @@ def _is_component(src: bytes, node: Node) -> bool:
     return name is not None and _text(src, name).rpartition(".")[2][:1].isupper()
 
 
-def _record_macro_calls(src: bytes, node: Node, owner: Symbol, redact: bool = True) -> None:
+def _generic_opens(toks: list[Node]) -> dict[int, int]:
+    """Index of each `>`/`>>` -> the token that opened the outermost group it closes, in one
+    pass (a comparison's stray `>` closes nothing)."""
+    opens: list[int] = []
+    out: dict[int, int] = {}
+    for i, tok in enumerate(toks):
+        if tok.type in ("<", "<<"):
+            opens += [i] * len(tok.type)
+        elif tok.type in (">", ">>"):
+            for _ in tok.type:
+                if opens:
+                    out[i] = opens.pop()
+    return out
+
+
+def _record_macro_calls(
+    src: bytes, node: Node, owner: Symbol, local_names: LocalNames, redact: bool = True
+) -> None:
     """Calls inside a Rust macro's arguments (`assert_eq!(tokenize("a").len(), 1)`), which
     tree-sitter leaves as an unparsed token tree: `name(`, `path::name(`, `recv.name(`."""
     stack = [c for c in node.children if c.type == "token_tree"]
     while stack:
         toks = stack.pop().children
+        opens = _generic_opens(toks)
         for i, tok in enumerate(toks):
             if tok.type == "token_tree":
                 stack.append(tok)
@@ -2774,19 +2870,16 @@ def _record_macro_calls(src: bytes, node: Node, owner: Symbol, redact: bool = Tr
                 continue
             j = i
             head: list[str] = []
-            while (
-                j >= 2
-                and toks[j - 1].type in ("::", ".")
-                and toks[j - 2].type
-                in (
-                    "identifier",
-                    "self",
-                    "crate",
-                    "super",
-                )
-            ):
-                head[:0] = [_text(src, toks[j - 2]), toks[j - 1].type]
-                j -= 2
+            while j >= 2 and toks[j - 1].type in ("::", "."):
+                k = j - 2
+                if toks[j - 1].type == "::" and toks[k].type in (">", ">>"):
+                    # `Stack::<u8>::new`; -1 for `<T as Tr>::new`
+                    k = opens.get(k, -1)
+                    k -= 2 if k > 0 and toks[k - 1].type == "::" else 1
+                if k < 0 or toks[k].type not in ("identifier", "self", "crate", "super"):
+                    break
+                head[:0] = [_text(src, toks[k]), toks[j - 1].type]
+                j = k
             if not head and i >= 2 and toks[i - 1].type == ".":
                 # `Rect::square(1).scaled(2)`: a method on an expression, never a free fn.
                 # Redacted before the cut, as `_clip` does: `Client::new("ghp_...").send()`.
@@ -2799,6 +2892,8 @@ def _record_macro_calls(src: bytes, node: Node, owner: Symbol, redact: bool = Tr
                 "line": tok.start_point[0] + 1,
                 **_receiver_fields("".join(head[:-1]), sep == "::", frozenset({"self"}), "rust"),
             }
+            if not sep and local_names.covers(detail["name"], tok.start_byte):
+                detail["local"] = True
             owner.calls.append(detail["name"])
             owner.call_details.append(detail)
 
@@ -3061,6 +3156,36 @@ def _lua_table_name(src: bytes, field_node: Node) -> str | None:
     return None
 
 
+#: Subtrees before a declaration's name that may repeat it.
+_BEFORE_NAME = ("annotation", "attribute", "decorator", "modifiers", "comment", "type_parameters")
+
+
+def _name_line(src: bytes, node: Node, name: str) -> int:
+    """The 1-based line of the declared name inside the definition `node`, or 0."""
+    named = node.child_by_field_name("name")
+    if named is None:
+        # C and C++: `name` is at the end of the declarator chain.
+        named = node.child_by_field_name("declarator")
+        while named is not None:
+            inner = named.child_by_field_name("declarator") or named.child_by_field_name("name")
+            if inner is None:
+                break
+            named = inner
+    if named is not None and named.type != "parenthesized_declarator":
+        return named.start_point[0] + 1
+    # Grammars without a `name` field (Kotlin, ...): the first leaf spelling it.
+    wanted = name.rsplit(".", 1)[-1].encode("utf8", "surrogateescape")
+    stack = [node]
+    while stack:
+        cur = stack.pop()
+        if cur.child_count == 0:
+            if src[cur.start_byte : cur.end_byte] == wanted:
+                return cur.start_point[0] + 1
+        elif not any(kind in cur.type for kind in _BEFORE_NAME):
+            stack.extend(reversed(cur.children))
+    return 0
+
+
 def _new_symbol(
     src: bytes,
     node: Node,
@@ -3118,6 +3243,9 @@ def _new_symbol(
         bases=bases_list,
         base_details=base_details,
     )
+    line = _name_line(src, node, name)
+    if line > start_line:
+        sym.name_line = line
     if lang in BINDING_LANGS:
         ret = node.child_by_field_name("return_type")
         if ret is not None:
@@ -3218,6 +3346,7 @@ def parse_source(
     want_fw = frameworks and lang in FRAMEWORK_LANGS
     ref_of = _py_ref if lang == "python" else _js_ref
     binds = Bindings(source, lang)
+    local_names = LocalNames(tree.root_node, lang)
     importing = import_types | _IMPORTS_BY_TEXT.get(lang, set())
     # Ruby `helper`: (caller, identifier or None for an alias, name, line).
     bare: list[tuple[Symbol, Node | None, str, int]] = []
@@ -3253,9 +3382,8 @@ def parse_source(
             )
         if owner is not None and _is_call(source, node, call_types):
             # File-scope calls produce no edge, so are not recorded.
-            _record_call(
-                source, node, owner, lang, go_self.get(id(owner), frozenset()), binds, redact
-            )
+            self_names = go_self.get(id(owner), frozenset())
+            _record_call(source, node, owner, lang, self_names, binds, local_names, redact)
         binds.visit(ntype, node, owner)
         if rs is not None and owner is not None:
             ref_of(source, node, owner, rs)
@@ -3369,7 +3497,8 @@ class ChunkedParsedFile(ParsedFile):
 # Bump whenever extraction output or a cache entry's shape changes: an older
 # cache is ignored wholesale, never half-read, so an incremental build can never
 # differ from a full one. The per-version history is in git.
-PARSE_CACHE_FORMAT = 39  # 39: what redacting a whole file finds leaves every parsed string, HCL block names never take strings from a block's body, line-based redaction rules for config, data and document files, C array secrets, Jenkins parameter and Jinja defaults, SDK SecureString, wrapped kubernetes_secret maps, secrets passed by position (password fields, hash, HMAC and account calls), vendor-prefixed tokens, pairs, paren-less calls, decorated literals, comparisons, annotations, column defaults and getter bodies; 38: redaction of dotted and XML qualified keys, kubernetes_secret maps, camelCase flags, more secret-store commands, commented JWT calls; 37: redaction of qualified key names, #define, Terraform secret blocks, JWT calls, secret-manager commands, test Stripe keys, DSN passwords with @; 36: redaction of any secret-named flag, XML name/value attributes, Windows setters, pipes into secret stores, more escapes; 35: structural secret redaction (defaults, YAML subtrees, escaped tokens); 34: Kotlin `object : X by y() {}` reparse; 33: Rust lifetimes are no literal when redacting; 32: C++ `new X()` is a call of `X`; 31: C macro end_line; 30: string literals emptied in receiver heads, bases and other call facts; tokens inside names redacted; 29: preprocessor-blanked reparse (Swift/C# #if, C/C++ export macros), no keyword names; 28: default exports, TS ambient, PHP ?->, Ruby bare calls/DSL, @overload; 27: review round 3 (Swift extension kind; Rust generic impl names, type/union/macro_rules; C macros, `a::b` namespaces; Go/TS/Rust method signatures; Go func vars; Scala type/given); 26: route paths redacted, more secret rules; 25: review round 2 extraction (C/C++ operators, includes, typedefs; C# ctors, enums, members; PHP traits, enums, grouped use, include; Ruby mixins; Bash source; Swift init, protocols, modules; Java/Kotlin/Scala imports, annotations, Scala defs, Lua assigned functions); 24: 23's restriction undone (it dropped `got.extend` and zod's `inst._zod.parse`); 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
+# Also in 39: imports and literals of malformed input (unclosed quotes and comments) are read once.
+PARSE_CACHE_FORMAT = 39  # 39: what redacting a whole file finds leaves every parsed string, HCL block names never take strings from a block's body, HCL docstrings no longer cross an earlier attribute; the line of a symbol's name when below its first line; Scala `new X()` is a call of `X`, Kotlin `import a.b as c` records its alias, PHP calls and JS `new` record a namespaced name as written, C# `a?.M()` records its receiver, Swift `.x()` is marked an implicit member, line-based redaction rules for config, data and document files, `local` on a call of a declared local (compiled languages), Rust turbofish qualifiers inside macros, redaction of C array secrets, Jenkins parameter and Jinja defaults, SDK SecureString, wrapped kubernetes_secret maps, secrets passed by position (password fields, hash, HMAC and account calls), vendor-prefixed tokens, pairs, paren-less calls, decorated literals, comparisons, annotations, column defaults and getter bodies; 38: redaction of dotted and XML qualified keys, kubernetes_secret maps, camelCase flags, more secret-store commands, commented JWT calls; 37: redaction of qualified key names, #define, Terraform secret blocks, JWT calls, secret-manager commands, test Stripe keys, DSN passwords with @; 36: redaction of any secret-named flag, XML name/value attributes, Windows setters, pipes into secret stores, more escapes; 35: structural secret redaction (defaults, YAML subtrees, escaped tokens); 34: Kotlin `object : X by y() {}` reparse; 33: Rust lifetimes are no literal when redacting; 32: C++ `new X()` is a call of `X`; 31: C macro end_line; 30: string literals emptied in receiver heads, bases and other call facts; tokens inside names redacted; 29: preprocessor-blanked reparse (Swift/C# #if, C/C++ export macros), no keyword names; 28: default exports, TS ambient, PHP ?->, Ruby bare calls/DSL, @overload; 27: review round 3 (Swift extension kind; Rust generic impl names, type/union/macro_rules; C macros, `a::b` namespaces; Go/TS/Rust method signatures; Go func vars; Scala type/given); 26: route paths redacted, more secret rules; 25: review round 2 extraction (C/C++ operators, includes, typedefs; C# ctors, enums, members; PHP traits, enums, grouped use, include; Ruby mixins; Bash source; Swift init, protocols, modules; Java/Kotlin/Scala imports, annotations, Scala defs, Lua assigned functions); 24: 23's restriction undone (it dropped `got.extend` and zod's `inst._zod.parse`); 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
 
 
 def cache_entry(
@@ -3409,7 +3538,7 @@ def cache_entry(
                 {
                     k: v
                     for k, v in asdict(s).items()
-                    if k not in ("refs", "frameworks", "returns", "attr_types") or v
+                    if k not in ("refs", "frameworks", "returns", "attr_types", "name_line") or v
                 }
                 for s in pf.symbols
             ],

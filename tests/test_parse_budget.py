@@ -134,9 +134,7 @@ def test_an_in_process_parse_over_budget_is_discarded_too(tmp_path, monkeypatch)
     real = graph_mod._read_and_parse
 
     def slow(item):
-        # Sleep well past the budget: Windows' monotonic clock ticks every
-        # ~15 ms, so a near-zero budget alone can measure a real parse as 0 s.
-        time.sleep(0.2)
+        _burn(0.2)
         return real(item)
 
     monkeypatch.setattr(graph_mod, "_read_and_parse", slow)
@@ -145,6 +143,22 @@ def test_an_in_process_parse_over_budget_is_discarded_too(tmp_path, monkeypatch)
     assert read is not None and read[2].parse_skipped == TIMEOUT and read[2].symbols == []
     ((_, _, read),) = parse_all([("small.py", p)], 1, BuildConfig())
     assert read[2].parse_skipped == "" and read[2].symbols
+
+
+def test_an_in_process_parse_that_only_waited_is_kept(tmp_path, monkeypatch):
+    from repo2graph import graph as graph_mod
+
+    p = tmp_path / "small.py"
+    p.write_text("def f():\n    return 1\n", encoding="utf8")
+    real = graph_mod._read_and_parse
+
+    def waited(item):
+        time.sleep(0.3)
+        return real(item)
+
+    monkeypatch.setattr(graph_mod, "_read_and_parse", waited)
+    ((_rel, _lang, read),) = parse_all([("small.py", p)], 1, BuildConfig(parse_timeout=0.2))
+    assert read is not None and not read[2].parse_skipped and read[2].symbols
 
 
 def test_cli_flag_reaches_the_build(tmp_path, capsys):
@@ -163,10 +177,19 @@ def test_cli_flag_reaches_the_build(tmp_path, capsys):
 # ---------- the supervisor itself ----------
 
 
+def _burn(seconds):
+    """Use `seconds` of this process's CPU, however long that takes on the clock."""
+    end = time.process_time() + seconds
+    while time.process_time() < end:
+        pass
+
+
 def _work(item):
     kind, value = item
     if kind == "sleep":
         time.sleep(value)
+    elif kind == "spin":
+        _burn(value)
     elif kind == "exit":
         os._exit(3)  # a worker that dies under its file, like a parser crash
     elif kind == "mem":
@@ -203,7 +226,8 @@ HUNG_S = 300
 ABANDONED_WITHIN_S = 120
 
 
-def test_supervisor_names_the_item_that_hung_or_died_and_keeps_order():
+def test_supervisor_names_the_item_that_hung_or_died_and_keeps_order(monkeypatch):
+    monkeypatch.setattr(parsepool, "WALL_BACKSTOP_MIN_S", 2.0)  # the sleeper uses no CPU
     items = [("ok", 0), ("sleep", HUNG_S), ("ok", 2), ("exit", 0), ("ok", 4), ("ok", 5)]
     started = time.monotonic()
     got = supervised_map(_work, items, 2, 0.5, _init)
@@ -214,6 +238,18 @@ def test_supervisor_names_the_item_that_hung_or_died_and_keeps_order():
     # The real contract: the hung item reports TIMEOUT rather than its own
     # return value, which it could not do if the supervisor had sat through it.
     assert [g if isinstance(g, str) else g[0] for g in got] == [0, TIMEOUT, 2, CRASH, 4, 5]
+
+
+def test_the_budget_is_cpu_time_not_time_on_the_clock():
+    # Waiting three budgets on the clock is what a loaded machine does to a normal file.
+    got = supervised_map(_work, [("sleep", 1.5), ("ok", 1)], 2, 0.5, _init)
+    assert [g if isinstance(g, str) else g[0] for g in got] == [1.5, 1]
+
+
+def test_a_parse_that_keeps_the_cpu_busy_is_stopped():
+    items = [("spin", HUNG_S), ("ok", 1)]
+    got = supervised_map(_work, items, 2, 0.5, _init)
+    assert [g if isinstance(g, str) else g[0] for g in got] == [TIMEOUT, 1]
 
 
 def test_supervisor_without_a_time_budget_waits():

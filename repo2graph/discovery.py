@@ -12,6 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from . import safeio
 from .events import diagnostic
 from .integrity import run_git
 from .parse import (
@@ -38,9 +39,8 @@ def _is_index_dir(d: Path) -> bool:
             return False
         import json
 
-        with open(manifest, encoding="utf8", errors="replace") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError):
+        data = json.loads(safeio.read_text(manifest) or "")
+    except (OSError, ValueError, RecursionError):
         return False
     return isinstance(data, dict) and str(data.get("format", "")).startswith(INDEX_MARKER_FORMAT)
 
@@ -79,16 +79,17 @@ def _walk_files(
     unlisted: list[OSError] = []
     files = []
     pruned = 0
-    for dirpath, dirnames, filenames in os.walk(root, onerror=unlisted.append):
+    for dirpath, dirnames, filenames in _walk(os.fspath(root), unlisted):
         dirpath_p = Path(dirpath)
         pruned += sum(1 for d in dirnames if d in skip_set and not d.startswith("."))
         # Exclude skip_dirs and submodules (.git inside subdirectories) so walk matches git discovery (W14).
         # os.path.exists, not Path.exists: before 3.14 the latter raises on a directory
-        # that cannot be searched, where the walk should count it via `onerror` instead.
+        # that cannot be searched, where the walk should count it as unlisted instead.
         dirnames[:] = [
             d
             for d in dirnames
             if d not in skip_set
+            and not os.path.islink(os.path.join(dirpath, d))
             and not _is_dir_link(os.path.join(dirpath, d))
             and not os.path.exists(os.path.join(dirpath, d, ".git"))
             and not os.path.exists(os.path.join(dirpath, d, "pyvenv.cfg"))
@@ -103,6 +104,29 @@ def _walk_files(
     return files
 
 
+def _walk(top: str, unlisted: list[OSError]) -> Iterator[tuple[str, list[str], list[str]]]:
+    """Top-down `os.walk`, on a stack of its own: before 3.12 `os.walk` recurses per
+    level and a tree 1000 deep raised RecursionError. The caller prunes `dirnames`."""
+    stack = [top]
+    while stack:
+        dirpath = stack.pop()
+        dirnames: list[str] = []
+        filenames: list[str] = []
+        try:
+            with os.scandir(dirpath) as entries:
+                for entry in entries:
+                    try:
+                        is_dir = entry.is_dir()
+                    except OSError:
+                        is_dir = False
+                    (dirnames if is_dir else filenames).append(entry.name)
+        except OSError as exc:
+            unlisted.append(exc)
+            continue
+        yield dirpath, dirnames, filenames
+        stack.extend(os.path.join(dirpath, d) for d in reversed(dirnames))
+
+
 def _is_dir_link(path: str) -> bool:
     """A Windows junction or directory symlink, which the walk never enters.
 
@@ -110,7 +134,7 @@ def _is_dir_link(path: str) -> bool:
     junction loop never ends. 0x20000000 is the name-surrogate bit.
     """
     if os.name != "nt":
-        return False  # os.walk already stays out of symlinked directories
+        return False  # the walk already stays out of symlinked directories
     try:
         return bool(getattr(os.lstat(path), "st_reparse_tag", 0) & 0x20000000)
     except OSError:
@@ -484,9 +508,14 @@ def _drop_linked_out(
     linked: dict[Path, bool] = {root: False}
 
     def _linked(folder: Path) -> bool:
-        if folder not in linked:
-            linked[folder] = _linked(folder.parent) or _is_dir_link(str(folder))
-        return linked[folder]
+        pending = []
+        while folder not in linked:  # a loop, not recursion: a tree can be 1000 deep
+            pending.append(folder)
+            folder = folder.parent
+        hit = linked[folder]
+        for below in reversed(pending):
+            hit = linked[below] = hit or _is_dir_link(str(below))
+        return hit
 
     kept = []
     for rp, abspath in candidates:

@@ -36,7 +36,8 @@ _PYTEST_CONFIGS = frozenset(
 )
 _SETUP_KEYS = ("setupFiles", "setupFilesAfterEnv", "globalSetup", "globalTeardown")
 _PATH_KEYS = ("modulePaths", "moduleDirectories", "roots")
-_STRING_RE = re.compile(r"""(['"`])((?:\\.|(?!\1)[^\\\n])*)\1""")
+# Not after a `\`: in `"\"\"\"..` with no closer, each quote rescanned the rest.
+_STRING_RE = re.compile(r"""(?<!\\)(['"`])((?:\\.|(?!\1)[^\\\n])*)\1""")
 _STR = r"""(?:'[^'\n]*'|"[^"\n]*")"""
 #: Ways a config spells a path beside itself.
 _PATH_CALL_RE = re.compile(
@@ -299,6 +300,7 @@ class _JsConfig:
         self.folder = posixpath.dirname(rel)
         self.data: Any = None
         self.text = ""
+        self.base = self.folder
         src = _source(root, rel) or ""
         if rel.endswith(".json"):
             try:
@@ -508,7 +510,7 @@ _NOT_LOADED_KEYS = frozenset(
 )
 _NOT_LOADED_RE = re.compile(rf"\b(?:{'|'.join(sorted(_NOT_LOADED_KEYS))})\b['\"]?\s*:\s*")
 _DJANGO_RE = re.compile(
-    r"""(?:DJANGO_SETTINGS_MODULE['"]?\s*[\]),=:]+|--ds[= ])\s*=?\s*['"]?([A-Za-z_][\w.]*)"""
+    r"""(?:DJANGO_SETTINGS_MODULE['"]?\s*[\]),=:]+|--ds[= ])\s*(?:=\s*)?['"]?([A-Za-z_][\w.]*)"""
 )
 _PHP_BOOTSTRAP_RE = re.compile(r"""\bbootstrap\s*=\s*["']([^"']+)["']""")
 _PHPUNIT_CONFIGS = ("phpunit.xml", "phpunit.xml.dist", "phpunit.dist.xml")
