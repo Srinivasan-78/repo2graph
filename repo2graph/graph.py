@@ -432,6 +432,8 @@ def _constructed_type(head: str) -> str:
     """The class a receiver expression visibly constructs: `new A<T>(x)`, `A{}`, `A.new`."""
     if head.startswith("(new "):  # PHP, Java: `(new A())->m()`
         head = head[1:-1]
+        if re.fullmatch(r"new\s+[\w\\]+", head):  # PHP `(new A)`
+            head += "()"
     flat, n = head, 1
     while n:  # empty every argument list, innermost first
         flat, n = re.subn(
@@ -2849,6 +2851,9 @@ class _CallResolver:
                 self._receiver_memo[key] = held, False
         if key not in self._receiver_memo:
             types, borrowed = {_constructed_type(head)}, False
+            if factory := re.fullmatch(r"\$this->(\w+)\(\)", head):  # PHP `$this->make()->m()`
+                span = sym.start_line, sym.end_line
+                types.add(self._returned_type(factory[1], "this", "", keep, rel, span))
             if self.parsed[rel].lang == "rust":
                 head, unwrapped = _RUST_UNWRAPPING_RE.subn("", head)
                 if unwrapped:  # `m.lock().unwrap().get_mut()` is past the wrapper
@@ -3536,6 +3541,7 @@ class _CallResolver:
                 _constructed_type(head)
                 or (ruby and head == "self.class")
                 or re.fullmatch(r"(?:[$@]?\w+(?:\.|->))?[$@]?\w+", head)
+                or re.fullmatch(r"\$this->\w+\(\)", head)
             ):
                 return [], False
             found, far = self._receiver_types(rel, head, sym, _wrappers_owning(callee))
@@ -6089,6 +6095,12 @@ class _CallResolver:
         choice = None
         unproven = False
         sites = facts.details.get(callee, [])
+        sites = facts.details.get(callee, [])
+        if len(sites) > 1:
+            # A call into a package (`Ext::build()`) says nothing about its neighbour `$x->build()`.
+            inside = [cd for cd in sites if not self._outside_receiver(rel, cd)]
+            if inside and len(inside) < len(sites):
+                facts = facts._replace(details={**facts.details, callee: inside})
         lang = getattr(self.parsed.get(rel), "lang", None)
         if lang == "lua":
             all_cands, choice, unproven = self._lua_choice(rel, sym, callee, sites, all_cands)

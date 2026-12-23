@@ -1285,6 +1285,7 @@ def _load_commonjs(
             found[key].add(lhs)
         elif key == "=" and code.startswith("{", at):
             _cjs_object(_object_members(code, at), member, symbols, defs, found, forwards)
+    aliases |= set(found.get("=", ()))  # .. or before `module.exports = api`
     for alias in aliases:  # `api.f = ..` after `const api = module.exports = {}`
         for m in re.finditer(rf"^{re.escape(alias)}\.([\w$]+)\s*=(?![=>])[ \t]*", code, re.M):
             named = _CJS_NAME_RE.match(code, m.end())

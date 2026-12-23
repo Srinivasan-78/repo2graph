@@ -1,6 +1,7 @@
 """Graph edges for dynamic languages: shadowed receivers, PHP aliased bases, Ruby `super`,
 CommonJS exports, and bare calls of defs that are out of scope."""
 
+import re
 import textwrap
 from pathlib import Path
 
@@ -788,3 +789,70 @@ def test_crlf_line_endings_give_the_same_edges(tmp_path, files):
             sorted((e["src"], e["dst"], e.get("confidence")) for e in build(root, jobs=1).edges)
         )
     assert got[0] == got[1]
+
+
+@pytest.mark.parametrize(
+    "name, text",
+    [
+        (
+            "a.php",
+            "<?php\nfunction run($args) {\n  $h = new class(Level::Debug, false) extends Base {\n"
+            "    public function w($r) { return $r->data; }\n  };\n  $args[0]($h);\n"
+            "  (function () { $this->format = 1; })();\n}\n",
+        ),
+        (
+            "a.go",
+            "package a\nfunc run(cmdVar string) {\n\tfunc() {\n\t\tcmd.Hidden = false\n\t}()\n"
+            "\ttable[cmd.Name](1)\n}\n",
+        ),
+        ("a.js", "function run(app, key) {\n  app[key]('/x');\n  app['a.b'](1);\n}\n"),
+        ("a.py", "def run(filters):\n    filters['my.reverse']('a')\n    f('a.b')()\n"),
+    ],
+    ids=["php", "go", "js", "py"],
+)
+def test_an_external_name_is_never_source_text(tmp_path, name, text):
+    names = {dst for _, dst in _edges_of(edges(tmp_path, {name: text}), "CALLS_EXTERNAL")}
+    assert not [n for n in names if re.search(r"""[\s"'()\[\]{}]""", n.removeprefix("external:"))]
+
+
+def test_a_python_generic_call_calls_the_class(tmp_path):
+    files = {
+        "m.py": "class Box:\n    pass\n",
+        "a.py": "from m import Box\ndef run():\n    Box[int]()\n",
+    }
+    assert _edges_of(edges(tmp_path, files)) == {("a.py::run", "m.py::Box"): 1.0}
+
+
+def test_an_external_call_is_no_evidence_for_the_local_one_beside_it(tmp_path):
+    files = {
+        "z/Model.php": "<?php namespace Z;\nclass Client { public static function build(){} }\n",
+        "a.php": "<?php namespace App;\nuse Ext\\{Client, Log};\n"
+        "function run(Client $c) { $c->build(); Client::build(); }\n",
+    }
+    assert all(conf < 1.0 for conf in _edges_of(edges(tmp_path, files)).values())
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["(new Client)->m();", "$this->make()->m();"],
+    ids=["new-without-parentheses", "factory-chain"],
+)
+def test_a_php_receiver_built_in_place_is_typed(tmp_path, body):
+    files = {
+        "lib/Client.php": "<?php namespace App;\nclass Client { public function m(){} }\n",
+        "lib/Z.php": "<?php namespace Zed;\nclass Z { public function m(){} }\n",
+        "a.php": "<?php namespace App;\nclass U {\n  function make(): Client {\n"
+        "    return new Client();\n  }\n  function run() {\n    " + body + "\n  }\n}\n",
+    }
+    got = _edges_of(edges(tmp_path, files))
+    assert got[("a.php::U.run", "lib/Client.php::Client.m")] == 1.0
+    assert ("a.php::U.run", "lib/Z.php::Z.m") not in got
+
+
+def test_members_assigned_before_the_object_is_exported(tmp_path):
+    files = {
+        "lib/mod.js": "var api = {};\napi.f = function(){};\nmodule.exports = api;\n",
+        "main.js": "const m = require('./lib/mod');\nfunction run(){ m.f() }\n",
+        "zz/o.js": "export function f(){}\n",
+    }
+    assert _edges_of(edges(tmp_path, files)) == {("main.js::run", "lib/mod.js::api.f"): 1.0}
