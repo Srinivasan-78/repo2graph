@@ -1437,6 +1437,28 @@ def _words(root: Any, path: str) -> frozenset[str]:
     return frozenset(re.findall(r"\w+", _source(root, path) or ""))
 
 
+def _static_ctor(index: Any, nid: str, root: Any) -> bool:
+    """A C# `static Sq() {...}`: it runs before the type's first use, static or not."""
+    node = index.store.node(nid) or {}
+    path = str(node.get("path") or "").replace("\\", "/")
+    owner, _, meth = str(node.get("qualname") or "").rpartition(".")
+    if not (path.endswith(".cs") and meth and meth == owner.rpartition(".")[2]):
+        return False
+    lines = (_source(root, path) or "").splitlines()
+    body = "\n".join(lines[int(node.get("start_line") or 1) - 1 : node.get("end_line")])
+    return bool(re.search(rf"\bstatic\s+(?:(?:unsafe|extern)\s+)*{re.escape(meth)}\s*\(", body))
+
+
+def _static_property(index: Any, nid: str) -> bool:
+    """A C# `static int Limit { get; } = 10;`: a symbol of its own, read as `Sq.Limit`."""
+    node = index.store.node(nid) or {}
+    return (
+        node.get("kind") == "property"
+        and str(node.get("path") or "").endswith(".cs")
+        and re.search(r"\bstatic\b", str(node.get("signature") or "")) is not None
+    )
+
+
 def _load_time_members(index: Any, near: set[str], root: Any) -> set[str]:
     """Every member of a class built at load time (`CONF = Conf()`, `static final Conf
     INSTANCE = new Conf()`, an enum constant, a Kotlin `object`) when an edit reaches its
@@ -1457,7 +1479,7 @@ def _load_time_members(index: Any, near: set[str], root: Any) -> set[str]:
         else:
             continue
         n = re.escape(name)
-        if not name or not re.search(
+        if not _static_ctor(index, nid, root) and not re.search(
             rf"(?m)^[A-Za-z_]\w*[ \t]*=[ \t]*{n}\(|\bstatic\b[^\n;=]*=[ \t]*new[ \t]+{n}[ \t]*[(<]"
             rf"|^[ \t]*(?:(?:public|internal|private|data)[ \t]+)*(?:object|enum(?:[ \t]+class)?)[ \t]+{n}\b",
             _source(root, path) or "",
@@ -1797,6 +1819,49 @@ def _uncalled_go_functions(walk: _TestWalk) -> list[str]:
     return sorted(out)
 
 
+def _go_init_tests(index: Any, walk: _TestWalk) -> set[str]:
+    """The tests of each package whose `init` was reached, and of its transitive
+    importers: `init` runs on import, so no call edge leads from it to a test."""
+    queue = []
+    for nid in walk.visited:
+        node = walk.index.store.node(nid) or {}
+        path = str(node.get("path") or "").replace("\\", "/")
+        if (
+            node.get("kind") == "function"
+            and node.get("name") == "init"
+            and path.endswith(".go")
+            and not is_test_path(path)
+        ):
+            queue.append(path.rpartition("/")[0])
+    if not queue:
+        return set()
+    by_folder: dict[str, list[str]] = defaultdict(list)
+    for nid in index.nodes:
+        if nid.startswith("file:") and nid.endswith(".go"):
+            by_folder[nid[5:].rpartition("/")[0]].append(nid[5:])
+    seen: set[str] = set()
+    out: set[str] = set()
+    while queue:
+        folder = queue.pop()
+        if folder in seen:
+            continue
+        seen.add(folder)
+        for f in by_folder.get(folder, ()):
+            if f.endswith("_test.go"):
+                out.add(f)
+            for e in walk.reverse_edges.get(f"file:{f}", ()):
+                if e.get("type") != "IMPORTS":
+                    continue
+                src = str(e.get("src") or "").removeprefix("file:")
+                if src.endswith("_test.go"):  # nothing imports a test: stop at its folder
+                    out.update(
+                        t for t in by_folder[src.rpartition("/")[0]] if t.endswith("_test.go")
+                    )
+                else:
+                    queue.append(src.rpartition("/")[0])
+    return out
+
+
 #: Languages whose files share a namespace with no import naming each other.
 _NAMESPACE_EXTS = frozenset({"cs", "go", "java", "kt", "kts", "scala", "swift"})
 #: The end of a definition's parameter list: `):`, `) -> T:`, `) {`.
@@ -1890,17 +1955,19 @@ _TYPE_KINDS = frozenset(
 )
 
 
-def _class_attr_readers(index: Any, walk: _TestWalk, near: set[str]) -> set[str]:
-    """Code reading a member of an edited type whose methods are untouched (`Cfg.MAX`,
+def _class_attr_readers(index: Any, walk: _TestWalk, near: set[str], root: Any) -> set[str]:
+    """Code reading a member of an edited type (`Cfg.MAX`,
     `Color.Red`, `Cfg::LIMIT`): an edit to the type's body changes what it reads, and an
     attribute read leaves no edge. Looked for where the type can be named, and for Java and
-    Kotlin in every file of its package (`src/test/...` shares the package of `src/main/...`)."""
-    types = [
-        n
+    Kotlin in every file of its package (`src/test/...` shares the package of `src/main/...`).
+    C# `using A;` names no file, so every `.cs` file is searched; an edited static
+    constructor or static property counts as an edit to the type's body."""
+    built = {
+        n.rpartition(".")[0]
         for n in near
-        if (index.store.node(n) or {}).get("kind") in _TYPE_KINDS
-        and not any(m.startswith(n + ".") for m in near)
-    ]
+        if _static_ctor(index, n, root) or _static_property(index, n)
+    }
+    types = [n for n in near | built if (index.store.node(n) or {}).get("kind") in _TYPE_KINDS]
     if not types:
         return set()
     by_path: dict[str, list[Record]] = defaultdict(list)
@@ -1914,7 +1981,9 @@ def _class_attr_readers(index: Any, walk: _TestWalk, near: set[str]) -> set[str]
         if not name:
             continue
         scope = _value_scope(index, walk, by_path, path)
-        if path.endswith((".java", ".kt")):
+        if path.endswith(".cs"):
+            scope |= {f for f in by_path if f.endswith(".cs")}
+        elif path.endswith((".java", ".kt")):
             pkg = re.sub(r"^(?:.*?/)?(?:java|kotlin)/", "", path.rpartition("/")[0])
             scope |= {
                 f
@@ -3750,7 +3819,7 @@ def find_affected_tests(
     reasons_early += _alias_imports(index, walk, spans, repo_path or index.repo_root)
     raw = _value_users(index, walk, near, repo_path or index.repo_root)
     raw |= _load_time_members(index, near, repo_path or index.repo_root)
-    raw |= _class_attr_readers(index, walk, near)
+    raw |= _class_attr_readers(index, walk, near, repo_path or index.repo_root)
     raw |= _dynamic_importers(index, near)
     if users := {u for u in raw if u.startswith("file:")} | (raw - walk.visited):
         # Module code holds it (`HANDLERS = {"up": fmt}`): what imports that file reads it.
@@ -3787,6 +3856,7 @@ def find_affected_tests(
     for t in _tests_naming_classes(index, walk, near, root) | url_tests:
         walk.record_test_path(t)
     walk.tests.update(_rust_mod_users(index, walk))
+    walk.tests.update(_go_init_tests(index, walk))
 
     walk.tests.update(_doctest_modules(walk, spans))
     reasons_early += _framework_reasons(index, walk, spans, module_level, root)
