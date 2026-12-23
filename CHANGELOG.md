@@ -148,6 +148,13 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 #### Call graph and symbols
 
+- Java, Kotlin and Scala imports no longer bring a same-named nested type into reach, and `this.m()`
+  next to `m()` links the base's `m`, not another class's. A Java method named like its class is
+  linked.
+- Swift `.x()` is no longer read as `self.x()`, and is a guess when it names an instance method;
+  `.init(..)` is a guess unless it is `self = .init(..)`.
+- A C++ member below a `friend class` line is no friend function, a Go call on the type that declares
+  the method stays certain, and a JavaScript function assigned twice under one name counts once.
 - A name binds only what the source can reach: no link to another class's method, another file's
   private or unexported symbol, a test's local function, or a repository namesake of an external
   import or runtime global (`JSON.parse`, `dataclasses.asdict`, `std::`). A call through a
