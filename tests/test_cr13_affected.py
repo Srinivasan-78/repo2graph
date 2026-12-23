@@ -6,6 +6,9 @@ from __future__ import annotations
 import pytest
 from test_cr7_tw import _affected
 
+from repo2graph.imports import import_targets
+from repo2graph.parse import parse_import_details
+
 TEST = ["tests/test_it.py"]
 
 CALLBACK = {
@@ -227,3 +230,99 @@ def test_import_clauses_are_read_whole(src, names):
     from repo2graph.graphdiff import _JS_BOUND_RE
 
     assert next(_JS_BOUND_RE.finditer(src))["clause"] == names
+
+
+JEST = {
+    "jest.config.js": "module.exports = { testRegex: 'checks/.*\\\\.ts$' };\n",
+    "src/core.ts": "export function price(x: number) {\n  return x * 2;\n}\n",
+    "checks/core.ts": ("import { price } from '../src/core';\nit('p', () => {\n  price(1);\n});\n"),
+}
+
+
+def test_a_jest_test_regex_that_can_be_read_is_applied(tmp_path):
+    res = _affected(tmp_path, JEST, "src/core.ts", "x * 2", "x * 3")
+    assert res["affected_tests"] == ["checks/core.ts"]
+    assert "test patterns" not in res["incomplete_reason"]
+
+
+def test_an_import_attribute_names_no_module():
+    raw = "import p from './package.json' with { type: 'json' };"
+    assert import_targets(raw, "typescript") == ["./package.json"]
+    assert [d.module for d in parse_import_details(raw, "typescript")] == ["./package.json"]
+
+
+def test_a_skipped_guess_from_a_reached_caller_does_not_flag(tmp_path):
+    files = {
+        "lib/bag.py": (
+            "class Bag:\n    def get(self, k):\n        return k\n\n\n"
+            "class Box:\n    def get(self, k):\n        return k\n"
+            + "".join(
+                f"\n\nclass C{i}:\n    def get(self, k):\n        return k\n" for i in range(12)
+            )
+        ),
+        "lib/use.py": (
+            "from lib.bag import Bag\n\n\ndef read(d):\n    Bag().get(1)\n    return d.get(2)\n"
+        ),
+        "tests/test_it.py": "from lib.use import read\n\n\ndef test_it():\n    read({})\n",
+    }
+    res = _affected(
+        tmp_path, files, "lib/bag.py", "return k\n\n\nclass Box", "return [k]\n\n\nclass Box"
+    )
+    assert res["affected_tests"] == TEST
+    assert "shadowed builtin" not in res["incomplete_reason"]
+
+
+def test_a_test_file_the_index_does_not_hold_is_selected(tmp_path):
+    files = {
+        "lib/core.js": "export function price(x) {\n  return x * 2;\n}\n",
+        # A dotenv-like name: discovery keeps it out of the index as a secret file.
+        "tests/options.env.test.js": (
+            "import { price } from '../lib/core.js';\ntest('p', () => {\n  price(1);\n});\n"
+        ),
+        "tests/test_other.py": "def test_other():\n    pass\n",
+    }
+    res = _affected(tmp_path, files, "lib/core.js", "x * 2", "x * 3")
+    assert res["affected_tests"] == ["tests/options.env.test.js"]
+
+
+@pytest.mark.parametrize(
+    "files, edited",
+    [
+        (
+            {
+                "pkg/__init__.py": "",
+                "pkg/core.py": "class Box:\n    def size(self):\n        return 1\n",
+                "tests/helpers.py": (
+                    "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n"
+                    "    from pkg.core import Box\n\n\ndef helper():\n    return 0\n"
+                ),
+                "tests/test_it.py": (
+                    "from pkg.core import Box\n\n\ndef test_it():\n    Box().size()\n"
+                ),
+                "tests/test_other.py": (
+                    "from tests.helpers import helper\n\n\ndef test_other():\n    helper()\n"
+                ),
+            },
+            ("pkg/core.py", "return 1", "return 2"),
+        ),
+        (
+            {
+                "src/core.ts": "export function size() {\n  return 1;\n}\n",
+                "tests/helpers.ts": (
+                    "import type { size } from '../src/core';\nexport function helper() {}\n"
+                ),
+                "tests/it.test.ts": (
+                    "import { size } from '../src/core';\ntest('a', () => {\n  size();\n});\n"
+                ),
+                "tests/other.test.ts": (
+                    "import { helper } from './helpers';\ntest('b', () => {\n  helper();\n});\n"
+                ),
+            },
+            ("src/core.ts", "return 1", "return 2"),
+        ),
+    ],
+)
+def test_nothing_is_forwarded_through_a_type_only_import(tmp_path, files, edited):
+    res = _affected(tmp_path, files, *edited)
+    assert [t for t in res["affected_tests"] if "other" in t] == []
+    assert len(res["affected_tests"]) == 1

@@ -19,6 +19,7 @@ Two choices make the output readable rather than merely complete:
 
 from __future__ import annotations
 
+import ast
 import fnmatch
 import hashlib
 import json
@@ -1125,7 +1126,9 @@ def _package_value_users(
 
 
 def _custom_js_matchers(root: Any, spans: Any) -> list[str]:
-    """jest / vitest configs above a changed script that name their own test files."""
+    """jest / vitest configs above a changed script whose test patterns cannot be applied."""
+    from .runner_config import js_named_tests
+
     base = Path(root or ".")
     folders: set[str] = set()
     for rel in spans:
@@ -1157,7 +1160,7 @@ def _custom_js_matchers(root: Any, spans: Any) -> list[str]:
                     )
             else:
                 continue
-            if custom:
+            if custom and not js_named_tests(rel, root, _repo_files(root))[1]:
                 out.append(rel)
     return out
 
@@ -1811,10 +1814,57 @@ _PLAIN_BASES = frozenset(
 )
 
 
+#: A JS/TS statement naming a module: `import type .. from`, `export .. from`, `require(..)`.
+_JS_SPECIFIER_RE = re.compile(
+    r"\b(?:import|export)\b(?P<type>\s+type\b(?!\s+from\b))?[^'\";()]{0,600}?\bfrom\s*"
+    r"['\"](?P<a>[^'\"\n]{0,300})['\"]"
+    r"|\b(?:require|import)\s*(?:\(\s*)?['\"](?P<b>[^'\"\n]{0,300})['\"]"
+)
+
+
+@lru_cache(maxsize=4096)
+def _type_only_import(root: Any, importer: str, imported: str) -> bool:
+    """Whether every import of `imported` in `importer` is for types alone: under
+    `if TYPE_CHECKING:`, or a TS `import type`. False where that cannot be told."""
+    parts = imported.split("/")
+    stem = parts[-1].split(".")[0]
+    if stem in ("__init__", "index") and len(parts) > 1:
+        stem = parts[-2]
+    seen: set[bool] = set()  # True: a type-only mention; False: one that runs
+    if importer.endswith(_JS_SOURCE_EXTS):
+        for m in _JS_SPECIFIER_RE.finditer(_source(root, importer) or ""):
+            if (m["a"] or m["b"] or "").rstrip("/").split("/")[-1].split(".")[0] == stem:
+                seen.add(bool(m["type"]))
+    elif importer.endswith(".py"):
+        src = _source(root, importer) or ""
+        if "TYPE_CHECKING" not in src:
+            return False
+        try:
+            todo: list[tuple[ast.AST, bool]] = [(ast.parse(src), False)]
+        except (SyntaxError, ValueError, RecursionError):
+            return False
+        while todo:
+            node, typed = todo.pop()
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                names = [a.name for a in node.names]
+                names.append(getattr(node, "module", None) or "")
+                if any(stem in n.split(".") for n in names):
+                    seen.add(typed)
+                continue
+            guard = isinstance(node, ast.If) and (
+                getattr(node.test, "id", getattr(node.test, "attr", "")) == "TYPE_CHECKING"
+            )
+            for field, value in ast.iter_fields(node):
+                for child in value if isinstance(value, list) else [value]:
+                    if isinstance(child, ast.AST):
+                        todo.append((child, typed or (guard and field == "body")))
+    return seen == {True}
+
+
 #: What a JS/TS file binds with an import or `require`.
 #: One way to split a clause into words, and a cap on them: linear on a run of spaces.
 _JS_BOUND_RE = re.compile(
-    r"\bimport\s+(?:type\s+)?(?P<clause>[\w$*{},]+(?:\s+[\w$*{},]+){0,400}?)\s+from\b"
+    r"\bimport\s+(?:type\s+)?(?P<clause>[\w$*{},]+(?:\s+(?!import\b)[\w$*{},]+){0,400}?)\s+from\b"
     r"|\b(?:const|let|var)\s+(?P<target>[\w$]+|\{[^{}=]*\})\s*=\s*require\s*\("
 )
 #: What it exports by name without `from`: `export {a}`, `export default a`,
@@ -1861,6 +1911,10 @@ _GO_STDLIB_METHODS = frozenset(
 )
 
 
+#: The text before a name on the line that declares it.
+_GO_DECLARES_RE = re.compile(r"func\b[ \t]*(?:\([^)]*\)[ \t]*)?$")
+
+
 def _go_value_names(walk: _TestWalk, names: set[str]) -> set[str]:
     """Those of `names` some Go file mentions other than to declare or call them."""
     left, out = set(names), set()
@@ -1870,8 +1924,10 @@ def _go_value_names(walk: _TestWalk, names: set[str]) -> set[str]:
         src = _source(walk.root, path) or ""
         for name in [n for n in left if n in src]:
             for m in re.finditer(rf"\b{re.escape(name)}\b(?![ \t]*[(\[])", src):
-                line = src[src.rfind("\n", 0, m.start()) + 1 : m.start()]
-                if "//" not in line and not re.match(r"func\b[ \t]*(?:\([^)]*\))?[ \t]*$", line):
+                # Bounded: a long line must not be re-read for every mention on it.
+                low = max(0, m.start() - 300)
+                line = src[max(low, src.rfind("\n", low, m.start()) + 1) : m.start()]
+                if "//" not in line and not _GO_DECLARES_RE.match(line):
                     out.add(name)
                     left.discard(name)
                     break
@@ -3342,6 +3398,8 @@ class _TestWalk:
         self.next_frontier: list[str] = []
         self.pruned_low_confidence = 0
         self.shadowed_builtin_skipped = 0
+        self.pruned_from: list[str] = []  # the callers those two declined
+        self.skipped_from: list[str] = []
         self.members: dict[str, list[str]] = defaultdict(list)  # class -> its methods
         for n in index.nodes.values():
             if n.get("kind") == "method":
@@ -3522,6 +3580,7 @@ class _TestWalk:
             e.get("shadowed_builtin") or self._builtin_method_guess(e)
         ):
             self.shadowed_builtin_skipped += 1
+            self.skipped_from.append(str(e.get("src") or ""))
             return False
         if self.min_confidence > 0:
             try:
@@ -3530,8 +3589,18 @@ class _TestWalk:
                 conf = 1.0
             if conf < self.min_confidence or e.get("untyped_receiver"):
                 self.pruned_low_confidence += 1
+                self.pruned_from.append(str(e.get("src") or ""))
                 return False
         return True
+
+    def unreached(self, callers: list[str]) -> bool:
+        """Whether declining an edge from one of `callers` may have lost something: one
+        the walk expanded anyway, or a test already selected, adds nothing."""
+        return any(
+            src not in self.expanded
+            and not (self._path_of(src) in self.tests and self._name(src).startswith("test"))
+            for src in callers
+        )
 
     def _note_constructed(self, nid: str, frontier: list[str]) -> None:
         """A reached `Foo.Foo` is run by whoever calls `Foo`: no call edge names it."""
@@ -3775,6 +3844,12 @@ class _TestWalk:
                 "file:"
             )
             imp_path = imp_path.replace("\\", "/")
+            if imp_path and _type_only_import(self.root, imp_path, path):
+                # Nothing runs through it: a test file is still selected, nothing is
+                # forwarded to whoever imports a helper or a module that only annotates.
+                if is_test_path(imp_path.rpartition("/")[2]):
+                    self.record_test_path(imp_path)
+                continue
             if imp_path and self._test_like(imp_path):
                 self.record_test_path(imp_path)
                 # Walked even when recorded: what imports a "test" depends on it.
@@ -4025,6 +4100,29 @@ def _repo_files(root: Any) -> list[str]:
     return [p.relative_to(base).as_posix() for p in files if p.is_relative_to(base)]
 
 
+def _select_unindexed_tests(index: Any, walk: _TestWalk, spans: Any, root: Any) -> None:
+    """A test file on disk that the index does not hold (secret-named, filtered out, too
+    large) may exercise anything in its language: select it."""
+    from .parse import EXT_LANG
+
+    def family(path: str) -> str:
+        lang = EXT_LANG.get(Path(path).suffix.lower(), "")
+        return "javascript" if lang in ("typescript", "tsx") else lang
+
+    changed = {family(p) for p in spans} - {""}
+    if not changed:
+        return
+    for f in _repo_files(root):
+        if (
+            family(f) in changed
+            # By its own name: a helper or fixture under `tests/` is not run.
+            and (is_test_path(f.rpartition("/")[2]) or _runner_collects(f))
+            and index.store.node(f"file:{f}") is None
+            and Path(root or ".", f).is_file()
+        ):
+            walk.record_test_path(f)
+
+
 def _excluded_tests(index: Any, root: Any) -> list[str]:
     """Test files the build's own filters kept out of the index."""
     from .discovery import matches_any
@@ -4136,6 +4234,7 @@ def _framework_reasons(
     reasons += _bats_tests(walk, spans, module_level, root)
     reasons += _c_global_reasons(index, spans, module_level, root)
     reasons += _excluded_tests(index, root)
+    _select_unindexed_tests(index, walk, spans, root)
     if walk.surefire_skipped:
         shown = ", ".join(sorted(walk.surefire_skipped)[:5])
         reasons.append(
@@ -4251,6 +4350,7 @@ def find_affected_tests(
     _source.cache_clear()  # the files may have changed since the last run
     _words.cache_clear()
     _exports_an_import.cache_clear()
+    _type_only_import.cache_clear()
     _import_aliases.cache_clear()
     _alias_map.cache_clear()
     _imports_module.cache_clear()
@@ -4369,12 +4469,12 @@ def find_affected_tests(
             f"the reverse walk still had {len(frontier)} node(s) to expand at the "
             f"max_hops={max_hops} limit"
         )
-    if walk.pruned_low_confidence:
+    if walk.unreached(walk.pruned_from):
         reasons.append(
             f"{walk.pruned_low_confidence} ambiguous CALLS edge(s) were pruned by "
             f"min_confidence={min_confidence}"
         )
-    if walk.shadowed_builtin_skipped:
+    if walk.unreached(walk.skipped_from):
         reasons.append(
             f"{walk.shadowed_builtin_skipped} CALLS edge(s) were skipped as calls to a "
             "shadowed builtin or a builtin container method, which is a heuristic"

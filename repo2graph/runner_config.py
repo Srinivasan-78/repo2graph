@@ -1024,6 +1024,7 @@ def _followed_patterns(
         runner == "vitest"
         and config is not None
         and re.search(r"\binclude(?:Source)?\b['\"]?\s*:", config.text) is not None
+        and not js_named_tests(rel, root, sources)[1]
     )
     for key, (entries, dynamic) in values.items():
         unsure |= dynamic
@@ -1190,6 +1191,44 @@ def _karma_globals(
     ]
 
 
+#: A file that holds tests, whatever its name.
+_JS_TEST_CALL_RE = re.compile(r"(?<![\w.])(?:it|test|describe)(?:\.\w+)*\s*[(`]")
+
+
+def js_named_tests(rel: str, root: Any, files: list[str]) -> tuple[set[str], bool]:
+    """The test files a jest `testRegex` / `testMatch` or vitest `include` names, and
+    whether that is all of them: every value a literal that applies, naming some file."""
+    stem = posixpath.basename(rel).split(".")[0]
+    if not (rel.endswith("package.json") or stem in ("jest", "vitest", "vite")):
+        return set(), False
+    config = _JsConfig(rel, root)
+    if stem in ("vitest", "vite"):
+        # Coverage's `include` names sources; `root` and `dir` move the base.
+        config.text = re.sub(r"coverage\s*:\s*\{[^{}]*\}", "", config.text)
+        if re.search(r"\b(?:root|dir)\b['\"]?\s*:", config.text):
+            return set(), False
+        keys: tuple[str, ...] = ("include", "includeSource")
+    else:
+        if re.search(r"\bprojects\b", config.text or str(config.data)):
+            return set(), False  # each project has its own base
+        keys = ("testMatch", "testRegex")
+    sources = [f for f in files if f.endswith(_JS_SOURCE_EXTS)]
+    found: set[str] = set()
+    complete = True
+    for key in keys:
+        entries, dynamic = config.values(key)
+        complete &= not dynamic
+        for entry in entries:
+            if config.text:
+                entry = entry.replace("\\\\", "\\")
+            kind = "testRegex" if key == "testRegex" else "testMatch"
+            matched = _jest_pattern(config.base, kind, entry, sources)
+            complete &= matched is not None
+            found |= matched or set()
+    found = {f for f in found if _JS_TEST_CALL_RE.search(_source(root, f) or "")}
+    return found, complete and bool(found)
+
+
 def custom_tests(spans: Any, root: Any) -> tuple[set[str], list[str]]:
     """Files the runner configs' own patterns call tests, and why some may be missed."""
     files = [f for f in _repo_files(root) if "node_modules" not in f.split("/")]
@@ -1209,7 +1248,7 @@ def custom_tests(spans: Any, root: Any) -> tuple[set[str], list[str]]:
                 gradle.append(rel)
         elif name == "package.json" or _RUNNER_CONFIG_RE.fullmatch(name):
             matched, unread = _js_patterns(rel, root, files)
-            found |= matched
+            found |= matched | js_named_tests(rel, root, files)[0]
             if unread:
                 unsure.append(rel)
             if name == "package.json":
