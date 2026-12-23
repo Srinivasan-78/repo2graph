@@ -218,3 +218,14 @@ def test_go_method_promoted_from_an_external_embed_is_a_guess(
         f"type S struct {{\n {embedded}\n}}\nfunc (s *S) F() {{ s.Lock() }}\n",
     }
     assert ("c/c.go", "d/d.go::D.Lock", conf) in calls(tmp_path, files)
+
+
+def test_builtin_named_extension_of_a_library_type_keeps_a_link(tmp_path: Path) -> None:
+    files = {
+        "E.cs": "static class E {\n"
+        "  public static void AddRange<T>(this ICollection<T> s, IEnumerable<T> a) {}\n}\n",
+        "C.cs": "class C { void F(ICollection<int> xs) { xs.AddRange(null); } }\n",
+        "D.cs": "class D { void F(List<int> ys) { ys.AddRange(null); } }\n",
+    }
+    got = {(src, dst) for src, dst, _ in calls(tmp_path, files)}
+    assert got == {("C.cs", "E.cs::E.AddRange")}

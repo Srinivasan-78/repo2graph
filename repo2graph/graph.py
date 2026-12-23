@@ -2243,7 +2243,8 @@ class _CallResolver:
     ):
         self.g, self.parsed, self.max_call_candidates = g, parsed, max_call_candidates
         self.ctx = ctx
-        self._declared_types: dict[tuple[str, str], str | None] = {}  # (file, receiver) -> type
+        # (file, receiver) -> its library types
+        self._declared_types: dict[tuple[str, str], frozenset[str] | None] = {}
         self._implicit: dict[str, set[str]] = {}  # file -> types it may name members of
         self._include_closure: dict[str, set[str]] = {}
         self._anon_spans: dict[str, list[tuple[int, int]]] = {}  # C++ `namespace {`
@@ -6037,16 +6038,18 @@ class _CallResolver:
     def _repo_names(self) -> set[str]:
         return {sym.name for pf in self.parsed.values() for sym in pf.symbols} | {""}
 
-    def _library_receiver(self, rel: str, details: Sequence[Record]) -> bool:
-        """Whether every receiver is a Java/C#/Kotlin variable declared with a type that is
-        no repo class and that no repo class extends (`List<String> xs`, `xs: List<Int>`).
-        An undeclared or `var` receiver is unknown, never library."""
+    def _library_receiver(self, rel: str, details: Sequence[Record]) -> set[str]:
+        """The types of the receivers when every one is a Java/C#/Kotlin variable declared
+        with a type that is no repo class and that no repo class extends (`List<String> xs`,
+        `xs: List<Int>`), else empty. An undeclared or `var` receiver is unknown, never
+        library."""
+        found: set[str] = set()
         if self.parsed[rel].lang not in ("java", "kotlin", "csharp"):
-            return False
+            return found
         for cd in details:
             head = str(cd.get("receiver_head") or "")
             if cd.get("receiver") != "other" or not head.isidentifier():
-                return False
+                return set()
             key = (rel, head)
             if key not in self._declared_types:
                 text = self._file_text(rel) or ""
@@ -6063,11 +6066,12 @@ class _CallResolver:
                 self._declared_types[key] = (
                     None
                     if not known or types & (self._repo_names | self._jvm_bases | _TOP_TYPES)
-                    else "library"
+                    else frozenset(types)
                 )
-            if self._declared_types[key] is None:
-                return False
-        return True
+            if (declared := self._declared_types[key]) is None:
+                return set()
+            found |= declared
+        return found
 
     def _guesses(
         self, rel: str, callee: str, chosen: list[str], res_kind: str, facts: _CallFacts
@@ -6359,8 +6363,12 @@ class _CallResolver:
         if lang == "lua" and res_kind != "imported_symbol":
             chosen = self._lua_reachable(sym, chosen, facts.details.get(callee, []))
         untyped_builtin, shadowed_builtin = self._guesses(rel, callee, chosen, res_kind, facts)
-        if untyped_builtin and self._library_receiver(rel, facts.details.get(callee, [{}])):
-            chosen = []  # `List<String> xs; xs.add(s)` is no call of a repo `Calc.add`
+        if untyped_builtin and (
+            library := self._library_receiver(rel, facts.details.get(callee, [{}]))
+        ):
+            # `List<String> xs; xs.add(s)` is no call of a repo `Calc.add`; it may be one of an
+            # extension the repository adds to that very type.
+            chosen = [c for c in all_cands if self._extended_type(c) in library]
         chained = res_kind not in ("same_class", "base_class", "static_type") and (
             self._jvm_chained(rel, chosen, facts.details.get(callee, []))
         )
