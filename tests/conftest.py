@@ -468,7 +468,9 @@ def assert_linear(run, n, floor=0.25):
     """`run(size)` must not grow faster than its size, judged in CPU seconds at `n // 4`
     and `n`: linear work costs 4x as much at four times the size, quadratic work 16x. A
     wall-clock limit instead fails on a loaded or slow machine. `run` should build its
-    input from `size`; a run under `floor` is too short to judge and too short to matter."""
+    input from `size`; a run under `floor` is too short to judge and too short to matter.
+    A reading over the limit is taken again: the best of three is free of a busy machine's
+    noise, and work that really is quadratic stays over it."""
 
     def cpu(size):
         start = time.process_time()
@@ -476,4 +478,8 @@ def assert_linear(run, n, floor=0.25):
         return time.process_time() - start
 
     small, large = cpu(n // 4), cpu(n)
+    for _ in range(2):
+        if large < floor or large < 10 * small:
+            break
+        small, large = min(small, cpu(n // 4)), min(large, cpu(n))
     assert large < floor or large < 10 * small, f"{small:.3f}s at {n // 4}, {large:.3f}s at {n}"
