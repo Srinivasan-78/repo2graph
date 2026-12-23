@@ -58,6 +58,7 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- A small Swift file of unclosed nested comments could keep a serial `build` busy for hours: files under 16 KB were parsed with no time budget that could stop them. Swift files now always go to a supervised parse worker.
 - A parse worker that died after its time budget had passed on the clock was reported as a
   timeout instead of a crash, and its freed process id was sent a kill signal.
 - A C or C++ file could make `build` open any path (`/dev/zero`, a named pipe) through an

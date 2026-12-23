@@ -145,6 +145,26 @@ def test_an_in_process_parse_over_budget_is_discarded_too(tmp_path, monkeypatch)
     assert read[2].parse_skipped == "" and read[2].symbols
 
 
+def test_a_small_swift_file_is_parsed_where_it_can_be_stopped(tmp_path, monkeypatch):
+    """Unclosed nested comments cost the Swift grammar cubic time (2 KB took 12 s), and
+    an in-process parse cannot be interrupted."""
+    from repo2graph import graph as graph_mod
+
+    swift, py = tmp_path / "a.swift", tmp_path / "b.py"
+    swift.write_text("func f() {}\n", encoding="utf8")
+    py.write_text("def f():\n    pass\n", encoding="utf8")
+    real, sent = graph_mod.supervised_map, []
+
+    def spy(func, items, *args):
+        sent.extend(item[0] for item in items)
+        return real(func, items, *args)
+
+    monkeypatch.setattr(graph_mod, "supervised_map", spy)
+    results = parse_all([("a.swift", swift), ("b.py", py)], 1, BuildConfig())
+    assert sent == ["a.swift"]
+    assert [read[2].symbols[0].name for _, _, read in results] == ["f", "f"]
+
+
 def test_an_in_process_parse_that_only_waited_is_kept(tmp_path, monkeypatch):
     from repo2graph import graph as graph_mod
 

@@ -1443,8 +1443,12 @@ def parse_all(
     if jobs > 1 and len(items) >= PARALLEL_MIN_FILES:
         pooled = list(range(len(items)))
     elif timeout > 0:
+        # The Swift grammar takes cubic time on unclosed nested comments: 2 KB runs
+        # for seconds, 16 KB for over an hour, so no Swift file is small enough.
         pooled = [
-            i for i, (_, abspath, _, _) in enumerate(items) if _size(abspath) > INPROCESS_MAX_BYTES
+            i
+            for i, (_, abspath, lang, _) in enumerate(items)
+            if lang == "swift" or _size(abspath) > INPROCESS_MAX_BYTES
         ]
     else:
         pooled = []  # no budget to enforce: a serial build stays in-process
