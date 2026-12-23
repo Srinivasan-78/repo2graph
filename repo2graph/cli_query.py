@@ -878,9 +878,9 @@ def _explain_index_dir(repo: Path, rel: str, out: str | None) -> dict[str, Any] 
     """The rule discover() applies first, which `explain_path` does not model.
 
     A build never indexes its own `-o` directory, nor any directory holding a
-    repo2graph `agent/manifest.json`; checked in discover()'s order.
+    repo2graph `agent/manifest.json`, for the files an index holds; checked in discover()'s order.
     """
-    from .discovery import _is_index_dir, _output_rel_prefix
+    from .discovery import _index_owned, _is_index_dir, _output_rel_prefix
     from .parse import BuildConfig
 
     root = repo.resolve()
@@ -895,7 +895,7 @@ def _explain_index_dir(repo: Path, rel: str, out: str | None) -> dict[str, Any] 
             "precedence_step": 2,
         }
     for i in range(1, len(parts)):
-        if _is_index_dir(root.joinpath(*parts[:i])):
+        if _index_owned(parts[i:]) and _is_index_dir(root.joinpath(*parts[:i])):
             return {
                 "included": False,
                 "rule": "index_dir",

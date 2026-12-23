@@ -9,6 +9,7 @@ return a reason, which marks the selection incomplete.
 from __future__ import annotations
 
 import ast
+import configparser
 import fnmatch
 import json
 import posixpath
@@ -16,12 +17,16 @@ import re
 import shlex
 import tomllib
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from .graphdiff import (
     _JS_SOURCE_EXTS,
+    _JUNIT_RE,
+    _JVM_TEST_CLASS_RE,
+    _JVM_TEST_SET_RE,
     _addopts_args,
     _repo_files,
     _source,
@@ -29,6 +34,14 @@ from .graphdiff import (
     pytest_options,
 )
 from .imports import _js_stem_cands, _js_uncomment
+from .runner_options import (
+    OPTIONS,
+    RUNNER_EXTS,
+    glob_hit,
+    glob_matchers,
+    read_args,
+    safe_regex,
+)
 
 _PYTEST_CONFIGS = frozenset(
     {"pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml"}
@@ -36,6 +49,11 @@ _PYTEST_CONFIGS = frozenset(
 )
 _SETUP_KEYS = ("setupFiles", "setupFilesAfterEnv", "globalSetup", "globalTeardown")
 _PATH_KEYS = ("modulePaths", "moduleDirectories", "roots")
+#: Keys naming folders to search or write: a folder there is not a module to load.
+_DIR_KEYS = frozenset(
+    "roots modulePaths moduleDirectories rootDir testDir root dir srcDir basePath base outDir "
+    "publicDir cacheDir cacheDirectory coverageDirectory outputDir".split()
+)
 _STRING_RE = re.compile(r"""(['"`])((?:\\.|(?!\1)[^\\\n])*)\1""")
 _STR = r"""(?:'[^'\n]*'|"[^"\n]*")"""
 #: Ways a config spells a path beside itself.
@@ -183,6 +201,12 @@ def _pytest_plugins(
     wanted: list[tuple[str, str]] = []  # (module, folder whose tests it serves)
     for folder, args in _addopts(root, files):
         wanted += [(n, folder) for n in _option_values(args, "-p") if not n.startswith("no:")]
+    for folder, runner, args, words in _commands(root, files):
+        if runner == "pytest":
+            wanted += [(n, folder) for n in _option_values(args, "-p") if not n.startswith("no:")]
+        for word in words:
+            if word.startswith("PYTEST_PLUGINS="):
+                wanted += [(n, folder) for n in word.partition("=")[2].split(",") if n]
     unsure: list[str] = []
     for f in files:
         base = posixpath.basename(f)
@@ -206,7 +230,12 @@ def _pytest_plugins(
             continue
         seen.add((name, folder))
         for mod in _module_files(name, files):
-            wanted += [(n, folder) for n in _declared_plugins(_source(root, mod) or "")[0]]
+            src = _source(root, mod) or ""
+            if "pytest_plugins" in src:
+                names, dynamic = _declared_plugins(src)
+                wanted += [(n, folder) for n in names]
+                if dynamic:
+                    unsure.append(mod)
             package = mod.removesuffix("__init__.py") if mod.endswith("/__init__.py") else None
             if _loads_change(mod, imports, changed, reached) or (
                 package and any(p.startswith(package) for p in reached)
@@ -225,6 +254,7 @@ def _pytest_plugins(
                 walk.record_test_path(path)
     if not unsure:
         return []
+    unsure = sorted(set(unsure))
     return [
         f"`pytest_plugins` in {', '.join(unsure[:5])} is not a literal, so the plugins it "
         "loads and the tests using their fixtures cannot be told"
@@ -293,6 +323,11 @@ def _json_values(data: Any, key: str) -> Iterator[Any]:
             stack.extend((None, v) for v in reversed(node))
 
 
+@lru_cache(maxsize=1024)
+def _config_text(src: str) -> str:
+    return _plain_paths(_js_uncomment(src))
+
+
 class _JsConfig:
     def __init__(self, rel: str, root: Any) -> None:
         self.rel = rel
@@ -308,9 +343,27 @@ class _JsConfig:
             if posixpath.basename(rel) == "package.json":
                 self.data = self.data.get("jest") if isinstance(self.data, dict) else None
         else:
-            self.text = _plain_paths(_js_uncomment(src))
+            self.text = _config_text(src)
         roots, _ = self.values("rootDir")
-        self.base = self.join(self.folder, roots[0]) if roots else self.folder
+        if posixpath.basename(rel).startswith(("vite.", "vitest.")):
+            roots = roots or self.values("root")[0]
+        # One context per `rootDir`: each project of `projects` has its own.
+        self.bases = list(dict.fromkeys(self.join(self.folder, r) for r in roots))
+        if not self.bases or len(self.bases) > 1 or self.has("projects"):
+            self.bases = list(dict.fromkeys([*self.bases, self.folder]))
+        self.base = self.bases[0] if len(self.bases) == 1 else self.folder
+
+    def has(self, key: str) -> bool:
+        if self.text:
+            return re.search(rf"\b{key}\b", self.text) is not None
+        return next(_json_values(self.data, key), None) is not None
+
+    def unread_projects(self) -> bool:
+        """Whether `projects` is built by code, so some project's settings are unseen."""
+        m = re.search(r"\bprojects\b['\"]?\s*(?::\s*(?![\[\s])|(?=[,}]))", self.text)
+        if m:
+            return True
+        return re.search(r"\bprojects\b['\"]?\s*:\s*\[[^\]]*\.\.\.", self.text) is not None
 
     @staticmethod
     def join(folder: str, entry: str) -> str:
@@ -377,23 +430,28 @@ def _setup_files(
     projects: set[str] = set()
     unsure: list[str] = []
     for c in configs:
+        if c.unread_projects():
+            unsure.append(c.rel)
         for key in _SETUP_KEYS:
             entries, dynamic = c.values(key)
             if dynamic:
                 unsure.append(c.rel)
             for entry in entries:
                 local = entry.startswith((".", "<rootDir>"))
-                target = c.join(c.base, entry.replace("<rootDir>", "."))
                 beside = c.join(c.folder, entry.replace("<rootDir>", "."))  # `__dirname`
-                cands = _js_stem_cands(target, "") + _js_stem_cands(beside, "")
-                found = next((s for s in cands if s in files), None)
-                if found is None:
-                    if local:
-                        unsure.append(c.rel)
-                    continue  # a package: `jest-extended/all`
-                setups.add(found)
-                if _loads_change(found, imports, changed, reached):
-                    projects.add(c.base)
+                matched = False
+                for base in c.bases:
+                    target = c.join(base, entry.replace("<rootDir>", "."))
+                    cands = _js_stem_cands(target, "") + _js_stem_cands(beside, "")
+                    found = next((s for s in cands if s in files), None)
+                    if found is None:
+                        continue
+                    matched = True
+                    setups.add(found)
+                    if _loads_change(found, imports, changed, reached):
+                        projects.add(base)
+                if not matched and local:  # else a package: `jest-extended/all`
+                    unsure.append(c.rel)
     selected = False
     for n in index.nodes.values():
         path = str(n.get("path") or "").replace("\\", "/")
@@ -498,26 +556,38 @@ def _bare_imports(
 # --- files a runner's configuration references
 
 _RUNNER_CONFIG_RE = re.compile(
-    r"(?:jest|vitest|vite|playwright|cypress)\.(?:config|workspace)\.[\w.]+"
-    r"|\.mocharc(?:\.\w+)?|karma\.conf\.\w+"
+    r"(?:jest|vitest|vite|playwright|cypress|ava)\.(?:config|workspace)\.[\w.]+"
+    r"|\.mocharc(?:\.\w+)?|karma\.conf\.\w+|cypress\.json"
 )
 #: Keys naming the tests themselves or the code built, not what every test loads.
 _NOT_LOADED_KEYS = frozenset(
     "spec testMatch testRegex include exclude coverage collectCoverageFrom alias build "
     "entry input".split()
 )
-_NOT_LOADED_RE = re.compile(rf"\b(?:{'|'.join(sorted(_NOT_LOADED_KEYS))})\b['\"]?\s*:\s*")
+
+
+def _keys_re(keys: frozenset[str]) -> re.Pattern[str]:
+    return re.compile(rf"\b(?:{'|'.join(sorted(keys))})\b['\"]?\s*:\s*")
+
+
+_NOT_LOADED_RE = _keys_re(_NOT_LOADED_KEYS)
+_NOT_MODULE_RE = _keys_re(_NOT_LOADED_KEYS | _DIR_KEYS)
 _DJANGO_RE = re.compile(
     r"""(?:DJANGO_SETTINGS_MODULE['"]?\s*[\]),=:]+|--ds[= ])\s*=?\s*['"]?([A-Za-z_][\w.]*)"""
 )
-_PHP_BOOTSTRAP_RE = re.compile(r"""\bbootstrap\s*=\s*["']([^"']+)["']""")
+_PHP_BOOTSTRAP_RE = re.compile(
+    r"""\b(?:bootstrap|file)\s*=\s*["']([^"'<>]+)["']"""
+    r"""|name\s*=\s*["']auto_prepend_file["']\s+value\s*=\s*["']([^"'<>]+)["']"""
+)
+_PHP_EXTENSION_RE = re.compile(r"""<bootstrap\s+class\s*=\s*["']([\w\\]+)["']""")
 _PHPUNIT_CONFIGS = ("phpunit.xml", "phpunit.xml.dist", "phpunit.dist.xml")
+_SKIP_DIRS = _NOT_LOADED_KEYS | _DIR_KEYS
 
 
-def _drop_values(text: str) -> str:
-    """`text` without the values of `_NOT_LOADED_KEYS`, whole bracketed blocks included."""
+def _drop_values(text: str, keys: re.Pattern[str] = _NOT_LOADED_RE) -> str:
+    """`text` without the values of `keys`, whole bracketed blocks included."""
     out, last = [], 0
-    for m in _NOT_LOADED_RE.finditer(text):
+    for m in keys.finditer(text):
         if m.start() < last:
             continue
         i, depth = m.end(), 0
@@ -537,7 +607,7 @@ def _drop_values(text: str) -> str:
     return "".join(out) + text[last:]
 
 
-def _strings(data: Any) -> Iterator[str]:
+def _strings(data: Any, skip: frozenset[str] = _NOT_LOADED_KEYS) -> Iterator[str]:
     stack = [data]  # no recursion: the file sets the depth
     while stack:
         node = stack.pop()
@@ -546,7 +616,7 @@ def _strings(data: Any) -> Iterator[str]:
         elif isinstance(node, list):
             stack.extend(reversed(node))
         elif isinstance(node, dict):
-            stack.extend(reversed([v for k, v in node.items() if k not in _NOT_LOADED_KEYS]))
+            stack.extend(reversed([v for k, v in node.items() if k not in skip]))
 
 
 def _load_json(root: Any, rel: str) -> dict[str, Any]:
@@ -570,10 +640,19 @@ def _yaml_words(text: str) -> list[str]:
 
 _RUNNERS = {"mocha": "mocha", "_mocha": "mocha", "ts-mocha": "mocha", "electron-mocha": "mocha"}
 _RUNNERS |= {r: r for r in ("jest", "vitest", "playwright", "cypress", "karma", "ava")}
+_RUNNERS |= {"pytest": "pytest", "py.test": "pytest", "phpunit": "phpunit", "rspec": "rspec"}
+#: The subcommands that run tests; `playwright install` and the like do not.
+_SUBCOMMANDS = {
+    "playwright": ("test",),
+    "cypress": ("run", "open"),
+    "karma": ("start", "run"),
+    "vitest": ("run", "watch", "dev", "related", "list", "bench"),
+}
 #: Words that run the command after them.
 _WRAPPERS = frozenset(
     "npx pnpm yarn bun exec dlx cross-env cross-env-shell env env-cmd dotenv nyc c8 istanbul "
-    "cover node ts-node tsx babel-node time xvfb-run xvfb-maybe".split()
+    "cover node ts-node tsx babel-node time xvfb-run xvfb-maybe python python3 coverage run uv "
+    "poetry pipenv pdm hatch bundle php composer".split()
 )
 
 
@@ -607,20 +686,25 @@ def _runner_of(words: list[str]) -> tuple[str, list[str]]:
     shortcut: a wrapper not in `_WRAPPERS` hides its runner; add it there."""
     wrapped = flagged = False
     for i, word in enumerate(words):
-        stem = re.sub(r"\.(?:[cm]?js|cmd)$", "", posixpath.basename(word))
+        stem = re.sub(r"\.(?:[cm]?js|cmd|phar)$", "", posixpath.basename(word))
         rest = words[i + 1 :]
         if re.match(r"\w+=", word):
             continue
+        if word == "-m" and rest[:1] in (["pytest"], ["unittest"]):
+            return rest[0], rest[1:]
         if stem in _RUNNERS:
-            return _RUNNERS[stem], rest
+            runner = _RUNNERS[stem]
+            if runner in ("playwright", "cypress") and not set(rest) & set(_SUBCOMMANDS[runner]):
+                return "", []
+            return runner, rest
         if stem == "react-scripts" and rest[:1] == ["test"]:
-            return stem, rest[1:]
+            return "jest", rest[1:]
         if stem == "node" and "--test" in rest:
             return stem, rest
         if stem in _WRAPPERS:
             wrapped, flagged = True, False
         elif wrapped and word.startswith("-"):
-            flagged = "=" not in word
+            flagged = "=" not in word and word != "-m"
         elif flagged:
             flagged = False  # a wrapper flag's value: `nyc --reporter lcov mocha`
         else:
@@ -628,31 +712,89 @@ def _runner_of(words: list[str]) -> tuple[str, list[str]]:
     return "", []
 
 
-def _script_commands(data: dict[str, Any]) -> Iterator[tuple[str, list[str]]]:
-    """(runner, arguments) of each command in a package.json's scripts that starts a test
-    runner; ("", [script]) for a script naming one that cannot be read."""
-    scripts = data.get("scripts")
-    for command in _strings(scripts if isinstance(scripts, dict) else {}):
+def _script_commands(lines: list[str]) -> Iterator[tuple[str, list[str], list[str]]]:
+    """(runner, arguments, all words) of each command in `lines` that starts a test
+    runner; ("", [line], []) for a line naming one that cannot be read."""
+    for command in lines:
         try:
             segments = _segments(command)
         except ValueError:
             if re.search(r"\b(?:jest|vitest|mocha)\b", command):
-                yield "", [command]
+                yield "", [command], []
             continue
         for words in segments:
             runner, args = _runner_of(words)
             if runner:
-                yield runner, args
+                yield runner, args, words
+                for word in words[: len(words) - len(args)]:
+                    if word.startswith("PYTEST_ADDOPTS="):
+                        yield "pytest", _addopts_args(word.partition("=")[2]), []
 
 
-def _package_refs(root: Any, rel: str) -> list[str]:
+def _tox_lines(text: str) -> list[str]:
+    """The command lines of a tox.ini's test environments, `{placeholders}` dropped."""
+    cp = configparser.ConfigParser(interpolation=None)
+    try:
+        cp.read_string(text)
+    except (configparser.Error, ValueError):
+        return []
+    out: list[str] = []
+    for section in cp.sections():
+        if section.startswith("testenv"):
+            joined = cp[section].get("commands_pre", "") + "\n" + cp[section].get("commands", "")
+            out += joined.replace("\\\n", " ").split("\n")
+    return [re.sub(r"\{[^{}]*\}", "", line).strip().removeprefix("- ") for line in out]
+
+
+@lru_cache(maxsize=4096)
+def _file_commands(name: str, text: str) -> tuple[tuple[str, list[str], list[str]], ...]:
+    """The test commands one file writes down. Keyed on its text: never stale."""
+    if name in (".rspec", "mocha.opts"):
+        words = text.split()
+        return ((name.lstrip(".").removesuffix(".opts"), words, words),)
+    if name == "tox.ini":
+        return tuple(_script_commands(_tox_lines(text)))
+    try:
+        data = json.loads(text or "{}")
+    except (ValueError, RecursionError):
+        return ()
+    scripts = data.get("scripts") if isinstance(data, dict) else None
+    lines = list(_strings(scripts if isinstance(scripts, dict) else {}, frozenset()))
+    return tuple(_script_commands(lines))
+
+
+_COMMAND_FILES = frozenset({"package.json", "composer.json", "tox.ini", ".rspec", "mocha.opts"})
+
+
+def _commands(root: Any, files: list[str]) -> Iterator[tuple[str, str, list[str], list[str]]]:
+    """(folder, runner, arguments, all words) of every test command the repo writes down:
+    package.json and composer.json scripts, tox.ini, `mocha.opts` and `.rspec`.
+
+    shortcut: Makefiles, shell scripts and CI workflows are not read."""
+    for rel in files:
+        name = posixpath.basename(rel)
+        if name not in _COMMAND_FILES or "node_modules" in rel.split("/"):
+            continue
+        folder = posixpath.dirname(rel)
+        if name == "mocha.opts":
+            folder = posixpath.dirname(folder)
+        for runner, args, words in _file_commands(name, _source(root, rel) or ""):
+            yield folder, runner, args, words
+
+
+def _package_refs(root: Any, rel: str) -> tuple[list[str], list[str]]:
+    """(words, folders named by `--rootDir` and the like) of a package.json's or
+    composer.json's test settings and commands."""
     data = _load_json(root, rel)
-    out = list(_strings([data.get("jest"), data.get("mocha")]))
-    for _, args in _script_commands(data):
-        out += [part for word in args for part in re.split(r"[\s=]+", word)]
+    out = list(_strings([data.get("jest"), data.get("mocha"), data.get("ava")], _SKIP_DIRS))
+    bases: list[str] = []
+    for _, runner, args, words in _commands(root, [rel]):
+        out += [part for word in words for part in re.split(r"[\s=]+", word)]
+        if runner in OPTIONS:
+            bases += [v for kind, _, v in read_args(runner, args) if kind == "base"]
     if "react-scripts" in _declared_packages([rel], root):  # CRA's setup file, no config
         out += [f"src/setupTests.{e}" for e in ("js", "ts", "jsx", "tsx")]
-    return out
+    return out, bases
 
 
 def _angular_refs(root: Any, rel: str) -> list[str]:
@@ -666,39 +808,52 @@ def _angular_refs(root: Any, rel: str) -> list[str]:
     return out
 
 
-def _js_literals(root: Any, rel: str) -> tuple[list[str], str]:
-    """(literals, rootDir folder) of a JS/TS, JSON or YAML runner config."""
+def _js_literals(root: Any, rel: str) -> tuple[list[str], set[str], list[str]]:
+    """(literals, those a folder's index may answer, rootDir folders) of a JS/TS, JSON
+    or YAML runner config."""
     if _is_yaml(rel):
         text = re.sub(r"(?m)#.*$", "", _source(root, rel) or "")
-        return _yaml_words(_YAML_SPEC_RE.sub("", text)), posixpath.dirname(rel)
+        words = _yaml_words(_YAML_SPEC_RE.sub("", text))
+        return words, set(words), [posixpath.dirname(rel)]
     config = _JsConfig(rel, root)
     if config.data is not None:
-        return list(_strings(config.data)), config.base
-    return [m[2] for m in _STRING_RE.finditer(_drop_values(config.text))], config.base
+        modules = set(_strings(config.data, _SKIP_DIRS))
+        return list(_strings(config.data)), modules, config.bases
+    modules = {m[2] for m in _STRING_RE.finditer(_drop_values(config.text, _NOT_MODULE_RE))}
+    literals = [m[2] for m in _STRING_RE.finditer(_drop_values(config.text))]
+    return literals, modules, config.bases
 
 
-def _resolve(literal: str, folder: str, base: str, files: set[str]) -> str | None:
-    """The repo file a config literal names: as written, or with a JS extension."""
+def _resolve(literal: str, starts: list[str], files: set[str], index: bool = False) -> str | None:
+    """The repo file a config literal names: as written, with a JS extension, or, where
+    `index` allows and the literal is spelled as a path, the index of that folder."""
     if not literal or any(c in literal for c in "*\n$"):
         return None
     if literal.startswith("<rootDir>"):
-        literal, folder = "." + literal.removeprefix("<rootDir>"), base
-    for start in dict.fromkeys((folder, base)):
+        literal, starts = "." + literal.removeprefix("<rootDir>"), starts[1:] or starts
+    index &= literal.startswith(".") or ("/" in literal and not literal.startswith("@"))
+    for start in dict.fromkeys(starts):
         target = _JsConfig.join(start, literal)
         for found in (target, *_js_stem_cands(target, "")):
-            # A folder's index is not taken: `alias: './src'` names a folder.
-            if found in files and (found == target or found.startswith(f"{target}.")):
+            if found in files and (
+                found == target
+                or found.startswith(f"{target}.")
+                or (index and found.startswith(f"{target}/index." if target else "index."))
+            ):
                 return found
     return None
 
 
 def _config_refs(
-    rel: str, root: Any, files: set[str], ordered: list[str]
+    rel: str, root: Any, files: set[str], ordered: list[str], followed: bool = False
 ) -> tuple[str, tuple[str, ...], set[str]]:
-    """(scope folder, test extensions, referenced files) of one config; no files if none."""
+    """(scope folder, test extensions, referenced files) of one config; no files if none.
+    `followed`: a command names it as its runner's config."""
     name = posixpath.basename(rel)
-    folder = base = posixpath.dirname(rel)
+    folder = posixpath.dirname(rel)
+    bases = [folder]
     literals: list[str] = []
+    modules: set[str] | None = None  # literals that may name a folder's index
     found: set[str] = set()
     exts: tuple[str, ...] = _JS_SOURCE_EXTS
     if name == "manage.py" or name in _PYTEST_CONFIGS:
@@ -707,15 +862,50 @@ def _config_refs(
             found |= set(_module_files(module, ordered))
     elif name in _PHPUNIT_CONFIGS:
         exts = (".php",)
-        literals = _PHP_BOOTSTRAP_RE.findall(_source(root, rel) or "")
-    elif name == "package.json":
-        literals = _package_refs(root, rel)
+        text = _source(root, rel) or ""
+        literals = [a or b for a, b in _PHP_BOOTSTRAP_RE.findall(text)]
+        for cls in _PHP_EXTENSION_RE.findall(text):
+            tail = f"{cls.rsplit(chr(92), 1)[-1]}.php"
+            found |= {f for f in ordered if f == tail or f.endswith(f"/{tail}")}
+    elif name in ("package.json", "composer.json"):
+        literals, named = _package_refs(root, rel)
+        bases += [_JsConfig.join(folder, b) for b in named]
+        for _, runner, _args, _words in _commands(root, [rel]):
+            exts += RUNNER_EXTS.get(runner, ())
+        for module in _DJANGO_RE.findall(_source(root, rel) or ""):
+            found |= set(_module_files(module, ordered))
+    elif name == ".rspec":
+        exts = (".rb",)
+        literals = (_source(root, rel) or "").split()
+        literals += [f"{x}.rb" for x in literals]
     elif name == "angular.json":
         literals = _angular_refs(root, rel)
-    elif _RUNNER_CONFIG_RE.fullmatch(name):
-        literals, base = _js_literals(root, rel)
-    found |= {f for x in literals if (f := _resolve(x, folder, base, files))}
-    return base, exts, found - {rel}
+    elif followed or _RUNNER_CONFIG_RE.fullmatch(name):
+        literals, modules, rootdirs = _js_literals(root, rel)
+        bases += rootdirs
+    for x in literals:
+        ok = x in modules if modules is not None else x.startswith(".")
+        if f := _resolve(x, bases, files, ok):
+            found.add(f)
+    scopes = list(dict.fromkeys(bases[1:]))
+    return (scopes[0] if len(scopes) == 1 else folder), exts, found - {rel}
+
+
+def _cypress_entries(files: list[str], root: Any) -> Iterator[tuple[str, str]]:
+    """(entry, project folder) of Cypress's default support files, named by no config."""
+    for f in files:
+        name = posixpath.basename(f)
+        if not (name.startswith("cypress.config.") or name == "cypress.json"):
+            continue
+        folder = posixpath.dirname(f)
+        if "supportFile" in (_source(root, f) or ""):
+            continue  # named there: an ordinary reference
+        stems = [
+            _JsConfig.join(folder, f"cypress/support/{s}") for s in ("e2e", "component", "index")
+        ]
+        for entry in files:
+            if entry.rsplit(".", 1)[0] in stems and entry.endswith(_JS_SOURCE_EXTS):
+                yield entry, folder
 
 
 def _angular_entries(files: list[str], root: Any) -> Iterator[tuple[str, str]]:
@@ -744,11 +934,12 @@ def _referenced_files(
     listed = set(own)
     imports = _imports(index)
     hits: list[tuple[str, str, tuple[str, ...], set[str]]] = []
+    followed = set(_followed_configs(own, root))
     for rel in own:
-        folder, exts, refs = _config_refs(rel, root, listed, own)
+        folder, exts, refs = _config_refs(rel, root, listed, own, rel in followed)
         if loaded := {f for f in refs if _loads_change(f, imports, changed, reached)}:
             hits.append((rel, folder, exts, loaded))
-    for entry, folder in _angular_entries(own, root):
+    for entry, folder in [*_angular_entries(own, root), *_cypress_entries(own, root)]:
         if _loads_change(entry, imports, changed, reached):
             hits.append((entry, folder, _JS_SOURCE_EXTS, {entry}))
     if not hits:
@@ -812,273 +1003,304 @@ def _load_tests(
 # --- custom test patterns
 
 
-def _glob_re(glob: str) -> re.Pattern[str] | None:
-    """A path glob (`**`, `*`, `?`, `{a,b}`) as a regex; None for extglobs and the like."""
-    if any(c in glob for c in "()[]!+@|"):
-        return None
-    wild = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
-    out, depth = [], 0
-    for part in re.findall(r"\*\*/|\*\*|.", glob):
-        if part in wild:
-            out.append(wild[part])
-        elif part == "{":
-            depth += 1
-            out.append("(?:")
-        elif part == "}" and depth:
-            depth -= 1
-            out.append(")")
-        else:
-            out.append("|" if part == "," and depth else re.escape(part))
-    return None if depth else re.compile("".join(out))
-
-
-def _spec_values(rel: str, root: Any) -> tuple[list[str], bool]:
-    """(values, unreadable) of a mocha `spec` or playwright `testMatch`."""
+def _runner_of_config(rel: str) -> str:
+    """The runner a config file's name says it is for; "" for none."""
     name = posixpath.basename(rel)
-    if name == "package.json":
-        mocha = _load_json(root, rel).get("mocha")
-        return list(_strings(mocha.get("spec") if isinstance(mocha, dict) else None)), False
-    if name.startswith("playwright.config."):
-        return _JsConfig(rel, root).values("testMatch")
-    if not name.startswith(".mocharc"):
-        return [], False
+    if name.startswith(".mocharc"):
+        return "mocha"
+    if name.startswith("karma.conf."):
+        return "karma"
+    stem = re.split(r"[.-]", name)[0]
+    return stem if stem in ("jest", "vitest", "vite", "playwright", "cypress", "ava") else ""
+
+
+def _config_patterns(
+    runner: str, rel: str, root: Any, files: list[str], inherited: list[str] | None = None
+) -> tuple[set[str], bool]:
+    """The test files a runner config's own patterns name, and whether some pattern
+    could not be applied."""
+    folder = posixpath.dirname(rel)
+    sources = [f for f in files if f.endswith(_JS_SOURCE_EXTS)]
+    name = posixpath.basename(rel)
+    keys = {
+        "jest": ("testMatch", "testRegex"),
+        "mocha": ("spec",),
+        "playwright": ("testMatch",),
+        "cypress": ("specPattern", "testFiles"),
+        "ava": ("files",),
+        "karma": ("files",),
+    }.get(runner, ())
+    values: dict[str, list[str]] = {}
+    unsure = False
+    config: _JsConfig | None = None
     if _is_yaml(rel):
         m = _YAML_SPEC_RE.search(_source(root, rel) or "")
-        return (_yaml_words(m[1]) if m else []), False
-    return _JsConfig(rel, root).values("spec")
-
-
-def _js_patterns(rel: str, root: Any, files: list[str]) -> tuple[set[str], bool]:
-    """The test files a mocha `spec` or playwright `testMatch` names, and whether some
-    pattern could not be applied."""
-    values, unsure = _spec_values(rel, root)
-    if not (values or unsure):
-        return set(), False
-    folder = posixpath.dirname(rel)
-    if posixpath.basename(rel).startswith("playwright."):
-        dirs, _ = _JsConfig(rel, root).values("testDir")
-        folders = [_JsConfig.join(folder, d) for d in dirs] or [folder]
-        # Playwright matches `testMatch` against the absolute path.
-        patterns = [(f, v if v.startswith("**/") else f"**/{v}") for f in folders for v in values]
+        values = {"spec": _yaml_words(m[1]) if m else []}
     else:
-        patterns = [(folder, v.removeprefix("./")) for v in values]
-    sources = [f for f in files if f.endswith(_JS_SOURCE_EXTS)]
+        config = _JsConfig(rel, root)
+        if name == "package.json" and runner != "jest":
+            config.data = _load_json(root, rel).get(runner)
+        if config.data is None and not config.text:
+            return set(), name != "package.json"
+        for key in keys:
+            values[key], dynamic = config.values(key)
+            unsure |= dynamic
+    # vitest's `include` is not applied: it shares its name with coverage's.
+    if runner in ("vitest", "vite") and config is not None:
+        # A `vite(st).config.*` above the change is flagged by `_custom_js_matchers`.
+        if ".workspace." in name or not name.startswith(("vite.config.", "vitest.config.")):
+            unsure |= re.search(r"\binclude(?:Source)?\b['\"]?\s*:", config.text) is not None
     found: set[str] = set()
-    for base, glob in patterns:
-        matched = _apply_glob(base, glob, sources)
-        unsure |= matched is None
-        found |= matched or set()
+    bases = inherited or (config.bases if config else [folder])
+    for key, entries in values.items():
+        for entry in entries:
+            matched: set[str] | None = set()
+            if runner == "jest":
+                for base in bases:
+                    part = _jest_pattern(base, key, entry, sources)
+                    matched = None if part is None or matched is None else matched | part
+            elif runner == "mocha":
+                matched = _script_path("mocha", folder, entry, sources)
+            elif runner == "playwright" and config is not None:
+                dirs = config.values("testDir")[0]
+                # Playwright matches `testMatch` against the absolute path.
+                glob = entry if entry.startswith("**/") else f"**/{entry}"
+                for base in [config.join(folder, d) for d in dirs] or [folder]:
+                    part = _apply_glob(base, glob, sources)
+                    matched = None if part is None or matched is None else matched | part
+            elif not entry.startswith("!"):
+                base = folder
+                if key == "testFiles":
+                    named = config.values("integrationFolder")[0] if config else []
+                    base = _JsConfig.join(folder, next(iter(named), "cypress/integration"))
+                elif runner == "karma" and config is not None:
+                    base = _JsConfig.join(folder, next(iter(config.values("basePath")[0]), "."))
+                matched = _apply_glob(base, entry.removeprefix("./"), sources)
+                if runner == "karma" and matched:  # its `files` list the sources too
+                    matched = {f for f in matched if _SPEC_CALL_RE.search(_source(root, f) or "")}
+            unsure |= matched is None
+            found |= matched or set()
     return found, unsure
+
+
+_SPEC_CALL_RE = re.compile(r"(?m)^[ \t]*(?:QUnit\.(?:test|module)|describe|it|test|suite)\s*\(")
 
 
 def _apply_glob(base: str, glob: str, sources: list[str]) -> set[str] | None:
     """The `sources` a glob (or folder) under `base` names; None if it cannot be applied."""
-    rx = _glob_re(glob)
-    if rx is None:
+    while glob.startswith("../") and base:
+        base, glob = posixpath.dirname(base), glob[3:]
+    matchers = glob_matchers(glob)
+    if matchers is None:
         return None
     named = _JsConfig.join(base, glob)  # an entry that is a folder
     return {
         f
         for f in sources
         if _under(f, base)
-        and (rx.fullmatch(f[len(base) + 1 if base else 0 :]) or f.startswith(f"{named}/"))
+        and (glob_hit(matchers, f[len(base) + 1 if base else 0 :]) or f.startswith(f"{named}/"))
     }
 
 
-# --- runner arguments in package.json scripts
-
-_SCRIPT_RUNNERS = frozenset({"mocha", "jest", "vitest"})
-#: Node's own: a module loaded before the tests, never a test path.
-_NODE_VALUE_FLAGS = frozenset("-r --require --import --loader --experimental-loader".split())
-#: Flags whose next word is not a test path.
-_VALUE_FLAGS = {
-    "mocha": frozenset(
-        "-R --reporter -t --timeout -g --grep -f --fgrep -u --ui -s --slow -n "
-        "--node-option -j --jobs -O --reporter-option --reporter-options --extension "
-        "--ignore --exclude --package --retries --watch-files --watch-ignore --global".split()
-    ),
-    "jest": frozenset(
-        "-t --testNamePattern -w --maxWorkers --env --testEnvironment --reporters "
-        "--testPathPattern --testPathPatterns --testPathIgnorePatterns --coverageDirectory "
-        "--collectCoverageFrom --coveragePathIgnorePatterns --coverageReporters "
-        "--coverageProvider --coverageThreshold --changedSince --ignoreProjects "
-        "--rootDir --selectProjects --shard --testTimeout".split()
-    ),
-    "vitest": frozenset(
-        "-t --testNamePattern -r --root --dir --environment --reporter --pool --project "
-        "--exclude --shard --testTimeout --outputFile --mode".split()
-    ),
-}
-#: Flags that take no value, so the word after them is a test path. Any flag in neither
-#: list is taken to have one.
-_BOOL_FLAGS = {
-    "mocha": frozenset(
-        "--exit -b --bail --recursive -w --watch -c --colors --color -S --sort -p --parallel "
-        "--forbid-only --forbid-pending --check-leaks --full-trace --inline-diffs --diff "
-        "--dry-run --allow-uncaught -A --async-only --delay --growl -G -i --invert "
-        "--trace-warnings --trace-deprecation --enable-source-maps --inspect --inspect-brk "
-        "--expose-gc --list-files".split()
-    ),
-    "jest": frozenset(
-        "--coverage --ci --watch --watchAll -i --runInBand --verbose --silent -b --bail "
-        "--detectOpenHandles --forceExit --passWithNoTests --clearCache --colors "
-        "-u --updateSnapshot -o --onlyChanged --lastFailed --json --useStderr --debug "
-        "-e --expand --noStackTrace --logHeapUsage --errorOnDeprecated --detectLeaks --cache "
-        "--listTests --showConfig --injectGlobals --runTestsByPath --findRelatedTests --all "
-        "--notify".split()
-    ),
-    "vitest": frozenset(
-        "--coverage --watch -w --run --ui --globals --silent --passWithNoTests -u --update "
-        "--threads --typecheck --isolate --allowOnly --clearScreen --open "
-        "--hideSkippedTests --logHeapUsage".split()
-    ),
-}
-_ARG_KEYS = {
-    "-c": "config",
-    "--config": "config",
-    "--spec": "path",
-    "--testMatch": "testMatch",
-    "--testRegex": "testRegex",
-}
+# --- runner arguments
 
 
-def _flag_kind(runner: str, flag: str) -> str:
-    """What the word after `flag` is; "" for none, "lost" for an unknown flag's value."""
-    if flag == "--" or flag.startswith("--no-") or flag in _BOOL_FLAGS[runner]:
-        return ""
-    if kind := _ARG_KEYS.get(flag):
-        return kind
-    skipped = flag in _VALUE_FLAGS[runner] or flag in _NODE_VALUE_FLAGS
-    return "skip" if skipped or flag.startswith("--coverage.") else "lost"
-
-
-def _script_args(runner: str, words: list[str]) -> Iterator[tuple[str, str, str]]:
-    """(runner, "path" | "config" | "testMatch" | "testRegex" | "lost" | "unread", value).
-    "lost" is a word an unknown flag may have taken."""
-    if not runner:
-        yield "jest", "unread", words[0]
-    if runner not in _SCRIPT_RUNNERS:
-        return
-    pending = ""
-    for word in words:
-        if word.startswith("-"):
-            flag, eq, value = word.partition("=")
-            kind = _flag_kind(runner, flag)
-            pending = "" if eq else kind
-            if eq and kind not in ("", "skip", "lost"):
-                yield runner, kind, value
-        elif pending:
-            if pending != "skip":
-                yield runner, pending, word
-            pending = ""
-        elif not (runner == "vitest" and word in ("run", "watch", "dev", "related", "list")):
-            yield runner, "path", word
+#: A glob over build output that keeps the `.test.` / `.spec.` of its sources' names.
+_COMPILED_TESTS_RE = re.compile(r"(?:out|dist|build)/(?:[^/]+/)*[^/]*\.(?:test|spec)\.[cm]?js")
 
 
 def _script_path(runner: str, folder: str, value: str, sources: list[str]) -> set[str] | None:
     """The test files a positional argument names; None when it cannot be told."""
-    value = value.removeprefix("./")
+    value = value.removeprefix("./").partition("::")[0]
     if "$" in value:
         return None
     named = _JsConfig.join(folder, value)
     if named in sources:
         return {named}
-    if any(c in value for c in "*?{"):
-        return _apply_glob(folder, value, sources) or None
-    if runner != "mocha":
-        return set()  # jest and vitest: a filter on what their patterns already collect
+    globbing = runner in ("jest", "vitest", "mocha", "ava", "node", "cypress")
+    if globbing and any(c in value for c in "*?{"):
+        matched = _apply_glob(folder, value, sources)
+        if matched == set() and _COMPILED_TESTS_RE.fullmatch(value):
+            return matched  # built from `*.test.ts` sources, which are tests by name
+        return matched or None
+    if runner not in ("mocha", "ava", "node", "cypress"):
+        return set()  # a filter on, or a folder of, what the patterns already collect
     found = {f for f in sources if _under(f, named)}
     if not found and ("/" in value or value.endswith(_JS_SOURCE_EXTS)):
         return None
     return found
 
 
+#: The longest path a repository's regex is run on: its cost grows with the cube of it.
+_MAX_MATCHED_PATH = 300
+
+
 def _jest_pattern(base: str, key: str, value: str, sources: list[str]) -> set[str] | None:
     if key == "testRegex":
-        try:
-            rx = re.compile(value)
-        except re.error:
+        rx = safe_regex(value)
+        under = [f for f in sources if _under(f, base)]
+        if rx is None or any(len(f) > _MAX_MATCHED_PATH for f in under):
             return None
-        return {f for f in sources if _under(f, base) and rx.search(f"/{f}")}
+        return {f for f in under if rx.search(f"/{f}")}
     if value.startswith("!"):
         return set()
     return _apply_glob(base, value.removeprefix("<rootDir>/"), sources)
 
 
-def _followed_patterns(
-    runner: str, folder: str, rel: str, root: Any, sources: list[str]
-) -> tuple[set[str], bool]:
-    """The tests a config passed with `--config` names, and whether that may not be all."""
-    if _is_yaml(rel):
-        m = _YAML_SPEC_RE.search(_source(root, rel) or "")
-        config, values = None, {"spec": (_yaml_words(m[1]) if m else [], False)}
-    else:
-        config = _JsConfig(rel, root)
-        if config.data is None and not config.text:
-            return set(), True
-        keys = ("spec",) if runner == "mocha" else ("testMatch", "testRegex")
-        values = {key: config.values(key) for key in keys}
-    found: set[str] = set()
-    # vitest's `include` is not applied: it shares its name with coverage's.
-    unsure = (
-        runner == "vitest"
-        and config is not None
-        and re.search(r"\binclude(?:Source)?\b['\"]?\s*:", config.text) is not None
-    )
-    for key, (entries, dynamic) in values.items():
-        unsure |= dynamic
-        for entry in entries:
-            if key == "spec":
-                matched = _script_path("mocha", folder, entry, sources)
-            else:
-                base = config.base if config else folder
-                matched = _jest_pattern(base, key, entry, sources)
-            unsure |= matched is None
+def _runner_sources(runner: str, files: list[str]) -> list[str]:
+    exts = RUNNER_EXTS[runner]
+    return [f for f in files if f.endswith(exts)]
+
+
+def _config_file(folder: str, value: str, listed: set[str]) -> str | None:
+    """The repo file a command's config argument names (phpunit also takes its folder)."""
+    path = _JsConfig.join(folder, value)
+    for cand in (path, *(_JsConfig.join(path, n) for n in _PHPUNIT_CONFIGS)):
+        if cand in listed:
+            return cand
+    return None
+
+
+_Matched = set[str] | None  # None: could not be applied
+
+
+def _union(parts: Iterable[_Matched]) -> _Matched:
+    out: set[str] = set()
+    for part in parts:
+        if part is None:
+            return None
+        out |= part
+    return out
+
+
+class _Command:
+    """One test command read against the checkout."""
+
+    def __init__(
+        self, folder: str, runner: str, words: list[str], root: Any, files: list[str]
+    ) -> None:
+        self.folder, self.runner, self.root, self.files = folder, runner, root, files
+        self.listed = set(files)
+        self.sources = _runner_sources(runner, files)
+        args = list(read_args(runner, words))
+        self.bases = [_JsConfig.join(folder, v) for kind, _, v in args if kind == "base"]
+        self.bases = self.bases or [folder]
+        positional = [v for kind, _, v in args if kind == "path"]
+        if runner == "unittest" and positional[:1] == ["discover"]:
+            start, pattern = [*positional[1:], "", ""][:2]
+            args = [a for a in args if a[0] != "path"]
+            self.bases = [_JsConfig.join(folder, start)] if start else self.bases
+            args += [("glob", "-p", pattern)] if pattern else []
+        self.args = args
+        self.unread: list[str] = []
+
+    def tests(self) -> tuple[set[str], list[str]]:
+        """The test files the arguments name, and the arguments not applied."""
+        found: set[str] = set()
+        for kind, flag, value in self.args:
+            matched = self.apply(kind, value)
+            if matched is None:
+                self.unread.append(f"`{flag if kind in ('lost', 'affects') else value or flag}`")
             found |= matched or set()
-    return found, unsure
+        return found, self.unread
+
+    def apply(self, kind: str, value: str) -> _Matched:
+        if kind in ("lost", "affects"):
+            return None
+        if kind == "load":
+            return self.loaded(value)
+        if kind == "config" or (kind == "path" and self.runner == "karma"):
+            return self.config(kind, value)
+        if kind == "path":
+            return self.positional(value)
+        if kind in ("testMatch", "testRegex"):
+            return _union(_jest_pattern(b, kind, value, self.sources) for b in self.bases)
+        if kind == "glob":
+            return self.globbed(value)
+        if kind == "override" and value.partition("=")[0] == "usefixtures":
+            return None
+        return set()
+
+    def loaded(self, value: str) -> _Matched:
+        """A module the run imports: `_referenced_files` follows the file it resolves to."""
+        if value.startswith(("{", "[")):
+            return None
+        local = value.startswith(("./", "../", "<rootDir>")) and "node_modules" not in value
+        if local and not _resolve(value, [self.folder, *self.bases], self.listed, True):
+            return None
+        return set()
+
+    def positional(self, value: str) -> _Matched:
+        if value in _SUBCOMMANDS.get(self.runner, ()) or (self.runner == "pytest" and "{" in value):
+            return set()
+        return _union(_script_path(self.runner, b, value, self.sources) for b in self.bases)
+
+    def globbed(self, value: str) -> _Matched:
+        """rspec `--pattern`, unittest `-p`."""
+        parts: list[_Matched] = []
+        for glob in re.split(r",(?![^{}]*\})", value):
+            glob = glob.strip("'\"")
+            if self.runner == "unittest":
+                parts += [_apply_glob(b, f"**/{glob}", self.sources) for b in self.bases]
+            else:
+                parts.append(_apply_glob(self.folder, glob, self.sources))
+        return _union(parts)
+
+    def config(self, kind: str, value: str) -> _Matched:
+        """What the config file an argument names adds."""
+        if kind == "path" and value in _SUBCOMMANDS["karma"]:
+            return set()
+        config = _config_file(self.folder, value, self.listed)
+        if config is None:
+            return set() if value in ("/dev/null", "NONE") else None
+        if self.runner == "pytest":
+            return set() if posixpath.basename(config) in _PYTEST_CONFIGS else None
+        if self.runner == "phpunit":
+            return _php_patterns(config, self.root, self.files)
+        if self.runner == "rspec":
+            nested = (_source(self.root, config) or "").split()
+            words = [w for w in nested if w not in ("-O", "--options")]
+            found, more = _Command(self.folder, "rspec", words, self.root, self.files).tests()
+            self.unread += more
+            return found
+        found, unsure = _config_patterns(self.runner, config, self.root, self.files)
+        if unsure:
+            self.unread.append(f"`{value}`")
+        return found
 
 
 def _followed_configs(files: list[str], root: Any) -> Iterator[str]:
-    """The repo files package.json scripts pass to a runner as its config."""
+    """The repo files commands pass to a runner as its config."""
+    listed = set(files)
+    for folder, runner, args, _ in _commands(root, files):
+        if runner not in OPTIONS or runner in ("pytest", "rspec"):
+            continue
+        for kind, _flag, value in read_args(runner, args):
+            if kind == "config" or (kind == "path" and runner == "karma"):
+                if found := _config_file(folder, value, listed):
+                    yield found
+    for path, _ in _inherited_configs(files, root):
+        yield path
+
+
+def _inherited_configs(files: list[str], root: Any) -> Iterator[tuple[str, list[str]]]:
+    """(file, folders its patterns apply to) for each repo file a jest config names as a
+    `preset` (which reads them from the config's own `rootDir`) or as a project."""
     listed = set(files)
     for rel in files:
-        if posixpath.basename(rel) != "package.json" or "node_modules" in rel.split("/"):
+        if not _is_js_config(rel):
             continue
-        for command in _script_commands(_load_json(root, rel)):
-            for _, kind, value in _script_args(*command):
-                found = _JsConfig.join(posixpath.dirname(rel), value)
-                if kind == "config" and found in listed:
-                    yield found
-
-
-def _script_patterns(rel: str, root: Any, files: list[str]) -> tuple[set[str], list[str]]:
-    """The test files a package.json's runner arguments name, and the arguments not
-    understood."""
-    folder = posixpath.dirname(rel)
-    sources = [f for f in files if f.endswith(_JS_SOURCE_EXTS)]
-    listed = set(files)
-    found: set[str] = set()
-    unread: list[str] = []
-    for command in _script_commands(_load_json(root, rel)):
-        for runner, kind, value in _script_args(*command):
-            matched: set[str] | None = None
-            unsure = False
-            if kind == "lost":
-                # Only a word that could name tests matters; it is not selected on a guess.
-                unsure = _script_path(runner, folder, value, sources) != set()
-                matched = set()
-            elif kind == "path":
-                matched = _script_path(runner, folder, value, sources)
-            elif kind == "config":
-                config = _JsConfig.join(folder, value)
-                if config in listed:
-                    matched, unsure = _followed_patterns(runner, folder, config, root, sources)
-            elif kind != "unread":
-                matched = _jest_pattern(folder, kind, value, sources)
-            if matched is None or unsure:
-                unread.append(f"{rel} (`{value}`)")
-            found |= matched or set()
-    return found, unread
+        config = _JsConfig(rel, root)
+        for key in ("preset", "projects"):
+            for entry in config.values(key)[0]:
+                path = _JsConfig.join(config.folder, entry.replace("<rootDir>", "."))
+                beside = _JsConfig.join(path, "jest-preset")
+                for cand in (path, *_js_stem_cands(path, ""), f"{beside}.json", beside):
+                    found = [c for c in (cand, *_js_stem_cands(cand, "")) if c in listed]
+                    if found:
+                        own = [posixpath.dirname(found[0])]
+                        yield found[0], config.bases if key == "preset" else own
+                        break
 
 
 # --- other runners' declared tests
@@ -1109,10 +1331,13 @@ def _gradle_patterns(rel: str, root: Any, files: list[str]) -> tuple[set[str], b
     or a declared suite; `commonMain`, `debug` are not), and whether some directory is not
     a literal."""
     text = re.sub(r"(?m)^\s*//.*$", "", _source(root, rel) or "")
+    found, unsure = _class_patterns(
+        [s[1] for m in _GRADLE_INCLUDE_RE.finditer(text) for s in _STRING_RE.findall(m[1])],
+        posixpath.dirname(rel),
+        files,
+    )
     if "sourceSets" not in text:
-        return set(), False
-    found: set[str] = set()
-    unsure = False
+        return found, unsure
     suites = _suite_names(text)
     for m in _SRC_DIR_RE.finditer(text):
         start = text.rfind("\n", 0, m.start()) + 1
@@ -1131,21 +1356,100 @@ def _gradle_patterns(rel: str, root: Any, files: list[str]) -> tuple[set[str], b
     return found, unsure
 
 
+_GRADLE_INCLUDE_RE = re.compile(
+    r"""\b(?:include|includes|setIncludes)\b[ \t=(+]*(?:\[|listOf\(|setOf\()?"""
+    r"""((?:["'][^"'\n]*["'][ \t]*,?[ \t]*)+)"""
+)
+_JVM_EXTS = (".java", ".kt", ".groovy", ".scala")
+
+
+def _class_patterns(globs: list[str], folder: str, files: list[str]) -> tuple[set[str], bool]:
+    """The JVM test sources that Gradle or Surefire class patterns (`**/*Check.class`)
+    name, and whether some pattern could not be applied."""
+    found: set[str] = set()
+    unsure = False
+    tests = [
+        f
+        for f in files
+        if f.endswith(_JVM_EXTS) and _under(f, folder) and _JVM_TEST_SET_RE.search(f)
+    ]
+    for glob in globs:
+        stem, dot, ext = glob.rpartition(".")
+        if "/" in ext or not dot:
+            stem, ext = glob, ""
+        if "*" not in glob or ext not in ("", "class", "java", "kt", "*"):
+            continue  # a resource pattern, a module name, a filter
+        matchers = glob_matchers(f"**/{stem.removeprefix('**/')}")
+        if matchers is None or "${" in glob or glob.startswith("%"):
+            unsure = True
+            continue
+        found |= {f for f in tests if glob_hit(matchers, f.rsplit(".", 1)[0])}
+    return found, unsure
+
+
+def _maven_patterns(rel: str, root: Any, files: list[str]) -> tuple[set[str], bool]:
+    """The tests a pom's Surefire/Failsafe `<include>` and test source folders name."""
+    text = re.sub(r"<!--(?:[^-]|-(?!->))*(?:-->|\Z)", "", _source(root, rel) or "")
+    folder = posixpath.dirname(rel)
+    globs: list[str] = []
+    unsure = False
+    folders: list[str] = []
+    for part in text.split("<plugin>")[1:]:
+        block = part.split("</plugin>")[0]
+        if re.search(r"<artifactId>\s*maven-(?:surefire|failsafe)-plugin\s*<", block):
+            globs += re.findall(r"<include>([^<]*)</include>", block)
+            unsure |= re.search(r"<(?:includesFile|suiteXmlFiles)>", block) is not None
+        elif "add-test-source" in block:
+            folders += re.findall(r"<source>([^<]*)</source>", block)
+    folders += re.findall(r"<testSourceDirectory>([^<]*)</testSourceDirectory>", text)
+    found, unread = _class_patterns([g.strip() for g in globs], folder, files)
+    for entry in folders:
+        entry = entry.strip()
+        for prefix in ("${project.basedir}/", "${basedir}/"):
+            entry = entry.removeprefix(prefix)
+        unsure |= "$" in entry
+        base = _JsConfig.join(folder, entry)
+        found |= {
+            f
+            for f in files
+            if f.endswith(_JVM_EXTS)
+            and f.startswith(f"{base}/")
+            # An added folder holds helpers too: take what a runner would.
+            and (
+                _JVM_TEST_CLASS_RE.fullmatch(posixpath.basename(f).rsplit(".", 1)[0])
+                or _JUNIT_RE.search(_source(root, f) or "")
+            )
+        }
+    return found, unsure or unread
+
+
 def _cargo_patterns(rel: str, root: Any) -> set[str]:
-    """The files `[[test]] path` names as integration test targets."""
+    """The files of `[[test]]` targets, and of examples, bins and benches with `test = true`."""
     try:
-        targets = tomllib.loads(_source(root, rel) or "").get("test")
+        data = tomllib.loads(_source(root, rel) or "")
     except (ValueError, RecursionError):
         return set()
-    return {
-        _JsConfig.join(posixpath.dirname(rel), t["path"])
-        for t in (targets if isinstance(targets, list) else ())
-        if isinstance(t, dict) and isinstance(t.get("path"), str)
-    }
+    found: set[str] = set()
+    for kind, home in (
+        ("test", ""),
+        ("example", "examples"),
+        ("bin", "src/bin"),
+        ("bench", "benches"),
+    ):
+        targets = data.get(kind)
+        for t in targets if isinstance(targets, list) else ():
+            if not isinstance(t, dict) or not (kind == "test" or t.get("test") is True):
+                continue
+            path = t.get("path")
+            if not isinstance(path, str) and home and isinstance(t.get("name"), str):
+                path = f"{home}/{t['name']}.rs"
+            if isinstance(path, str):
+                found.add(_JsConfig.join(posixpath.dirname(rel), path))
+    return found
 
 
 def _php_patterns(rel: str, root: Any, files: list[str]) -> set[str]:
-    """The test files of PHPUnit `<directory suffix="...">` and testsuite `<file>` entries."""
+    """The test files of PHPUnit `<directory suffix= prefix=>` and testsuite `<file>` entries."""
     found: set[str] = set()
     text = _source(root, rel) or ""
     # `<file>` and `<directory>` outside a testsuite are coverage configuration.
@@ -1153,10 +1457,39 @@ def _php_patterns(rel: str, root: Any, files: list[str]) -> set[str]:
         for name in re.findall(r"<file\b[^>]*>\s*([^<]*?)\s*</file>", suite):
             found.add(_JsConfig.join(posixpath.dirname(rel), name))
         for attrs, folder in re.findall(r"<directory\b([^>]*)>\s*([^<]*?)\s*</directory>", suite):
-            if m := re.search(r"""\bsuffix\s*=\s*["']([^"']+)""", attrs):
+            suffix = re.search(r"""\bsuffix\s*=\s*["']([^"']+)""", attrs)
+            prefix = re.search(r"""\bprefix\s*=\s*["']([^"']+)""", attrs)
+            if suffix or prefix:
                 base = _JsConfig.join(posixpath.dirname(rel), folder)
-                found |= {f for f in files if _under(f, base) and f.endswith(m[1])}
+                found |= {
+                    f
+                    for f in files
+                    if _under(f, base)
+                    and f.endswith(suffix[1] if suffix else "Test.php")
+                    and posixpath.basename(f).startswith(prefix[1] if prefix else "")
+                }
     return found
+
+
+_RAKE_RE = re.compile(r"(?:\.pattern\s*=|\.test_files\s*=)\s*(.*)")
+
+
+def _rake_patterns(rel: str, root: Any, files: list[str]) -> tuple[set[str], bool]:
+    """The files a Rake test task's `pattern` or `test_files` name."""
+    text = re.sub(r"(?m)^\s*#.*$", "", _source(root, rel) or "")
+    if "TestTask" not in text and "RakeTask" not in text:
+        return set(), False
+    found: set[str] = set()
+    unsure = False
+    sources = [f for f in files if f.endswith(".rb")]
+    for m in _RAKE_RE.finditer(text):
+        globs = [s[1] for s in _STRING_RE.findall(m[1])]
+        unsure |= not globs or any("#{" in g for g in globs)
+        for glob in globs:
+            matched = _apply_glob(posixpath.dirname(rel), glob.removeprefix("./"), sources)
+            unsure |= matched is None
+            found |= matched or set()
+    return found, unsure
 
 
 def _karma_globals(
@@ -1190,40 +1523,70 @@ def _karma_globals(
     ]
 
 
+_WHAT = {
+    "options": "test patterns or options that could not be applied",
+    "gradle": "source set directories or test patterns that could not be applied",
+}
+
+
 def custom_tests(spans: Any, root: Any) -> tuple[set[str], list[str]]:
-    """Files the runner configs' own patterns call tests, and why some may be missed."""
+    """Files the runner configs' own patterns and commands call tests, and why some may
+    be missed."""
     files = [f for f in _repo_files(root) if "node_modules" not in f.split("/")]
     found: set[str] = set()
-    unsure: list[str] = []
-    gradle: list[str] = []
+    unsure: dict[tuple[str, tuple[str, ...]], list[str]] = defaultdict(list)
+    exts: tuple[str, ...]
     for rel in files:
         name = posixpath.basename(rel)
+        matched: set[str] = set()
+        unread, what, exts = False, "options", _JS_SOURCE_EXTS
         if name in _PHPUNIT_CONFIGS:
-            found |= _php_patterns(rel, root, files)
+            matched = _php_patterns(rel, root, files)
         elif name == "Cargo.toml":
-            found |= _cargo_patterns(rel, root)
+            matched = _cargo_patterns(rel, root)
         elif name in ("build.gradle", "build.gradle.kts"):
             matched, unread = _gradle_patterns(rel, root, files)
+            what, exts = "gradle", _JVM_EXTS
+        elif name == "pom.xml":
+            matched, unread = _maven_patterns(rel, root, files)
+            what, exts = "gradle", _JVM_EXTS
+        elif name == "Rakefile" or name.endswith(".rake"):
+            matched, unread = _rake_patterns(rel, root, files)
+            exts = (".rb",)
+        elif name == "package.json":
+            for runner in ("jest", "mocha", "ava"):
+                part, more = _config_patterns(runner, rel, root, files)
+                matched |= part
+                unread |= more
+        elif _RUNNER_CONFIG_RE.fullmatch(name):
+            matched, unread = _config_patterns(_runner_of_config(rel), rel, root, files)
+        found |= matched
+        if unread:
+            unsure[what, exts].append(rel)
+    for rel, bases in _inherited_configs(files, root):
+        matched, unread = _config_patterns("jest", rel, root, files, bases)
+        found |= matched
+        if unread:
+            unsure["options", _JS_SOURCE_EXTS].append(rel)
+    for folder, args in _addopts(root, files):
+        matched, args_unread = _Command(folder, "pytest", args, root, files).tests()
+        found |= matched
+        unsure["options", (".py",)] += [f"pytest `addopts` ({a})" for a in args_unread]
+    for folder, runner, args, _ in _commands(root, files):
+        if not runner:
+            unsure["options", _JS_SOURCE_EXTS].append(args[0][:80])
+        elif runner in OPTIONS:
+            matched, args_unread = _Command(folder, runner, args, root, files).tests()
             found |= matched
-            if unread:
-                gradle.append(rel)
-        elif name == "package.json" or _RUNNER_CONFIG_RE.fullmatch(name):
-            matched, unread = _js_patterns(rel, root, files)
-            found |= matched
-            if unread:
-                unsure.append(rel)
-            if name == "package.json":
-                matched, args = _script_patterns(rel, root, files)
-                found |= matched
-                unsure += args
+            where = folder or "."
+            unsure["options", RUNNER_EXTS[runner]] += [
+                f"the {runner} command in {where} ({a})" for a in args_unread
+            ]
     reasons = []
-    for named, exts, what in (
-        (unsure, _JS_SOURCE_EXTS, "test patterns"),
-        (gradle, (".java", ".kt", ".groovy", ".scala"), "source set directories"),
-    ):
-        if named and any(p.endswith(exts) for p in spans):
+    for (kind, suffixes), named in unsure.items():
+        if named and any(p.endswith(suffixes) for p in spans):
             reasons.append(
-                f"{', '.join(named[:5])} sets {what} that could not be applied, so tests "
-                "it names may be missing"
+                f"{', '.join(list(dict.fromkeys(named))[:5])} sets {_WHAT[kind]}, so tests it "
+                "names may be missing"
             )
     return found, reasons

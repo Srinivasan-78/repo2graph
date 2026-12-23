@@ -999,9 +999,10 @@ the single rule that decided it — not a trace of every rule that was checked.
 `<path>` is relative to `-r`/`--repo` (default: the current directory) or
 absolute; `--include`/`--exclude` are each repeatable, one glob per occurrence.
 `-o`/`--out` (default `.r2g`, resolved exactly as `build`'s) names the output
-directory a build would write to: discovery never indexes it, nor any directory
-holding a repo2graph `agent/manifest.json` next to its `nodes.jsonl` or `chunks.jsonl`
-(an earlier build's index), and
+directory a build would write to: discovery never indexes it, nor the files a build
+writes into any directory holding a repo2graph `agent/manifest.json` next to its
+`nodes.jsonl` or `chunks.jsonl` (an earlier build's index; other files there are
+indexed), and
 `explain-path` reports those as `output_dir` / `index_dir` at step 2 — so
 `explain-path .r2g/agent/nodes.jsonl` says EXCLUDED, as the build behaves. It
 never opens the index, so it does not know the flags the build was run with:

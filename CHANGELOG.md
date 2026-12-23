@@ -58,6 +58,19 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- `diff --affected-tests` no longer returns a short list without saying so when a test command or
+  config changes which tests run or what they load: every option of the runners it reads is applied
+  or marks the selection incomplete (unknown options included), now also for `composer.json`
+  scripts, `tox.ini` commands, `.rspec`, `mocha.opts`, Surefire and Gradle include patterns, Cargo
+  targets with `test = true` and Rake test tasks. Each jest project's `rootDir` is its own context,
+  a folder's index file named as set-up code is found, and a `pytest_plugins` value that is not a
+  literal is flagged in every plugin module.
+- A test regex or glob from the repository that could take exponential time to match is not run; the
+  selection is marked incomplete instead.
+- A folder holding an index marker is no longer left out of the build whole: only the files a build
+  writes there are skipped.
+- A test file that `--include` rescued from an excluded folder is no longer reported as left out of
+  the index, and a build's own lock file no longer counts as a skipped dotfile.
 - Redaction now catches many more secrets written in source code: vendor tokens recognised by
   their own prefix with no name beside them; `"password" to`/`->` pairs; UUID secrets in
   comparisons and arguments; calls without parentheses; raw, triple-quoted and other decorated

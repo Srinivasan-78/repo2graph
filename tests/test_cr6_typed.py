@@ -150,7 +150,7 @@ def test_every_config_reader_takes_any_json_shape(tmp_path):
             (tmp_path / name).write_text(json.dumps(data), encoding="utf-8")
         for name in names:
             runner_config._config_refs(name, tmp_path, set(names), names)
-            runner_config._js_patterns(name, tmp_path, names)
+            runner_config._config_patterns("jest", name, tmp_path, names)
         runner_config._declared_packages(names, tmp_path)
         for key in runner_config._SETUP_KEYS:
             runner_config._JsConfig("jest.config.json", tmp_path).values(key)

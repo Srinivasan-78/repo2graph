@@ -906,7 +906,7 @@ def _drop_index_output(
 
     An index is the one in use, or any directory holding `agent/manifest.json`.
     """
-    from .discovery import _is_index_dir
+    from .discovery import _index_owned, _is_index_dir
 
     root = Path(repo_path or ".").resolve()
     own = index_dir.resolve()
@@ -923,7 +923,12 @@ def _drop_index_output(
 
     def output(p: str) -> bool:
         parts = p.split("/")
-        return any(is_index("/".join(parts[:i])) for i in range(1, len(parts)))
+        for i in range(1, len(parts)):
+            d = "/".join(parts[:i])
+            # All of the index in use; of another, only the files a build writes.
+            if is_index(d) and ((root / d).resolve() == own or _index_owned(parts[i:])):
+                return True
+        return False
 
     out = DiffSpans()
     out.update({p: v for p, v in spans.items() if not output(p)})
@@ -3754,6 +3759,7 @@ def _excluded_tests(index: Any, root: Any) -> list[str]:
         f
         for f in _repo_files(root)
         if (is_test_path(f) or _runner_collects(f))
+        and f"file:{f}" not in index.nodes  # an include rescued it from an excluded folder
         and (f.endswith(".bats") or _looks_like_code(f))
         and (
             (include and not matches_any(f, include))
