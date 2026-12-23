@@ -159,7 +159,7 @@ def scanned(monkeypatch):
     seen: list[str] = []
     real = security.scan_content_secrets
     monkeypatch.setattr(
-        security, "scan_content_secrets", lambda text: seen.append(text) or real(text)
+        security, "scan_content_secrets", lambda text, *a: seen.append(text) or real(text, *a)
     )
     return seen
 
