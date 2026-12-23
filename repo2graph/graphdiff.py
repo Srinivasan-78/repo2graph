@@ -1236,12 +1236,19 @@ def _method_routes(index: Any, reached: set[str], root: Any, routes: _Routes) ->
         elif path.endswith(".php"):
             php[cls.rpartition(".")[2], meth] = nid
     for f in Path(root).glob("routes/*.php") if php and root else ():
+        # Laravel serves `routes/api.php` under `/api`. The bare path stays too: the prefix is
+        # configurable, and a test may join it onto a base URL.
+        api = f.name == "api.php"
         for ln in (_source(root, f"routes/{f.name}") or "").splitlines():
             for action in _LARAVEL_ACTION_RE.findall(ln):
                 if nid := php.get(action, ""):
                     paths, names = routes[nid]
                     for url in _LARAVEL_ROUTE_RE.findall(ln):
-                        paths.update((url, "/" + url.lstrip("/")))
+                        bare = url.lstrip("/")
+                        paths.update((url, "/" + bare))
+                        # `/api/{id}` would cut to `/api/`, matching every API test.
+                        if api and bare.partition("{")[0]:
+                            paths.update(("api/" + bare, "/api/" + bare))
                     names.update(_LARAVEL_NAME_RE.findall(ln))
 
 
@@ -1256,8 +1263,11 @@ def _django_routes(index: Any, reached: set[str], root: Any, routes: _Routes) ->
             folders[folder][fn].append(nid)
     for folder, views in folders.items():
         urls = _source(root, f"{folder}/urls.py" if folder else "urls.py") or ""
+        if not re.search(r"^[ \t]*urlpatterns\b", urls, re.M):
+            continue  # a helper module that happens to be called urls.py is no URL table
         for ln in urls.splitlines():
-            if ln.lstrip().startswith(("from ", "import ", "#")):
+            # Nor is a function's own `def` line an entry naming it.
+            if ln.lstrip().startswith(("from ", "import ", "#", "def ", "async def ", "class ")):
                 continue
             # A route or name that merely spells a function (`name="total"`) is not a view.
             code = re.sub(r"""(["'])(?:(?!\1).)*\1""", "", ln)
