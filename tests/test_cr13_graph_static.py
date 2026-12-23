@@ -10,12 +10,14 @@ import pytest
 from repo2graph.graph import build
 
 
-def calls(root: Path, files: dict[str, str], etype: str = "CALLS") -> set[tuple[str, str, float]]:
+def calls(
+    root: Path, files: dict[str, str], etype: str = "CALLS", newline: str | None = None
+) -> set[tuple[str, str, float]]:
     """(calling file, target as `path::qualname`, confidence) of every `etype` edge."""
     for name, text in files.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        path.write_text(text, encoding="utf-8", newline=newline)
     return {
         (
             e["src"][4:].split("::")[0],
@@ -474,8 +476,12 @@ RB = {
         ("  X = A.new\n  def run\n    X.m\n  end\n", "A.m"),
     ],
 )
-def test_ruby_receiver_type_picks_the_method(tmp_path: Path, body: str, target: str) -> None:
-    edges = calls(tmp_path, {**RB, "app/u.rb": f"class U\n{body}end\n"})
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_ruby_receiver_type_picks_the_method(
+    tmp_path: Path, body: str, target: str, newline: str
+) -> None:
+    files = {**RB, "app/u.rb": f"class U\n{body}end\n"}
+    edges = calls(tmp_path, files, newline=newline)
     assert {(dst, conf) for _, dst, conf in edges if dst.endswith(".m")} == {
         (f"lib/a.rb::{target}", 1.0)
     }
