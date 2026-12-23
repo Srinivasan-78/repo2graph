@@ -185,3 +185,15 @@ test("index status warns about an incomplete index and reads a damaged one's rep
   assert.match(world.warnings.at(-1)!, /damaged/);
   assert.equal(world.infos.length, 0);
 });
+
+test("a build that ends while focus is off the editor does not leave the view building", async (t) => {
+  const a = folder(t, false);
+  const app = start(t, [a]);
+  window.activeTextEditor = editor(path.join(a.root, "a.py"));
+  await app.command("refresh");
+  window.activeTextEditor = undefined;
+  app.reply(1, "");
+  await app.command("buildIndex");
+  assert.match(app.pages.at(-1)!, /No repo2graph index yet/);
+  assert.doesNotMatch(app.pages.at(-1)!, /Building/i);
+});

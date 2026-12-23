@@ -716,3 +716,11 @@ def test_security_md_names_exactly_the_servers_tools():
     text = (REPO_ROOT / ".github" / "SECURITY.md").read_text(encoding="utf8")
     named = set(re.findall(r"`(repo_[a-z_]+)`", text))
     assert named <= set(TOOL_DESCRIPTIONS), named - set(TOOL_DESCRIPTIONS)
+
+
+def test_cli_doc_lists_every_edge_type_rag_accepts():
+    from repo2graph.cli import RAG_EDGE_TYPES
+
+    text = (REPO_ROOT / "docs" / "cli.md").read_text(encoding="utf-8")
+    row = next(line for line in text.splitlines() if line.startswith("| `--edge-type` |"))
+    assert [t for t in RAG_EDGE_TYPES if f"`{t}`" not in row] == []

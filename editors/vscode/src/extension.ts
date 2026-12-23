@@ -521,6 +521,14 @@ class Controller implements vscode.WebviewViewProvider {
       }
     } finally {
       this.building = false;
+      // update() leaves the view alone when focus is not on a file.
+      if (this.state.kind === "noIndex" && this.state.building) {
+        this.render(
+          indexPresent(this.state.indexDir)
+            ? { kind: "idle", message: "Index built. Place the cursor in a source file." }
+            : { ...this.state, building: false },
+        );
+      }
       void this.update(true);
     }
   }
