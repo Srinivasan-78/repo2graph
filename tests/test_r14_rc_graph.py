@@ -198,3 +198,19 @@ def test_go_package_call_beside_a_same_named_method_keeps_the_function(
         f"func (c *C) Open() {{}}\nfunc Start() {{ {head}.Open() }}\n",
     }
     assert ("a.go", "store/s.go::Open", 0.5) in calls(tmp_path, files)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'pub fn a() { std::fs::read("x"); std::io::stdout(); }\n',
+        'use std::{fs, io::{self, Write}};\npub fn a() { fs::read("x"); io::stdout(); }\n',
+    ],
+    ids=["full-path", "grouped-use"],
+)
+def test_rust_std_path_call_never_binds_a_repo_function(tmp_path: Path, body: str) -> None:
+    files = {
+        "src/lib.rs": "mod util;\n" + body,
+        "src/util.rs": "pub fn read() {}\npub fn stdout() {}\n",
+    }
+    assert calls(tmp_path, files) == set()

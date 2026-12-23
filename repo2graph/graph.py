@@ -471,6 +471,15 @@ def _blank_lines(lines: list[str], spans: Iterable[tuple[int, int]]) -> list[str
     return out
 
 
+def _std_group_names(imports: Iterable[str]) -> set[str]:
+    """The names a grouped Rust `use std::{env, io::{self}}` binds: its details hold none."""
+    found: set[str] = set()
+    for raw in imports:
+        if m := re.search(r"\buse\s+(?:::)?std::\{(.*)\}", raw, re.S):
+            found.update(re.findall(r"\b(\w+)(?:::\{\s*self\b|(?=\s*(?:[,}]|$)))", m[1]))
+    return found - {"self"}
+
+
 def _owner_name(node: Record) -> str:
     """The simple name of the class (or module) that declares `node`; "" for a free one."""
     return _qualname_owner(str(node.get("qualname") or ""))
@@ -2856,6 +2865,10 @@ class _CallResolver:
             return False
         if not cd.get("local") and self._bound_outside(rel, str(cd.get("receiver_head") or "")):
             return True
+        if self.parsed[rel].lang == "rust" and re.match(
+            r"(?:::)?std(?:::|$)", str(cd.get("receiver_head") or "")
+        ):
+            return True  # `std::mem::replace`: never a `replace` of the repository
         m = _RECEIVER_ROOT_RE.match(cd.get("receiver_head", ""))
         if not m or m.group(1) in self.by_name:  # the repository defines that name itself
             return False
@@ -4070,7 +4083,9 @@ class _CallResolver:
         (or constructor) called `Retry`. Rust `fs::read()` names a module or a primitive: never
         a method of some other type."""
         if self.parsed[rel].lang == "rust" and sites:
-            paths = [str(cd.get("receiver_head") or "") for cd in sites if cd.get("receiver_static")]
+            paths = [
+                str(cd.get("receiver_head") or "") for cd in sites if cd.get("receiver_static")
+            ]
             leaves = {path.rpartition("::")[2] for path in paths}
             if len(paths) < len(sites) or not all(leaf[:1].islower() for leaf in leaves):
                 return set()
@@ -4926,6 +4941,7 @@ class _CallResolver:
                     path = f"{imp.module}::{imp.name}" if imp.name else imp.module
                     if imp.name != "*" and self._rust_external_path(rel, path):
                         found.add(imp.alias or imp.name or imp.module.rpartition("::")[2])
+                found |= _std_group_names(pf.imports)
             elif pf.lang == "csharp":
                 for imp in details:
                     root = imp.module.split(".")[0]
