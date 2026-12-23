@@ -210,7 +210,7 @@ def test_a_field_is_not_typed_by_a_functions_local(tmp_path, monkeypatch, case):
     # Java's dotted receivers are 0.2 whatever they are typed as, so ask for the type too.
     rel, head = _HEADS[case]
     sym = next(s for s in resolvers[0].parsed[rel].symbols if s.name == "serve")
-    assert resolvers[0]._receiver_types(rel, head, sym) == set()
+    assert resolvers[0]._receiver_types(rel, head, sym)[0] == set()
 
 
 def test_a_static_field_is_still_typed_by_its_class(tmp_path):
