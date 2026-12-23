@@ -53,6 +53,7 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- Secret redaction follows structure instead of single shapes: quoted and `:=`/`:` placeholder defaults; everything nested under a secret-named YAML key, including `name`/`value` entries in either order and values behind anchors or tags; secret CLI flags in array and list form (redis requirepass and masterauth, ssh-keygen passphrases); `$(echo ...)`, backticks, here-strings and tuple assignment; and vendor tokens after a literal `\n` or a percent escape. Type annotations such as `token: CancellationToken,` and references such as `jinja2.pass_context` are no longer redacted. The parse cache format changes, so the next build reparses.
 - Call resolution by receiver type: field types are read from the class or struct wherever it is declared (C++ headers, other Go files in the package, Rust structs, base classes); PHP typed and promoted constructor properties; smart pointers and wrappers (`unique_ptr`, `Arc`, `Mutex`, `Option`, `T* const`, `.lock().unwrap()`); Go grouped declarations; a variable typed in another function no longer outranks the enclosing function and class fields; an external type such as `strings.Builder` no longer binds a repo type of the same name.
 - `diff --affected-tests` tolerates runner configs of any JSON shape (a list where an object was expected, wrong-typed `addopts` or `python_files`) instead of crashing.
 - `build` and `diff` no longer crash with a `RecursionError` on a deeply nested `package.json`,
