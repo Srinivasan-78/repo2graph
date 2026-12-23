@@ -2195,6 +2195,11 @@ def _uncallable_and_rust_types(
     return uncallable, rust_types
 
 
+class _RepoType(str):
+    """A type written with its repository package (`a.b.Document d`): this one is the
+    repository's even when the file imports an external type of the same name."""
+
+
 class _Decision(NamedTuple):
     """What the tiers say about one called name in one symbol."""
 
@@ -3279,6 +3284,7 @@ class _CallResolver:
             qualifier, names = (q1, a.split("|")) if a else (q2, [b])
             if self._external_qualifier(rel, qualifier):
                 types.add("")
+                continue
             elif (
                 b and "new" not in prefix and text.startswith("(", m.end()) and self._call_result(b)
             ):
@@ -3286,7 +3292,10 @@ class _CallResolver:
                 if made := self._returned_type(b, qualifier, rest, keep, rel, span):
                     types.add(made)
             else:
-                types.update({t.strip() for t in names} - _NOT_TYPES)
+                found = {t.strip() for t in names} - _NOT_TYPES
+                types |= {
+                    _RepoType(t) if self._repo_qualified(rel, qualifier, t) else t for t in found
+                }
         types |= self._more_results(rel, lang, var, text, keep, span)
         return types
 
@@ -3434,6 +3443,17 @@ class _CallResolver:
             return self._rust_external_path(rel, f"{qualifier}_")
         return root in self.external_names.get(rel, ())
 
+    def _repo_qualified(self, rel: str, qualifier: str, name: str) -> bool:
+        """Whether `qualifier` is the package of a repository `name` that the bare name, in
+        `rel`, would not mean."""
+        if not qualifier or not self._bound_outside(rel, name):
+            return False
+        return any(
+            qualifier.rstrip(".")
+            in _PACKAGE_RE.findall(self._file_text(str(self.g.nodes[c].get("path"))) or "")
+            for c in self.by_name.get(name, ())
+        )
+
     def _members_of(
         self, types: set[str], callee: str, cands: list[str], rel: str = ""
     ) -> list[str]:
@@ -3441,8 +3461,11 @@ class _CallResolver:
         outside: set[str] = set()
         if rel:
             # An external type has no repo members, but the repo may extend it.
-            outside = {t for t in types if self._bound_outside(rel, t) and not self._is_type(t)}
-            types = {t for t in types if not self._bound_outside(rel, t)}
+            gone = {
+                t for t in types if not isinstance(t, _RepoType) and self._bound_outside(rel, t)
+            }
+            outside = {t for t in gone if not self._is_type(t)}
+            types = types - gone
             aliases = self.import_aliases.get(rel, {})
             types |= {  # `use a.Client as Base`: a `Base` here is a `Client`
                 aliases[t][1] or "" for t in types if t in aliases and t not in self.by_name

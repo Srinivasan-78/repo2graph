@@ -773,3 +773,19 @@ def test_common_base_name_is_not_another_files_nested_type(tmp_path: Path) -> No
     }
     inherited = calls(tmp_path, files, "INHERITS")
     assert not [t for s, t, _ in inherited if s.endswith("B.swift") and t.endswith("Error")]
+
+
+def test_jvm_package_qualified_type_beats_an_external_import_of_the_name(tmp_path: Path) -> None:
+    files = {
+        "a/n/Document.java": "package a.n;\npublic class Document { public void location() {} }\n",
+        "a/h/W.java": "package a.h;\nimport org.w3c.dom.Document;\nclass W {\n"
+        "  void mine(a.n.Document in) { in.location(); }\n"
+        "  void theirs(Document out) { out.location(); }\n}\n",
+    }
+    calls(tmp_path, files)
+    sure = {
+        e["src"].split("::")[1].split("@")[0]
+        for e in build(tmp_path, jobs=1).edges
+        if e["type"] == "CALLS" and e["dst"].startswith("sym:") and e["confidence"] == 1.0
+    }
+    assert sure == {"W.mine"}
