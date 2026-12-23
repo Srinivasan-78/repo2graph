@@ -830,11 +830,11 @@ A change outside every symbol (a constant, an import) is a change to the whole
 module: every symbol in the file is treated as changed, and so is every symbol of
 the non-test files that import it (through re-exporting `__init__.py` / `index.js`
 files). JS/TS tests that load code with CommonJS `require('./x')` are linked to
-it like an `import`, and so is an import through a `paths` alias (`@/lib/x`) in the
-repository's root `tsconfig.json` or `jsconfig.json`, read through its `extends` and `references`
-chain and an Nx `tsconfig.base.json`. An alias still left unresolved is matched by path suffix,
-and the selection is flagged incomplete. An index of a subdirectory of the git repository reads the
-diff relative to that subdirectory. A reached `conftest.py` hook or helper (not a
+it like an `import`, and so is an import through a `paths` alias (`@/lib/x`) of the importing
+package's `tsconfig.json` or `jsconfig.json`, or the repository's root one, read through its
+`extends` and `references` chain and an Nx `tsconfig.base.json`. An alias still left unresolved is
+matched by path suffix, and the selection is flagged incomplete. An index of a subdirectory of the
+git repository reads the diff relative to that subdirectory. A reached `conftest.py` hook or helper (not a
 fixture) sets `truncated`: it can apply to every test under its directory.
 
 A call with more candidates than `--max-call-candidates` keeps edges to only
