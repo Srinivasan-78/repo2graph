@@ -195,3 +195,26 @@ def test_ruby_constant_inside_a_module_is_the_nested_one(tmp_path: Path) -> None
         "  def self.go\n    K.s\n  end\nend\n",
     }
     assert _calls(tmp_path, files, "a.rb::A.go") == {"a.rb::A.B.s": 1.0}
+
+
+@pytest.mark.parametrize(
+    "export",
+    [
+        "export default memo(B);",
+        "export default React.memo(B);",
+        "export default connect(mapState)(B);",
+        "export default withA(withB(B));",
+        "export default memo(B, areEqual);",
+        "export default memo<Props>(B);",
+        "export default B as FC;",
+        "const W = memo(B);\nexport default W;",
+    ],
+)
+def test_wrapped_default_export_still_reaches_the_component(tmp_path: Path, export: str) -> None:
+    files = {
+        "B.tsx": "function mapState() {}\nfunction areEqual() {}\n"
+        f"const B = () => null;\n{export}\n",
+        "x/other.tsx": "export function B() {}\n",
+        "a.tsx": "import B from './B';\nexport function go() {\n  return <B />;\n}\n",
+    }
+    assert _calls(tmp_path, files, "a.tsx::go") == {"B.tsx::B": 1.0}

@@ -70,6 +70,7 @@ makes keeping it current a release-blocking step rather than a good intention.
 - `const { f } = require('./m')` reaches `f: function () {}` and `f: () => {}` of an exported object again, instead of a same-named function elsewhere or nothing.
 - A CommonJS barrel (`module.exports = require(..)`, `{ ...require(..) }`, `Object.assign(module.exports, require(..))`, `{ f: require(..).f }`) passes its names on to destructured and member calls.
 - Ruby `K.s` reaches the method `K` inherits, extends or includes instead of a certain link to the one in another module's `K`; a method only such a namesake has is a low-confidence guess.
+- A wrapped default export (`export default memo(B)`, `connect(map)(B)`, `export default B as T`) reaches `B` again instead of being called external.
 - PHP and Ruby: a class's own method hides the inherited one on `$x->f()` and `C::f()`, instead of both becoming 0.5 guesses.
 - A call into an external package no longer counts as evidence for a same-named call beside it in the same function.
 - PHP calls on `(new A)` and on `$this->make()` take that type, and members assigned before `module.exports = obj` resolve.

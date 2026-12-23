@@ -1093,9 +1093,13 @@ _JS_VALUE = (
 )
 _JS_DEFAULT_VALUE = (
     r"^export[ \t]+default[ \t]+(?!(?:async[ \t]+)?function\b|(?:abstract[ \t]+)?class\b)"
-    r"(?=[\w$.]+[ \t]*\()"
+    r"(?=\(|[\w$.]+(?:[ \t]*<[^()=;]*>)?[ \t]*\(|[\w$]+[ \t]+(?:as|satisfies)\b)"
 )
 _JS_WHOLE_VALUE = r"^module\.exports[ \t]*=(?![=>])(?=[ \t]*[\w$.]+[ \t]*\()"
+# The first argument of a call, or what `(B)` and `B as T` hold.
+_JS_GIVEN_RE = re.compile(
+    r"(?:^\s*|\(\s*)([A-Za-z_$][\w$]*)\s*(?=[),]|\s(?:as|satisfies)\b)"
+)
 _QUOTED_RE = re.compile("'[^'\\n]*'|\"[^\"\\n]*\"")
 # A module that can make up names at run time.
 _DYNAMIC_PY = re.compile(r"\b__getattr__\b|\bglobals\(\)|\bsetattr\(|\bsys\.modules\b")
@@ -1895,7 +1899,13 @@ class ReceiverResolver:
             bound = True
             # `f = wraps(other.f)` may hand out that very function.
             again = rf"(?<![\w$]){re.escape(name)}(?![\w$])|\brequire\(|\bimport\("
-            closed &= re.search(again, _QUOTED_RE.sub("", value)) is None
+            code = _QUOTED_RE.sub("", value)
+            closed &= re.search(again, code) is None
+            # `export default memo(B)` hands out `B`, whatever it is imported as.
+            if not python and (given := _JS_GIVEN_RE.findall(code.split(";", 1)[0])):
+                held = [g for g in given if self._defs[rel].get(g) or self._imports[rel].get(g)]
+                if (held or given)[-1] != name:  # `memo(map)(B)`: the last one
+                    todo.append((rel, (held or given)[-1]))
         if not defs and not exports:
             stars = self._stars[rel] if python else self._exports[rel].get("*", [])
             for d in stars:
