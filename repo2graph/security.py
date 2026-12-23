@@ -1386,7 +1386,7 @@ CLI_SECRET_RES = tuple(
         # A literal fallback or branch: `api_key = args.api_key or "X"`, `opts.apiKey ?? "X"`,
         # `isProd ? "X" : "dev"`, Rust `env::var("P").unwrap_or("X".to_string())`.
         r"""(?i)(?<![\w.$])(?P<name>[\w.$]{0,40}?(?:password|passwd|(?<![a-z])pass(?![a-z])|pwd|secret|token|api_?key)\w{0,40})["'\]]?[ \t]*(?::[ \t]*[\w.:<>\[\]&'|]{1,40}[ \t]*)?(?::=|=)(?!=)(?:[ \t]*\r?\n(?=[ \t]))?[ \t]*(?!["'`])"""
-        r"""(?:[^\n"'`;=]|"[^"\n]{0,60}"|'[^'\n]{0,60}'|\r?\n[ \t]{0,40}(?=\.|//)){0,200}?(?:[ \t]or|\|\||[ \t]else|\?\?|\?:?|\blambda[^:\n]{0,40}:"""
+        r"""(?:[^\n"'`;=]|"[^"\n]{0,60}"|'[^'\n]{0,60}'|\n[ \t]{0,40}(?=\.|//)){0,200}?(?:[ \t]or|\|\||[ \t]else|\?\?|\?:?|\blambda[^:\n]{0,40}:"""
         r"""|\.unwrap_or(?:_else)?\((?:\s{0,30}\|_\w{0,20}\|(?:\s{0,30}\{)?)?\s{0,30})[ \t]*(?:String::from\([ \t]*)?"""
         r"""(?P<vq>["'`])(?P<value>[^"'`\s]{6,256})(?P=vq)""",
         # The value on the next line: `password = (\n    "X"\n)`, `password = \\\n    "X"`.
