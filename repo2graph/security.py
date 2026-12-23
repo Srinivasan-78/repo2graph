@@ -931,7 +931,7 @@ _LIST_SEP = (
     r"""-[ \t]{1,8})|["']?[ \t]{1,8})"""
 )
 # A secret on a command line: `--password X`, `--api-key=X`, `mysql -pX`.
-_V = r"""(?P<vq>["']?)(?P<value>[^\s"'`|]{6,1024})(?P=vq)"""  # the credential, maybe quoted
+_V = r"""(?P<vq>["'])?(?P<value>(?(vq)(?:(?!(?P=vq))[^\s`]){6,1024}|[^\s"'`|]{6,1024}))(?(vq)(?P=vq))"""  # the credential, maybe quoted
 _FLAG_SEP = r"""(?:["'][ \t]*,[ \t]*|[ \t]*)"""  # after a flag: a space, or `", "` in an exec array
 #: A call's earlier arguments: a `)` inside a quoted one does not end the call.
 _ARGS = r"""(?:[^)"']|'[^'\n]{0,200}'|"[^"\n]{0,200}"){0,200}?"""
@@ -957,12 +957,14 @@ CLI_SECRET_RES = tuple(
         r"""[a-z][\w-]{1,60}+)(?:[ \t]{0,8}=[ \t]{0,8}|""" + _LIST_SEP + r""")"""
         r"""(?!["']?id=|[A-Za-z_]\w{0,40}=[^=\s"'])"""  # BuildKit `id=npmrc`, `KEY=value`
         r"""(?:["']?\$\([ \t]*(?:echo|printf)[ \t]+)?(?P<vq>["'])?"""
-        r"""(?P<value>(?![-\[\](){}<>])[^\s"'`|]{6,1024}(?<![,;)\]}]))(?(vq)(?P=vq))""",
+        r"""(?P<value>(?(vq)(?:(?!(?P=vq))[^\s`]){6,1024}"""  # up to the quote that opened it
+        r"""|(?![-\[\](){}<>])[^\s"'`|]{6,1024}(?<![,;)\]}])))(?(vq)(?P=vq))""",
         # `setx NAME "v"`, `set NAME=v` (cmd), `$env:NAME = "v"` (PowerShell).
         r"""(?im)(?:\bsetx[ \t]+(?:/m[ \t]+)?(?P<var>[A-Za-z_][\w.]{0,80}+)[ \t]+"""
         r"""|^[ \t]*@?set[ \t]+"?(?P<var2>[A-Za-z_][\w.]{0,80}+)="""
         r"""|\$env:(?P<var3>[A-Za-z_]\w{0,80}+)[ \t]*=[ \t]*(?=["']))"""
         r"""["']?(?P<value>[^\s"'&|^]{6,1024})""",
+        r"""(?im)^[ \t]*@?set[ \t]+"(?P<var2>[A-Za-z_][\w.]{0,80}+)=(?P<value>[^"\n]{6,1024})(?=")""",
         # A literal echoed into a command or file that stores or reads a secret.
         r"""\b(?:echo|printf)[ \t]+(?:-\w+[ \t]+)*(?:["']?%s(?:\\n)?["']?[ \t]+)?(?P<vq>["']?)"""
         r"""(?P<value>[^\s"'|$\\<>;&]{6,512})(?:\\n)?(?P=vq)[ \t]*(?:>{1,2}[ \t]*["']?/run/secrets/"""
@@ -971,8 +973,12 @@ CLI_SECRET_RES = tuple(
         + r"""))""",
         r"\bmysql(?:dump|admin|sh)?\b[^\n]{0,200}?[ \t\"']-p(?P<pq>[\"']?)(?P<value>[^\s\"'`]{6,1024})",
         # `curl -u user:pass`, `smbclient -U user%pass`: the password after the user name.
-        r"\b(?:curl|wget)\b[^\n]{0,200}?[ \t](?:-u|--user)[ \t]+[\"']?[^\s:\"']{1,80}:"
-        r"(?P<value>[^\s\"']{6,256})",
+        r"""\b(?:curl|wget)\b[^\n]{0,200}?[ \t](?:-u|--user)[ \t=]*(?P<vq>["'])[^:"'\n]{1,80}:"""
+        r"""(?P<value>(?:(?!(?P=vq))[^\n]){6,256})(?P=vq)""",  # `-u 'user:pa"ss'`
+        # the user quoted on its own, or not at all: `-u "$U":'pw'`, `-ubob:pw`
+        r"""\b(?:curl|wget)\b[^\n]{0,200}?[ \t](?:-u|--user)[ \t=]*"""
+        r"""(?:"[^":\n]{0,80}"|'[^':\n]{0,80}'|[^\s:"']{1,80}):(?P<vq>["'])?"""
+        r"""(?P<value>(?(vq)(?:(?!(?P=vq))[^\n]){6,256}|[^\s"']{6,256}))""",
         r"\bsmbclient\b[^\n]{0,200}?[ \t]-U[ \t]+[\"']?[^\s%\"']{1,80}%(?P<value>[^\s\"']{6,256})",
         # `sshpass -p X`, `redis-cli -a X`, `docker login -u u -p X`, `az login ... -p X`.
         r"\b(?:sshpass[^\n]{0,40}?[ \t\"']-p|redis-cli\b[^\n]{0,200}?[ \t\"'](?:-a|--pass)"
@@ -1231,7 +1237,7 @@ CLI_SECRET_RES = tuple(
         # PowerShell `ConvertTo-SecureString [-AsPlainText -Force] [-String] "X"`, with
         # backtick continuations.
         r"""(?i)\bConvertTo-SecureString\b(?:[ \t]+-(?:AsPlainText|Force|String)\b|[ \t]*`\r?\n|[ \t]+){1,12}?"""
-        r"""(?P<vq>["'])(?P<value>[^"'\n]{6,1024})(?P=vq)""",
+        r"""(?P<vq>["'])(?P<value>(?:(?!(?P=vq))[^\n]){6,1024})(?P=vq)""",
         # Spring `${DB_PASSWORD:X}`, shell `${DB_PASS:-X}` / `${DB_PASSWORD-X}`: the fallback is a literal.
         r"""(?i)\$\{(?P<name>[A-Za-z_][\w.-]{0,80}?(?:password|passwd|(?<![A-Za-z])pass(?![A-Za-z])"""
         r"""|(?<![A-Za-z])pwd(?![A-Za-z])|secret|token|api[-_. ]?key)[\w.-]{0,40})"""
@@ -4184,7 +4190,7 @@ def _command_spans(text: str, folded: str) -> list[tuple[str, int, int]]:
 
 
 # --- Review round 13 (S2, S4-S9): secrets in source syntax that no `name = "x"` rule reads.
-_LIT = r"""(?P<q>["'])(?P<value>[^"'\n]{6,512})(?P=q)"""
+_LIT = r"""(?P<q>["'])(?P<value>(?:(?!(?P=q))[^\n]){6,512})(?P=q)"""
 #: `"password" to "x"` (Kotlin), `"password" -> "x"` (Scala): only after a quoted key.
 _PAIR_RE = re.compile(
     r"""(?P<kq>["'])(?P<name>[\w.-]{1,80})(?P=kq)(?:\s{1,40}to\s{1,40}|[ \t]*[-=]>\s{0,40})"""
@@ -4406,9 +4412,13 @@ def _syntax_spans(text: str, folded: str) -> list[tuple[str, int, int]]:
     """Literals that the syntax around them hands to a secret name."""
     found: list[tuple[int, int]] = []
 
-    def take(m: re.Match[str], name: str, offset: int = 0) -> None:
+    def take(m: re.Match[str], name: str, offset: int = 0, keyed: bool = False) -> None:
+        # `keyed`: a bare `name "value"` also takes the data rules' names (`smtp_pass 'x'`)
         if (
-            _context_names(name)
+            (
+                _context_names(name)
+                or (keyed and _data_secret(name, m["value"], True) and _data_name(name))
+            )
             and not _ABOUT_SECRET_RE.search(name)
             and _syntax_value_ok(m["value"])
         ):
@@ -4424,7 +4434,7 @@ def _syntax_spans(text: str, folded: str) -> list[tuple[str, int, int]]:
                 if m["first"] and _syntax_value_ok(m["value"]):
                     found.append(m.span("value"))
             else:
-                take(m, m["name"])
+                take(m, m["name"], keyed=True)
         for m in _BODY_LITERAL_RE.finditer(text):
             if head := _getter_head(text, m.start()):
                 take(m, head["name"] or head["prop"])
@@ -4561,6 +4571,26 @@ def _scan_short(text: str, path: str, unescaped: bool) -> tuple[tuple[str, int, 
     return tuple(_scan_content_secrets(text, path, _unescaped=unescaped))
 
 
+#: An escaped quote, per quote: shell `'\\''`, YAML/SQL `''`, and backslash.
+_ESCAPED_REST_RE = {
+    "'": re.compile(r"""(?='\\''|''[^\s,)\]}]|\\')(?:'\\''|''|\\.|[^'\\\n]){1,1024}+(?=')"""),
+    '"': re.compile(r"""(?=\\")(?:\\.|[^"\\\n]){1,1024}+(?=")"""),
+}
+
+
+def _through_escapes(text: str, findings: list[tuple[str, int, int]]) -> list[tuple[str, int, int]]:
+    """A quoted value cut at an escaped quote runs on to the quote that closes it."""
+    out = []
+    for kind, start, end in findings:
+        quote = text[start - 1 : start] if start else ""
+        escaped = text[max(0, start - 2) : start - 1] == "\\"  # `\\"x\\"` closes there
+        if text[end : end + 1] in ("'", "\\") and quote in _ESCAPED_REST_RE and not escaped:
+            if m := _ESCAPED_REST_RE[quote].match(text, end):
+                end = m.end()
+        out.append((kind, start, end))
+    return out
+
+
 def scan_content_secrets(
     text: str, path: str = "", *, _unescaped: bool = False
 ) -> list[tuple[str, int, int]]:
@@ -4678,6 +4708,7 @@ def _scan_content_secrets(text: str, path: str, *, _unescaped: bool) -> list[tup
     findings.extend(
         _loose_spans(text, loose_windows)
     )  # after the rest: the stable sort keeps their names first
+    findings = _through_escapes(text, findings)
     findings.sort(key=lambda x: x[1])
     return findings
 
@@ -4832,6 +4863,7 @@ _DATA_SUFFIXES = (
     ".config",
 )
 _CONF_SUFFIXES = (".properties", ".ini", ".cfg", ".conf", ".cnf", ".service", "caddyfile")
+_CONF_NAMES = frozenset({"userlist.txt", "ssh_config", "sshd_config", ".htaccess"})
 
 
 def _file_kind(path: str) -> str:
@@ -4855,7 +4887,7 @@ def _file_kind(path: str) -> str:
     if name.endswith((".yml", ".yaml")):
         return "yaml"
     rc = name.startswith(".") and name.endswith("rc")  # `.yarnrc`, `.fetchmailrc`
-    if rc or name.endswith(_CONF_SUFFIXES) or name == "userlist.txt":
+    if rc or name.endswith(_CONF_SUFFIXES) or name in _CONF_NAMES:
         return "conf"
     if (
         ".env" in name
@@ -4892,7 +4924,7 @@ def _opaque_key(value: str) -> bool:
 
 #: `Winter2024(Summer99)`: a capitalised or number-ridden word around one bare token.
 _CALL_SHAPED_PASSWORD_RE = re.compile(
-    r"(?P<callee>(?=[A-Za-z]*\d)(?:[A-Z][A-Za-z0-9]*|[a-z]+\d{3,}[A-Za-z0-9]*))"
+    r"(?P<callee>(?=[A-Za-z]*\d)(?:[A-Z][A-Za-z0-9]*|[a-z]+\d{3,}[A-Za-z0-9]*|[a-z]+\d+[a-z][A-Za-z0-9]*))"
     r"\((?P<args>[^()\"'.,_\s\[\]]{1,64})\)"
 )
 #: Functions and types whose name carries a number (`SHA256(x)`, `Base64Encode(x)`).
@@ -5115,7 +5147,10 @@ def _value_at(text: str, start: int, prefix: str, kind: str) -> tuple[int, int, 
         return None  # `b'x'`, `r"x"`: the quoted rules read it, keeping its quotes
     value = _unquoted_value(text, start, prefix)
     if value.startswith(("{{", "${", "[REDACTED")) or (
-        kind in ("hcl", "json", "sql") and not value.isdigit() and "<!--" not in prefix
+        kind in ("hcl", "json", "sql")
+        and not value.isdigit()
+        and "<!--" not in prefix
+        and prefix.count('"') % 2 == 0  # an odd quote: `"Server=a;Password=x;"`
     ):
         return None  # an expression or a number there is no bare string
     return start, start + len(value), value, False
@@ -5150,7 +5185,8 @@ def _keyed_spans(text: str, kind: str) -> list[tuple[str, int, int]]:
         start, op = m.end(), m["op"]
         glued = not m["gap"] and not m["pad"]
         if op == ":" and not (m["pad"] or m["kq"] or text[start : start + 1] in "\"'\r\n"):
-            continue  # `token:abc` is one string, not a key and a value
+            if kind != "conf" or prefix.strip():
+                continue  # `token:abc` is one string, not a key and a value
         if kind in ("yaml", "doc"):
             prop = _YAML_PROPERTY_RE.match(text, start)
             if prop and prop.end() > start:
@@ -5169,7 +5205,8 @@ def _keyed_spans(text: str, kind: str) -> list[tuple[str, int, int]]:
         a, b, value, quoted = found
         if kind == "ci" and not (quoted or (op == "=" and glued and prefix.count("'") % 2)):
             continue  # a pipeline script is code: only `'NAME=value'` is data
-        if kind == "doc" and not quoted and not (op == "=" and glued):
+        inline = prefix.count("`") % 2 == 1 and text[b : b + 1] == "`"  # `key: value`
+        if kind == "doc" and not quoted and not (inline or (op == "=" and glued)):
             if not (_DOC_LEAD_RE.fullmatch(prefix) and _LINE_END_RE.match(text, b)):
                 continue
         if (
@@ -5196,11 +5233,11 @@ _XML_ENTRY_RE = re.compile(
     r"\b(?:name|key)=[\"'](?P<attr>[^\"'<>\n]{1,120})[\"'][^<>\n]{0,200}>"
     r"|key>(?P<plist>[^<>\n]{1,120})</key>\s{0,200}<string>"
     r"|(?P<tag>[A-Za-z_][\w.:-]{0,80}+)(?:[ \t][^<>\n]{0,200})?>)"
-    r"(?:<!\[CDATA\[)?(?P<value>[^<>\n\]]{1,1024})(?=(?:\]\]>)?</)"
+    r"\s{0,200}+(?:<!\[CDATA\[)?(?P<value>[^<>\n\]]{1,1024})(?=\s{0,200}(?:\]\]>)?</)"
 )
 #: `requirepass x`, `SetEnv DB_PASSWORD x`, `header_up X-API-Key "x"`, Dockerfile `ENV K v`.
 _SPACED_ENTRY_RE = re.compile(
-    r"(?m)^[ \t]*+(?:(?:SetEnv|header_up|proxy_set_header|fastcgi_param|ENV)[ \t]+)?"
+    r"(?m)^[ \t]*+(?:(?:SetEnv|header_up|proxy_set_header|fastcgi_param|ENV)[ \t]+|set[ \t]+\$)?"
     r"(?P<key>[A-Za-z_][\w.-]{0,80}+)[ \t]++(?=[^\s=:])"
 )
 #: HCL `variable "db_password" { default = "x" }`.
@@ -5246,6 +5283,17 @@ def _adoc_table_spans(text: str) -> list[tuple[str, int, int]]:
 
 
 _CLOSERS_RE = re.compile(r"[\"']?;*+")
+#: A value on the line after its key: `\` continuation, `"""` string, `<<-EOT` heredoc.
+_SPLIT_ENTRY_RE = re.compile(
+    r"""(?m)^[ \t]*+(?P<name>[A-Za-z_][\w.-]{0,80}+)"""
+    r"""(?:[ \t]*+[=:]?[ \t]*+\\|[ \t]*+[=:][ \t]*+(?:\"{3}|'{3}|<<[-~]?\w{1,40}+))"""
+    r"""\r?\n[ \t]*+(?P<value>[^\s\\]{4,1024}?)(?=(?:\"{3}|'{3})?[ \t]*+\r?$)"""
+)
+#: `"passwords": ["x", "y"]`: each item is judged under the key.
+_LIST_ENTRY_RE = re.compile(
+    r"""(?<![\w.-])["']?(?P<name>[A-Za-z_][\w.-]{0,80}+)["']?[ \t]*+[=:][ \t]*+\[(?P<body>[^\[\]{}]{0,4000}+)\]"""
+)
+_ITEM_RE = re.compile(r""""(?P<d>[^"\\\n]{1,1024}+)"|'(?P<s>[^'\n]{1,1024}+)'""")
 #: `password:` with the value under a `value:` key.
 _NESTED_VALUE_RE = re.compile(
     r"(?m)^[ \t]*+(?P<name>[A-Za-z_][\w.-]{0,80}+):[ \t]*\r?\n[ \t]+value:[ \t]*+"
@@ -5299,6 +5347,16 @@ def _named_spans(text: str, kind: str, name: str) -> list[tuple[str, int, int]]:
     for rx, how in ((_NESTED_VALUE_RE, kind), (_PIPED_DEFAULT_RE, kind)):
         for m in rx.finditer(text) if kind == "yaml" else ():
             take(m["name"], m.end(), how)
+    for m in _SPLIT_ENTRY_RE.finditer(text):
+        if _data_name(m["name"]) and _data_secret(m["name"], m["value"], False):
+            out.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
+    for m in _LIST_ENTRY_RE.finditer(text) if kind in ("json", "yaml", "hcl") else ():
+        name_ = m["name"].removesuffix("s")
+        if _data_name(name_):
+            for item in _ITEM_RE.finditer(text, *m.span("body")):
+                group = item.lastgroup or "d"
+                if _data_secret(name_, item[group], True):
+                    out.append(("CREDENTIAL_ASSIGNMENT", *item.span(group)))
     for m in _AUTHORIZATION_RE.finditer(text):
         take("password", m.end(), "conf")
     for m in _NAMED_ENTRY_RE.finditer(text):
@@ -5464,6 +5522,12 @@ def _credential_child_spans(text: str) -> list[tuple[str, int, int]]:
     return out
 
 
+#: ``The db_password is `x`.``
+_PROSE_ENTRY_RE = re.compile(
+    r"(?<![\w.-])(?P<name>[A-Za-z_][\w.-]{1,80}+)`?[ \t]+(?:is|was)[ \t]+`(?P<value>[^`\s]{6,256}+)`"
+)
+
+
 def _config_spans(text: str, path: str) -> list[tuple[str, int, int]]:
     """The rules that only the file's format makes safe (`_file_kind`)."""
     kind = _file_kind(path) if path else ""
@@ -5506,6 +5570,9 @@ def _config_spans(text: str, path: str) -> list[tuple[str, int, int]]:
             add(rule, test)
     if kind == "doc":
         out += _rst_table_spans(text)
+        for m in _PROSE_ENTRY_RE.finditer(text):
+            if _data_name(m["name"]) and _data_secret(m["name"], m["value"], True):
+                out.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
     if kind == "yaml":
         out += _credential_child_spans(text)
     if name.endswith((".har", ".json")):

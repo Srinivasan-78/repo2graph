@@ -58,6 +58,9 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- Secrets: `curl -u` passwords are redacted however the user or password is quoted, as are quoted values that hold the other quote, nginx `set $name` values, cmd `set "NAME=value"` and the rest of a value behind an escaped quote.
+- Secrets: in config, data and document files, values beginning with `$` or cut at `;` or `&`, values written over several lines or in lists, call-shaped passwords and prose naming a key are redacted.
+- Building no longer spends more CPU on redaction than before the fragment scrubbing was added: repeated short texts are scanned once.
 - Config and data files are redacted by one set of rules wherever a value stands: keys that do
   not start their line, every Makefile assignment operator, tables, rows and named entries under
   the same secret names, values holding quotes, escapes or punctuation, unquoted letters-only and
