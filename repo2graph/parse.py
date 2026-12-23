@@ -3187,8 +3187,11 @@ def _symbol_of(
     return (*_resolve_kind(src, node, lang, kind, name, owner, rs), "")
 
 
-#: The `from '...'` that ends a JS/TS import or re-export.
-_JS_FROM_TAIL_RE = re.compile(r"\}\s*from\s*(['\"])[^'\"\n]{1,200}\1[ \t]*;?\s*\Z")
+#: What names the target at the end of a JS/TS import: `} from '...'`, `} = require('...')`.
+_JS_FROM_TAIL_RE = re.compile(
+    r"\}\s*(?:from\s*|=\s*(?:await\s+)?(?:require|import)\s*\(\s*)"
+    r"(['\"])[^'\"\n]{1,200}\1[ \t]*\)?[ \t]*;?\s*\Z"
+)
 
 
 def _cap_import(raw: str, lang: str) -> str:

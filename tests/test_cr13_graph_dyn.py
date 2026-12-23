@@ -609,13 +609,20 @@ def test_a_lua_local_function_is_its_files_own(tmp_path):
     assert not _edges_of(edges(tmp_path, files))
 
 
-@pytest.mark.parametrize("statement", ["import", "export"])
-def test_a_long_js_import_keeps_its_specifier(tmp_path, statement):
+@pytest.mark.parametrize(
+    "start, end",
+    [
+        ("import {", "} from './x';"),
+        ("export {", "} from './x';"),
+        ("const {", "} = require('./x');"),
+    ],
+)
+def test_a_long_js_import_keeps_its_specifier(tmp_path, start, end):
     names = [f"someExportedName{i}" for i in range(20)]
     listed = ",\n  ".join(names)
     files = {
         "x.js": "".join(f"export const {n} = 1;\n" for n in names),
-        "t.js": f"{statement} {{\n  {listed}\n}} from './x';\n",
+        "t.js": f"{start}\n  {listed}\n{end}\n",
     }
     for path, text in files.items():
         (tmp_path / path).write_text(text, encoding="utf-8")
