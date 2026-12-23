@@ -572,6 +572,10 @@ def index_status(out: Path | str, repo: Path | str | None = None) -> dict[str, A
     remote = None
     if repo is not None:
         repo_path = Path(repo)
+        if not repo_path.is_dir():  # else every indexed file reads as removed
+            raise NotADirectoryError(
+                f"repository directory does not exist or is not a directory: {repo}"
+            )
     else:
         local_root = stored_source_root(agent)
         remote = None if local_root else stored_remote_source(agent)

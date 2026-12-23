@@ -1117,7 +1117,7 @@ def cmd_index_status(args: argparse.Namespace) -> int:
 
     try:
         report = index_status(Path(args.out), repo=getattr(args, "repo", None))
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, NotADirectoryError) as exc:
         raise SystemExit(f"error: {exc}") from None
     except (OSError, ValueError) as exc:
         raise SystemExit(

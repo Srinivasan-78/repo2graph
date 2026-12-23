@@ -707,3 +707,10 @@ def test_an_index_from_another_parse_cache_format_is_stale(built):
     assert report["freshness"]["status"] == "stale"
     assert "parse cache format 14" in " ".join(report["freshness"]["reasons"])
     assert "--incremental" in format_status(report)
+
+
+def test_a_missing_repo_path_is_an_error_not_a_stale_index(built, tmp_path, capsys):
+    _src, out = built
+    with pytest.raises(SystemExit) as exc:
+        main(["index-status", str(out), "-r", str(tmp_path / "nowhere")])
+    assert "does not exist or is not a directory" in str(exc.value.code)
