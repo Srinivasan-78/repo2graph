@@ -538,6 +538,10 @@ _JS_GLOBALS = frozenset(
     "globalThis window document navigator crypto performance Atomics Proxy".split()
 )
 #: Ruby core and stdlib constants; one the repository itself defines is checked first.
+_RUBY_CORE_CLASSES = frozenset(
+    "Array Class Exception File Hash IO Logger Module Mutex Object Proc Queue Range Regexp "
+    "Set String Struct Thread Time Date Dir".split()
+)
 _RUBY_STDLIB_CONSTANTS = frozenset(
     "JSON YAML CSV ERB URI File Dir IO Time Date Math Kernel Process Digest Base64 "
     "SecureRandom FileUtils Marshal Logger Shellwords Zlib".split()
@@ -4112,6 +4116,18 @@ class _CallResolver:
             and _RUBY_CONSTANT_RE.fullmatch(str(cd.get("receiver_head") or ""))
         ]
         found = list(self._ruby_constant("new", consts, all_cands, sym) or ())
+        # With no `self.new` of its own, `Money.new` is a call of `Money`, as `Money()` is.
+        for cd in () if found else consts:
+            written = str(cd.get("receiver_head") or "")
+            head = written.removeprefix("::")
+            scope = (sym.parent or "").replace("::", ".")
+            found += [
+                c
+                for c in self._ruby_classes(head.rpartition("::")[2], written, scope, None)
+                if self.g.nodes[c]["kind"] == "class"
+                # `File.new` is Ruby's own unless the repository has a top-level `File`.
+                and (head not in _RUBY_CORE_CLASSES or self.g.nodes[c].get("qualname") == head)
+            ]
         if any(
             cd.get("receiver") != "other" or cd.get("receiver_head") == "self.class" for cd in sites
         ):

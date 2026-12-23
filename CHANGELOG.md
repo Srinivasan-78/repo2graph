@@ -56,6 +56,10 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 - `diff --affected-tests` marks the selection incomplete when it reaches a Rust trait method that has
   no certain caller (`Display::fmt`, a visitor's `expecting`), instead of silently selecting nothing.
+- `diff --affected-tests` no longer silently misses tests for a package `__init__.py` whose submodule a
+  test imports, a method only the language or a framework calls (`JSONEncoder.default`, `write`, Ruby
+  `to_s`), a mixin method, a two-letter function or a Kotlin or Scala `object` used as a value, a C++
+  destructor, Ruby `Money.new` and JavaScript `await import()`.
 - PHP `$this->m()` in a class whose base comes from a package keeps its guessed link to a
   repository method, so editing a trait that package uses still selects those tests.
 
