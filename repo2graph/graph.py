@@ -2427,7 +2427,8 @@ class _CallResolver:
         self._pkg_names: dict[str, list[str]] = {}
         self._mixed: dict[str, set[str]] = {}
         self._written: dict[str, dict[str, set[str]]] = {}
-        self._import_owners: dict[str, tuple[set[str], bool, dict[str, set[str]]]] = {}
+        # file -> ((owners of any name, owners by name), the same for inherited members, unsure)
+        self._import_owners: dict[str, tuple[Any, Any, bool]] = {}
         self._stripped: dict[str, tuple[str | None, dict[str, list[re.Match[str]]]]] = {}
         # target -> the ambiguous CALLS edge to it from the symbol being resolved.
         self._maybes: dict[str, Record] = {}
@@ -3882,6 +3883,28 @@ class _CallResolver:
             and not any(self._typed_receiver(rel, sym, callee, cd, chosen) for cd in sites)
         )
 
+    def _only_named(self, callee: str, sites: Sequence[Record]) -> bool:
+        """Swift `.x()` where the repository has one `x`, function or enum case: a member of
+        a type only the compiler knows, but no other is in the running."""
+        if not all(cd.get("implicit_member") for cd in sites):
+            return False
+        owners = {
+            self.g.nodes[c].get("qualname", "").rpartition(".")[0]
+            for c in self.by_name.get(callee, ())
+        }
+        return len(owners) == 1 and callee not in self._swift_cases
+
+    @cached_property
+    def _swift_cases(self) -> set[str]:
+        """The enum cases with values, which `.x(..)` also builds and no symbol records."""
+        form = r"^[ \t]*(?:indirect[ \t]+)?case[ \t]+(\w+)[ \t]*\("
+        return {
+            name
+            for rel, pf in self.parsed.items()
+            if pf.lang == "swift"
+            for name in re.findall(form, self._file_text(rel) or "", re.M)
+        }
+
     def _past_external_embed(
         self, rel: str, sym: Symbol, target: str, sites: Sequence[Record]
     ) -> bool:
@@ -3890,8 +3913,11 @@ class _CallResolver:
         if self.parsed[rel].lang != "go":
             return False
         owner = _owner_name(self.g.nodes[target])
-        for head in {str(cd.get("receiver_head") or "") for cd in sites} - {""}:
-            types = self._receiver_types(rel, head, sym)[0]
+        heads = {str(cd.get("receiver_head") or "") for cd in sites} - {""}
+        typed = [self._receiver_types(rel, head, sym) for head in sorted(heads)]
+        if ({owner}, False) in typed:
+            return False  # a site calls it on the type that declares it
+        for types, _ in typed:
             for cid in (c for t in types - {owner} for c in self.by_name.get(t, ())):
                 node = self.g.nodes[cid]
                 path = str(node.get("path"))
@@ -3912,6 +3938,7 @@ class _CallResolver:
         receivers = {cd.get("receiver") for cd in sites}
         bare_member = (
             receivers == {"none"}
+            and not self._only_named(callee, sites)  # `.x()` is no `self.x()`
             and self.parsed[rel].lang in IMPLICIT_THIS_LANGS
             and target in self.methods
             and self.g.nodes[target].get("kind") in _CALLABLE_KINDS  # not `new X()`
@@ -4029,10 +4056,7 @@ class _CallResolver:
         return {
             c
             for c in cands
-            if (
-                self.g.nodes[c].get("kind") not in ("function", "method")
-                or _owner_name(self.g.nodes[c]) == self.g.nodes[c].get("name")
-            )
+            if self.g.nodes[c].get("kind") not in ("function", "method")
             and not any(self.names_home(rel, cd, c) for cd in sites)
         }
 
@@ -4517,12 +4541,13 @@ class _CallResolver:
             self._written[rel] = found
         return self._written[rel]
 
-    def _imported_owners(self, rel: str, callee: str) -> tuple[set[str], bool]:
+    def _imported_owners(self, rel: str, callee: str) -> tuple[set[str], set[str], bool]:
         """Types an import of `rel` makes `callee` a bare name from (`import static a.B.m`,
-        `using static B`, `import a.Obj._`); whether a wildcard names no type we can see."""
+        `using static B`, `import a.Obj._`); those of them whose inherited members it names
+        too; whether a wildcard names no type we can see."""
         lang = self.parsed[rel].lang
         if lang not in ("java", "kotlin", "scala", "csharp"):
-            return set(), False
+            return set(), set(), False
         if rel not in self._import_owners:  # indexed by name: a file has many calls
             raws = list(self.parsed[rel].imports)
             if lang == "csharp":
@@ -4530,14 +4555,23 @@ class _CallResolver:
                 raws = [r for r in raws if re.search(r"\bstatic\b|=", r)]
             every: set[str] = set()  # whatever the callee is
             by_name: dict[str, set[str]] = {}
+            heirs: set[str] = set()
+            heirs_by_name: dict[str, set[str]] = {}
             unsure = False
             for raw in raws:
                 alias = re.search(r"\b(\w+)\s*=|\bas\s+(\w+)|=>\s*(\w+)", raw)
                 named = {g for g in alias.groups() if g} if alias else set()
+                # `import static U.m` also names what `U` inherits; a plain Java type import
+                # and C# `using static` do not.
+                inherits = lang in ("kotlin", "scala") or (
+                    lang == "java" and bool(re.match(r"\s*import\s+static\b", raw))
+                )
                 for target in import_targets(raw, lang):
                     parts = target.split(".")
+                    owner = parts[-2:-1] if inherits else []
                     if parts[-1] in ("*", "_"):
                         every.update(parts[:-1])
+                        heirs.update(owner)
                         # `import ctx.universe._`: a value's members, of a type not named here.
                         if lang == "scala" and len(parts) > 1 and parts[-2][:1].islower():
                             unsure = unsure or parts[-2] not in self._package_parts
@@ -4546,9 +4580,10 @@ class _CallResolver:
                     else:
                         for name in {parts[-1], *named}:
                             by_name.setdefault(name, set()).update(parts)
-            self._import_owners[rel] = every, unsure, by_name
-        every, unsure, by_name = self._import_owners[rel]
-        return every | by_name.get(callee, set()), unsure
+                            heirs_by_name.setdefault(name, set()).update(owner)
+            self._import_owners[rel] = (every, by_name), (heirs, heirs_by_name), unsure
+        (every, by_name), (heirs, heirs_by_name), unsure = self._import_owners[rel]
+        return every | by_name.get(callee, set()), heirs | heirs_by_name.get(callee, set()), unsure
 
     def _unreachable_members(
         self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record], all_cands: list[str]
@@ -4577,10 +4612,11 @@ class _CallResolver:
         parts = [re.sub(r"<.*", "", p) for p in re.split(r"\.|::", sym.qualname)]
         enclosing = set(parts)  # a class initializer is its own caller
         reach, unresolved = self._closure(enclosing | self._implicit_bases(rel))
-        imported, unsure = self._imported_owners(rel, callee if bare else head)
+        imported, heirs, unsure = self._imported_owners(rel, callee if bare else head)
         lang = self.parsed[rel].lang
-        # `import static U.m` also names what `U` inherits; C# `using static` does not.
-        reach |= imported if lang == "csharp" else self._closure(imported)[0]
+        # What a type declares itself hides what it inherits under that name.
+        own = {_owner_name(self.g.nodes[c]) for c in self.by_name.get(callee if bare else head, ())}
+        reach |= imported | self._closure(heirs - own)[0]
         if qualified:
             # `Result.Ok()`: only where every `Result` is nested in a type out of reach.
             types = [
@@ -4649,8 +4685,11 @@ class _CallResolver:
         if node.get("lang") != "cpp":
             return False
         at = int(node.get("start_line") or 0)
-        lines = self._file_lines(str(node.get("path")))[max(at - 2, 0) : at]
-        return bool(re.search(r"\bfriend\b", "\n".join(lines)))
+        lines = self._file_lines(str(node.get("path")))[max(at - 2, 0) : at + 2]
+        name = re.escape(str(node.get("name") or ""))
+        # Of this declaration: a `friend class B;` above a member ends at its `;`.
+        form = rf"\bfriend\b[^;{{}}]*?(?<![\w~]){name}\s*(?:<[^;{{}}()]*>)?\s*\("
+        return bool(re.search(form, "\n".join(lines)))
 
     def _in_package_object(self, rel: str, node: Record, owner: str) -> bool:
         """Whether `node` is in `package object owner`, whose members `rel` names bare
@@ -5823,11 +5862,12 @@ class _CallResolver:
         and no nested function takes the name."""
         if not sites:
             return False
-        if all(cd.get("receiver") == "self" for cd in sites):
+        bare = [cd for cd in sites if cd.get("receiver") != "self"]
+        if not bare:
             return True
         return (
             self.parsed[rel].lang in _MEMBER_SCOPE_LANGS
-            and all(cd.get("receiver") == "none" and not cd.get("local") for cd in sites)
+            and all(cd.get("receiver") == "none" and not cd.get("local") for cd in bare)
             and not self._in_scope(sym, self.by_name_path.get((callee, rel), ()))
         )
 
@@ -6518,7 +6558,6 @@ class _CallResolver:
         choice = None
         unproven = False
         sites = facts.details.get(callee, [])
-        sites = facts.details.get(callee, [])
         if len(sites) > 1:
             # A call into a package (`Ext::build()`) says nothing about its neighbour `$x->build()`.
             inside = [cd for cd in sites if not self._outside_receiver(rel, cd)]
@@ -6600,6 +6639,10 @@ class _CallResolver:
                 or unproven
                 or chosen[0] in self._doubtful
                 or self._past_external_embed(rel, sym, chosen[0], facts.details.get(callee, []))
+                or (
+                    callee == "init"  # `.init()` builds the expected type, seldom this one
+                    and all(cd.get("implicit_member") for cd in facts.details.get(callee, [{}]))
+                )
                 or self._past_external_base(
                     rel, sym, callee, chosen[0], facts.details.get(callee, [])
                 )
