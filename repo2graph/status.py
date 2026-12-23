@@ -13,6 +13,7 @@ import hmac
 import io
 import json
 import os
+import re
 import sys
 from collections import Counter
 from collections.abc import Sequence
@@ -105,6 +106,19 @@ def _read_json(path: Path) -> dict[str, Any]:
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def _parse_cache_format(path: Path) -> int | None:
+    """The `cache_format` of a parse cache, or None when there is none to read."""
+    try:
+        if not path.is_file():
+            return None
+        with open(path, "rb") as fh:
+            head = fh.read(256)  # written with sorted keys, so it comes first
+    except OSError:
+        return None
+    found = re.match(rb'\s*\{\s*"cache_format"\s*:\s*(\d{1,9})\b', head)
+    return int(found[1]) if found else None
 
 
 def _index_root_of(agent_dir: Path) -> Path:
@@ -571,6 +585,16 @@ def index_status(out: Path | str, repo: Path | str | None = None) -> dict[str, A
         fresh = remote_freshness(remote, agent, out)
     else:
         fresh = compute_freshness(repo_path, index_root, agent)
+
+    old_format = _parse_cache_format(agent / "parse.cache.json")
+    from .parse import PARSE_CACHE_FORMAT  # late: `query`/`rag` import this module
+
+    if old_format is not None and old_format != PARSE_CACHE_FORMAT:
+        fresh.status = "stale"
+        fresh.reasons.append(
+            f"built by a different extractor (parse cache format {old_format}, "
+            f"this version writes {PARSE_CACHE_FORMAT}); rebuild"
+        )
 
     skipped = {key: int(stats.get(key) or 0) for key, _label in _SKIP_LABELS if stats.get(key)}
     from .integrity import verify_artifacts

@@ -10,6 +10,7 @@ from repo2graph.cli import main
 from repo2graph.status import (
     compute_freshness,
     format_age,
+    format_status,
     human_bytes,
     index_status,
 )
@@ -693,3 +694,16 @@ def test_the_reported_path_lists_are_capped_but_the_counts_are_not():
     assert len(report["modified"]) == MAX_LISTED_PATHS  # exactly at the cap, uncut
 
     assert report["counts"] == {"added": 14, "removed": 11, "modified": 10}
+
+
+def test_an_index_from_another_parse_cache_format_is_stale(built):
+    _src, out = built
+    cache = out / "agent" / "parse.cache.json"
+    data = json.loads(cache.read_text(encoding="utf-8"))
+    data["cache_format"] = 14
+    cache.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
+
+    report = index_status(out)
+    assert report["freshness"]["status"] == "stale"
+    assert "parse cache format 14" in " ".join(report["freshness"]["reasons"])
+    assert "--incremental" in format_status(report)
