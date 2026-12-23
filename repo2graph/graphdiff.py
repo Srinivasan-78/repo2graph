@@ -2314,6 +2314,8 @@ def _class_attr_readers(
             for c in by_path.get(f, ()):
                 user = str(c.get("node_id") or "")
                 text = str(c.get("text") or "")
+                if not (consts or f in static_files or name in text):
+                    continue
                 if not user or user == nid or user.startswith(nid + "."):
                     continue
                 if (consts or name in text) and rx.search(_code_of(text)):
