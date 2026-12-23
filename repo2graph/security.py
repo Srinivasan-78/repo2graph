@@ -185,11 +185,20 @@ APPSETTINGS_OVERLAY_RE = re.compile(r"^appsettings\..+\.json$")
 
 SECRET_WORD_RE = re.compile(r"[a-z0-9]+")
 
+#: `key` behind a word that makes it a credential (`serverKey`, `JWT_KEY`, `appkey`; not `key`,
+#: `keyName`, `primaryKey`, `sortKey`, `cacheKey`). The lookarounds split camelCase, snake and
+#: kebab tokens. Every rule that judges a name holds it, so the vocabulary grows in one place.
+_QUALIFIED_KEY = (
+    r"(?-i:(?<![a-z])|(?=[A-Z]))(?:server|jwt|api|secret|private|signing|master|encryption"
+    r"|access|client|app|auth|account|license|webhook|hmac|session|admin|root|service)"
+    r"[-_]?keys?(?-i:(?![a-z]))"
+)
+
 # Field names whose *value* is a credential whatever it looks like.
 # `dockerconfigjson`'s base64 blob passes no shape test, so the name is the signal.
 SECRET_KEY_RE = re.compile(
     r"(pass(word|wd)?|secret|token|api[-_]?key|auth|credential|private[-_]?key"
-    r"|session|cookie|bearer|signature|access[-_]?key|dockerconfigjson)",
+    rf"|session|cookie|bearer|signature|access[-_]?key|dockerconfigjson|{_QUALIFIED_KEY})",
     re.I,
 )
 
@@ -301,7 +310,7 @@ CONTENT_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("google_key", re.compile(r"\bAIza[-0-9A-Za-z_]{35}\b")),
     ("notion_token", re.compile(r"\b(?:ntn_[A-Za-z0-9]{40,60}|secret_[A-Za-z0-9]{43})\b")),
     ("google_oauth_client_secret", re.compile(r"\bGOCSPX-[A-Za-z0-9_-]{20,}\b")),
-    ("stripe_key", re.compile(r"\b(?:sk|rk)_live_[A-Za-z0-9]{20,}\b")),
+    ("stripe_key", re.compile(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}\b")),
     ("stripe_webhook_secret", re.compile(r"\bwhsec_[A-Za-z0-9]{20,}\b")),
     ("npm_token", re.compile(r"\bnpm_[A-Za-z0-9]{20,}\b")),
     ("pypi_token", re.compile(r"\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{20,}\b")),
@@ -401,7 +410,7 @@ CONTENT_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 # dropped like a secret-named file, so no id, edge or manifest entry ever carries it.
 _VENDOR_SHAPE = (
     r"(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}"
-    r"|(?:sk|rk)_live_[A-Za-z0-9]{20,}"
+    r"|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}"
     # `sk-`: key material is 20+ unbroken letters and digits mixed, not hyphenated words
     r"|sk-(?:[A-Za-z0-9_]{0,40}-){0,8}?(?=[A-Za-z]{0,60}\d)(?=\d{0,60}[A-Za-z])[A-Za-z0-9]{20,}[A-Za-z0-9_-]*"
     r"|xox[abprs]-\d[-0-9A-Za-z]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Za-z]))"
@@ -436,7 +445,7 @@ _PATTERN_NEEDLES: dict[str, tuple[str, ...]] = {
     "aws_access_key": ("AKIA", "ASIA"),
     "github_fine_grained_pat": ("github_pat_",),
     "github_token": ("ghp_", "gho_", "ghu_", "ghs_", "ghr_"),
-    "embedded_token": ("gh", "_live_", "sk-", "xox", "AKIA", "ASIA"),
+    "embedded_token": ("gh", "_live_", "_test_", "sk-", "xox", "AKIA", "ASIA"),
     "gitlab_token": ("glpat-",),
     "slack_token": ("xox",),
     "anthropic_key": ("sk-ant-",),
@@ -444,7 +453,7 @@ _PATTERN_NEEDLES: dict[str, tuple[str, ...]] = {
     "google_key": ("AIza",),
     "notion_token": ("ntn_", "secret_"),
     "google_oauth_client_secret": ("GOCSPX-",),
-    "stripe_key": ("_live_",),
+    "stripe_key": ("_live_", "_test_"),
     "stripe_webhook_secret": ("whsec_",),
     "npm_token": ("npm_",),
     "pypi_token": ("pypi-AgEIcHlwaS5vcmc",),
@@ -820,7 +829,9 @@ CLI_SECRET_RES = tuple(
         # A literal echoed into a command or file that stores or reads a secret.
         r"""\b(?:echo|printf)[ \t]+(?:-\w+[ \t]+)*(?:["']?%s(?:\\n)?["']?[ \t]+)?(?P<vq>["']?)"""
         r"""(?P<value>[^\s"'|$\\<>;&]{6,512})(?:\\n)?(?P=vq)[ \t]*(?:>{1,2}[ \t]*["']?/run/secrets/"""
-        r"""|\|[^\n|]{0,200}?(?:secret|passwd|--password-stdin|--with-token))""",
+        r"""|\|[^\n|]{0,200}?(?i:secret|passwd|password|token(?!i[sz])|api[-_]?key|--with-token|"""
+        + _QUALIFIED_KEY
+        + r"""))""",
         r"\bmysql(?:dump|admin|sh)?\b[^\n]{0,200}?[ \t\"']-p(?P<pq>[\"']?)(?P<value>[^\s\"'`]{6,1024})",
         # `curl -u user:pass`, `smbclient -U user%pass`: the password after the user name.
         r"\b(?:curl|wget)\b[^\n]{0,200}?[ \t](?:-u|--user)[ \t]+[\"']?[^\s:\"']{1,80}:"
@@ -857,6 +868,7 @@ CLI_SECRET_RES = tuple(
         r"""\blftp\b[^\n]{0,100}?[ \t]-u[ \t]+[^\s,]{1,80},""" + _V,
         r"""(?i)\bnet[ \t]+use\b[^\n]{0,200}?/user:[^\s]{1,120}[ \t]+(?P<value>(?!/)[^\s"'*]{6,256})""",
         r"""(?i)\bnet[ \t]+use\b[^\n]{0,200}?[ \t](?P<value>(?![/\\])[^\s"'*]{6,256})[ \t]+/user:""",
+        r"""(?i)\bnet[ \t]+user[ \t]+[^\s/]{1,120}[ \t]+(?![/*])""" + _V,
         r"""(?im)(?:password|passwd|secret|token|api_?key)\w{0,40}[ \t]*=[ \t]*\([ \t]*[rb]?["']"""
         r"""(?P<value>[^"'\s]{6,256})["'][ \t]*\)[ \t]*(?:#[^\n]*)?\r?$""",
         r"""(?i)(?:\bauthorization["'`]?\]?[ \t]*[:=,][ \t]*[f]?["'`]?bearer|["'`]bearer)[ \t]+"""
@@ -1104,7 +1116,6 @@ CLI_SECRET_RES = tuple(
         r"""\bDBI->connect\([^,()\n]{1,200},[ \t]*["'][^"'\n]*["'][ \t]*,[ \t]*["'](?P<value>[^"'\n]{6,256})["']""",
         # Positional key or password arguments: `jwt.encode(p, "X")`, `hmac.new(b"X", ...)`,
         # `smtp.login("u", "X")`, `new NetworkCredential("u", "X")`, `.auth().basic("u", "X")`.
-        r"""\bjwt\.(?:encode|sign)\([^,()\n]{1,200},[ \t]*["'](?P<value>[^"'\s]{6,1024})["']""",
         r"""\bcreateHmac\([ \t]*["'][^"'\n]{1,40}["'][ \t]*,[ \t]*["'](?P<value>[^"'\s]{6,1024})["']""",
         r"""\b(?:hmac\.new|Fernet|AES\.new|DES3?\.new)\([ \t]*b?["'](?P<value>[^"'\s]{6,1024})["']""",
         r"""(?:\.login|\bNetworkCredential|\.basic|\.preemptive\(\)\.basic)\([ \t]*"""
@@ -1114,7 +1125,8 @@ CLI_SECRET_RES = tuple(
         # Devise `config.pepper = 'X'`.
         r"""\.pepper[ \t]*=[ \t]*["'](?P<value>[^"'\s]{6,1024})["']""",
         # Go MySQL DSN `user:X@tcp(host)/db` or `user:X@/db`, which has no `scheme://`.
-        r"""["'`][^"'`\s:/@]{1,80}:(?P<value>[^"'`\s@]{6,256})@(?:(?:tcp|unix|udp)\(|/)""",
+        r"""(?:["'`]|=)[^"'`\s:/@=]{1,80}:(?!//)(?P<value>[^"'`\s]{6,256})"""
+        r"""@(?:(?:tcp|unix|udp)\(|/|[\w.-]{1,253}:\d{2,5}(?=[/?"'`]))""",
         # YAML block scalar holding one token: `password: |` then the value indented below.
         r"""(?im)^(?P<ind>[ \t]*)(?P<name>[\w.-]{0,40}?(?:password|passwd|secret|token|api[-_. ]?key|tls\.key|private[-_. ]?key)"""
         r"""[\w.-]{0,40}):[ \t]*[|>][-+]?[ \t]*\r?\n(?P=ind)[ \t]+(?P<value>\S{6,4096})[ \t]*\r?$""",
@@ -1228,7 +1240,9 @@ DB_URL_RE = re.compile(
 # annotation or walrus between: `password: str = "..."`, `let password: &str = "..."`,
 # `password := "..."`, and Go's `var password string = "..."` and backquoted raw strings.
 ASSIGNMENT_RE = re.compile(
-    r"""(?i)(?:^|(?<=[^A-Za-z0-9_]))([A-Za-z0-9_.-]{0,40}?(?:pass(?:word|wd|phrase)|(?:(?<![A-Za-z])pass|(?:smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)pass|(?-i:(?<=[a-z0-9])Pass))(?![A-Za-z])|pwd|(?<![A-Za-z])pw(?![A-Za-z0-9_])|secret|token|api[-_. ]?key|auth[-_]?key|(?<![A-Za-z])(?:salt|pepper|psk)(?![a-z])|access[-_]?token|(?:private|signing|encryption|master|client|fernet|secret)[-_ ]?key|access[-_. ]?key)(?P<suffix>[A-Za-z0-9_.-]{0,40}?)(?:["'`]\])?(?:\s*:[ \t]*&?(?:'[A-Za-z_]+[ \t]+)?[A-Za-z_][\w.\[\]<>| \t,]{0,40}?|[ \t]+\*?[A-Za-z_][\w.\[\]]{0,40}?)?\s*:?[:=]\s*(?:(?<==)(?P<br>\{))?(?:[rRuUfFbB@$]{1,2}(?=["']))?(?P<vq>["'`]))(?P<value>[A-Za-z0-9_\-\.\+\/=]{6,}|(?:(?!(?P=vq))[^\\\s]|\\[^\r\n]){6,1024})(?P=vq)(?(br)(?=[ \t]*\}))"""
+    r"""(?i)(?:^|(?<=[^A-Za-z0-9_]))([A-Za-z0-9_.-]{0,40}?(?:pass(?:word|wd|phrase)|(?:(?<![A-Za-z])pass|(?:smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)pass|(?-i:(?<=[a-z0-9])Pass))(?![A-Za-z])|pwd|(?<![A-Za-z])pw(?![A-Za-z0-9_])|secret|token|api[-_. ]?key|auth[-_]?key|(?<![A-Za-z])(?:salt|pepper|psk)(?![a-z])|access[-_]?token|(?:private|signing|encryption|master|client|fernet|secret)[-_ ]?key|access[-_. ]?key|"""
+    + _QUALIFIED_KEY
+    + r""")(?P<suffix>[A-Za-z0-9_.-]{0,40}?)(?:["'`]\])?(?:\s*:[ \t]*&?(?:'[A-Za-z_]+[ \t]+)?[A-Za-z_][\w.\[\]<>| \t,]{0,40}?|[ \t]+\*?[A-Za-z_][\w.\[\]]{0,40}?)?\s*:?[:=]\s*(?:(?<==)(?P<br>\{))?(?:[rRuUfFbB@$]{1,2}(?=["']))?(?P<vq>["'`]))(?P<value>[A-Za-z0-9_\-\.\+\/=]{6,}|(?:(?!(?P=vq))[^\\\s]|\\[^\r\n]){6,1024})(?P=vq)(?(br)(?=[ \t]*\}))"""
 )
 _PLAIN_VALUE_RE = re.compile(r"[A-Za-z0-9_\-.+/=]+")
 
@@ -1242,7 +1256,7 @@ JSON_SECRET_RE = re.compile(
     r"[A-Za-z0-9_.-]{0,40}?"
     r"(?:pass(?:word|wd|phrase)|(?:(?<![A-Za-z])pass|(?:smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)pass|(?-i:(?<=[a-z0-9])Pass))(?![A-Za-z])|pwd|(?<![A-Za-z])pw(?![A-Za-z0-9_])|secret"
     r"|token|api[-_. ]?key|(?:private|signing|encryption|master|client|fernet|secret)[-_ ]?key|access[-_. ]?key"
-    r"|dockerconfigjson|(?<![A-Za-z])(?:salt|pepper|psk)(?![a-z]))"
+    rf"|dockerconfigjson|(?<![A-Za-z])(?:salt|pepper|psk)(?![a-z])|{_QUALIFIED_KEY})"
     r"(?P<suffix>[A-Za-z0-9_.-]{0,40})(?(kq)(?P=kq))\s*:\s*(?:![\w!./:-]{0,60}[ \t]+)?(?:(?(kq)[rRuUfF]{1,2}|(?!))(?=[\"']))?(?P<vq>[\"'`])"
     r"(?P<value>(?:(?!(?P=vq))[^\\\s]|\\[^\r\n]){8,1024})(?P=vq)"
 )
@@ -1261,7 +1275,7 @@ UNQUOTED_SECRET_RE = re.compile(
     r"(?:pass(?:word|wd|phrase)|pass|pwd|(?<![A-Za-z])pw(?![A-Za-z0-9_])|secret|token"
     r"|api[-_. ]?key|auth[-_]?key|(?<![A-Za-z])(?:salt|pepper|psk)(?![a-z])"
     r"|access[-_]?token|(?:private|signing|encryption|master|client|fernet|secret)[-_ ]?key|access[-_. ]?key"
-    r"|accountkey|client[-_]key[-_]data|\.?dockerconfigjson)"
+    rf"|accountkey|client[-_]key[-_]data|\.?dockerconfigjson|{_QUALIFIED_KEY})"
     r"(?P<suffix>[A-Za-z0-9_.-]{0,40}?))"
     r"[ \t]*[:=][ \t]*(?:![A-Za-z!][\w!./:-]{0,60}[ \t]+(?=\S))?"
     rf"(?P<value>{_UNQUOTED_VALUE_CHAR}{{6,1024}})"
@@ -1968,7 +1982,9 @@ _LOOSE_SECRET_RE = re.compile(
     r"""(?i)(?<![\w$])[:'"]?(?P<name>[\w.-]{0,40}?(?:password|passwd|passphrase|secret|token"""
     r"""|api[-_. ]?key|apikey|authtok|bindpw|rootpw|storepass|keypass|private[-_]?key"""
     r"""|access[-_]?key|(?:encryption|signing|master|hmac|aes|preshared)[-_]?key|credentials?|_pat(?![a-z])"""
-    r"""|_auth(?![a-z])|sessionid|(?<![A-Za-z])(?:salt|pepper|psk)(?![a-z]))[\w.-]{0,30}?)['"]?[\])]?(?:\[\d*\])?"""
+    r"""|_auth(?![a-z])|sessionid|(?<![A-Za-z])(?:salt|pepper|psk)(?![a-z])|"""
+    + _QUALIFIED_KEY
+    + r""")[\w.-]{0,30}?)['"]?[\])]?(?:\[\d*\])?"""
     r"""(?:[ \t]*(?P<sep><-|:=|\|\|=|\?\?=|[!=]==?|=>|->|[:=,>(]|\.to(?:Be|Equal)\("""
     r"""|\bAs[ \t]+\w+[ \t]*=|\bto\b))?[ \t]*"""
     r"""(?:(?:!!\w+|&\w+)[ \t]+)?(?:[\w.]{1,40}\([ \t]*)?(?:@|<<|<!\[CDATA\[)?(?:[rRuUfFbB]{1,2}(?=["']))?"""
@@ -2678,7 +2694,7 @@ def _putty_end(text: str, header: re.Match[str]) -> int:
 
 _DOC_KEY_ALT = (
     r"(?:pass(?:word|wd|phrase)|secret|token|api[-_. ]?key"
-    r"|(?:private|access|secret|signing|encryption)[-_. ]?key|psk)"
+    rf"|(?:private|access|secret|signing|encryption)[-_. ]?key|psk|{_QUALIFIED_KEY})"
 )
 #: A table header cell naming a secret column: `password`, `"api_key"`, `| DB Password |`.
 _TABLE_KEY_CELL_RE = re.compile(
@@ -2778,7 +2794,7 @@ def _doc_secret_spans(text: str, windows: list[tuple[int, int, int]]) -> list[tu
 # newlines in a value, so these never reach them.
 _MULTILINE_KEY_RE = re.compile(
     r"(?i)[ \t]*(?:-[ \t]+)?[\"']?[A-Za-z0-9_.-]{0,40}?"
-    r"(?:pass(?:word|wd|phrase)|pwd|secret|token|api[-_]?key|private[-_]?key|access[-_]?key)"
+    rf"(?:pass(?:word|wd|phrase)|pwd|secret|token|api[-_]?key|private[-_]?key|access[-_]?key|{_QUALIFIED_KEY})"
     r"(?P<suffix>[A-Za-z0-9_.-]{0,40})[\"']?[ \t]*(?P<sep>[:=])[ \t]*(?P<rest>[^\n]*)"
 )
 _YAML_BLOCK_HEAD_RE = re.compile(
@@ -2870,7 +2886,7 @@ def _multiline_secret_spans(
 _CONTEXT_HINT_RE = re.compile(r"(?i)pass|pwd|secret|token|key|auth|credential")
 _CONTEXT_NAME_RE = re.compile(
     r"(?i)(?:password|passwd|pwd|secret|token(?!i[sz])|api[-_]?key|(?:access|private|session)[-_]?key"
-    r"|credential|auth(?![a-z])|authorization)s?"
+    rf"|credential|auth(?![a-z])|authorization|{_QUALIFIED_KEY})s?"
 )
 _CONTEXT_COUNT_RE = re.compile(
     r"(?i)^(?:num|max|min|total|n)_|^(?:num|max|min|total)(?-i:[A-Z])|(?:total|size|limit|len|length)$"
@@ -3081,7 +3097,7 @@ def _context_spans(text: str) -> list[tuple[str, int, int]]:
 _SECRET_NAME_RE = re.compile(
     r"(?i)(?:pass(?:word|wd|phrase)|pwd|secret|token(?!i[sz])|api[-_.]?key"
     r"|(?:private|access|signing|encryption|master|client|secret)[-_]?key"
-    r"|(?<![a-z])(?:pass|pw)(?![a-z]))s?(?P<suffix>[\w.-]*)$"
+    rf"|(?<![a-z])(?:pass|pw)(?![a-z])|{_QUALIFIED_KEY})s?(?P<suffix>[\w.-]*)$"
 )
 
 
@@ -3393,6 +3409,152 @@ def _tuple_spans(text: str) -> list[tuple[str, int, int]]:
     return out
 
 
+_DEFINE_RE = re.compile(
+    r"""(?m)^[ \t]*#[ \t]*define[ \t]+(?P<name>[A-Za-z_]\w{0,80})[ \t]+"""
+    r"""(?:(?:u8|[LuU])?"(?P<quoted>(?:\\.|[^"\\\n])*)"|(?P<bare>[^\s"'()]++))(?=[ \t\r]*$|[ \t]*/[/*])"""
+)
+
+
+def _define_spans(text: str) -> list[tuple[str, int, int]]:
+    """C/C++/Arduino `#define NAME value` is an assignment."""
+    out = []
+    for m in _DEFINE_RE.finditer(text) if "define" in text else ():
+        group = "quoted" if m["quoted"] is not None else "bare"
+        value = m[group]
+        if not value or not _secret_name(m["name"]) or not _cli_value_ok(value):
+            continue
+        # Unquoted: not a number, another constant or a type (`int32_t`).
+        if group == "bare" and (
+            _REFERENCE_OR_HEX_RE.match(value)
+            or _NAME_ITEM_RE.fullmatch(value)
+            or (value.isidentifier() and (value.endswith("_t") or not _mixed_classes(value)))
+        ):
+            continue
+        out.append(("CREDENTIAL_ASSIGNMENT", *m.span(group)))
+    return out
+
+
+_HCL_BLOCK_RE = re.compile(
+    r"""(?m)^(?P<indent>[ \t]*)(?:resource|data)[ \t]+"(?P<type>[\w-]+)"[ \t]+"(?P<name>[\w-]+)"[ \t]*\{"""
+)
+_HCL_SECRET_BLOCK_RE = re.compile(r"(?i)secret|password|ssm_parameter|credential|token")
+_HCL_SECRET_ATTR_RE = re.compile(
+    r"""(?m)^[ \t]*(?:value|plaintext_value|secret_string|secret_data|password)[ \t]*=[ \t]*"""
+    r""""(?P<value>(?:\\.|[^"\\\n])*)\""""
+)
+
+
+def _hcl_spans(text: str) -> list[tuple[str, int, int]]:
+    """A secret-holding Terraform block's value attributes, whatever lies between."""
+    heads = list(_HCL_BLOCK_RE.finditer(text))
+    out: list[tuple[str, int, int]] = []
+    for i, m in enumerate(heads):
+        if not _HCL_SECRET_BLOCK_RE.search(f"{m['type']} {m['name']}"):
+            continue
+        limit = heads[i + 1].start() if i + 1 < len(heads) else len(text)
+        end = text.find(f"\n{m['indent']}}}", m.end(), limit)
+        for a in _HCL_SECRET_ATTR_RE.finditer(text, m.end(), limit if end < 0 else end):
+            if a["value"] and _cli_value_ok(a["value"]):
+                out.append(("CREDENTIAL_ASSIGNMENT", *a.span("value")))
+    return out
+
+
+_JWT_CALL_RE = re.compile(r"(?i)\b(?:jwt|jsonwebtoken)\.(?:sign|verify|encode|decode)[ \t]*\(")
+_JWT_TOKEN_RE = re.compile(rf"{_CONTEXT_STRING_RE.pattern}|[\[\](){{}},]")
+_JWT_REACH = 2000
+
+
+def _second_argument(text: str, start: int) -> tuple[int, int] | None:
+    """The span of the second positional argument of the call whose `(` ends at `start`."""
+    depth, first = 0, -1
+    for m in _JWT_TOKEN_RE.finditer(text, start, start + _JWT_REACH):
+        c = m[0]
+        if c in ("(", "[", "{"):
+            depth += 1
+            if depth > 16:  # also keeps `jwt.sign(jwt.sign(...` linear
+                break
+        elif c in (")", "]", "}") and depth:
+            depth -= 1
+        elif c in (",", ")") and not depth:
+            if first >= 0:
+                return first, m.start()
+            if c == ")":
+                break
+            first = m.end()
+    return None
+
+
+def _jwt_spans(text: str) -> list[tuple[str, int, int]]:
+    """A literal signing secret, however the payload before it is written."""
+    out = []
+    for call in _JWT_CALL_RE.finditer(text):
+        span = _second_argument(text, call.end())
+        if span is None:
+            continue
+        arg = text[span[0] : span[1]]
+        at = span[0] + len(arg) - len(arg.lstrip())
+        m = _CONTEXT_STRING_RE.match(text, at + (text[at : at + 1] in ("b", "r")), span[1])
+        if not m or text[m.end() : span[1]].strip() or m.lastgroup is None:
+            continue
+        value = m[m.lastgroup]
+        if (
+            len(value) >= 4
+            and not value.startswith(("$", "%", "<"))
+            and "${" not in value
+            and not _JSON_PLACEHOLDER_RE.match(value)
+            and not re.fullmatch(r"(?i)(?:hs|rs|es|ps)\d{3}|utf-?8|base64", value)
+        ):
+            out.append(("CREDENTIAL_ASSIGNMENT", *m.span(m.lastgroup)))
+    return out
+
+
+#: A shell command with its `\` or PowerShell backtick continuation lines.
+_COMMAND_RE = re.compile(r"(?m)^(?:[^\n]*[\\`]\r?\n){0,30}[^\n]*")
+_SECRET_VERB_RE = re.compile(r"(?i)\b(?:secrets?|keyvault|secretsmanager)\b|\bvault[ \t]+kv\b")
+_WORD = r"""(?:"(?P<dq>(?:\\.|[^"\\\n])*)"|'(?P<sq>[^'\n]*)'|(?P<bare>[^\s"'`|;&<>]++))"""
+_SECRET_VALUE_FLAG_RE = re.compile(
+    r"""(?<![\w-])--(?:value|secret-string|from-literal(?:[ \t]*=[ \t]*|[ \t]+)["']?[\w.-]+)"""
+    r"""(?:[ \t]*=[ \t]*|[ \t]+|(?<=[\w.-])=)""" + _WORD
+)
+_VAULT_PAIR_RE = re.compile(r"""(?<![\w.=-])(?!-)["']?[\w.-]+=""" + _WORD)
+_CONFIG_SET_RE = re.compile(
+    r"""(?i)\bconfig[ \t]+set[ \t]+(?:-{1,2}[\w-]+[ \t]+){0,4}["']?"""
+    r"""(?P<name>[^\s"'=]{0,120}?(?:auth|token|password)[^\s"'=]{0,40})["']?[ \t]+""" + _WORD
+)
+
+
+def _word_span(m: re.Match[str]) -> list[tuple[str, int, int]]:
+    """The finding for a `_WORD` value that is a literal, not a variable or a file."""
+    group = next((g for g in ("dq", "sq", "bare") if m[g] is not None), "bare")
+    value = m[group]
+    if not value or value[0] in "@<-" or value.startswith("{{") or not _cli_value_ok(value):
+        return []
+    return [("CREDENTIAL_ASSIGNMENT", *m.span(group))]
+
+
+def _command_spans(text: str, folded: str) -> list[tuple[str, int, int]]:
+    """Values handed to a secret manager's command (`az keyvault secret set --value X`,
+    `vault kv put p k=v`) and `npm config set <...authToken> X`."""
+    out: list[tuple[str, int, int]] = []
+    if not any(n in folded for n in ("secret", "keyvault", "vault", "config")):
+        return out
+    for command in _COMMAND_RE.finditer(text):
+        a, b = command.span()
+        for m in _CONFIG_SET_RE.finditer(text, a, b):
+            if not (
+                _CLI_NAME_NOT_SECRET_RE.search(m["name"]) or _NOT_SECRET_FLAG_RE.search(m["name"])
+            ):
+                out += _word_span(m)
+        if not _SECRET_VERB_RE.search(text, a, b):
+            continue
+        for m in _SECRET_VALUE_FLAG_RE.finditer(text, a, b):
+            out += _word_span(m)
+        if put := re.compile(r"\bvault[ \t]+kv[ \t]+(?:put|patch)\b").search(text, a, b):
+            for m in _VAULT_PAIR_RE.finditer(text, put.end(), b):
+                out += _word_span(m)
+    return out
+
+
 def scan_content_secrets(text: str, *, _unescaped: bool = False) -> list[tuple[str, int, int]]:
     """Scan string for known credential patterns.
 
@@ -3483,6 +3645,10 @@ def scan_content_secrets(text: str, *, _unescaped: bool = False) -> list[tuple[s
     findings.extend(_yaml_spans(text, windows))
     findings.extend(_tuple_spans(text))
     findings.extend(_xml_attr_spans(text))
+    findings.extend(_define_spans(text))
+    findings.extend(_hcl_spans(text))
+    findings.extend(_jwt_spans(text))
+    findings.extend(_command_spans(text, folded))
     if '\\"' in text and not _unescaped:  # one level: a backslash run must not recurse
         findings.extend(_escaped_quote_spans(text, findings))
 
