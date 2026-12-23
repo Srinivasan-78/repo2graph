@@ -167,6 +167,12 @@ class BuildLock:
                     raise LockUnavailableError(
                         f"build lock {self.lock_file} is a symlink; refusing to follow it"
                     ) from exc
+                # A name the filesystem rejects never becomes openable.
+                if fh is None and exc.errno in (errno.EINVAL, errno.ENAMETOOLONG):
+                    raise LockUnavailableError(
+                        f"cannot create build lock {self.lock_file}: {exc.strerror} "
+                        f"-- is the output directory's name valid?"
+                    ) from exc
                 # Not contention: the lock file cannot be created at all.
                 if fh is None and exc.errno in _UNWRITABLE_ERRNOS:
                     if exc.errno in _RETRY_WHILE_HELD:

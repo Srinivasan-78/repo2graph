@@ -58,6 +58,9 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- An output name the filesystem rejects (such as `a<b` on Windows) is reported at once instead of
+  timing out as a build lock held by someone else.
+
 - A `bm25.jsonl` that is empty, cut short or not made of postings is recomputed from the chunks
   instead of answering "no matches".
 
