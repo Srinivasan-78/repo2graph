@@ -8,6 +8,7 @@ import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Container, Iterable, Iterator, Sequence
 from functools import cached_property
+from itertools import islice
 from pathlib import Path
 from typing import IO, Any, NamedTuple, TypeVar
 
@@ -1055,6 +1056,8 @@ def _chunk_and_parse(
             for sym in pf.symbols:
                 sym.start_line += line_offset
                 sym.end_line += line_offset
+                if sym.name_line:
+                    sym.name_line += line_offset
             slice_symbols.append(pf.symbols)
 
             all_imports.extend(pf.imports)
@@ -2322,6 +2325,9 @@ class _CallResolver:
         )
         self._js_member_memo: dict[str, bool] = {}
         self._shell_groups: dict[str, set[str]] | None = None
+        self._js_assigned_memo: dict[str, bool] = {}
+        self._lua_memo: dict[str, tuple[dict[str, tuple[str, str]], set[str]]] = {}
+        self._lua_export_memo: dict[tuple[str, str], list[str]] = {}
         # Members of a type: what a bare call can never name in BINDING_LANGS.
         # A TS `namespace`'s functions are not: its own code calls them bare.
         self.methods = {
@@ -2367,12 +2373,17 @@ class _CallResolver:
 
     def _js_assigned(self, nid: str) -> bool:
         """Whether a symbol is written `X.name = ..`."""
-        node = self.g.nodes[nid]
-        lines = (self._file_text(str(node.get("path") or "")) or "").split("\n")
+        if nid not in self._js_assigned_memo:
+            node = self.g.nodes[nid]
+            name = re.escape(str(node.get("name") or ""))
+            found = re.search(rf"\.{name}\s*=(?!=)", self._start_line(node)) is not None
+            self._js_assigned_memo[nid] = found
+        return self._js_assigned_memo[nid]
+
+    def _start_line(self, node: Record) -> str:
+        lines = self._file_lines(str(node.get("path") or ""))
         start = int(node.get("start_line") or 0)
-        line = lines[start - 1] if 0 < start <= len(lines) else ""
-        name = re.escape(str(node.get("name") or ""))
-        return re.search(rf"\.{name}\s*=(?!=)", line) is not None
+        return lines[start - 1] if 0 < start <= len(lines) else ""
 
     def scope_of(self, rel: str, qualname: str | None) -> str | None:
         if not qualname:
@@ -5037,9 +5048,7 @@ class _CallResolver:
             found = node.get("kind") == "method" and node.get("lang") in _JS_LANGS
             name, qualname = str(node.get("name") or ""), str(node.get("qualname") or "")
             if not found and node.get("lang") in _JS_LANGS:
-                lines = (self._file_text(str(node.get("path") or "")) or "").split("\n")
-                start = int(node.get("start_line") or 0)
-                line = lines[start - 1] if 0 < start <= len(lines) else ""
+                line = self._start_line(node)
                 n = re.escape(name)
                 pair = node.get("kind") == "function" and js_pair(line, name)
                 found = pair or (
@@ -5058,9 +5067,7 @@ class _CallResolver:
 
     def _declares_itself(self, nid: str) -> bool:
         node = self.g.nodes[nid]
-        lines = (self._file_text(str(node.get("path") or "")) or "").split("\n")
-        start = int(node.get("start_line") or 0)
-        line = lines[start - 1] if 0 < start <= len(lines) else ""
+        line = self._start_line(node)
         name = re.escape(str(node.get("name")))
         return re.search(rf"\bfunction\s*\*?\s*{name}(?![\w$])", line) is not None
 
@@ -5473,15 +5480,18 @@ class _CallResolver:
                     or (node.get("lang") in _JS_LANGS and self._js_object_member(rel, node, cd))
                 ):
                     return []
-        return [
+        others = (
             c
-            for c in self._drop_nested(all_cands, True)
+            for c in all_cands
             if c in pool
             and c not in same_file
             and "." in self.g.nodes[c].get("qualname", "")
+            and not self._nested_in_function(c)
             and not self._sealed_in_module(rel, c)
             and not self._free_on_attr(rel, c, sites)
-        ]
+        )
+        # Lazily: a name many classes share costs no more than the edges it may get.
+        return list(islice(others, self.max_call_candidates))
 
     def _drop_js_free(self, rel: str, cands: list[str], sites: Sequence[Record]) -> list[str]:
         if self.parsed[rel].lang not in _JS_LANGS:
@@ -5781,6 +5791,12 @@ class _CallResolver:
         return found[0] if len(found) == 1 else None
 
     def _lua_exports(self, module: str, name: str) -> list[str]:
+        key = (module, name)
+        if key not in self._lua_export_memo:
+            self._lua_export_memo[key] = self._read_lua_exports(module, name)
+        return self._lua_export_memo[key]
+
+    def _read_lua_exports(self, module: str, name: str) -> list[str]:
         """What `require` of `module` calls `name`: `function M.name`, `M.name = f` or
         `return { name = f }`; with no name, the function the module returns."""
         text = self._file_text(module) or ""
@@ -5803,31 +5819,36 @@ class _CallResolver:
             if s.qualname in wanted and f"sym:{module}::{symbol_key(s)}" in self.g.nodes
         ]
 
+    def _lua_bindings(self, rel: str) -> tuple[dict[str, tuple[str, str]], set[str]]:
+        """(name -> required module and field, every `local name =`) of a Lua file, read once."""
+        if rel not in self._lua_memo:
+            text = self._file_text(rel) or ""
+            requires = {
+                m[1]: (m[2], m[3] or "")
+                for m in re.finditer(
+                    r"""^[ \t]*local[ \t]+(\w+)[ \t]*=[ \t]*require[ \t]*\(?[ \t]*['"]([\w./-]+)['"]"""
+                    r"""[ \t]*\)?(?:\.(\w+))?""",
+                    text,
+                    re.M,
+                )
+            }
+            locals_ = set(re.findall(r"^[ \t]*local[ \t]+(\w+)[ \t]*=", text, re.M))
+            self._lua_memo[rel] = requires, locals_
+        return self._lua_memo[rel]
+
     def _lua_is_local(self, nid: str) -> bool:
-        node = self.g.nodes[nid]
-        lines = (self._file_text(str(node.get("path") or "")) or "").split("\n")
-        start = int(node.get("start_line") or 0)
-        return 0 < start <= len(lines) and lines[start - 1].lstrip().startswith("local ")
+        return self._start_line(self.g.nodes[nid]).lstrip().startswith("local ")
 
     def _lua_choice(
         self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record], cands: list[str]
     ) -> tuple[list[str], tuple[list[str], str, int, bool] | None, bool]:
         """(candidates, the choice if the file's own text settles it, whether what is left is
         only a guess) for a Lua call: locals are the file's own, `require` names a file."""
-        text = self._file_text(rel) or ""
-        lines = text.split("\n")
+        lines = self._file_lines(rel)
         tables = {str(cd.get("lua_table") or "") for cd in sites}
         head = tables.pop() if len(tables) == 1 else ""
         name = callee.rpartition(":")[2]
-        requires = {
-            m[1]: (m[2], m[3] or "")
-            for m in re.finditer(
-                r"""^[ \t]*local[ \t]+(\w+)[ \t]*=[ \t]*require[ \t]*\(?[ \t]*['"]([\w./-]+)['"]"""
-                r"""[ \t]*\)?(?:\.(\w+))?""",
-                text,
-                re.M,
-            )
-        }
+        requires, locals_ = self._lua_bindings(rel)
         params = re.search(
             r"function\b[^(\n]*\(([^)\n]*)\)", "\n".join(lines[sym.start_line - 1 : sym.start_line])
         )
@@ -5854,9 +5875,7 @@ class _CallResolver:
                 self.g.nodes[c].get("qualname") == self.g.nodes[c].get("name") for c in cands
             )
             return cands, None, head != "_G" and tableless
-        if not here.get((callee, rel)) and re.search(
-            rf"^[ \t]*local[ \t]+{re.escape(callee)}[ \t]*=", text, re.M
-        ):
+        if not here.get((callee, rel)) and callee in locals_:
             return cands, ([], "", 0, False), False  # `local log = ngx.log`
         return cands, None, False
 

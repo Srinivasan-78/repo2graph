@@ -1198,14 +1198,16 @@ def _cjs_bind_members(
         rf"\b(?:const|let|var)\s+([\w$]+)[ \t]*=[ \t]*({heads})[ \t]*\.[ \t]*([\w$]+)"
         r"(?![\w$]|\s*[.(\[])"
     )
+    line, at = 1, 0
     for m in member.finditer(code):
-        line = code.count("\n", 0, m.start(1)) + 1
+        line, at = line + code.count("\n", at, m.start()), m.start()
         imports.setdefault(m[1], [ImportDetail("", modules[m[2]][0], m[3], line=line)])
     taken = re.compile(
         rf"\b(?:const|let|var)\s*\{{([^{{}}=]*)\}}\s*=\s*({heads})(?![\w$]|\s*[.(\[])"
     )
+    line, at = 1, 0
     for m in taken.finditer(code):
-        line = code.count("\n", 0, m.start()) + 1
+        line, at = line + code.count("\n", at, m.start()), m.start()
         for part in m[1].split(","):
             key, _, alias = part.partition(":")
             key, alias = key.strip(), alias.strip() or key.strip()

@@ -149,3 +149,81 @@ def test_an_ordinary_edit_stays_complete(tmp_path):
     res = _affected(tmp_path, PROVIDER, "lib/provider.py", "return self.mimetype", "return 'x'")
     assert res["affected_tests"] == TEST
     assert not res["truncated"]
+
+
+BARREL = {
+    "lib/command.js": "export function cfg(k) {\n  return k;\n}\n",
+    "index.js": (
+        "import { cfg } from './lib/command.js';\nexport { cfg as configure };\nexport const make = () => 1;\n"
+    ),
+    "tests/a.test.js": (
+        "import * as commander from '../index.js';\ntest('t', () => {\n  commander.configure('a');\n});\n"
+    ),
+}
+
+
+def test_an_imported_name_exported_again_is_followed_to_its_importers(tmp_path):
+    res = _affected(tmp_path, BARREL, "lib/command.js", "return k", "return [k]")
+    assert res["affected_tests"] == ["tests/a.test.js"]
+
+
+def test_go_stdlib_interface_method_with_only_a_guessed_caller_is_flagged(tmp_path):
+    files = {
+        "go.mod": "module x\n",
+        "e.go": (
+            'package x\n\ntype E struct{ err error }\n\nfunc (e E) Error() string { return "e" }\n\n'
+            "func (e E) Unwrap() error {\n\treturn e.err\n}\n"
+        ),
+        "errors_test.go": (
+            'package x\n\nimport (\n\t"errors"\n\t"io"\n\t"testing"\n)\n\n'
+            "func TestIs(t *testing.T) {\n\terrors.Is(E{io.EOF}, io.EOF)\n}\n"
+        ),
+        "w_test.go": (
+            'package x\n\nimport "testing"\n\n'
+            "func TestW(t *testing.T) {\n\tvar w interface{ Unwrap() error }\n\tw.Unwrap()\n}\n"
+        ),
+    }
+    res = _affected(tmp_path, files, "e.go", "return e.err", "return nil")
+    assert res["truncated"]
+    assert "no callers" in res["incomplete_reason"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        lambda n: "import" + " " * n + "x",
+        lambda n: "import a " * (n // 9),
+        lambda n: "import {" + " a," * (n // 3),
+        lambda n: "export default " + "a" * n + "(",
+        lambda n: "export {" * (n // 8),
+    ],
+    ids=["spaces", "imports", "clause", "name", "braces"],
+)
+def test_reading_a_js_files_exports_is_linear(text):
+    import time
+
+    from repo2graph.graphdiff import _JS_BOUND_RE, _JS_OUT_RE
+
+    def cpu(n: int) -> float:
+        src, start = text(n), time.process_time()
+        for rx in (_JS_BOUND_RE, _JS_OUT_RE):
+            list(rx.finditer(src))
+        return time.process_time() - start
+
+    small, large = cpu(4000), cpu(16000)
+    assert large < 0.2 or large < 10 * small  # 4x the input: linear is 4x, quadratic 16x
+
+
+@pytest.mark.parametrize(
+    "src, names",
+    [
+        ("import {A, b as c} from './x'", "{A, b as c}"),
+        ("import type {\n  A,\n  B\n} from './x'", "{\n  A,\n  B\n}"),
+        ("import * as ns from './x'", "* as ns"),
+        ("import d, {e} from './x'", "d, {e}"),
+    ],
+)
+def test_import_clauses_are_read_whole(src, names):
+    from repo2graph.graphdiff import _JS_BOUND_RE
+
+    assert next(_JS_BOUND_RE.finditer(src))["clause"] == names
