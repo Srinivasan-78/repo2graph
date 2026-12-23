@@ -5370,7 +5370,11 @@ class _CallResolver:
         if len({n.get("qualname") for n in nodes}) != 1:
             return cands
         here = rel.rpartition("/")[0]
-        near = [c for c, n in zip(cands, nodes) if str(n.get("path")).rpartition("/")[0] == here]
+        near = [
+            c
+            for c, n in zip(cands, nodes, strict=True)
+            if str(n.get("path")).rpartition("/")[0] == here
+        ]
         return near or cands
 
     def _super_choice(
