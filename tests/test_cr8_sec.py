@@ -106,8 +106,8 @@ def _fill(unit: str, size: int = 1_000_000) -> str:
     return (unit * (size // len(unit) + 1))[:size]
 
 
-# R8S-6, R8S-7, R8S-8: every pass over one file stays roughly linear. Each takes a few
-# seconds at most; the quadratic versions took minutes.
+# R8S-6, R8S-7, R8S-8: every pass over one file stays roughly linear; the quadratic
+# versions took minutes.
 SLOW_SHAPES = {
     "minified_js": _fill("function a(b){var token=b.t;if(token){return {c:1,d:[2]}}return {}};"),
     "json_line": "{" + _fill('"reset_password":"Reset your password now","token":"Has expired",'),
@@ -117,8 +117,15 @@ SLOW_SHAPES = {
 }
 
 
+def _cpu(text: str) -> float:
+    start = time.process_time()
+    redact_content(text)
+    return time.process_time() - start
+
+
 @pytest.mark.parametrize("shape", SLOW_SHAPES)
 def test_pathological_input_is_linear(shape: str) -> None:
-    start = time.perf_counter()
-    redact_content(SLOW_SHAPES[shape])
-    assert time.perf_counter() - start < 10
+    # Scaling, not seconds: a loaded CI runner is several times slower than a desktop.
+    text = SLOW_SHAPES[shape]
+    small, large = _cpu(text[: len(text) // 16]), _cpu(text[: len(text) // 4])
+    assert large < 1 or large < 10 * small  # 4x the input: linear is 4x, quadratic 16x
