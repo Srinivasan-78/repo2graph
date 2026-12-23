@@ -764,9 +764,15 @@ def verify_artifacts(outdir: str | Path) -> IntegrityReport:
         limits = manifest.get("limits_hit") or {}
         report.warnings.append(f"Index is marked incomplete due to resource limits: {limits}")
 
-    # Only what the build wrote: `--formats html` has no jsonl. No checksums: an old index.
-    sums = manifest.get("checksums")
-    listed = {str(k).rsplit("/", 1)[-1] for k in sums} if isinstance(sums, dict) else set()
+    # Only what the build wrote: `--formats html` has no jsonl. Neither list: an old index.
+    # `written` as well, so dropping a file's checksum does not drop the file from the check.
+    sums, written = manifest.get("checksums"), manifest.get("written")
+    listed = {
+        str(k).rsplit("/", 1)[-1]
+        for names in (sums, written)
+        if isinstance(names, dict | list)
+        for k in names
+    }
     for req in ("nodes.jsonl", "edges.jsonl", "chunks.jsonl"):
         if (not listed or req in listed) and not (agent_dir / req).exists():
             report.status = "partial"

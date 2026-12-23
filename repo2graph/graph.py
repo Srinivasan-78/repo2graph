@@ -298,16 +298,18 @@ def _declaration_re(lang: str, name: str) -> str:
         return rf"\${h}(?![\w$])[ \t]*=(?![=>])|(?:\bas|=>)[ \t]*&?\${h}(?![\w$])"
     v = rf"(?<![\w$@.]){re.escape(name)}(?![\w$])"
     alts = [
-        rf"\b(?:var|val|let|const|auto)\b[ \t*&]*(?:mut[ \t]+)?(?:[\w$]+[ \t]*,[ \t]*)*{v}",
-        rf"\b(?:var|val|let|const|auto)\b[ \t*&]*[(\[{{][^=;\n]*{v}",
-        rf"\bfor\b[ \t]*\(?[^;\n=]*?{v}[^;\n=]*?\b(?:in|of)\b",
+        rf"\b(?:var|val|let|const|auto)\b[ \t*&]*(?:mut[ \t]+)?(?:[\w$]{{1,100}}[ \t]*,[ \t]*){{0,50}}{v}",
+        rf"\b(?:var|val|let|const|auto)\b[ \t*&]*[(\[{{][^=;\n]{{0,500}}{v}",
+        rf"\bfor\b[ \t]*\(?[^;\n=]{{0,500}}?{v}[^;\n=]{{0,500}}?\b(?:in|of)\b",
     ]
     if lang == "go":
-        alts.append(rf"{v}(?:[ \t]*,[ \t]*\w+)*[ \t]*:=")
+        alts.append(rf"{v}(?:[ \t]*,[ \t]*\w+){{0,50}}[ \t]*:=")
     if lang in _ARROW_LANGS:
-        alts.append(rf"{v}(?:[ \t]*,[ \t]*\w+)*[ \t]*\)?[ \t]*(?:->|=>|<-)")
+        alts.append(rf"{v}(?:[ \t]*,[ \t]*\w+){{0,50}}[ \t]*\)?[ \t]*(?:->|=>|<-)")
     if lang in ("python", "ruby"):
-        alts.append(rf"(?m:^)[ \t]*(?:\w+[ \t]*,[ \t]*)*{v}(?:[ \t]*,[ \t]*\w+)*[ \t]*=(?!=)")
+        alts.append(
+            rf"(?m:^)[ \t]*(?:\w+[ \t]*,[ \t]*){{0,50}}{v}(?:[ \t]*,[ \t]*\w+){{0,50}}[ \t]*=(?!=)"
+        )
         alts.append(rf"\bas[ \t]+{v}")
     return "|".join(alts)
 
@@ -321,6 +323,31 @@ _SHELL_COMMANDS = frozenset(
 )
 #: Rust prelude names callable bare: another file's `struct Some;` needs a `use` to be meant.
 _RUST_PRELUDE_CALLS = frozenset({"Some", "Ok", "Err", "drop"})
+_BLOCK_OR_LINE_RE = re.compile(r"/\*[\s\S]*?(?:\*/|(?P<open>\Z))|(?<![:\\])//[^\n]*")
+_LINE_ONLY_RE = re.compile(r"(?<![:\\])//[^\n]*")
+_BLOCK_OR_TEMPLATE_RE = re.compile(r"/\*[\s\S]*?(?:\*/|(?P<open>\Z))|`[^`]*`")
+_TEMPLATE_RE = re.compile(r"`[^`]*`")
+
+
+def _sub_comments(
+    pattern: re.Pattern[str],
+    rest: re.Pattern[str],
+    repl: Callable[[re.Match[str]], str],
+    text: str,
+) -> str:
+    """`pattern.sub(repl, text)`, where `pattern` has a `/*..*/` branch with an `open` group,
+    reading each character once. No comment after an unclosed `/*` can be closed either,
+    so what follows it is left to `rest`, the other branches, rather than searching for
+    `*/` again from every later `/*`."""
+
+    def one(m: re.Match[str]) -> str:
+        if m["open"] is None:
+            return repl(m)
+        return "/*" + rest.sub(repl, m[0][2:])
+
+    return pattern.sub(one, text)
+
+
 _CS_NAMESPACE_RE = re.compile(r"^[ \t]*namespace[ \t]+([\w.]+)", re.M)
 
 
@@ -344,7 +371,9 @@ def _signature_lines(lines: list[str]) -> int:
 
 def _return_type(lang: str, signature: str, name: str) -> str:
     """The type a signature says `name` returns, or "": not written, several, or qualified."""
-    m = re.search(rf"(?<![\w$]){re.escape(name)}[ \t]*(?:[<\[][^()]*[>\]])?[ \t]*\(", signature)
+    m = re.search(
+        rf"(?<![\w$]){re.escape(name)}[ \t]*(?:[<\[][^()]{{0,200}}[>\]][ \t]*)?\(", signature
+    )
     if not m:
         return ""
     if lang in _TYPE_FIRST_LANGS:
@@ -590,7 +619,7 @@ def _rust_use_module(prefix: str) -> str:
                     prefix = prefix[:i].rstrip()
                     break
                 depth -= 1
-    m = re.search(r"(\w+)\s*::$", prefix)
+    m = re.search(r"(?<!\w)(\w+)\s*::$", prefix)
     return m[1] if m else ""
 
 
@@ -622,7 +651,7 @@ def _rust_aliases(
 def _object_literals(text: str, names: Iterable[str]) -> Iterator[str]:
     """The own-level text of each object literal bound to one of `names` (`default` also
     covers `module.exports`): brackets and everything nested in them dropped."""
-    text = re.sub(r"(?s)/\*.*?\*/|(?<![:\\])//[^\n]*", "", text)
+    text = _sub_comments(_BLOCK_OR_LINE_RE, _LINE_ONLY_RE, lambda m: "", text)
     heads = [
         rf"\b(?:const|let|var)\s+{re.escape(n)}\s*(?::[^=;]+)?=|\bexports\.{re.escape(n)}\s*="
         for n in names
@@ -2081,7 +2110,8 @@ _JS_DEF_BEFORE_RE = re.compile(
 # A JS string (kept: `obj["read"]` is a use) or a comment (dropped: prose is not).
 _JS_TEXT_OR_COMMENT_RE = re.compile(
     # Unterminated template or comment runs to the end, so it is scanned once.
-    r"(\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*(?:`|\Z))|//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)"
+    r"((?<!\\)\"(?:\\.|[^\"\\\n])*\"|(?<!\\)'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*(?:`|\\?\Z))"
+    r"|//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)"
 )
 
 
@@ -2120,9 +2150,10 @@ _MEMBER_SCOPE_LANGS = frozenset({"java", "csharp", "kotlin", "scala", "swift", "
 _NOT_OWNER_KINDS = frozenset({"function", "method", "namespace", "module"})
 _C_SOURCES = (".c", ".cc", ".cpp", ".cxx", ".m", ".mm")
 _ANON_NAMESPACE_RE = re.compile(r"\bnamespace\s*\{")
-_COMMENT_OR_STRING_RE = re.compile(
-    r"//[^\n]*|/\*[\s\S]*?\*/|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])'"
-)
+#: A quote after a `\` opens no literal: unclosed, `"\"\"..` rescanned the line per quote.
+_LINE_COMMENT_OR_STRING = r"//[^\n]*|(?<!\\)\"(?:\\.|[^\"\\\n])*\"|(?<!\\)'(?:\\.|[^'\\\n])'"
+_COMMENT_OR_STRING_RE = re.compile(rf"/\*[\s\S]*?(?:\*/|(?P<open>\Z))|{_LINE_COMMENT_OR_STRING}")
+_NO_BLOCK_OR_STRING_RE = re.compile(_LINE_COMMENT_OR_STRING)
 # `new Base(x) {`, `object : Base() {`, a Scala self type, `extension P where Self: Base`:
 # a bare call in that file may name a member of `Base`.
 _IMPLICIT_BASE_RE = {
@@ -3012,13 +3043,12 @@ class _CallResolver:
         if rel not in self._module_texts:
             spans = [(a, b) for a, b, _ in self._functions(rel)]
             text = "\n".join(_blank_lines(self._file_lines(rel), spans))
-            quoted = (
-                r"(\"\"\"|''')[\s\S]*?\1"
-                if self.parsed[rel].lang == "python"
-                else r"/\*[\s\S]*?\*/|`[^`]*`"
-            )
+            if self.parsed[rel].lang == "python":
+                text = re.sub(r"(\"\"\"|''')[\s\S]*?\1", "", text)
+            else:
+                text = _sub_comments(_BLOCK_OR_TEMPLATE_RE, _TEMPLATE_RE, lambda m: "", text)
             kept, block = [], False
-            for line in re.sub(quoted, "", text).split("\n"):
+            for line in text.split("\n"):
                 if block or not line[:1].isspace():
                     kept.append(line)
                 block = (
@@ -3055,9 +3085,9 @@ class _CallResolver:
                 decorators = "\n".join(lines[max(0, a - 12) : b]).split(f"def {fn}")[0]
                 if re.search(  # a nested parameter or an assignment rebinds it
                     rf"(?:\bdef[ \t]+\w+[ \t]*\(|\blambda\b)[^\n]*\b{h}\b"
-                    rf"|(?m:^)[ \t]*\(?[\w \t,*]*\b{h}\b[\w \t,*)]*=(?!=)",
+                    rf"|(?m:^)(?:[ \t]*\()?[\w \t,*]{{0,200}}\b{h}\b[\w \t,*)]{{0,200}}=(?!=)",
                     body,
-                ) or re.search(rf"parametrize\(\s*\(?\s*[\"'][^\"']*\b{h}\b", decorators):
+                ) or re.search(rf"parametrize\(\s*(?:\(\s*)?[\"'][^\"']*\b{h}\b", decorators):
                     return set()
                 return self._fixture_value(rel, name, test["parent"], keep)
         return set()
@@ -3083,7 +3113,10 @@ class _CallResolver:
                 continue
             body = "\n".join(self._file_lines(path)[a - 1 : b])
             made = _return_type("python", body, fn)
-            returns = re.findall(r"(?m)^[ \t]*(?:return|yield)\b[ \t]*(.*?)[ \t\r]*$", body)
+            returns = [
+                r.rstrip(" \t\r")
+                for r in re.findall(r"(?m)^[ \t]*(?:return|yield)\b[ \t]*(.*)$", body)
+            ]
             if not made and len(returns) == 1:
                 call = re.match(r"((?:\w+\.)*)([A-Z]\w*)\(", returns[0])
                 if call and not _after_parens(returns[0], call.end() - 1):
@@ -3279,7 +3312,7 @@ class _CallResolver:
         group = r"(?:(?:[ \t]*,[ \t]*\w+)+(?=[ \t]+[*&\[\w]))?" if lang == "go" else ""
         types: set[str] = set()
         for m in re.finditer(
-            rf"\b((?:\w+(?:\.|::))*)((?:\w+[ \t]*\|[ \t]*)*\w+)(?:<[^;(){{}}=\n]{{0,200}}>)?"
+            rf"\b(?<!\w\.)(?<!\w::)((?:\w+(?:\.|::))*)((?:\w+[ \t]*\|[ \t]*){{0,50}}\w+)(?:<[^;(){{}}=\n]{{0,200}}>)?"
             rf"[ \t&*?\[\]]+(?={var}(?![\w$]|[ \t]*(?:\.|->)))"  # `T x`, never `&& x.m()`
             rf"|(?<![\w$@]){var}(?![\w$]){group}[ \t]*(?::[ \t]*|:?=[ \t]*|[ \t](?=[*&])){sep}"
             rf"((?:(?:new|mut)[ \t]+|[&*])*)((?:\w+(?:\.(?!new\b)|::(?!new\b)))*)(\w+)(?!\w|->|\.(?!new\b)|::(?!new\b))"
@@ -3316,8 +3349,8 @@ class _CallResolver:
         found: set[str] = set()
         call = ""
         if lang == "go":
-            lhs = rf"(?<![\w.])(?<!, ){var}"
-            call = rf"{lhs}(?:[ \t]*,[ \t]*\w+)+[ \t]*:?=[ \t]*((?:\w+\.)?)(\w+)(?=\()"
+            lhs = rf"(?<![\w.,])(?<!, ){var}"
+            call = rf"{lhs}(?:[ \t]*,[ \t]*\w+){{1,50}}[ \t]*:?=[ \t]*((?:\w+\.)?)(\w+)(?=\()"
             asserted = rf"{lhs}(?:[ \t]*,[ \t]*\w+)?[ \t]*:?=[ \t]*[\w.]+\.\(\*?(\w+)\)"
             found = set(re.findall(asserted, text)) - _NOT_TYPES
         elif lang == "php":
@@ -4037,7 +4070,7 @@ class _CallResolver:
         return bool(
             re.search(
                 rf"\b{o}(?:<[^;(){{}}=\n]{{0,200}}>)?[ \t&*?\[\]]+{h}\b"
-                rf"|\b{h}[ \t]*:?=?[ \t]*(?:new[ \t]+|mut[ \t]+|[&*])*{o}\b",
+                rf"|\b{h}[ \t]*(?:(?::=?|=)[ \t]*)?(?:new[ \t]+|mut[ \t]+|[&*])*{o}\b",
                 self._file_text(rel) or "",
             )
         )
@@ -4314,8 +4347,11 @@ class _CallResolver:
 
     def _in_anonymous_namespace(self, path: str, line: int) -> bool:
         if path not in self._anon_spans:
-            text = _COMMENT_OR_STRING_RE.sub(
-                lambda m: "\n" * m[0].count("\n"), self._file_text(path) or ""
+            text = _sub_comments(
+                _COMMENT_OR_STRING_RE,
+                _NO_BLOCK_OR_STRING_RE,
+                lambda m: "\n" * m[0].count("\n"),
+                self._file_text(path) or "",
             )
             spans = []
             for m in _ANON_NAMESPACE_RE.finditer(text):
@@ -5669,7 +5705,9 @@ class _CallResolver:
             return path not in self.imported_files.get(rel, ()) and all(
                 cd.get("receiver") == "self" for cd in sites
             )
-        declared = re.search(rf"(?:\bfunction\s*\*?|\b(?:const|let|var))\s*{n}(?![\w$])", line)
+        declared = re.search(
+            rf"(?:\bfunction\s*(?:\*\s*)?|\b(?:const|let|var)\s*){n}(?![\w$])", line
+        )
         return bool(declared) and not re.search(rf"\.{n}\s*=", line)
 
     def _js_object_member(self, rel: str, node: Record, cd: Record) -> bool:

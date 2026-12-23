@@ -506,7 +506,7 @@ language has been exercised against real code".
 | **python** | Tier 1 | **85 (B+)** | 95 (A) | 55 (D) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 31 funcs |
 | **go** | Tier 2 | **74 (B-)** | 95 (A) | 75 (B-) | 55 (D) | 100 (A) | 86 (B+) | 0 (F) | 39 funcs |
 | **java** | Tier 2 | **73 (B-)** | 90 (A-) | 65 (C+) | 75 (B-) | 80 (B) | 92 (A-) | 20 (F) | 18 funcs |
-| **kotlin** | Tier 2 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 23 funcs |
+| **kotlin** | Tier 2 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 25 funcs |
 | **php** | Tier 3 | **79 (B)** | 90 (A-) | 90 (A-) | 80 (B) | 90 (A-) | 94 (A) | 0 (F) | 27 funcs |
 | **csharp** | Tier 3 | **76 (B-)** | 90 (A-) | 90 (A-) | 65 (C+) | 90 (A-) | 90 (A-) | 0 (F) | 22 funcs |
 | **rust** | Tier 3 | **70 (B-)** | 90 (A-) | 75 (B-) | 55 (D) | 100 (A) | 56 (D) | 0 (F) | 41 funcs |

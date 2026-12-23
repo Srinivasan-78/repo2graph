@@ -2609,7 +2609,9 @@ def _cut_mid_line(chunk: Mapping[str, Any], parts: Sequence[Record]) -> bool:
     cut = {
         p.get("end_line")
         for p in parts
-        if len(text := p.get("text") or "") >= MAX_CHARS
+        # The chunker records it; an older index leaves it to be read off the length.
+        if p.get("cut_line", True)
+        and len(text := p.get("text") or "") >= MAX_CHARS
         and len(_without_header(text).removesuffix("\n").rpartition("\n")[2]) >= MAX_CHARS
     }
     start, end = chunk.get("start_line"), chunk.get("end_line")
@@ -2744,13 +2746,17 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
     ahead = FILL_NEIGHBOURS if more else len(graph_neighbours)
     missed: list[Record] = []
 
-    def oversized(forms: list[Record]) -> bool:
+    def oversized(c: Record) -> bool:
         # A neighbour is context: one caller bigger than half the budget would
         # crowd out the answer and every other neighbour, so it is shown compressed.
-        return bounded and measure(_cite_block(forms[0], forms[0].get("text") or "")) > budget // 2
+        return bounded and measure(_cite_block(c, c.get("text") or "")) > budget // 2
 
     def neighbour(forms: list[Record]) -> None:
-        if not any(shown(c) for c in forms) and (oversized(forms) or not take_any(forms)):
+        if any(shown(c) for c in forms):
+            return
+        # Each form on its own size: the joined body of a split caller may be too
+        # big while its declaring part still fits.
+        if not take_any([c for c in forms if not oversized(c)]):
             missed.append(forms[-1])
 
     for forms in graph_neighbours[:ahead]:

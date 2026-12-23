@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 import pytest
-from conftest import action_step_by_name, run_body
+from conftest import action_step_by_name, assert_linear, run_body
 
 from repo2graph import security
 from repo2graph.cli import main
@@ -3327,9 +3327,10 @@ def test_round_49_lookalikes_stay_visible(text):
 
 
 def test_a_run_of_spaces_after_a_key_is_scanned_in_linear_time():
-    start = time.perf_counter()
-    list(security.UNQUOTED_SECRET_RE.finditer("api_key:" + " " * 300_000))
-    assert time.perf_counter() - start < 1.2  # 2.4 s when every space started a 40-char key
+    # 2.4 s when every space started a 40-char key
+    assert_linear(
+        lambda n: list(security.UNQUOTED_SECRET_RE.finditer("api_key:" + " " * n)), 300_000
+    )
 
 
 def test_per_match_line_scans_are_bounded_on_a_one_line_file():
@@ -3403,10 +3404,8 @@ def test_round_50_lookalikes_stay_visible(text):
 
 
 def test_a_run_of_underscores_is_scanned_in_linear_time():
-    start = time.perf_counter()
-    redact_content("_" * 200_000)
-    redact_content("__a" * 60_000)
-    assert time.perf_counter() - start < 3.0
+    assert_linear(lambda n: redact_content("_" * n), 200_000)
+    assert_linear(lambda n: redact_content("__a" * n), 60_000)
 
 
 @pytest.mark.parametrize(
@@ -3442,10 +3441,13 @@ def test_only_rules_that_cannot_span_lines_are_scanned_from_keyword_lines():
 
 def test_a_name_then_value_flag_pair_is_scanned_in_linear_time():
     # CodeQL py/redos: the flags between `--name` and `--value` once matched many ways
-    start = time.perf_counter()
-    list(security.WRAPPED_VALUE_RE.finditer("--name password" + "\t=!\t---" * 5000))
-    list(security.WRAPPED_VALUE_RE.finditer("--name password" + " --a =b" * 20000))
-    assert time.perf_counter() - start < 1.0
+    for unit, n in (("\t=!\t---", 5000), (" --a =b", 20000)):
+        assert_linear(
+            lambda size, unit=unit: list(
+                security.WRAPPED_VALUE_RE.finditer("--name password" + unit * size)
+            ),
+            n,
+        )
     text = f"aws ssm put-parameter --name /prod/db/password --type SecureString --value {_R49}"
     assert _R49 not in redact_content(text)[0]
 

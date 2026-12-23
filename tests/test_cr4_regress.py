@@ -1,8 +1,7 @@
 """Regressions from review rounds 3 and 4."""
 
-import time
-
 import pytest
+from conftest import assert_linear
 
 from repo2graph.cli import main
 from repo2graph.graph import build
@@ -110,22 +109,29 @@ def test_edited_macro_with_no_traceable_test_is_incomplete(tmp_path):
 @pytest.mark.parametrize(
     "source, lang",
     [
-        ("".join(f"declare function f{i}(a: number): void;\n" for i in range(4000)), "typescript"),
         (
-            "interface I {\n" + "".join(f"  m{i}(): void;\n" for i in range(4000)) + "}\n",
+            lambda n: "".join(f"declare function f{i}(a: number): void;\n" for i in range(n)),
             "typescript",
         ),
         (
-            "class C:\n"
-            + "".join(f"    @overload\n    def m{i}(self): ...\n" for i in range(4000)),
+            lambda n: "interface I {\n" + "".join(f"  m{i}(): void;\n" for i in range(n)) + "}\n",
+            "typescript",
+        ),
+        (
+            lambda n: (
+                "class C:\n"
+                + "".join(f"    @overload\n    def m{i}(self): ...\n" for i in range(n))
+            ),
             "python",
         ),
     ],
 )
 def test_stub_dedup_is_linear(source, lang):
-    start = time.perf_counter()
-    assert len(parse_source(source.encode(), lang).symbols) >= 4000
-    assert time.perf_counter() - start < 4
+    def run(n):
+        text = source(n).encode()
+        assert len(parse_source(text, lang).symbols) >= n
+
+    assert_linear(run, 4000)
 
 
 @pytest.mark.parametrize("receiver", ["c", "copy.copy(self)", "self_ref()"])

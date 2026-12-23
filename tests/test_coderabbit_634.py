@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
-import time
 from pathlib import Path
+
+from conftest import assert_linear
 
 from repo2graph.cli import main
 from repo2graph.graph import build
@@ -31,9 +32,7 @@ def test_a_vendor_token_under_a_weak_pass_name_stays_redacted():
 
 
 def test_a_long_backslash_run_before_a_quote_does_not_recurse():
-    start = time.perf_counter()
-    redact_content("\\" * 3000 + '"')
-    assert time.perf_counter() - start < 2.0
+    assert_linear(lambda n: redact_content("\\" * n + '"'), 3000)
 
 
 def test_a_pem_key_built_from_short_quoted_fragments_is_redacted():
