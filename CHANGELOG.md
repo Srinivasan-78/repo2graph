@@ -58,6 +58,17 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- Python, JavaScript and TypeScript: a name imported from a repository file that holds no function or class
+  of that name (an assigned value, a re-export of an external package) no longer resolves to a same-named
+  function elsewhere. When the source does not show what the name is, the edge is kept at 0.5.
+- A parameter or local that shadows a module or class name no longer gives a 1.0 edge through it.
+- PHP: a base class or interface imported under an alias now gets its INHERITS edge, and an interface
+  method no longer competes with the inherited class method that runs.
+- Ruby: `super` now calls the ancestor's method instead of an external `super`.
+- CommonJS `module.exports` and `exports.name` forms, including `require('./m').f()` and a forwarded
+  `require`, now resolve.
+- A bare call no longer resolves to a function nested in another function, or to a module-level definition
+  that a function-local Python import replaces.
 - VS Code extension: rows for external modules are plain text instead of links that only warned, and a late reply no longer replaces the message for the file now in the editor. Docs and the CLI help now say Django `urlpatterns` routes get `ROUTES_TO` edges, and the environment variable table, the MCP `kind` filter and the module table are corrected.
 - `diff --affected-tests` no longer selects every reader of a class when only the inside of one of its methods changed, and it now follows a module-level call through a longer dotted path (`app.u.build_table()`) and a Rust associated constant initialised by a call. It also no longer misses the tests reading a field deleted beside an edited method, a PHP class constant read from the same namespace without a `use`, or an edited Rust associated constant.
 - Secrets passed by position are now redacted: passwords typed into password fields in UI tests, literals given to password hashing and verification calls, HMAC keys (Go, PHP, Ruby, Python, .NET, Rust), `create_user`, Firebase sign-in and LDAP bind passwords, and the .NET and Ruby forms of an SSM `SecureString` parameter.

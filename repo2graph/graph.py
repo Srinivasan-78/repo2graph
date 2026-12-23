@@ -2338,7 +2338,14 @@ class _CallResolver:
         self._cand_homes: dict[str, set[str]] = {}
         self._merge_partials()
         self.receivers = ReceiverResolver(
-            g, parsed, file_index, ctx, self.members, self.match_bases, self._file_text
+            g,
+            parsed,
+            file_index,
+            ctx,
+            self.members,
+            self.match_bases,
+            self._file_text,
+            self.external_names,
         )
         # Members of a type: what a bare call can never name in BINDING_LANGS.
         # A TS `namespace`'s functions are not: its own code calls them bare.
@@ -2558,6 +2565,15 @@ class _CallResolver:
                         seen_m.add(m)
                         all_found.append(m)
             return (all_found, True) if all_found else ([], False)
+        if self.g.nodes.get(cls_id, {}).get("lang") == "php":
+            # An interface only declares: the class or trait that has a body is what runs,
+            # however far up it is.
+            if found := self._bfs_methods(cls_id, callee, skip="interface"):
+                return found, False
+        return self._bfs_methods(cls_id, callee), False
+
+    def _bfs_methods(self, cls_id: str, callee: str, skip: str = "") -> list[str]:
+        """`callee` on the nearest level of `cls_id`'s bases, never through a base of kind `skip`."""
         seen, level = {cls_id}, [cls_id]
         for _depth in range(10):
             nxt: list[str] = []
@@ -2566,14 +2582,14 @@ class _CallResolver:
                 pscope = self.g.nodes.get(cid, {}).get("qualname", "").rpartition(".")[0] or None
                 for b in bases:
                     for bid in self.match_bases(crel, b, pscope)[0]:
-                        if bid not in seen:
+                        if bid not in seen and self.g.nodes.get(bid, {}).get("kind") != skip:
                             seen.add(bid)
                             nxt.append(bid)
             found = [m for b in nxt for m in self._scope_methods(b, callee)]
             if found or not nxt:
-                return found, False
+                return found
             level = nxt
-        return [], False
+        return []
 
     def base_methods(self, cls_id: str, callee: str) -> list[str]:
         """Same-named methods on `cls_id`'s resolved bases, in Python MRO or BFS."""
@@ -3346,7 +3362,8 @@ class _CallResolver:
         head = str(cd.get("receiver_head") or "")
         shadowed = bool(cd.get("shadowed"))
         # `inst.run = ..; inst.run()` on a parameter: that very object's member.
-        if shadowed and any(
+        sibling = bool(cd.get("local")) and sym.qualname.startswith(f"{head}.")
+        if (shadowed or sibling) and any(
             self.g.nodes[c].get("path") == rel
             and self.g.nodes[c].get("qualname") == f"{head}.{callee}"
             for c in cands
@@ -4893,6 +4910,20 @@ class _CallResolver:
         """The candidates for `callee` in `sym`, and how sure they are."""
         all_cands = self.by_name.get(callee, [])
         choice = None
+        unproven = False
+        sites = facts.details.get(callee, [])
+        # `from .mod import f; f()` is what `mod` calls `f`, never a namesake elsewhere.
+        if sites and all(cd.get("receiver") == "none" and not cd.get("local") for cd in sites):
+            if (reach := self.receivers.imported(rel, sym, callee)) is not None:
+                found, proof = reach
+                if targets := [c for c in found if c in self.sym_order]:
+                    aliased = callee in self.import_aliases.get(rel, {})
+                    kind = "import_alias" if aliased else "imported_symbol"
+                    choice = targets, kind, 2, False
+                elif proof and not found:
+                    choice = [], "", 0, False
+                else:
+                    unproven = True
         # Rust callers only: a JS `import {dbl} from 'pkg'` is no Rust `pub use ... as dbl`.
         if getattr(self.parsed.get(rel), "lang", None) == "rust":
             all_cands, choice = self._rust_choice(
@@ -4927,6 +4958,7 @@ class _CallResolver:
             and not guessed_call
             and (
                 borrowed
+                or unproven
                 or self._past_external_base(
                     rel, sym, callee, chosen[0], facts.details.get(callee, [])
                 )

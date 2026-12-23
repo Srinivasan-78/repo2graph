@@ -283,3 +283,168 @@ def test_a_member_assigned_on_a_parameter_stays_certain(tmp_path):
     )
     got = edges(tmp_path, {"a.js": text})
     assert got["CALLS", "a.js::inst.parse", "a.js::inst.check"] == 1.0
+
+
+# ---- an imported name whose definition is no symbol ----
+
+PY_USE = "from .mod import f\n\ndef run():\n    f()\n"
+JS_USE = "import {f} from '../lib/mod';\nexport function run() { f(); }\n"
+
+
+def _calls(got: dict[tuple[str, str, str], float]) -> dict[str, float]:
+    return {k[2]: c for k, c in got.items() if k[0] == "CALLS" and k[1].endswith("::run")}
+
+
+@pytest.mark.parametrize(
+    "mod",
+    [
+        "f = partial(g, 1)",
+        "f = inst.run",
+        "f = lambda: 1",
+        "f = lru_cache(None)(g)",
+        "f, g = make()",
+        "from json import dumps as f",
+        "from .v import *",
+    ],
+)
+def test_a_python_imported_value_is_no_namesake(tmp_path, mod):
+    files = {
+        "z.py": "def f():\n    pass\n",
+        "pkg/__init__.py": "",
+        "pkg/v.py": "f = make()\n",
+        "pkg/mod.py": mod + "\n",
+        "pkg/main.py": PY_USE,
+    }
+    assert _calls(edges(tmp_path, files)) == {}
+
+
+@pytest.mark.parametrize(
+    "mod",
+    [
+        "export const f = wrap(impl);",
+        "export const { f } = makeApi();",
+        "export const {\n  a,\n  f,\n} = makeApi();",
+        "export { f } from 'pkg';",
+        "import { f } from 'pkg';\nexport { f };",
+        "export * from './v';",
+        "exports.f = wrap(impl);",
+    ],
+)
+def test_a_js_imported_value_is_no_namesake(tmp_path, mod):
+    files = {
+        "zzz/other.js": "export function f() {}\n",
+        "lib/v.js": "export const f = wrap(x);\n",
+        "lib/mod.js": mod + "\n",
+        "app/main.js": JS_USE,
+    }
+    assert _calls(edges(tmp_path, files)) == {}
+
+
+def test_a_js_default_value_is_no_namesake(tmp_path):
+    files = {
+        "zzz/other.js": "export function make() {}\n",
+        "lib/mod.js": "export default makeApi();\n",
+        "app/main.js": "import make from '../lib/mod';\nexport function run() { make(); }\n",
+    }
+    assert _calls(edges(tmp_path, files)) == {}
+
+
+@pytest.mark.parametrize(
+    "mod",
+    [
+        "def __getattr__(name):\n    return load(name)",
+        "f = _fast.f",
+        "if FAST:\n    f = make()",
+        "install(__name__)",
+    ],
+)
+def test_a_python_import_of_an_unclear_name_is_a_guess(tmp_path, mod):
+    files = {
+        "z.py": "def f():\n    pass\n",
+        "pkg/__init__.py": "",
+        "pkg/mod.py": mod + "\n",
+        "pkg/main.py": PY_USE,
+    }
+    assert _calls(edges(tmp_path, files)) == {"z.py::f": 0.5}
+
+
+@pytest.mark.parametrize(
+    "files, target",
+    [
+        (
+            {"lib/index.js": "export * from './a';", "lib/a.js": "export function f() {}"},
+            "lib/a.js::f",
+        ),
+        (
+            {"lib/index.js": "export {g as f} from './a';", "lib/a.js": "export function g() {}"},
+            "lib/a.js::g",
+        ),
+    ],
+)
+def test_a_js_barrel_keeps_its_edge(tmp_path, files, target):
+    files = {
+        **files,
+        "zzz/other.js": "export function f() {}",
+        "app/main.js": "import {f} from '../lib';\nexport function run() { f(); }\n",
+    }
+    assert _calls(edges(tmp_path, files)) == {target: 1.0}
+
+
+@pytest.mark.parametrize(
+    "mod",
+    [
+        "from .impl import f",
+        "from .impl import *",
+        "try:\n    from .impl import f\nexcept ImportError:\n    f = None",
+    ],
+)
+def test_a_python_reexport_keeps_its_edge(tmp_path, mod):
+    files = {
+        "z.py": "def f():\n    pass\n",
+        "pkg/__init__.py": "",
+        "pkg/impl.py": "def f():\n    pass\n",
+        "pkg/mod.py": mod + "\n",
+        "pkg/main.py": PY_USE,
+    }
+    assert _calls(edges(tmp_path, files)) == {"pkg/impl.py::f": 1.0}
+
+
+def test_a_commonjs_forward_keeps_its_edge(tmp_path):
+    files = {
+        "index.js": "module.exports = require('./lib/impl');\n",
+        "lib/impl.js": "module.exports = create;\nfunction create() {}\n",
+        "zzz/other.js": "function app() {}\n",
+        "app/main.js": "const app = require('../');\nfunction run() { app(); }\n",
+    }
+    assert _calls(edges(tmp_path, files)) == {"lib/impl.js::create": 1.0}
+
+
+def test_two_requires_of_one_name_are_not_certain(tmp_path):
+    files = {
+        "a.js": "module.exports = function f() {};\n",
+        "b.js": "module.exports = function f() {};\n",
+        "main.js": "function run() { const m = require('./a'); m(); }\n"
+        "function other() { const m = require('./b'); m(); }\n",
+    }
+    assert 1.0 not in _calls(edges(tmp_path, files)).values()
+
+
+def test_a_function_local_alias_is_not_another_functions(tmp_path):
+    files = {
+        "impl.py": "def one():\n    pass\n\ndef two():\n    pass\n",
+        "main.py": "def a():\n    from impl import one as f\n    f()\n\n"
+        "def run():\n    from impl import two as f\n    f()\n",
+    }
+    assert _calls(edges(tmp_path, files)) == {"impl.py::two": 1.0}
+
+
+def test_php_an_interface_does_not_dilute_the_inherited_method(tmp_path):
+    files = {
+        "L/Iface.php": "<?php\nnamespace L;\ninterface Iface { public function m(); }\n",
+        "L/A.php": "<?php\nnamespace L;\nclass A { public function m() {} }\n",
+        "L/B.php": "<?php\nnamespace L;\nclass B extends A {}\n",
+        "W/C.php": "<?php\nnamespace W;\nuse L\\B;\nuse L\\Iface as Contract;\n"
+        "class C extends B implements Contract { function run() { $this->m(); } }\n",
+    }
+    got = edges(tmp_path, files)
+    assert {k[2]: c for k, c in got.items() if k[0] == "CALLS"} == {"L/A.php::A.m": 1.0}
