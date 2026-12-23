@@ -1812,8 +1812,9 @@ _PLAIN_BASES = frozenset(
 
 
 #: What a JS/TS file binds with an import or `require`.
+#: One way to split a clause into words, and a cap on them: linear on a run of spaces.
 _JS_BOUND_RE = re.compile(
-    r"\bimport\s+(?:type\s+)?(?P<clause>[\w$*{},\s]+?)\s+from\b"
+    r"\bimport\s+(?:type\s+)?(?P<clause>[\w$*{},]+(?:\s+[\w$*{},]+){0,400}?)\s+from\b"
     r"|\b(?:const|let|var)\s+(?P<target>[\w$]+|\{[^{}=]*\})\s*=\s*require\s*\("
 )
 #: What it exports by name without `from`: `export {a}`, `export default a`,
@@ -1823,7 +1824,7 @@ _JS_OUT_RE = re.compile(
     r"|\bmodule\.exports\s*=\s*\{(?P<object>[^{}]*)\}"
     r"|(?:\bexport\s+default\s+|\bexport\s*=\s*|\bmodule\.exports\s*=\s*"
     r"|\bexports\.[\w$]+\s*=\s*|\bexport\s+(?:const|let|var)\s+[\w$]+\s*=\s*)"
-    r"(?P<name>[A-Za-z_$][\w$]*)(?![\w$]*\s*[(\w$])"
+    r"(?P<name>[A-Za-z_$][\w$]*)(?![\w$])(?!\s*[(\w$])"
 )
 
 
