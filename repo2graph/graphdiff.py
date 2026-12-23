@@ -1917,6 +1917,42 @@ _GO_STDLIB_METHODS = frozenset(
 _GO_DECLARES_RE = re.compile(r"func\b[ \t]*(?:\([^)]*\)[ \t]*)?$")
 
 
+#: How many parameters the everyday names among them take in the standard library
+#: (`flag.Getter.Get()`, `flag.Value.Set(s)`): Go matches an interface by exact signature.
+_GO_STDLIB_PARAMS = {
+    **dict.fromkeys(
+        "Get Type Value Pop Len Done Err String Error Close Flush Header".split(), (0,)
+    ),
+    **dict.fromkeys("Set Open Stat ReadDir ReadFile Sub Glob Read Write Is As".split(), (1,)),
+    **dict.fromkeys(("Scan", "Push"), (1, 2)),
+}
+
+_GO_STDLIB_FAILS = frozenset(
+    "Set Open Stat ReadDir ReadFile Sub Glob Read Write Scan Push Close".split()
+)  # and these return an error
+
+
+def _go_stdlib_shape(node: Record) -> bool:
+    """Whether a method named like a standard-library one can be it: `Get(key string)` and
+    `Sub(key string) *Viper` cannot. True where its parameters cannot be counted."""
+    name = str(node.get("name") or "")
+    m = re.search(rf"\)\s*{re.escape(name)}\s*\(", str(node.get("signature") or ""))
+    if name not in _GO_STDLIB_PARAMS or m is None:
+        return True
+    depth, commas, given = 1, 0, ""
+    for i, ch in enumerate(m.string[m.end() :], m.end() + 1):
+        depth += (ch in "([{") - (ch in ")]}")
+        if not depth:
+            params = commas + bool(given.strip())  # a trailing comma adds none
+            fails = name in _GO_STDLIB_FAILS
+            return params in _GO_STDLIB_PARAMS[name] and (not fails or "error" in m.string[i:])
+        if ch == "," and depth == 1:
+            commas, given = commas + 1, ""
+        else:
+            given += ch
+    return True
+
+
 def _go_value_names(walk: _TestWalk, names: set[str]) -> set[str]:
     """Those of `names` some Go file mentions other than to declare or call them."""
     left, out = set(names), set()
@@ -3098,7 +3134,12 @@ def _go_interface_builders(index: Any, walk: _TestWalk, root: Any) -> set[str]:
         node = index.store.node(nid) or {}
         path = str(node.get("path") or "").replace("\\", "/")
         owner = str(node.get("qualname") or "").rpartition(".")[0]
-        if owner and path.endswith(".go") and str(node.get("name") or "") in _GO_STDLIB_METHODS:
+        if (
+            owner
+            and path.endswith(".go")
+            and str(node.get("name") or "") in _GO_STDLIB_METHODS
+            and _go_stdlib_shape(node)
+        ):
             types.add((path.rpartition("/")[0], owner))
     out: set[str] = set()
     for folder, owner in types:
