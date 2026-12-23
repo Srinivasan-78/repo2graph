@@ -58,6 +58,12 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- Redaction now catches many more secrets written in source code: vendor tokens recognised by
+  their own prefix with no name beside them; `"password" to`/`->` pairs; UUID secrets in
+  comparisons and arguments; calls without parentheses; raw, triple-quoted and other decorated
+  literals; comparisons and assertions; annotation values, column defaults and getter bodies; and
+  names such as `aes_key` or `mnemonic`. Tokenizer settings and dotted reads like
+  `settings.API_KEY_V2` are no longer redacted.
 - Secrets passed by position are now redacted: passwords typed into password fields in UI tests, literals given to password hashing and verification calls, HMAC keys (Go, PHP, Ruby, Python, .NET, Rust), `create_user`, Firebase sign-in and LDAP bind passwords, and the .NET and Ruby forms of an SSM `SecureString` parameter.
 - Secret redaction now covers C, Arduino and Go array declarations of password and pre-shared-key names, Jenkins parameter defaults, the Jinja default fallback under a secret key, SSM SecureString values written through the SDK (including Java-style builders, and calls with a nested `Tags` object) and kubernetes_secret maps wrapped in a function call. A long unbroken run of dotted key names no longer takes seconds per few kilobytes to scan.
 - `diff --affected-tests` no longer silently misses three changes. A change that reaches a Go
