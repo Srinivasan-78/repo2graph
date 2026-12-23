@@ -53,6 +53,13 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- `build` and `diff` no longer crash with a `RecursionError` on a deeply nested `package.json`,
+  `tsconfig.json` or runner config.
+- `build --incremental` discards the parse cache when an option is turned off (reference or
+  framework edges), instead of keeping what it added.
+- In a git work tree, a junction pointing back into the repository no longer indexes the same
+  files many times.
+- `index-status` reports an index with a different parse cache format as stale, not current.
 - `rag`: a graph neighbour larger than half the token budget is shown compressed instead of crowding the answer and every other neighbour out of the pack.
 - Secret redaction: a string literal that looks like a value is redacted in any statement naming a secret (setters such as `set_password(...)`, comparisons, credential constructors, collections under plural secret names, `Authorization` headers without a scheme, Spring XML `<property name="password">`, wrapped literals such as `b64decode("...")`), with guards for messages, key names, placeholders and environment-variable names; fewer false positives in Go code; long `sk-...` documentation file names are indexed again.
 - `diff --affected-tests` selects or flags tests behind files a test-runner config references: CRA `src/setupTests`, Django settings, Playwright `globalSetup`, Mocha `require` hooks, PHPUnit `bootstrap`, Angular `src/test.ts`, and applies PHPUnit `suffix`, Mocha `spec` and Playwright `testMatch` patterns; `path.resolve(__dirname, ...)` config entries are read; a function named in Markdown no longer marks the selection incomplete.
