@@ -1007,15 +1007,14 @@ _RUBY_STATEMENTS = frozenset(
 _RUBY_MODIFIERS = ("if_modifier", "unless_modifier", "while_modifier", "until_modifier")
 
 
-def _ruby_statement(node: Node) -> bool:
-    up = node.parent
-    if up is None:
-        return False
-    if up.type in _RUBY_STATEMENTS:
-        return True
-    return up.type in (*_RUBY_MODIFIERS, "method", "singleton_method") and (
-        up.child_by_field_name("body") == node
-    )
+def _note_ruby_statements(node: Node, statements: set[int]) -> None:
+    """Add the ids of `node`'s children that are a whole statement. Asking each child for
+    `node.parent` walks down from the root, quadratic in the depth of the tree."""
+    if node.type in _RUBY_STATEMENTS:
+        statements.update(c.id for c in node.children)
+    elif node.type in (*_RUBY_MODIFIERS, "method", "singleton_method"):
+        if (body := node.child_by_field_name("body")) is not None:
+            statements.add(body.id)
 
 
 def _ruby_locals(src: bytes, node: Node) -> set[str]:
@@ -3238,17 +3237,20 @@ def _skip_or_note(
     owner: Symbol | None,
     bare: list[tuple[Symbol, Node | None, str, int]],
     stubs: _Siblings,
+    statements: set[int],
 ) -> bool:
     """True for a redundant stub, whose parameters must not bind in the enclosing scope
     either. Also notes a Ruby identifier that may be a call."""
     if node.type in _STUB_TYPES:
         return _is_redundant_stub(src, node, stubs)
+    if lang == "ruby":
+        _note_ruby_statements(node, statements)
     if (
         lang == "ruby"
         and node.type == "identifier"
         and owner is not None
         and owner.kind == "method"
-        and _ruby_statement(node)
+        and node.id in statements
     ):
         bare.append((owner, node, _text(src, node), node.start_point[0] + 1))
     return False
@@ -3343,10 +3345,11 @@ def parse_source(
     # Ruby `helper`: (caller, identifier or None for an alias, name, line).
     bare: list[tuple[Symbol, Node | None, str, int]] = []
     stubs: _Siblings = {}
+    statements: set[int] = set()  # Ruby: ids of nodes that are a statement of their parent
     while stack:
         node, scope, owner = stack.pop()
         ntype = node.type
-        if _skip_or_note(source, node, lang, owner, bare, stubs):
+        if _skip_or_note(source, node, lang, owner, bare, stubs, statements):
             continue
         final_errors += ntype == "ERROR"
         raws = (
