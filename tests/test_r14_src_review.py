@@ -163,3 +163,17 @@ def test_the_getter_walk_stays_linear() -> None:
         redact_content(('    x = 1\n    "Qz7a-token"\n' * size)[: size * 20], path="a.py")
 
     assert_linear(scan, 16_000)
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "pat" + "-na1-" + "1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d",
+        "fig" + "d_" + "Ab3dE6gH9jK2mN5pQ8sT1vW4yZ7aB0cD3fG6hJ9k",
+    ],
+    ids=["hubspot", "figma"],
+)
+@pytest.mark.parametrize("line", ['c = Client("{}")\n', "// {}\n"], ids=["arg", "comment"])
+def test_hubspot_and_figma_tokens_are_redacted(token, line):
+    out = redact_content(line.format(token), path="a.py")[0]
+    assert token not in out

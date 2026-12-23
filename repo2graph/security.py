@@ -512,6 +512,8 @@ _PREFIXED_TOKENS: tuple[tuple[str, str], ...] = (  # (needle, shape)
     ),
     ("4b1d", r"4b1d(?=[0-9a-fA-F]{0,37}[g-zG-Z])[A-Za-z0-9]{38}"),
     ("API-", r"API-(?=[A-Z]{0,25}\d)[A-Z0-9]{26}"),
+    ("pat-", r"pat-(?:na|eu)\d-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}"),
+    ("figd_", r"figd_[A-Za-z0-9_-]{40,100}"),
 )
 CONTENT_SECRET_PATTERNS += (
     (

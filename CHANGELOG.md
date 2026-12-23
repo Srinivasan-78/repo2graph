@@ -58,6 +58,7 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- HubSpot private app tokens and Figma personal access tokens are now redacted by their prefix, with no secret name needed.
 - The hard-coded value a secret-named getter returns is now redacted when a docstring or earlier statements stand between its name and the `return`.
 - A password argument is now redacted when the call's arguments wrap onto more lines, and so is a fallback after `or` or in a wrapped `? :` expression.
 - The secret passed to `cookieParser`, `twilio` and Ruby's `Net::SMTP.start` by position is now redacted.
