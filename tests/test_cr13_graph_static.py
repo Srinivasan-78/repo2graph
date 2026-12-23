@@ -562,3 +562,36 @@ def test_scala_package_object_member_is_bare(tmp_path: Path) -> None:
         "a/U.scala": "package a\nclass U { def g() = f() }\n",
     }
     assert "a/package.scala::a.f" in sure(calls(tmp_path, files))
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {
+            "z/z.php": "<?php\nnamespace Z;\nclass Client {\n    static function build() {}\n}\n",
+            "app/u.php": "<?php\nnamespace App;\nclass U extends \\Vendor\\Client {\n"
+            "    function run() { $this->build(); parent::build(); static::build(); }\n}\n",
+        },
+        {
+            "z/z.rb": "class Base\n  def self.build\n  end\nend\n",
+            "app/u.rb": "class U < ActiveRecord::Base\n  def run\n    self.class.build\n"
+            "    U.build\n  end\nend\n",
+        },
+    ],
+)
+def test_own_call_under_external_base_is_unsure(tmp_path: Path, files: dict[str, str]) -> None:
+    assert not sure(calls(tmp_path, files))
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        "import {Client} from 'vendor';\nexport function run() { Client.build(); }\n",
+        "import {Client} from 'vendor';\nexport class E extends Client {}\n",
+        "import Client from 'vendor';\nexport function run() { new Client().build(); }\n",
+    ],
+)
+def test_js_external_import_namesake(tmp_path: Path, src: str) -> None:
+    files = {"lib/z.js": "export class Client { static build() {} }\n", "app/u.js": src}
+    assert not sure(calls(tmp_path, files))
+    assert not calls(tmp_path, files, "INHERITS")

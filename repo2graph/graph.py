@@ -3504,6 +3504,11 @@ class _CallResolver:
             and self.g.nodes[target].get("kind") in _CALLABLE_KINDS  # not `new X()`
             and callee not in self.import_bound.get(rel, {})  # a static import names it
         )
+        # `self.class.m` and `U.m` inside `U` ask the same chain as `self.m`.
+        own_class = ("self.class", _last_segment(_untemplated(sym.parent or "")) or "self.class")
+        receivers = {
+            "self" if cd.get("receiver_head") in own_class else cd.get("receiver") for cd in sites
+        }
         if receivers != {"self"} and not bare_member:
             return False
         cls_id = f"sym:{rel}::{symbol_parent_key(sym)}"
@@ -3553,6 +3558,8 @@ class _CallResolver:
     def _php_base(self, rel: str, base: str, matched: list[str], named: list[str]) -> list[str]:
         """A PHP base for lineage: `use A\\B\\Model as Eloquent;` names its file, and a name
         with no alias is first its own namespace's (directory's) class."""
+        if self._bound_outside(rel, base.strip()):
+            return []
         if alias := self.import_aliases.get(rel, {}).get(base):
             fqn = str(alias[0]).strip("\\")
             tail = "/".join(fqn.split("\\")[-2:]) + ".php"
