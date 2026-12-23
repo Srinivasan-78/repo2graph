@@ -144,7 +144,10 @@ def _hide_secrets(index: Any, text: str) -> str:
         doc["top_hub_nodes"] = [
             h
             for h in doc["top_hub_nodes"]
-            if not (isinstance(h, dict) and _path_secret(index, str(h.get("node_id") or "")))
+            # A node the held graph does not have (a rebuild in between) cannot be classified.
+            if isinstance(h, dict)
+            and index.store.has(str(h.get("node_id") or ""))
+            and not _path_secret(index, str(h["node_id"]))
         ]
     if isinstance(doc.get("entrypoints"), list):
         doc["entrypoints"] = [

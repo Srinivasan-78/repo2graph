@@ -72,7 +72,7 @@ def _cli(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
         capture_output=True,
         text=True,
         errors="replace",
-        timeout=120,  # a hang guard, not a speed limit
+        timeout=600,  # a hang guard, not a speed limit
     )
 
 

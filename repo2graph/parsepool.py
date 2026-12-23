@@ -319,6 +319,8 @@ def _rss_bytes(pid: int) -> int | None:
 
 
 def _linux_cpu_seconds(pid: int) -> float | None:
+    if sys.platform == "win32":  # no os.sysconf there
+        return None
     try:
         with open(f"/proc/{pid}/stat", encoding="ascii", errors="replace") as fh:
             # utime and stime, counted past the parenthesised name, which may hold spaces

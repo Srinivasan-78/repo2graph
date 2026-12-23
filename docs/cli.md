@@ -198,6 +198,9 @@ symbols and imports parsed out of it. With `--incremental`, the next build into
 the same `--out` re-reads every file but only *re-parses* the ones whose hash or
 language changed. An incremental build with nothing changed, including the first one after a
 full build with the same flags, keeps the index as it is and reports `"unchanged": true`.
+Some builds are always redone, because their result can differ with nothing changed: those with
+`--git-history`, `--max-build-seconds`, `--max-memory-mb`, `--include-secrets`,
+`--parse-policy warn`, or a secret policy other than redacting or excluding.
 
 The result is byte-for-byte identical to a full rebuild, and that is a property
 of the design rather than a hope. A file's symbol table depends on its own bytes

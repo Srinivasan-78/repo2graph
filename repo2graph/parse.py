@@ -39,10 +39,10 @@ from .parsepool import PARSE_TIMEOUT_S
 from .security import MAX_QUALNAME_CHARS, clean_identifier, redact_content
 
 # Shared with graph._IMPORT_RE so the two readers of an import line cannot drift.
-PY_FROM_IMPORT_RE = re.compile(r"^from\s+(\.*[\w.]*)\s+import\s+([\w\s,*()]+)")
+PY_FROM_IMPORT_RE = re.compile(r"^from\s+(?=[\w.])(\.*(?:\w[\w.]*)?)\s+import\s+([\w\s,*()]+)")
 PY_IMPORT_RE = re.compile(r"^import\s+([\w\.,\s]+)")
 JAVA_IMPORT_RE = re.compile(r"import\s+(?:static\s+)?([\w\.\*]+)")
-RUBY_REQUIRE_RE = re.compile(r"""(?:require_relative|require|load)\s*\(?\s*['"]([^'"]+)['"]""")
+RUBY_REQUIRE_RE = re.compile(r"""(?:require_relative|require|load)\s*(?:\(\s*)?['"]([^'"]+)['"]""")
 
 
 class ParseError(RuntimeError):
@@ -1460,11 +1460,12 @@ def _safe_import(raw: str, lang: str) -> str:
 
 
 # A string literal, or one cut off by a length cap (no closing quote).
-_LITERAL_RE = re.compile(r"""(["'`])(?:\\.|(?!\1)[^\\])*(\1|$)""")
+# The closer takes a lone last `\` too: failing there, every quote after it was rescanned.
+_LITERAL_RE = re.compile(r"""(["'`])(?:\\.|(?!\1)[^\\])*(\1|\\?$)""")
 
 
 # Rust: `'a` with no closing quote is a lifetime, not the start of a literal.
-_RUST_LITERAL_RE = re.compile(r"""(["`]|'(?![A-Za-z_]\w*(?![\w'])))(?:\\.|(?!\1)[^\\])*(\1|$)""")
+_RUST_LITERAL_RE = re.compile(r"""(["`]|'(?![A-Za-z_]\w*(?![\w'])))(?:\\.|(?!\1)[^\\])*(\1|\\?$)""")
 
 
 def _scrub(value: Any, literal: re.Pattern[str] = _LITERAL_RE) -> Any:
@@ -2060,19 +2061,20 @@ _JS_STRING_OR_COMMENT_RE = re.compile(
     # template literal would rescan everything after it.
     # An unterminated string runs to the end for the same reason: each `\"` in a
     # long template literal would otherwise start a search for a closer.
-    r"""("(?:\\.|[^"\\])*(?:"|\Z)|'(?:\\.|[^'\\])*(?:'|\Z))|//[^\n]*|/\*.*?(?:\*/|\Z)""",
+    r"""("(?:\\.|[^"\\])*(?:"|\\?\Z)|'(?:\\.|[^'\\])*(?:'|\\?\Z))|//[^\n]*|/\*.*?(?:\*/|\Z)""",
     re.S,
 )
-_JS_NAMED_RE = re.compile(r"\{([^}]+)\}")
+# An unclosed `{` takes the rest (group 2 empty), so no later `{` rescans it.
+_JS_NAMED_RE = re.compile(r"\{([^}]+)(\}|\Z)")
 _JS_NAMESPACE_RE = re.compile(r"\*\s+as\s+(\w+)")
 _JS_DEFAULT_RE = re.compile(r"^import\s+(\w+)(?:\s*,|\s+from)")
-_JS_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
-_GO_IMPORT_RE = re.compile(r"""(?:(\w+|\.)\s+)?['"]([^'"]+)['"]""")
+_JS_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?(?:\*/|\Z)", re.S)
+_GO_IMPORT_RE = re.compile(r"""(?:((?<!\w)\w+|\.)\s+)?['"]([^'"]+)['"]""")
 _USING_PREFIX_RE = re.compile(r"^(?:using|use)\s+(?:function\s+|const\s+|static\s+)?")
 _CS_ALIAS_RE = re.compile(r"^(\w+)\s*=\s*([\w.\\]+)$")
 _PHP_ALIAS_RE = re.compile(r"^([\w.\\]+)\s+as\s+(\w+)$")
 _HCL_SOURCE_RE = re.compile(r'source\s*=\s*"([^"]+)"')
-_C_INCLUDE_RE = re.compile(r"""([<"])([^>"]+)[>"]""")
+_C_INCLUDE_RE = re.compile(r"""([<"])([^<>"]+)[>"]""")
 #: lang -> (regex, group holding the module) for `_one_module_detail`.
 _ONE_MODULE_RE: dict[str, tuple[re.Pattern[str], int]] = {
     "go": (_GO_IMPORT_RE, 2),
@@ -2219,9 +2221,10 @@ def _js_import_details(raw: str) -> list[ImportDetail]:
     m = _JS_MODULE_RE.search(uncommented)
     module = m.group(1) if m else ""
     named = _JS_NAMED_RE.search(raw)
+    named = named if named and named[2] else None
     names = _JS_COMMENT_RE.sub("", named.group(1)) if named else ""
     if names and not raw.lstrip().startswith(("import", "export")):
-        names = re.sub(r"\s*:\s*", " as ", names)  # `{ add: plus } = require(...)`
+        names = re.sub(r"(?<!\s)\s*:\s*", " as ", names)  # `{ add: plus } = require(...)`
     details = _named_imports(raw, names, module)
     ns = _JS_NAMESPACE_RE.search(raw)
     if ns:
@@ -2416,7 +2419,7 @@ _C_MACRO_RES = (
     # Alone on its line, and not the continuation of a `#define`.
     re.compile(rb"(?<!\\\n)(?<!\\\r\n)^[ \t]*" + _MACRO + rb"[ \t]*(?=\r?$)", re.M),
     # A pragma-style call alone on its line: `FMT_PRAGMA_GCC(optimize("O1"))`.
-    re.compile(rb"^[ \t]*" + _MACRO + rb'\([^\r\n]*"[^\r\n]*\)[ \t]*(?=\r?$)', re.M),
+    re.compile(rb"^[ \t]*" + _MACRO + rb'\([^"\r\n]*"[^\r\n]*\)[ \t]*(?=\r?$)', re.M),
     # Before a declaration keyword, or between `class`/`struct` and the name.
     re.compile(
         rb"^[ \t]*" + _MACRO + rb"(?=[ \t]+(?:enum|class|struct|union|template|namespace)\b)", re.M
@@ -2433,7 +2436,35 @@ _C_MACRO_RES = (
 
 # Kotlin `object : X by delegate() {}`: the grammar gives up on the body after `by`, and
 # two of them in one function lose the enclosing class.
-_KOTLIN_DELEGATE_RE = re.compile(rb"(\bobject\s*:[^{}=\n]*?)(\bby\b[^{}\n]*?)(?=[ \t]*\{)")
+# One token each, so a header is read once however many `object :` or `by` it holds.
+_KOTLIN_DELEGATE_RE = re.compile(rb"\bobject\s*:|\bby\b|[{}=\n]")
+
+
+def _blank_delegates(source: bytes) -> bytes:
+    """`source` with the `by ...` of each `object : X by y {` header blanked."""
+    out: list[bytes] = []
+    done = 0
+    header = False  # after `object :`, with no `{`, `}`, `=` or newline since
+    by = -1  # where the header's first `by` starts
+    for m in _KOTLIN_DELEGATE_RE.finditer(source):
+        token = m.group()
+        if token == b"by":
+            if header and by < 0:
+                by = m.start()
+        elif token == b"=":
+            header = header and by >= 0  # `by lazy(x = 1)` is still the delegate
+        elif token in (b"{", b"}", b"\n"):
+            if token == b"{" and by >= 0:
+                end = m.start()
+                while source[end - 1] in b" \t":
+                    end -= 1
+                out += (source[done:by], _blank(source[by:end]))
+                done = end
+            header, by = False, -1
+        else:
+            header = True
+    out.append(source[done:])
+    return b"".join(out)
 
 
 def _blank(text: bytes) -> bytes:
@@ -2463,7 +2494,7 @@ def _preprocessor_variants(source: bytes, lang: str) -> Iterator[bytes]:
         yield _blank_conditionals(source, drop_else=False)
         yield _blank_conditionals(source, drop_else=True)
     elif lang == "kotlin":
-        yield _KOTLIN_DELEGATE_RE.sub(lambda m: m[1] + _blank(m[2]), source)
+        yield _blank_delegates(source)
     elif lang in ("c", "cpp"):
         for pattern in _C_MACRO_RES:
             source = pattern.sub(lambda m: _blank(m.group()), source)
@@ -3407,6 +3438,7 @@ class ChunkedParsedFile(ParsedFile):
 # Bump whenever extraction output or a cache entry's shape changes: an older
 # cache is ignored wholesale, never half-read, so an incremental build can never
 # differ from a full one. The per-version history is in git.
+# Also in 39: imports and literals of malformed input (unclosed quotes and comments) are read once.
 PARSE_CACHE_FORMAT = 39  # 39: HCL docstrings no longer cross an earlier attribute; the line of a symbol's name when below its first line; Scala `new X()` is a call of `X`, Kotlin `import a.b as c` records its alias, PHP calls and JS `new` record a namespaced name as written, C# `a?.M()` records its receiver, Swift `.x()` is marked an implicit member, line-based redaction rules for config, data and document files, `local` on a call of a declared local (compiled languages), Rust turbofish qualifiers inside macros, redaction of C array secrets, Jenkins parameter and Jinja defaults, SDK SecureString, wrapped kubernetes_secret maps, secrets passed by position (password fields, hash, HMAC and account calls), vendor-prefixed tokens, pairs, paren-less calls, decorated literals, comparisons, annotations, column defaults and getter bodies; 38: redaction of dotted and XML qualified keys, kubernetes_secret maps, camelCase flags, more secret-store commands, commented JWT calls; 37: redaction of qualified key names, #define, Terraform secret blocks, JWT calls, secret-manager commands, test Stripe keys, DSN passwords with @; 36: redaction of any secret-named flag, XML name/value attributes, Windows setters, pipes into secret stores, more escapes; 35: structural secret redaction (defaults, YAML subtrees, escaped tokens); 34: Kotlin `object : X by y() {}` reparse; 33: Rust lifetimes are no literal when redacting; 32: C++ `new X()` is a call of `X`; 31: C macro end_line; 30: string literals emptied in receiver heads, bases and other call facts; tokens inside names redacted; 29: preprocessor-blanked reparse (Swift/C# #if, C/C++ export macros), no keyword names; 28: default exports, TS ambient, PHP ?->, Ruby bare calls/DSL, @overload; 27: review round 3 (Swift extension kind; Rust generic impl names, type/union/macro_rules; C macros, `a::b` namespaces; Go/TS/Rust method signatures; Go func vars; Scala type/given); 26: route paths redacted, more secret rules; 25: review round 2 extraction (C/C++ operators, includes, typedefs; C# ctors, enums, members; PHP traits, enums, grouped use, include; Ruby mixins; Bash source; Swift init, protocols, modules; Java/Kotlin/Scala imports, annotations, Scala defs, Lua assigned functions); 24: 23's restriction undone (it dropped `got.extend` and zod's `inst._zod.parse`); 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
 
 

@@ -50,8 +50,43 @@ def _rmtree(path: Path) -> None:
             shutil.rmtree(path, onexc=_on_error)
         else:
             shutil.rmtree(path, onerror=_on_error)
-    except OSError:
-        pass
+    except (OSError, RecursionError):
+        pass  # before 3.13 rmtree recurses per level, which a deep clone exhausts
+    if os.path.lexists(path):
+        _remove_deep(os.fspath(path))
+
+
+def _remove_deep(top: str) -> None:
+    """Best-effort delete of what `shutil.rmtree` left, without recursion."""
+    from .discovery import _is_dir_link
+
+    if os.path.islink(top) or _is_dir_link(top):
+        return
+    stack, dirs = [top], []
+    while stack:
+        here = stack.pop()
+        dirs.append(here)
+        try:
+            with os.scandir(here) as entries:
+                for entry in entries:
+                    # A junction reads as a directory; entering it would delete its target.
+                    if entry.is_dir(follow_symlinks=False) and not _is_dir_link(entry.path):
+                        stack.append(entry.path)
+                        continue
+                    try:
+                        if _is_dir_link(entry.path):
+                            os.rmdir(entry.path)
+                        else:
+                            os.unlink(entry.path)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+    for here in reversed(dirs):
+        try:
+            os.rmdir(here)
+        except OSError:
+            pass
 
 
 class Refused(ValueError):

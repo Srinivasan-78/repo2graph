@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import time
-
 import pytest
+from conftest import assert_linear
 from test_cr3_tw import _affected
 
 from repo2graph.graphdiff import find_affected_tests
@@ -12,19 +11,23 @@ from repo2graph.query import Index
 
 
 def test_many_edited_ts_types_are_not_scanned_once_per_importing_symbol(tmp_path):
-    n = 300
-    types = "".join(f"export interface T{i} {{\n  a: number\n}}\n" for i in range(n))
-    pad = "// " + "x" * 150 + "\n"
-    users = "import { T0 } from './types'\n" + "".join(
-        f"export function f{i}() {{\n  {pad}  return {i}\n}}\n" for i in range(n)
-    )
-    base = {"src/types.ts": types, "src/users.ts": users}
-    base["test/users.test.ts"] = "import { f1 } from '../src/users'\ntest('f', () => { f1() })\n"
-    res = _affected(tmp_path, base, {"src/types.ts": types.replace("number", "string")})
-    assert res["affected_tests"] == ["test/users.test.ts"]
-    start = time.perf_counter()
-    find_affected_tests(Index(tmp_path / "idx"), base_commit="HEAD~1", repo_path=tmp_path / "repo")
-    assert time.perf_counter() - start < 15  # one regex per (type, symbol) takes minutes
+    def run(n):
+        types = "".join(f"export interface T{i} {{\n  a: number\n}}\n" for i in range(n))
+        pad = "// " + "x" * 150 + "\n"
+        users = "import { T0 } from './types'\n" + "".join(
+            f"export function f{i}() {{\n  {pad}  return {i}\n}}\n" for i in range(n)
+        )
+        base = {"src/types.ts": types, "src/users.ts": users}
+        base["test/users.test.ts"] = (
+            "import { f1 } from '../src/users'\ntest('f', () => { f1() })\n"
+        )
+        root = tmp_path / str(n)
+        root.mkdir()
+        res = _affected(root, base, {"src/types.ts": types.replace("number", "string")})
+        assert res["affected_tests"] == ["test/users.test.ts"]
+        find_affected_tests(Index(root / "idx"), base_commit="HEAD~1", repo_path=root / "repo")
+
+    assert_linear(run, 300)  # one regex per (type, symbol) takes minutes
 
 
 CASE = "#[test]\nfn issue() {\n    assert_eq!(1, 1);\n}\n"

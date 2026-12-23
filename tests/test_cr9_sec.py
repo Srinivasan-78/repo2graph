@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import time
-
 import pytest
+from conftest import assert_linear
 
 from repo2graph.security import redact_content
 
@@ -149,7 +148,4 @@ def test_ordinary_code_is_kept(case: str) -> None:
     ],
 )
 def test_new_passes_are_linear(unit: str) -> None:
-    text = (unit * (200_000 // len(unit)))[:200_000]
-    start = time.perf_counter()
-    redact_content(text)
-    assert time.perf_counter() - start < 10
+    assert_linear(lambda n: redact_content((unit * (n // len(unit) + 1))[:n]), 200_000)

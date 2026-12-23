@@ -49,7 +49,7 @@ _IMPORT_RE = {
     "go": re.compile(r"""['"]([^'"]+)['"]"""),
     "rust": re.compile(r"\buse\s+([^;]+)"),
     "java": JAVA_IMPORT_RE,
-    "c": re.compile(r"""[<"]([^>"]+)[>"]"""),
+    "c": re.compile(r"""[<"]([^<>"]+)[>"]"""),
     # C# `using System.Text;` / `using static System.Math;` / `using J = A.B.C;`
     "csharp": re.compile(r"using\s+(?:static\s+)?(?:[\w.]+\s*=\s*)?([\w.]+)"),
     # PHP `use App\Models\User;` / `use function App\f;` / `use App\U as U;`
@@ -65,14 +65,14 @@ _IMPORT_RE = {
 }
 
 
-_RUST_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
+_RUST_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?(?:\*/|\Z)", re.S)
 
 
 def _rust_use_paths(tree: str, prefix: str = "", level: int = 0) -> list[str]:
     """Every full path of a `use` tree: `a::{b, c::{self, d as e}}` -> `a::b`, `a::c`, `a::c::d`."""
     head, brace, rest = tree.partition("{")
     if not brace:
-        path = re.split(r"\s+as\s", tree)[0]
+        path = re.split(r"(?<!\s)\s+as\s", tree)[0]
         path = prefix + "".join(path.split()).removesuffix("*").strip(":")
         path = path.removesuffix("::self").rstrip(":")
         return [path] if path else []
@@ -396,7 +396,7 @@ def _tsconfig_paths(root: Path, rel_dir: str = "") -> list[tuple[str, str, bool,
     return []
 
 
-_JSONC_RE = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*[\s\S]*?\*/')
+_JSONC_RE = re.compile(r'("(?:\\.|[^"\\])*(?:"|\\?\Z))|//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)')
 
 
 _TS_CONFIGS = frozenset({"tsconfig.json", "jsconfig.json", "tsconfig.base.json"})
@@ -999,7 +999,7 @@ def repo_context(root: Path, files: Iterable[str] = ("package.json",)) -> dict[s
     for f in files:
         if posixpath.basename(f) == "Cargo.toml":
             toml = safeio.read_text(root / f) or ""
-            m = re.search(r"^\[package\][^\[]*?^\s*name\s*=\s*[\"']([^\"']+)", toml, re.M | re.S)
+            m = re.search(r"^\[package\][^\[]*?^[ \t]*name\s*=\s*[\"']([^\"']+)", toml, re.M | re.S)
             if m:
                 crates[m.group(1).replace("-", "_")] = posixpath.dirname(f)
     if crates:
@@ -1035,7 +1035,7 @@ def _js_uncomment(code: str) -> str:
 
 
 _JS_EXPORT_RE = re.compile(
-    r"export\s*(?:type\s*)?(?:(?P<star>\*)(?P<ns>\s*as\s+\S+)?|\{[^}]*\})\s*(?P<src>from\b)?"
+    r"export\s*(?:type\s*)?(?:(?P<star>\*)(?P<ns>\s*as\s+\S+)?|\{[^{}]*\})\s*(?P<src>from\b)?"
 )
 # `export default Name` and `export default function|class Name`.
 # `export class Worker`, `export function run`, `export const x`: a declaration
