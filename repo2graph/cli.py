@@ -310,7 +310,8 @@ def _common_flags() -> argparse.ArgumentParser:
     common.add_argument(
         "--framework-edges",
         action="store_true",
-        help="also record ROUTES_TO from decorator-declared HTTP routes to their handlers, "
+        help="also record ROUTES_TO from decorator-declared HTTP routes and Django urlpatterns "
+        "to their handlers, "
         "INJECTS for FastAPI Depends/Security, MODELS between ORM models, and the tests "
         "that take a pytest fixture (Python, JS/TS; default: off)",
     )

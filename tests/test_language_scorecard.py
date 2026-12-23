@@ -80,7 +80,7 @@ def test_evaluate_language_dimensions():
     assert card.tests.score == 100
     # 50 for the shipped ROUTES_TO/INJECTS/MODELS capture plus 20 for
     # decorators-as-calls. Not 100, and the shortfall is the honest part:
-    # call-registered routing (Express, Django `urlpatterns`) and `CONFIGURES`
+    # call-registered routing (Express) and `CONFIGURES`
     # are still unextracted. Was a flat 20 before `--framework-edges` existed.
     assert card.framework_edges.score == 70
     assert card.test_coverage_funcs == 6
