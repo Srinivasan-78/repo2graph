@@ -59,3 +59,37 @@ def test_a_re_export_still_names_its_module() -> None:
         'export import n = require("./m");',
     ):
         assert {d.module for d in parse_import_details(raw, "typescript")} == {"./m"}, raw
+
+
+@pytest.mark.parametrize(
+    ("path", "source"),
+    [
+        ("a.m", f'NSDictionary *d = @{{ @"password": @"{X}" }};'),
+        ("a.py", f'd = {{"password": b"{X}"}}'),
+        ("a.py", f'ok = cfg.password == r"{X}"'),
+        ("a.cs", f'if (password == @"{X}") {{}}'),
+        ("a.R", f'password <- "{X}"'),
+        ("a.ex", f'defmodule C do\n  @password "{X}"\nend\n'),
+        ("a.py", f'assert "{X * 30}" == c.password'),
+        ("a.java", f'ds.setPassword("${X}");'),
+        ("a.py", f'PAIRS = [("password", "{X}.{X}")]'),
+    ],
+)
+def test_source_forms_that_name_a_secret(path: str, source: str) -> None:
+    assert X not in redact_content(source, path=path)[0]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "$dbPassword",
+        "$apiKey2024",
+        "settings.API_KEY_V2",
+        "form.password1.data",
+        "com.acme.OAuth2TokenProvider",
+        "spring.datasource.password",
+    ],
+)
+def test_a_variable_or_dotted_name_in_quotes_stays(value: str) -> None:
+    source = f'PAIRS = [("password", "{value}")]'
+    assert redact_content(source, path="a.py") == (source, 0)

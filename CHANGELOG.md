@@ -58,6 +58,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- Passwords after a `b`, `r`, `u` or `@` string prefix, assigned with R's `<-`, set as an Elixir module attribute, or far before the name they are compared with are now redacted.
+- A quoted secret shaped like `$Name` or a dotted path, with letters that are no words, is now redacted.
 - A secret written inside an exported JS or TS function, class or default object no longer stays in the parse cache as a module name or as the text of an import.
 - `diff --affected-tests` marks the selection incomplete when it reaches a Rust trait method that has
   no certain caller (`Display::fmt`, a visitor's `expecting`), instead of silently selecting nothing.

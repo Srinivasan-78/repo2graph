@@ -3275,6 +3275,7 @@ _CONTEXT_REFERENCE_RE = re.compile(
     # algorithm and encoding names: `PBKDF2WithHmacSHA256`, `aes-256-gcm`, `base64`
     r"|^(?i:pbkdf2|hmac|sha|aes|rsa|md5|ecdsa|hs|rs|es|utf|base|oauth)[-_]?\d*(?:(?i:with)\w+|[-_][\w-]+)?$"
 )
+_DOLLAR_NAME_RE = re.compile(r"\$[A-Za-z_]\w*")
 #: Separators of a name's parts: `db-credentials`, `auth.token.v2`, `/api/v1/token`.
 _LABEL_SPLIT_RE = re.compile(r"[-_./:|,= ]+|\\")
 #: One part: a word, words run together, a constant, or either with a short number.
@@ -3328,7 +3329,7 @@ _CONTEXT_MESSAGE_RE = re.compile(
 _CONTEXT_KEY_LITERAL_RE = re.compile(r"[\w.:-]*")
 #: Where a value sits: after an operator, an opener, or a `(` attached to its callee. A
 #: backticked one only after those attached forms, since prose quotes names in backticks.
-_VALUE_BEFORE_RE = re.compile(r"(?:[=:,\[{(+?]|\|\||\breturn|\beq)$")
+_VALUE_BEFORE_RE = re.compile(r"(?:[=:,\[{(+?]|<-|\|\||\breturn|\beq)$")
 _BACKTICK_BEFORE_RE = re.compile(r"(?:[=:\[{]|\w\()$")
 _VALUE_AFTER_RE = re.compile(r"[=!]==?|\.(?:equals|to_string|into|toCharArray)\b")
 #: `Addr: "..."`, `encoding="..."`: the literal belongs to the field or keyword before it.
@@ -3368,7 +3369,7 @@ def _context_value_ok(value: str, password: bool = False) -> bool:
         return True
     if not _json_secret_value_ok(value):
         return False
-    if _UUID_RE.fullmatch(value):
+    if _UUID_RE.fullmatch(value) or _random_token(value):
         return True
     return not (
         _CONTEXT_REFERENCE_RE.search(value)
@@ -3376,6 +3377,16 @@ def _context_value_ok(value: str, password: bool = False) -> bool:
         or _ENUM_VALUE_RE.fullmatch(value)
         or _is_label(value)
     )
+
+
+def _random_token(value: str) -> bool:
+    """`$Ab3dEf9hJk2m`, `Xk9mP2.qLz7wa`: shaped like a variable or a dotted path, but the
+    letters are no words, so it is the secret itself."""
+    if not (_DOTTED_PATH_RE.fullmatch(value) or _DOLLAR_NAME_RE.fullmatch(value)):
+        return False
+    joined = value.lstrip("$").replace(".", "")
+    letters = re.sub(r"[\d_]+", "", joined)
+    return len(joined) >= 10 and _mixed_classes(joined) and not _word_like(letters)
 
 
 def _context_names(line: str) -> list[int]:
@@ -3430,7 +3441,7 @@ def _context_literal(text: str, m: re.Match[str]) -> tuple[int, int] | None:
     before = text[max(0, m.start() - 60) : m.start()].rstrip(" \t" if group == "b" else None)
     after = text[m.end() : m.end() + 16].lstrip()
     if before[-1:] in ("b", "r", "f", "u", "@"):  # `b"X"`, `@"X"`
-        before = before[:-1]
+        before = before[:-1].rstrip(" \t")
     body = before.endswith("=>") and _EXPRESSION_PROPERTY_RE.search(before) is not None
     if before.endswith("=>") and not body:
         return None  # `(token) => "x"` returns it; hash rockets have their own rule
@@ -3492,7 +3503,7 @@ def _context_line_spans(text: str, start: int, end: int, names: list[int]) -> li
         after = bisect_left(names, m.end() - start)
         near = names[max(0, at - 1) : at] + names[after : after + 1]
         if any(
-            abs(m.start() - start - n) <= _CONTEXT_REACH
+            max(m.start() - start - n, start + n - m.end()) <= _CONTEXT_REACH
             and (
                 start + n > m.start()
                 or ";"
@@ -4231,7 +4242,7 @@ _SYMBOL_PAIR_RE = re.compile(r""":(?P<name>\w{1,80})[ \t]*=>[ \t]*""" + _LIT)
 #: A call without parentheses at the start of its line: `config.password "x"`,
 #: `client:set_password "x"`, `Set-ApiKey -Value "x"`, `login "admin", "x"`.
 _PARENLESS_RE = re.compile(
-    r"""(?m)^[ \t]*+(?:[A-Za-z_]\w{0,40}(?:\.|::?)){0,4}+(?P<name>[A-Za-z_][\w-]{0,60}+)"""
+    r"""(?m)^[ \t]*+@?(?:[A-Za-z_]\w{0,40}(?:\.|::?)){0,4}+(?P<name>[A-Za-z_][\w-]{0,60}+)"""
     r"""[ \t]++(?:-Value[ \t]+)?(?P<first>(?:"[^"'\n]{0,80}"|'[^"'\n]{0,80}')[ \t]*,?[ \t]*)?"""
     + _LIT
     + r"""[ \t]*(?:;|#|\r?$)"""
