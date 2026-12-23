@@ -231,7 +231,9 @@ _NEVER_CALLED = frozenset({"property", "extension", "method_signature", "macro"}
 
 
 # Languages whose receivers no binding analysis types: a declaration in the file does.
-_DECLARED_TYPE_LANGS = frozenset({"java", "csharp", "kotlin", "go", "swift", "scala", "cpp", "php"})
+_DECLARED_TYPE_LANGS = frozenset(
+    {"java", "csharp", "kotlin", "go", "swift", "scala", "cpp", "php", "rust", "ruby"}
+)
 
 
 # Wrappers whose type argument is what `x.m()` / `x->m()` calls on.
@@ -492,6 +494,8 @@ def _owner_name(node: Record) -> str:
 
 def _constructed_type(head: str) -> str:
     """The class a receiver expression visibly constructs: `new A<T>(x)`, `A{}`, `A.new`."""
+    if head.startswith("(new "):  # PHP, Java: `(new A())->m()`
+        head = head[1:-1]
     flat, n = head, 1
     while n:  # empty every argument list, innermost first
         flat, n = re.subn(
@@ -2168,6 +2172,33 @@ def _name_escapes(text: str | None, idents: dict[str, list[re.Match[str]]], name
 _LUA_STDLIB = frozenset({"table", "string", "math", "os", "io", "coroutine", "utf8", "debug"})
 
 
+#: Languages where a bare name inside a type may mean a member of it or of its bases.
+_MEMBER_SCOPE_LANGS = frozenset({"java", "csharp", "kotlin", "scala", "swift", "cpp"})
+#: Symbol kinds that are no type to own a member.
+_NOT_OWNER_KINDS = frozenset({"function", "method", "namespace", "module"})
+_C_SOURCES = (".c", ".cc", ".cpp", ".cxx", ".m", ".mm")
+_ANON_NAMESPACE_RE = re.compile(r"\bnamespace\s*\{")
+# `new Base(x) {`, `object : Base() {`, a Scala self type, `extension P where Self: Base`:
+# a bare call in that file may name a member of `Base`.
+_IMPLICIT_BASE_RE = {
+    "anonymous": re.compile(
+        r"\bnew\s+([\w.]+)\s*(?:<[^;{}()]*>)?\s*(?:\((?:[^(){};]|\([^(){};]*\))*\))?\s*"
+        r"(?:with\s+[\w.\[\]]+\s*)*\{"
+    ),
+    "kotlin": re.compile(r"\bobject\s*:\s*([\w.]+)"),
+    "scala": re.compile(r"\{\s*\w+\s*:\s*([A-Z][\w.]*)[^={}]*=>"),
+    "swift": re.compile(r"\bSelf\s*(?::|==)\s*([\w.]+)"),
+}
+_PACKAGE_RE = re.compile(r"^[ \t]*package[ \t]+(?!object\b)([\w.`]+)", re.M)
+_QUALIFIED_NAME_RE = {
+    "php": re.compile(r"(?<![\w\\$])(?:\\\w+|\w+(?:\\\w+)+)(?:\\\w+)*"),
+    "ruby": re.compile(r"(?<![\w:])(?:::)?[A-Z]\w*(?:::[A-Z]\w*)+"),
+}
+_PHP_NAMESPACE_RE = re.compile(r"^[ \t]*(?:<\?php[ \t]+)?namespace[ \t]+([\w\\]+)", re.M)
+_CPP_USING_RE = re.compile(r"^[ \t]*using[ \t]+(?:::)?((?:\w+::)+)(\w+)[ \t]*;", re.M)
+_RUST_PATH_ATTR_RE = re.compile(r'''(?:#\[path\s*=|\binclude!\s*\()\s*"([^"]+)"''')
+
+
 #: Types every class extends: a call on one may dispatch to any repo override.
 _TOP_TYPES = frozenset({"Object", "Any", "object"})
 
@@ -2218,6 +2249,11 @@ class _CallResolver:
         self.g, self.parsed, self.max_call_candidates = g, parsed, max_call_candidates
         self.ctx = ctx
         self._declared_types: dict[tuple[str, str], str | None] = {}  # (file, receiver) -> type
+        self._implicit: dict[str, set[str]] = {}  # file -> types it may name members of
+        self._include_closure: dict[str, set[str]] = {}
+        self._anon_spans: dict[str, list[tuple[int, int]]] = {}  # C++ `namespace {`
+        self._claims: dict[str, set[str]] = {}  # file -> names bound to external imports
+        self._doubtful: set[str] = set()  # candidates of the call in hand, reachable only maybe
         self._head_types: dict[tuple[str, str], set[str]] = {}  # (file, receiver) -> its types
         # The same, scoped to the calling symbol: (file, receiver, its key, wrappers kept).
         self._receiver_memo: dict[tuple[str, str, str, frozenset[str]], tuple[set[str], bool]] = {}
@@ -2425,6 +2461,8 @@ class _CallResolver:
         head, dot, _ = base.partition(".")
         if dot and head in self.external_names.get(rel, ()):
             return [], base_cands
+        if self._bound_outside(rel, base.strip()):
+            return [], base_cands
         if scope and (pf := self.parsed.get(rel)) is not None and pf.lang == "python":
             text = base.split("[", 1)[0].strip()
             if text and all(part.isidentifier() for part in text.split(".")):
@@ -2481,8 +2519,35 @@ class _CallResolver:
         return exact or [nid for full, nid in named if full.endswith(f"::{want}")]
 
     def _same_package(self, rel: str, cands: list[str]) -> list[str]:
-        """Java/Kotlin see their own package with no import, whatever the class is called."""
-        if (pf := self.parsed.get(rel)) is None or pf.lang not in ("java", "kotlin"):
+        """Java/Kotlin/C#/Scala/Swift see their own package (namespace, module) with no
+        import, whatever the class is called."""
+        if (pf := self.parsed.get(rel)) is None:
+            return []
+        if pf.lang == "csharp":
+            spaces = {
+                *_CS_NAMESPACE_RE.findall(self._file_text(rel) or ""),
+                *(i.module for i in getattr(pf, "import_details", [])),
+            }
+            return [
+                c
+                for c in cands
+                if (ns := self._cs_namespace(c)) in spaces
+                or any(s.startswith(f"{ns}.") for s in spaces)
+                or not ns
+            ]
+        if pf.lang == "swift":
+            found = re.match(r".*?Sources/[^/]+/", rel)
+            module = found[0] if found else rel.rpartition("/")[0]
+            return [c for c in cands if str(self.g.nodes[c].get("path")).startswith(module)]
+        if pf.lang == "scala":
+            own_names = set(_PACKAGE_RE.findall(self._file_text(rel) or ""))
+            return [
+                c
+                for c in cands
+                if set(_PACKAGE_RE.findall(self._file_text(str(self.g.nodes[c].get("path"))) or ""))
+                == own_names
+            ]
+        if pf.lang not in ("java", "kotlin"):
             return []
         own = _jvm_package(rel)
         return [c for c in cands if _jvm_package(str(self.g.nodes[c].get("path") or "")) == own]
@@ -2598,6 +2663,8 @@ class _CallResolver:
         """`JSON.parse()`, `yaml.load()` from 'js-yaml', Go `json.Marshal()`: the runtime's or a package's."""
         if cd.get("receiver") != "other":
             return False
+        if not cd.get("local") and self._bound_outside(rel, str(cd.get("receiver_head") or "")):
+            return True
         m = _RECEIVER_ROOT_RE.match(cd.get("receiver_head", ""))
         if not m or m.group(1) in self.by_name:  # the repository defines that name itself
             return False
@@ -3075,6 +3142,11 @@ class _CallResolver:
         elif lang == "rust":
             text = re.sub(r"&[ \t]*'\w+", "&", text)
 
+        if lang in _QUALIFIED_NAME_RE:  # `Ext::Client.new`, `\Vendor\Client $c`: no repo class
+            text = _QUALIFIED_NAME_RE[lang].sub(
+                lambda m: "ExternalType__" if self._bound_outside(rel, m[0]) else m[0], text
+            )
+
         def unwrap(m: re.Match[str]) -> str:
             """`Arc<Repo>` -> `Repo`, unless the repo declares its own `Arc`."""
             known = m[1] in _WRAPPER_API and m[1] not in self.by_name
@@ -3273,8 +3345,16 @@ class _CallResolver:
             return self._rust_external_path(rel, f"{qualifier}_")
         return root in self.external_names.get(rel, ())
 
-    def _members_of(self, types: set[str], callee: str, cands: list[str]) -> list[str]:
+    def _members_of(
+        self, types: set[str], callee: str, cands: list[str], rel: str = ""
+    ) -> list[str]:
         """`cands` that a value of one of `types` has: declared there or inherited."""
+        if rel:
+            types = {t for t in types if not self._bound_outside(rel, t)}
+            aliases = self.import_aliases.get(rel, {})
+            types |= {  # `use a.Client as Base`: a `Base` here is a `Client`
+                aliases[t][1] or "" for t in types if t in aliases and t not in self.by_name
+            }
         inherited = {
             m
             for t in types
@@ -3303,16 +3383,28 @@ class _CallResolver:
         head = next(iter(heads))
         if (
             len(heads) != 1
-            or head[:1].isupper()
+            or (head[:1].isupper() and not _constructed_type(head))  # Ruby `A.new.m`
             or not all(cd.get("receiver") == "other" for cd in sites)
-            or not (_constructed_type(head) or re.fullmatch(r"\$?\w+", head))
+            or not (
+                _constructed_type(head)
+                or re.fullmatch(r"(?:(?:this|self|\$this)(?:\.|->))?[$@]?\w+", head)
+            )
         ):
             return [], False
         types, borrowed = self._receiver_types(rel, head, sym, _wrappers_owning(callee))
-        typed = self._members_of(types, callee, all_cands)
-        if not typed or any(c in typed or self._is_subtype_member(c, types) for c in chosen):
+        typed = self._members_of(types, callee, all_cands, rel)
+        if not typed:
             return [], False
-        return typed, borrowed
+        fits = [c for c in chosen if c in typed or self._is_subtype_member(c, types)]
+        # A Go interface's implementations declare no base: any match keeps them all.
+        structural = self.parsed[rel].lang == "go" and any(
+            self.g.nodes[c].get("kind") == "interface"
+            for t in types
+            for c in self.by_name.get(t, ())
+        )
+        if fits and (structural or len(fits) == len(chosen)):
+            return [], False
+        return list(dict.fromkeys([*typed, *fits])), borrowed
 
     def _is_subtype_member(self, nid: str, types: set[str]) -> bool:
         """Whether `nid`'s class extends or implements one of `types`, at any depth."""
@@ -3349,7 +3441,7 @@ class _CallResolver:
             for c in self.by_name_path.get((head, rel), ())
         ):
             types.add(head)
-        if self._members_of(types, callee, cands):
+        if self._members_of(types, callee, cands, rel):
             return True
         return self.parsed[rel].lang in _JS_LANGS and any(
             self._js_object_member(rel, self.g.nodes[c], cd) for c in cands
@@ -3796,33 +3888,374 @@ class _CallResolver:
         fluent = all(h.startswith(("$this->", "this.", "self.")) and h.endswith(")") for h in heads)
         return fluent or all(c in scope_members or c not in pool for c in all_cands)
 
-    def _kotlin_unreachable(
+    def _closure(self, names: Iterable[str]) -> tuple[set[str], bool]:
+        """`names` and every base of the types so named; whether one of those bases is not
+        a type of the repository."""
+        todo, seen, unresolved = list(names), set(names), False
+        while todo:
+            for cid in self.by_name.get(todo.pop(), ()):
+                for base in self.class_bases.get(cid, ("", []))[1]:
+                    head = re.split(r"[<(\[]", base)[0].strip()
+                    name = re.split(r"\.|::", head)[-1]
+                    if not self._is_type(name) and name not in _TOP_TYPES:
+                        unresolved = True
+                    if name not in seen:
+                        seen.add(name)
+                        todo.append(name)
+        return seen, unresolved
+
+    def _is_type(self, name: str) -> bool:
+        """Whether the repository declares a type called `name` (an alias is not one)."""
+        return any(
+            self.g.nodes[c].get("kind") not in _NOT_OWNER_KINDS | {"type"}
+            for c in self.by_name.get(name, ())
+        )
+
+    def _implicit_bases(self, rel: str) -> set[str]:
+        """Types whose members `rel` may name bare without a named subclass of them."""
+        if rel not in self._implicit:
+            lang, text = self.parsed[rel].lang, self._file_text(rel) or ""
+            found = []
+            if lang in ("java", "csharp", "scala"):
+                found += _IMPLICIT_BASE_RE["anonymous"].findall(text)
+            if lang in _IMPLICIT_BASE_RE:
+                found += _IMPLICIT_BASE_RE[lang].findall(text)
+            self._implicit[rel] = {f.rpartition(".")[2] for f in found}
+        return self._implicit[rel]
+
+    @cached_property
+    def _cs_global_statics(self) -> list[str]:
+        return [
+            raw
+            for pf in self.parsed.values()
+            if pf.lang == "csharp"
+            for raw in pf.imports
+            if re.match(r"global\s+using\s+static\b", raw.lstrip())
+        ]
+
+    def _imported_owners(self, rel: str, callee: str) -> tuple[set[str], bool]:
+        """Types an import of `rel` makes `callee` a bare name from (`import static a.B.m`,
+        `using static B`, `import a.Obj._`); whether a wildcard names no type we can see."""
+        lang = self.parsed[rel].lang
+        raws = list(self.parsed[rel].imports)
+        if lang == "csharp":
+            raws = [r for r in [*raws, *self._cs_global_statics] if re.search(r"\bstatic\b|=", r)]
+        elif lang not in ("java", "kotlin", "scala"):
+            return set(), False
+        owners: set[str] = set()
+        unsure = False
+        for raw in raws:
+            alias = re.search(r"\b(\w+)\s*=|\bas\s+(\w+)|=>\s*(\w+)", raw)
+            named = alias is not None and callee in alias.groups()
+            for target in import_targets(raw, lang):
+                parts = target.split(".")
+                if parts[-1] in ("*", "_"):
+                    owners.update(parts[:-1])
+                    # `import ctx.universe._`: a value's members, of a type not named here.
+                    if lang == "scala" and len(parts) > 1 and parts[-2][:1].islower():
+                        unsure = unsure or parts[-2] not in self._package_parts
+                elif lang == "csharp" or parts[-1] == callee or named:
+                    owners.update(parts)
+        return owners, unsure
+
+    def _unreachable_members(
         self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record], all_cands: list[str]
-    ) -> set[str]:
-        """Methods a bare Kotlin call cannot name: those of no enclosing class or its bases.
-        `check()` / `require()` are the stdlib's, not another class's method."""
-        if (
-            self.parsed[rel].lang != "kotlin"
-            or not sites
-            or callee in self.import_bound.get(rel, {})
-            or not all(cd.get("receiver") == "none" and not cd.get("local") for cd in sites)
-        ):
-            return set()
-        enclosing = set(sym.qualname.split("."))  # a class initializer is its own caller
-        classes = [cid for name in enclosing for cid in self.by_name.get(name, ())]
-        if any(self._has_unresolved_base(cid) for cid in classes):
-            return set()  # it may be inherited from there: guess, never call it external
-        reachable = {
-            m for cid in classes for m in self._base_methods_with_uncertainty(cid, callee)[0]
-        }
+    ) -> tuple[set[str], set[str]]:
+        """Members and nested types a name cannot mean from `sym`: a bare one reaches those of
+        the enclosing types, their bases and imports only; `H.m()` not those of a type `H`
+        nested in an unrelated type. (hidden, doubtful): doubtful when a base or an import
+        the graph cannot see into may provide them."""
+        none: tuple[set[str], set[str]] = (set(), set())
+        if self.parsed[rel].lang not in _MEMBER_SCOPE_LANGS or not sites:
+            return none
+        bare = all(cd.get("receiver") == "none" and not cd.get("local") for cd in sites)
+        heads = {str(cd.get("receiver_head") or "") for cd in sites}
+        head = next(iter(heads))
+        qualified = (
+            len(heads) == 1
+            and head[:1].isupper()
+            and head.isidentifier()
+            and all(cd.get("receiver") == "other" for cd in sites)
+        )
+        if not bare and not qualified:
+            return none
+        parts = [re.sub(r"<.*", "", p) for p in re.split(r"\.|::", sym.qualname)]
+        enclosing = set(parts)  # a class initializer is its own caller
+        reach, unresolved = self._closure(enclosing | self._implicit_bases(rel))
+        imported, unsure = self._imported_owners(rel, callee if bare else head)
+        reach |= imported
+        if qualified:
+            # `Result.Ok()`: only where every `Result` is nested in a type out of reach.
+            types = [
+                self.g.nodes[c]
+                for c in self.by_name.get(head, ())
+                if self.g.nodes[c].get("kind") not in _NOT_OWNER_KINDS
+            ]
+            if not types or not all(
+                (owner := _owner_name(n)) and self._is_type(owner) and owner not in reach
+                for n in types
+            ):
+                return none
+        # `new Outer.Item()` is recorded bare: a name the file writes qualified reaches.
+        text = self._file_text(rel) or ""
+        reach |= set(re.findall(rf"\b(\w+)(?:<[^<>()]*>)?(?:\.|::){re.escape(callee)}\b", text))
+        out = set()
+        for c in all_cands:
+            if c not in self.methods:
+                continue
+            node = self.g.nodes[c]
+            owner = _owner_name(node)
+            # A C++ namespace's or a Scala package object's, not a class's.
+            if owner == "`package`" or not owner or not self._is_type(owner):
+                continue
+            if qualified:
+                if owner == head:
+                    out.add(c)
+            elif (
+                owner not in reach
+                and not enclosing & set(node.get("qualname", "").split(".")[:-1])
+                and not str(node.get("signature", "")).startswith("friend")
+            ):
+                out.add(c)
+        return (set(), out) if unresolved or unsure else (out, set())
+
+    def _includes(self, rel: str) -> set[str]:
+        """Every file `rel` includes, at any depth."""
+        if rel not in self._include_closure:
+            seen, todo = {rel}, [rel]
+            while todo:
+                new = self.imported_files.get(todo.pop(), set()) - seen
+                seen |= new
+                todo += new
+            self._include_closure[rel] = seen
+        return self._include_closure[rel]
+
+    def _in_anonymous_namespace(self, path: str, line: int) -> bool:
+        if path not in self._anon_spans:
+            text = _COMMENT_OR_STRING_RE.sub(
+                lambda m: "\n" * m[0].count("\n"), self._file_text(path) or ""
+            )
+            spans = []
+            for m in _ANON_NAMESPACE_RE.finditer(text):
+                depth, end = 1, m.end()
+                for brace in re.finditer(r"[{}]", text[m.end() :]):
+                    depth += 1 if brace[0] == "{" else -1
+                    if not depth:
+                        end = m.end() + brace.end()
+                        break
+                spans.append((text.count("\n", 0, m.start()) + 1, text.count("\n", 0, end) + 1))
+            self._anon_spans[path] = spans
+        return any(a <= line <= b for a, b in self._anon_spans[path])
+
+    @cached_property
+    def _rust_path_files(self) -> set[str]:
+        """File names a `#[path]` or `include!` places somewhere else in the module tree."""
         return {
-            c
-            for c in all_cands
-            if c in self.methods
-            and self.g.nodes[c].get("kind") in ("function", "method")  # not a nested class
-            and c not in reachable
-            and not enclosing & set(self.g.nodes[c].get("qualname", "").split(".")[:-1])
+            m.rpartition("/")[2]
+            for rel, pf in self.parsed.items()
+            if pf.lang == "rust"
+            for m in _RUST_PATH_ATTR_RE.findall(self._file_text(rel) or "")
         }
+
+    def _invisible(
+        self, rel: str, sites: Sequence[Record], all_cands: list[str]
+    ) -> tuple[set[str], set[str]]:
+        """(hidden, doubtful): candidates of another file that are private to it, to their
+        module (Rust) or to their package (Go)."""
+        hidden: set[str] = set()
+        doubtful: set[str] = set()
+        bare = bool(sites) and all(cd.get("receiver") == "none" for cd in sites)
+        for c in all_cands:
+            node = self.g.nodes[c]
+            path, lang = str(node.get("path") or ""), node.get("lang")
+            if path == rel or (lang != self.parsed[rel].lang and lang not in ("c", "cpp")):
+                continue
+            signature = re.sub(r"@[\w.]+(\([^()]*\))?", "", str(node.get("signature") or ""))
+            modifiers = signature.split("(")[0]
+            if lang == "go":
+                if path.rpartition("/")[0] != rel.rpartition("/")[0] and (
+                    node.get("name", "")[:1].islower()
+                    # A bare name of another package needs a dot import of it.
+                    or (bare and path not in self.imported_files.get(rel, ()))
+                ):
+                    hidden.add(c)
+            elif lang in ("c", "cpp"):
+                if (
+                    self.parsed[rel].lang in ("c", "cpp", "objc")
+                    and path.lower().endswith(_C_SOURCES)
+                    and c not in self.methods
+                    and (
+                        re.search(r"\bstatic\b", modifiers)
+                        or (
+                            lang == "cpp"
+                            and self._in_anonymous_namespace(path, node.get("start_line", 0))
+                        )
+                    )
+                    and path not in self._includes(rel)
+                    and rel not in self._includes(path)
+                ):
+                    hidden.add(c)
+            elif lang == "rust":
+                if (
+                    node.get("kind") == "function"
+                    and c not in self.methods
+                    and re.search(r"\bfn\b", signature)
+                    and not re.search(r"\bpub\b", modifiers)
+                ):
+                    p = Path(path)
+                    top = p.parent if p.stem in ("mod", "lib", "main") else p.parent / p.stem
+                    if top.as_posix() == "." or rel.startswith(f"{top.as_posix()}/"):
+                        continue
+                    moved = {p.name, rel.rpartition("/")[2]} & self._rust_path_files
+                    (doubtful if moved else hidden).add(c)
+            elif lang == "swift":
+                if re.search(r"\b(?:file)?private\b(?!\s*\()", modifiers):
+                    hidden.add(c)
+            elif lang in ("java", "kotlin", "scala") and re.search(
+                r"\bprivate\b(?!\s*[\[(])", modifiers
+            ):
+                hidden.add(c)
+        return hidden, doubtful
+
+    @cached_property
+    def _packages(self) -> set[str]:
+        """Every package the repository's JVM files declare."""
+        found: set[str] = set()
+        for rel, pf in self.parsed.items():
+            if pf.lang not in ("java", "kotlin", "scala"):
+                continue
+            names = [n.replace("`", "") for n in _PACKAGE_RE.findall(self._file_text(rel) or "")]
+            # Scala `package a` then `package b` is `a.b`.
+            found.update(".".join(names[: i + 1]) for i in range(len(names)))
+            found.update(names)
+        return found
+
+    @cached_property
+    def _package_parts(self) -> set[str]:
+        return {part for p in self._packages for part in p.split(".")}
+
+    @cached_property
+    def _namespace_roots(self) -> set[str]:
+        """First segment of every C# / C++ namespace the repository declares."""
+        return {
+            m.split(".")[0]
+            for rel, pf in self.parsed.items()
+            if pf.lang in ("csharp", "cpp")
+            for m in _CS_NAMESPACE_RE.findall(self._file_text(rel) or "")
+        }
+
+    def _claimed(self, rel: str) -> set[str]:
+        """Names an explicit single-name import of `rel` binds to something outside the
+        repository: no repository symbol is meant by one. (JS/TS, Python and Go module
+        names are `external_names`.)"""
+        if rel not in self._claims:
+            pf = self.parsed[rel]
+            found: set[str] = set()
+            details = getattr(pf, "import_details", [])
+            if pf.lang in ("java", "kotlin", "scala"):
+                for imp in details:
+                    if not imp.name or imp.name in ("*", "_"):
+                        continue
+                    parts = [*imp.module.split("."), imp.name]
+                    cut = next((i for i, p in enumerate(parts) if p[:1].isupper()), len(parts) - 1)
+                    package = ".".join(parts[:cut])
+                    if (
+                        package
+                        and parts[0] not in self._repo_names
+                        and not any(f".{p}".endswith(f".{package}") for p in self._packages)
+                    ):
+                        found.add(imp.alias or imp.name)
+            elif pf.lang == "rust":
+                for imp in details:
+                    path = f"{imp.module}::{imp.name}" if imp.name else imp.module
+                    if imp.name != "*" and self._rust_external_path(rel, path):
+                        found.add(imp.alias or imp.name or imp.module.rpartition("::")[2])
+            elif pf.lang == "csharp":
+                for imp in details:
+                    root = imp.module.split(".")[0]
+                    if (
+                        imp.alias
+                        and "." in imp.module
+                        and root not in self._namespace_roots
+                        and root not in self._repo_names
+                    ):
+                        found.add(imp.alias)
+            elif pf.lang == "php":
+                for imp in details:
+                    module = imp.module.strip("\\")
+                    if (
+                        "\\" in module
+                        and module not in self._php_namespaces
+                        and module.rpartition("\\")[0] not in self._php_namespaces
+                    ):
+                        found.add(imp.alias or module.rpartition("\\")[2])
+            elif pf.lang == "cpp":
+                for head, name in _CPP_USING_RE.findall(self._file_text(rel) or ""):
+                    root = head.split("::")[0]
+                    if root == "std" or (
+                        root not in self._namespace_roots and root not in self._repo_names
+                    ):
+                        found.add(name)
+            self._claims[rel] = found
+        return self._claims[rel]
+
+    @cached_property
+    def _php_namespaces(self) -> set[str]:
+        """Every namespace the repository's PHP files declare, and each of its parents."""
+        found: set[str] = set()
+        for rel, pf in self.parsed.items():
+            if pf.lang == "php":
+                for ns in _PHP_NAMESPACE_RE.findall(self._file_text(rel) or ""):
+                    parts = ns.strip("\\").split("\\")
+                    found.update("\\".join(parts[: i + 1]) for i in range(len(parts)))
+        return found
+
+    @cached_property
+    def _ruby_names(self) -> set[str]:
+        """Every segment of every Ruby class and module name (`class A::B` names both)."""
+        return {
+            part
+            for n in self.g.nodes.values()
+            if n.get("lang") == "ruby" and n.get("kind") in ("class", "module")
+            for part in str(n.get("qualname", "")).replace("::", ".").split(".")
+        }
+
+    def _bound_outside(self, rel: str, written: str) -> bool:
+        """Whether the name `written` in `rel` (possibly qualified) means something outside
+        the repository: an import from there, a PHP name in a namespace no file declares, or
+        a Ruby `Ext::X` under a module the repository never opens. No name match may follow.
+        A definition of the root name in `rel` itself wins."""
+        if not written or (pf := self.parsed.get(rel)) is None:
+            return False
+        if pf.lang == "php" and written.startswith("\\"):
+            namespace = written.strip("\\").rpartition("\\")[0]
+            if namespace:
+                return namespace not in self._php_namespaces
+            # `\A` is the global namespace's `A`, never `App\Lib\A`.
+            return not any(
+                self._php_namespace(str(self.g.nodes[c].get("path"))) == ""
+                for c in self.by_name.get(written.strip("\\"), ())
+            )
+        root = re.split(r"\.|::|\\|<|\(", written.removeprefix("new ").removeprefix("::"))[0]
+        if pf.lang == "ruby":
+            qualified = "::" in written and root[:1].isupper()
+            return qualified and root not in self._ruby_names
+        names = self._claimed(rel)
+        if pf.lang in _JS_LANGS:
+            names = names | self.external_names.get(rel, set())
+        return root in names and not self.by_name_path.get((root, rel))
+
+    def _claimed_call(self, rel: str, callee: str, sites: Sequence[Record]) -> bool:
+        """Whether every site names, bare or as the receiver's root, something bound outside
+        the repository."""
+        return bool(sites) and all(
+            not cd.get("local")
+            and self._bound_outside(
+                rel,
+                callee if cd.get("receiver") == "none" else str(cd.get("receiver_head") or ""),
+            )
+            for cd in sites
+        )
 
     def _go_types_on_attr(self, rel: str, cands: list[str], sites: Sequence[Record]) -> set[str]:
         """Go types a member call names no home for: `r.Context()` never calls a `Context`."""
@@ -3976,11 +4409,18 @@ class _CallResolver:
         scope_id = self.scope_of(rel, sym.parent) or ""
         cls_id = f"sym:{rel}::{symbol_parent_key(sym)}"
         return (
-            self.parsed[rel].lang in ("java", "kotlin", "csharp")
+            self.parsed[rel].lang in ("java", "kotlin", "csharp", "php")
             and bool(sites)
-            and all(cd.get("receiver_head") == "this" for cd in sites)
+            and all(cd.get("receiver_head") in ("this", "$this") for cd in sites)
             and callee not in self.declared_members.get(scope_id, ())
             and self._has_unresolved_base(cls_id)
+            # PHP aliases hide a repo base from `match_bases`: ask for an external one.
+            and (
+                self.parsed[rel].lang != "php"
+                or any(
+                    self._bound_outside(rel, b) for b in self.class_bases.get(cls_id, ("", []))[1]
+                )
+            )
             and not self._base_methods_with_uncertainty(cls_id, callee)[0]
         )
 
@@ -4355,6 +4795,28 @@ class _CallResolver:
             return set()
         return {c for c in cands if self.g.nodes[c].get("kind") == "method"}
 
+    def _out_of_reach(
+        self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record], all_cands: list[str]
+    ) -> set[str]:
+        """Candidates these sites cannot name; `_doubtful` keeps those they only maybe can."""
+        hidden, doubtful = self._unreachable_members(rel, sym, callee, sites, all_cands)
+        private, moved = self._invisible(rel, sites, all_cands)
+        self._doubtful = doubtful | moved
+        return hidden | private
+
+    def _may_inherit(self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record]) -> bool:
+        """Whether every site is a `self.m()`, or a bare `m()` where members need no `this.`
+        and no nested function takes the name."""
+        if not sites:
+            return False
+        if all(cd.get("receiver") == "self" for cd in sites):
+            return True
+        return (
+            self.parsed[rel].lang in _MEMBER_SCOPE_LANGS
+            and all(cd.get("receiver") == "none" and not cd.get("local") for cd in sites)
+            and not self._in_scope(sym, self.by_name_path.get((callee, rel), ()))
+        )
+
     def _choose(
         self,
         rel: str,
@@ -4371,7 +4833,7 @@ class _CallResolver:
         # The caller is a candidate only when one of its calls can be a self-call.
         sites = facts.details.get(callee, ())
         excluded = self._go_types_on_attr(rel, all_cands, sites)
-        excluded |= self._kotlin_unreachable(rel, sym, callee, sites, all_cands)
+        excluded |= self._out_of_reach(rel, sym, callee, sites, all_cands)
         excluded |= self._kotlin_unimported(rel, callee, sites, all_cands)
         excluded |= self._not_a_member(rel, all_cands, sites)
         excluded |= self.uncallable
@@ -4413,8 +4875,7 @@ class _CallResolver:
                 return tier1, "same_class", 0, False
         elif (
             in_type
-            and sites
-            and all(cd.get("receiver") == "self" for cd in sites)
+            and self._may_inherit(rel, sym, callee, sites)
             and callee not in self.declared_members.get(scope_id or "", ())
         ):
             # `self.m()` where the class inherits `m`.
@@ -4834,12 +5295,14 @@ class _CallResolver:
             all_cands, choice = self._rust_choice(
                 rel, callee, facts.details.get(callee, []), all_cands
             )
+        if self._claimed_call(rel, callee, facts.details.get(callee, [])):
+            choice = [], "", 0, False  # bound outside the repository: no name may match
         if choice is None:
             choice = self._choose(rel, sym, sid, callee, facts, all_cands, in_type)
         chosen, res_kind, scope_dist, uncertain_base = choice
         borrowed = False
         # Only the location tiers: a repo-wide fan-out may rightly hold the implementations.
-        if res_kind in ("same_file", "same_class", "same_module"):
+        if res_kind in ("same_file", "same_class", "same_module", *IMPORT_RESOLUTION_KINDS):
             typed, from_elsewhere = self._declared_target(
                 rel, sym, callee, chosen, facts.details.get(callee, []), all_cands
             )
@@ -4863,6 +5326,7 @@ class _CallResolver:
             and not guessed_call
             and (
                 borrowed
+                or chosen[0] in self._doubtful
                 or self._past_external_base(
                     rel, sym, callee, chosen[0], facts.details.get(callee, [])
                 )
