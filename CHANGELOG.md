@@ -58,8 +58,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
-- A qualified name (`Calc.add`) now finds every overload or redefinition, and is reported as
-  ambiguous like the bare name, instead of silently meaning the first one.
+- A qualified name (`Calc.add`) with several definitions: `repo_find_symbol` lists them all, and the
+  graph tools and `explain` say they answered for the first and name the others.
 - MCP `repo_search` replies cut to fit the budget no longer cite more lines than they show in the
   block the cut lands in.
 - `rag` no longer says matching blocks did not fit the budget, at any budget size, when a class was

@@ -14,7 +14,6 @@ import pytest
 
 from repo2graph.lock import BuildLock
 from repo2graph.mcp import common, retrieval
-from repo2graph.mcp.schemas import ToolError
 from repo2graph.mcp.server import run_tool
 from repo2graph.query import Index
 from repo2graph.tasks import build_index
@@ -151,24 +150,28 @@ def test_a_cut_search_reply_cites_only_the_lines_it_shows(tmp_path):
     assert cut_replies, "no budget cut a reply, so this proved nothing"
 
 
-def test_a_qualified_name_finds_every_overload(tmp_path):
-    """`Calc.add` silently meant the first overload, so its callers hid the other's."""
+def test_a_qualified_name_says_it_has_later_overloads(tmp_path):
+    """`Calc.add` silently meant the first overload, so the other's callers looked absent."""
     repo, out = tmp_path / "repo", tmp_path / "idx"
     repo.mkdir()
     (repo / "Calc.java").write_text(
         "public class Calc {\n"
         "    public int add(int a) { return a; }\n"
         "    public int add(int a, int b) { return a + b; }\n"
+        "    void run() { add(1, 2); }\n"
         "}\n",
         encoding="utf8",
     )
     build_index(repo, out)
     index = Index(out)
     both = ["sym:Calc.java::Calc.add", "sym:Calc.java::Calc.add@L3"]
-    for given in ("Calc.add", "add"):
-        said = retrieval.resolve_node(index, given)
-        assert isinstance(said, ToolError) and all(i in said for i in both), said
-        found = json.loads(retrieval.tool_repo_find_symbol(index, given))
-        assert [n["node_id"] for n in found] == both, given
-    assert retrieval.resolve_node(index, "Calc.java::Calc.add") == both[0]  # an id stays an id
-    assert retrieval.resolve_node(index, both[1]) == both[1]
+    found = json.loads(retrieval.tool_repo_find_symbol(index, "Calc.add"))
+    assert [n["node_id"] for n in found] == both
+    for said in (
+        retrieval.tool_repo_neighbours(index, "Calc.add"),
+        retrieval.tool_repo_blast_radius(index, "Calc.add"),
+        retrieval.tool_repo_path_between(index, "Calc.run", "Calc.add"),
+    ):
+        assert "is defined 2 times" in said and both[1] in said, said
+    for named in (both[0], both[1], "Calc.java::Calc.add", "Calc.run"):
+        assert "is defined" not in retrieval.tool_repo_neighbours(index, named), named

@@ -438,12 +438,13 @@ def tool_repo_neighbours(
             "repo_neighbours needs a `node_id`: a symbol name, a file path, or an id "
             "(file:<path>, sym:<path>::<qualname>, dir:<path>) from repo_find_symbol."
         )
-    node_id = resolve_node(index, node_id)
+    given, node_id = node_id, resolve_node(index, node_id)
     if isinstance(node_id, ToolError):
         return node_id
     if _path_secret(index, node_id):
         return ToolError("repo_neighbours refuses a secret-excluded node id.")
     note = _defaulted_notes(hops=(hops, 1), limit=(limit, MCP_NEIGHBOUR_LIMIT))
+    note += _first_of_note(index, given, node_id)
     as_json, format_note = _neighbour_format(format)
     note += format_note
     limit = _clamp(limit, MCP_NEIGHBOUR_LIMIT, 1, MCP_MAX_NEIGHBOURS)
@@ -956,7 +957,9 @@ def _split_name(given: str, files: Container[str]) -> tuple[str, str]:
 _REDEFINED_RE = re.compile(r"@L\d+(?:~\d+)?")
 
 
-def _fits(node: dict[str, Any], node_id: str, path: str, qual: str) -> bool:
+def _fits(
+    node: dict[str, Any], node_id: str, path: str, qual: str, redefined: bool = False
+) -> bool:
     """Whether a node whose name matched is also in `path` and the class `qual` names."""
     if path and node.get("path") != path:
         return False
@@ -964,9 +967,23 @@ def _fits(node: dict[str, Any], node_id: str, path: str, qual: str) -> bool:
         return True
     # The id's own key, so `@L<line>` still tells redefinitions apart.
     key = node_id.removeprefix(f"sym:{node.get('path')}::").replace("::", ".")
-    if "@L" not in qual:  # asked for none of them: overloads and redefinitions all fit
+    if redefined and "@L" not in qual:  # a listing: overloads and redefinitions all fit
         key = _REDEFINED_RE.sub("", key)
     return f".{key}".endswith(f".{qual}")
+
+
+def _first_of_note(index: Index, given: str, node_id: str) -> str:
+    """Says so when a name taken to mean `node_id` has later definitions too."""
+    if given in (node_id, node_id.partition(":")[2]):
+        return ""  # an id, or `path::qualname`: it names that one definition
+    name = (index.store.node(node_id) or {}).get("name") or ""
+    later = [i for i in _aux(index)["exact"].get(name, ()) if i.startswith(f"{node_id}@L")]
+    if not later:
+        return ""
+    return (
+        f"_note: {given[:200]!r} is defined {len(later) + 1} times; this answers for the first, "
+        f"{node_id}. For another, pass its id: {', '.join(later[:3])}._\n\n"
+    )
 
 
 def resolve_node(index: Index, given: str) -> str:
@@ -1030,7 +1047,7 @@ def _qualified(index: Index, given: str) -> list[str]:
     name = qual.rpartition(".")[2]
     for tier in (lookup["exact"], lookup["ci"], lookup["last_seg"]):
         ids = tier.get(name.lower() if tier is lookup["ci"] else name, ())
-        found = [i for i in ids if _fits(index.store.node(i) or {}, i, path, qual)]
+        found = [i for i in ids if _fits(index.store.node(i) or {}, i, path, qual, redefined=True)]
         if found:
             return found
     return []
@@ -1437,6 +1454,7 @@ def tool_repo_path_between(
     to_id = _str(to_id, MCP_MAX_NODE_ID_CHARS)
     if not from_id.strip() or not to_id.strip():
         return ToolError("repo_path_between needs a non-empty `from_id` and `to_id`.")
+    given = (from_id, to_id)
     from_id, to_id = resolve_node(index, from_id), resolve_node(index, to_id)
     for node_id in (from_id, to_id):
         if isinstance(node_id, ToolError):
@@ -1451,6 +1469,9 @@ def tool_repo_path_between(
     paths_limit = _clamp(max_paths, MCP_PATH_PATHS, 1, MCP_MAX_PATHS)
     wanted, type_note = _clean_edge_types(edge_types)
     note += type_note
+    note += "".join(
+        _first_of_note(index, g, i) for g, i in zip(given, (from_id, to_id), strict=True)
+    )
 
     _dist_f, parents_f, _dist_b, parents_b, meets, truncated = _bidirectional_bfs(
         index, from_id, to_id, wanted, hops, MCP_MAX_PATH_VISITED
@@ -1628,13 +1649,14 @@ def tool_repo_blast_radius(
     node_id = _str(node_id, MCP_MAX_NODE_ID_CHARS)
     if not node_id.strip():
         return ToolError("repo_blast_radius needs a non-empty `node_id`.")
-    node_id = resolve_node(index, node_id)
+    given, node_id = node_id, resolve_node(index, node_id)
     if isinstance(node_id, ToolError):
         return node_id
     if _path_secret(index, node_id):
         return ToolError("repo_blast_radius refuses a secret-excluded node id.")
 
     note = _defaulted_notes(max_hops=(max_hops, MCP_IMPACT_HOPS), limit=(limit, MCP_IMPACT_LIMIT))
+    note += _first_of_note(index, given, node_id)
     hops = _clamp(max_hops, MCP_IMPACT_HOPS, 1, MCP_MAX_IMPACT_HOPS)
     lim = _clamp(limit, MCP_IMPACT_LIMIT, 1, MCP_MAX_NEIGHBOURS)
     want_cochange = True if include_cochange is None else _bool_arg(include_cochange)

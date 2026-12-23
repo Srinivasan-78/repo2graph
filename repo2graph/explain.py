@@ -29,11 +29,15 @@ from .query import (
 def _resolve(idx: Index, given: str) -> str | None:
     """The node id `given` names (an id, `path::qualname`, a name or a path), as the
     MCP tools resolve it; None when it names nothing or several things."""
-    from .mcp.retrieval import resolve_node
+    from .mcp.retrieval import _first_of_note, resolve_node
     from .mcp.schemas import ToolError
 
     found = resolve_node(idx, given)
-    return None if isinstance(found, ToolError) else found
+    if isinstance(found, ToolError):
+        return None
+    if note := _first_of_note(idx, given, found):
+        diagnostic(note.strip().strip("_"))
+    return found
 
 
 def _unresolved(idx: Index, given: str) -> str:
