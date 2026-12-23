@@ -67,7 +67,7 @@ passed safely through `cmd.exe`, so the launcher refuses it and says so.
 - **No bundled Python, no bundled `uv`.** Node has no story for shipping a Python interpreter
   inside an npm package that would not itself be a supply-chain and platform-support liability;
   this launcher finds an existing one instead.
-- **No silent install.** If none of `uvx`/`repo2graph-mcp`/`pipx` is found, the failure is loud and
+- **No silent install.** If none of the four above is found, the failure is loud and
   actionable, not a fallback that quietly runs `pip install` on your behalf.
 - **No pin on an existing install.** Through `uvx` and `pipx` the launcher runs the server release
   matching its own version. A `repo2graph-mcp` already on `PATH`, or a Python with

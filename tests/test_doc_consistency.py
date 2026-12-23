@@ -724,3 +724,12 @@ def test_cli_doc_lists_every_edge_type_rag_accepts():
     text = (REPO_ROOT / "docs" / "cli.md").read_text(encoding="utf-8")
     row = next(line for line in text.splitlines() if line.startswith("| `--edge-type` |"))
     assert [t for t in RAG_EDGE_TYPES if f"`{t}`" not in row] == []
+
+
+def test_architecture_doc_names_every_resolution_kind():
+    from repo2graph import imports
+
+    kinds = {v for k, v in vars(imports).items() if k.startswith("KIND_")}
+    kinds |= {"param", "usefixtures", "autouse"}  # on USES_FIXTURE edges
+    text = ARCHITECTURE_PATH.read_text(encoding="utf-8")
+    assert sorted(k for k in kinds if f"`{k}`" not in text) == []

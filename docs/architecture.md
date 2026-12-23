@@ -147,6 +147,9 @@ and JS/TS only:
 | `MODELS` | model class -> a related model class, from an ORM relation field |
 | `USES_FIXTURE` | pytest test or fixture -> a fixture it receives (Python only) |
 
+A `USES_FIXTURE` edge's `resolution_kind` says how the fixture is named: `param`, `usefixtures`
+or `autouse`.
+
 Retrieval follows `ROUTES_TO`, `INJECTS` and `MODELS` by default, but not `USES_FIXTURE`: like
 `TESTS` it is test wiring, so pass it in `edge_types` (`rag --edge-type USES_FIXTURE`).
 `repo_neighbours` lists it.
@@ -286,7 +289,8 @@ Every edge goes through `Graph.add_edge()`, which normalises three fields:
 - **`resolution_kind`** — on `CALLS` edges, which rule picked the target, tightest first:
   `scip` (an exact SCIP occurrence), `self_recursive`, `same_class`, `base_class` (an inherited
   method), `static_type` (the call names the type: `Response.success()`, `Walker::new()`),
-  `same_file`, `import_alias`, `imported_symbol`, `module_member` (`mod.f()` through an import),
+  `receiver_typed` (the receiver's declared type holds the method), `protocol_member` (that type is
+  a `Protocol`, so several classes may be what runs), `same_file`, `import_alias`, `imported_symbol`, `module_member` (`mod.f()` through an import),
   `same_module` (same directory), `unique_global_name` (the only definition of the name in the
   repo) and `ambiguous_global_name` (one of several). `CALLS_EXTERNAL` edges carry
   `external_receiver` or `unresolved_external`. Name-only matches on a receiver that names no
@@ -503,7 +507,7 @@ language has been exercised against real code".
 | **tsx** | Tier 1 | **94 (A)** | 95 (A) | 100 (A) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 1 funcs |
 | **typescript** | Tier 1 | **94 (A)** | 95 (A) | 100 (A) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 9 funcs |
 | **javascript** | Tier 1 | **90 (A-)** | 95 (A) | 80 (B) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 25 funcs |
-| **python** | Tier 1 | **85 (B+)** | 95 (A) | 55 (D) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 32 funcs |
+| **python** | Tier 1 | **85 (B+)** | 95 (A) | 55 (D) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 33 funcs |
 | **go** | Tier 2 | **74 (B-)** | 95 (A) | 75 (B-) | 55 (D) | 100 (A) | 86 (B+) | 0 (F) | 42 funcs |
 | **java** | Tier 2 | **73 (B-)** | 90 (A-) | 65 (C+) | 75 (B-) | 80 (B) | 92 (A-) | 20 (F) | 18 funcs |
 | **kotlin** | Tier 2 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 26 funcs |
