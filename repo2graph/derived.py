@@ -280,8 +280,8 @@ def add_framework_edges(
 
     Three different resolution problems, deliberately not forced into one shape:
 
-    * **`ROUTES_TO`** needs no name resolution at all. The handler is the
-      decorated symbol, so the edge is exact and carries confidence 1.0. What
+    * **`ROUTES_TO`** from a decorator needs no name resolution at all. The handler
+      is the decorated symbol, so the edge is exact and carries confidence 1.0. What
       it does need is a *node* for the route, because the thing an agent asks
       about ("what serves `POST /orders`?") is the endpoint, and no endpoint
       existed in the graph before. One `route` node per method-and-path,

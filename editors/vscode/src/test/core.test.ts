@@ -308,6 +308,42 @@ test("graph-derived text is escaped wherever it is rendered", () => {
   assert.equal(escapeHtml(`'"&`), "&#39;&quot;&amp;");
 });
 
+test("a row with no file is plain text, not a link", () => {
+  const external = row({ edge: "IMPORTS", direction: "out", node_id: "mod:os", name: "os", qualname: "os", path: "", start_line: null });
+  const impact = renderBody({
+    kind: "impact",
+    node: external,
+    impact: {
+      node_id: "mod:os",
+      summary: { symbols_affected: 1, files_affected: 0, max_hop_reached: 1, truncated: false },
+      notes: [],
+      callers: [{ ...external, hop: 1 }],
+      subclasses: [],
+      importers: [],
+      cochange: [],
+    },
+  });
+  const view = renderBody({
+    kind: "neighbourhood",
+    model: {
+      node: external,
+      sections: [{ label: "Imports", rows: [external] }],
+      cochange: [],
+      cochangeTruncated: false,
+      notes: [],
+      stale: false,
+      truncated: false,
+      nextCursor: null,
+    } as never,
+  });
+  for (const page of [impact, view]) {
+    assert.deepEqual(page.targets, []);
+    assert.doesNotMatch(page.html, /data-ref/);
+    assert.match(page.html, /<div class="row"[^>]*>os|<div class="row" title="mod:os">mod:os/);
+    assert.match(page.html, /external/);
+  }
+});
+
 test("the page shell allows only its own nonce'd script and style", () => {
   const nonce = makeNonce();
   assert.match(nonce, /^[A-Za-z0-9]{32}$/);

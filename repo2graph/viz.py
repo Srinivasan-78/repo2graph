@@ -110,9 +110,9 @@ REFERENCE_EDGE_TYPES = {
 # the graph has them, exactly as the reference edges are.
 FRAMEWORK_EDGE_TYPES = {
     "ROUTES_TO": (
-        "route -> the handler symbol its decorator is attached to; exact, "
-        "confidence 1.0. Decorator-declared routing only (FastAPI, Flask, "
-        "Starlette, Sanic, NestJS); a call-registered route has no edge"
+        "route -> the handler symbol its decorator or Django `urlpatterns` entry "
+        "names; exact, confidence 1.0. Decorators (FastAPI, Flask, Starlette, "
+        "Sanic, NestJS) and `urlpatterns` only; a call-registered route has no edge"
     ),
     "INJECTS": "symbol -> a dependency it declares (FastAPI `Depends`/`Security`)",
     "MODELS": (
