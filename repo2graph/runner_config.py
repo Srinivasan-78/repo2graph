@@ -165,6 +165,12 @@ def _declared_plugins(src: str) -> tuple[list[str], bool]:
     names: list[str] = []
     unsure = False
     for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "import_plugin":
+            arg = node.args[0] if node.args else None
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                names.append(arg.value)
+            else:
+                unsure = True
         if isinstance(node, ast.Assign):
             targets: list[ast.expr] = node.targets
         elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
@@ -214,7 +220,7 @@ def _pytest_plugins(
         if not f.endswith(".py") or not (base == "conftest.py" or walk._test_like(f)):
             continue
         src = _source(root, f) or ""
-        if "pytest_plugins" not in src:
+        if "pytest_plugins" not in src and "import_plugin" not in src:
             continue
         names, dynamic = _declared_plugins(src)
         # A plugin is registered globally; only a conftest narrows what we take it to serve.
@@ -654,7 +660,7 @@ _SUBCOMMANDS = {
 _WRAPPERS = frozenset(
     "npx pnpm yarn bun exec dlx cross-env cross-env-shell env env-cmd dotenv nyc c8 istanbul "
     "cover node ts-node tsx babel-node time xvfb-run xvfb-maybe python python3 coverage run uv "
-    "poetry pipenv pdm hatch bundle php composer".split()
+    "poetry pipenv pdm hatch rye bundle php composer npm bunx timeout nice".split()
 )
 
 
@@ -689,6 +695,7 @@ def _runner_of(words: list[str]) -> tuple[str, list[str]]:
     wrapped = flagged = False
     for i, word in enumerate(words):
         stem = re.sub(r"\.(?:[cm]?js|cmd|phar)$", "", posixpath.basename(word))
+        stem = re.sub(r"^python3\.\d+$", "python3", stem)
         rest = words[i + 1 :]
         if re.match(r"\w+=", word):
             continue
@@ -705,6 +712,8 @@ def _runner_of(words: list[str]) -> tuple[str, list[str]]:
             return stem, rest
         if stem in _WRAPPERS:
             wrapped, flagged = True, False
+        elif wrapped and re.fullmatch(r"\d+(?:\.\d+)?[smhd]?", word):
+            flagged = False  # `timeout 60`
         elif wrapped and word.startswith("-"):
             flagged = "=" not in word and word != "-m"
         elif flagged:
@@ -725,12 +734,60 @@ def _script_commands(lines: list[str]) -> Iterator[tuple[str, list[str], list[st
                 yield "", [command], []
             continue
         for words in segments:
+            if "-c" in words[:-1] and {posixpath.basename(w) for w in words} & _SHELLS:
+                yield from _script_commands([words[words.index("-c") + 1]])
+                continue
             runner, args = _runner_of(words)
             if runner:
                 yield runner, args, words
                 for word in words[: len(words) - len(args)]:
                     if word.startswith("PYTEST_ADDOPTS="):
                         yield "pytest", _addopts_args(word.partition("=")[2]), []
+
+
+_SHELLS = frozenset({"sh", "bash", "zsh"})
+_RUN_SCRIPT_RE = re.compile(
+    r"\b(?:(?:npm|pnpm|bun) run|yarn(?: run)?) ([\w:.-]+) (?:-- )?([^&|;]+)"
+)
+
+
+def _indirect(lines: list[str], scripts: dict[str, Any]) -> list[str]:
+    """`npm run unit -- --require x`: the command of `unit` with those arguments."""
+    out = []
+    for line in lines:
+        for name, args in _RUN_SCRIPT_RE.findall(line):
+            if isinstance(target := scripts.get(name), str):
+                out.append(f"{target} {args}")
+    return out
+
+
+def _is_command_file(rel: str) -> bool:
+    """A Makefile or CI workflow: read for the code its commands load."""
+    name = posixpath.basename(rel)
+    if name in ("Makefile", "makefile", "GNUmakefile") or name.endswith(".mk"):
+        return True
+    return rel.startswith(".github/workflows/") and name.endswith((".yml", ".yaml"))
+
+
+def _recipe_lines(name: str, text: str) -> list[str]:
+    """The shell lines of a Makefile's recipes or a workflow's `run:` steps, variables dropped."""
+    text = re.sub(r"\$\{\{[^{}\n]*\}\}|\$[({][^(){}\n]*[)}]", "", text.replace("\\\n", " "))
+    if not name.endswith((".yml", ".yaml")):
+        return [line.lstrip("\t @+-") for line in text.split("\n") if line.startswith("\t")]
+    out: list[str] = []
+    block: int | None = None  # indent of the `run: |` whose lines are being read
+    for line in text.split("\n"):
+        indent = len(line) - len(line.lstrip(" "))
+        if block is not None and (indent > block or not line.strip()):
+            out.append(line.strip())
+            continue
+        block = None
+        if m := re.match(r"( *(?:- +)?)run: *(.*)", line):
+            if m[2].startswith(("|", ">")):
+                block = len(m[1])
+            else:
+                out.append(m[2].strip("'\""))
+    return out
 
 
 def _tox_lines(text: str) -> list[str]:
@@ -745,6 +802,8 @@ def _tox_lines(text: str) -> list[str]:
         if section.startswith("testenv"):
             joined = cp[section].get("commands_pre", "") + "\n" + cp[section].get("commands", "")
             out += joined.replace("\\\n", " ").split("\n")
+            env = cp[section].get("setenv", "")
+            out += [f"pytest {v}" for v in re.findall(r"PYTEST_ADDOPTS *= *(.+)", env)]
     return [re.sub(r"\{[^{}]*\}", "", line).strip().removeprefix("- ") for line in out]
 
 
@@ -756,12 +815,16 @@ def _file_commands(name: str, text: str) -> tuple[tuple[str, list[str], list[str
         return ((name.lstrip(".").removesuffix(".opts"), words, words),)
     if name == "tox.ini":
         return tuple(_script_commands(_tox_lines(text)))
+    if name not in _COMMAND_FILES:
+        return tuple(_script_commands(_recipe_lines(name, text)))
     try:
         data = json.loads(text or "{}")
     except (ValueError, RecursionError):
         return ()
     scripts = data.get("scripts") if isinstance(data, dict) else None
     lines = list(_strings(scripts if isinstance(scripts, dict) else {}, frozenset()))
+    if isinstance(scripts, dict):
+        lines += _indirect(lines, scripts)
     return tuple(_script_commands(lines))
 
 
@@ -770,17 +833,21 @@ _COMMAND_FILES = frozenset({"package.json", "composer.json", "tox.ini", ".rspec"
 
 def _commands(root: Any, files: list[str]) -> Iterator[tuple[str, str, list[str], list[str]]]:
     """(folder, runner, arguments, all words) of every test command the repo writes down:
-    package.json and composer.json scripts, tox.ini, `mocha.opts` and `.rspec`.
+    package.json and composer.json scripts, tox.ini, `mocha.opts`, `.rspec`, Makefile
+    recipes and GitHub workflow steps.
 
-    shortcut: Makefiles, shell scripts and CI workflows are not read."""
+    shortcut: shell scripts, noxfiles and other CI systems are not read."""
     for rel in files:
         name = posixpath.basename(rel)
-        if name not in _COMMAND_FILES or "node_modules" in rel.split("/"):
+        if "node_modules" in rel.split("/") or not (
+            name in _COMMAND_FILES or _is_command_file(rel)
+        ):
             continue
-        folder = posixpath.dirname(rel)
+        folder = "" if rel.startswith(".github/") else posixpath.dirname(rel)
         if name == "mocha.opts":
             folder = posixpath.dirname(folder)
-        for runner, args, words in _file_commands(name, _source(root, rel) or ""):
+        text = _source(root, rel) or ""
+        for runner, args, words in _file_commands(name, text):
             yield folder, runner, args, words
 
 
@@ -847,16 +914,23 @@ def _resolve(literal: str, starts: list[str], files: set[str], index: bool = Fal
 
 
 def _config_refs(
-    rel: str, root: Any, files: set[str], ordered: list[str], followed: bool = False
+    rel: str,
+    root: Any,
+    files: set[str],
+    ordered: list[str],
+    followed: bool = False,
+    cwd: str | None = None,
 ) -> tuple[str, tuple[str, ...], set[str]]:
     """(scope folder, test extensions, referenced files) of one config; no files if none.
-    `followed`: a command names it as its runner's config."""
+    `followed`: a command names it as its runner's config; `cwd`: the folder mocha runs it
+    from, which its paths are relative to."""
     name = posixpath.basename(rel)
     folder = posixpath.dirname(rel)
     bases = [folder]
     literals: list[str] = []
     modules: set[str] | None = None  # literals that may name a folder's index
     found: set[str] = set()
+    also: list[str] = []  # more folders a literal may be relative to
     exts: tuple[str, ...] = _JS_SOURCE_EXTS
     if name == "manage.py" or name in _PYTEST_CONFIGS:
         exts = (".py",)
@@ -869,6 +943,18 @@ def _config_refs(
         for cls in _PHP_EXTENSION_RE.findall(text):
             tail = f"{cls.rsplit(chr(92), 1)[-1]}.php"
             found |= {f for f in ordered if f == tail or f.endswith(f"/{tail}")}
+    elif name == "mocha.opts":
+        folder = posixpath.dirname(folder)
+        bases = [folder]
+        literals = (_source(root, rel) or "").split()
+    elif _is_command_file(rel):
+        folder = "" if rel.startswith(".github/") else folder
+        bases = [folder]
+        for _, runner, _args, words in _commands(root, [rel]):
+            exts += RUNNER_EXTS.get(runner, ())
+            literals += [part for word in words for part in re.split(r"[\s=]+", word)]
+            for module in _DJANGO_RE.findall(" ".join(words)):
+                found |= set(_module_files(module, ordered))
     elif name in ("package.json", "composer.json"):
         literals, named = _package_refs(root, rel)
         bases += [_JsConfig.join(folder, b) for b in named]
@@ -885,9 +971,19 @@ def _config_refs(
     elif followed or _RUNNER_CONFIG_RE.fullmatch(name):
         literals, modules, rootdirs = _js_literals(root, rel)
         bases += rootdirs
+        if cwd is not None:  # mocha's cwd, though a path beside the config is taken too
+            also, folder, bases = [folder], cwd, [cwd]
+        # `webServer: {command: 'node server.js'}`
+        literals += [w for x in literals if " " in x for w in x.split()]
     for x in literals:
         ok = x in modules if modules is not None else x.startswith(".")
-        if f := _resolve(x, bases, files, ok):
+        x = re.sub(r"^(?:import|require|loader)=", "", x)  # mocha's `node-option`
+        preset = (
+            _resolve(f"{x}/jest-preset", bases, files)
+            if name.startswith("jest") or name == "package.json"
+            else None
+        )
+        if f := preset or _resolve(x, [*bases, *also], files, ok):
             found.add(f)
     scopes = list(dict.fromkeys(bases[1:]))
     return (scopes[0] if len(scopes) == 1 else folder), exts, found - {rel}
@@ -937,8 +1033,15 @@ def _referenced_files(
     imports = _imports(index)
     hits: list[tuple[str, str, tuple[str, ...], set[str]]] = []
     followed = set(_followed_configs(own, root))
+    mocha = {
+        config: folder
+        for folder, runner, args, _ in _commands(root, own)
+        if runner == "mocha"
+        for kind, _flag, value in read_args(runner, args)
+        if kind == "config" and (config := _config_file(folder, value, listed))
+    }
     for rel in own:
-        folder, exts, refs = _config_refs(rel, root, listed, own, rel in followed)
+        folder, exts, refs = _config_refs(rel, root, listed, own, rel in followed, mocha.get(rel))
         if loaded := {f for f in refs if _loads_change(f, imports, changed, reached)}:
             hits.append((rel, folder, exts, loaded))
     for entry, folder in [*_angular_entries(own, root), *_cypress_entries(own, root)]:
@@ -1283,6 +1386,22 @@ def _followed_configs(files: list[str], root: Any) -> Iterator[str]:
                     yield found
     for path, _ in _inherited_configs(files, root):
         yield path
+    yield from _required_configs(files, root)
+
+
+_LOCAL_IMPORT_RE = re.compile(r"""(?:\brequire\(\s*|\bfrom\s+)["'](\.[^"'\n]*)["']""")
+
+
+def _required_configs(files: list[str], root: Any) -> Iterator[str]:
+    """The files a runner config imports that hold its set-up keys: `...require('./base')`."""
+    listed = set(files)
+    for rel in files:
+        if not _is_js_config(rel) or rel.endswith("package.json"):
+            continue
+        for value in _LOCAL_IMPORT_RE.findall(_source(root, rel) or ""):
+            found = _resolve(value, [posixpath.dirname(rel)], listed, True)
+            if found and any(k in (_source(root, found) or "") for k in _SETUP_KEYS):
+                yield found
 
 
 def _inherited_configs(files: list[str], root: Any) -> Iterator[tuple[str, list[str]]]:
@@ -1531,6 +1650,32 @@ _WHAT = {
 }
 
 
+def _command_patterns(
+    files: list[str], root: Any
+) -> tuple[set[str], list[tuple[tuple[str, ...], str]]]:
+    """Files the test commands name, and (source suffixes, why) for what was not applied.
+
+    A recipe's or workflow's variables make most of its options unreadable: take the tests
+    it names, and do not flag what it does not."""
+    found: set[str] = set()
+    lost: list[tuple[tuple[str, ...], str]] = []
+    scripted = [f for f in files if not _is_command_file(f)]
+    for folder, runner, args, _ in _commands(root, [f for f in files if _is_command_file(f)]):
+        if runner in OPTIONS:
+            found |= _Command(folder, runner, args, root, files).tests()[0]
+    for folder, runner, args, _ in _commands(root, scripted):
+        if not runner:
+            lost.append((_JS_SOURCE_EXTS, args[0][:80]))
+        elif runner in OPTIONS:
+            matched, unread = _Command(folder, runner, args, root, files).tests()
+            found |= matched
+            where = folder or "."
+            lost += [
+                (RUNNER_EXTS[runner], f"the {runner} command in {where} ({a})") for a in unread
+            ]
+    return found, lost
+
+
 def custom_tests(spans: Any, root: Any) -> tuple[set[str], list[str]]:
     """Files the runner configs' own patterns and commands call tests, and why some may
     be missed."""
@@ -1574,16 +1719,10 @@ def custom_tests(spans: Any, root: Any) -> tuple[set[str], list[str]]:
         matched, args_unread = _Command(folder, "pytest", args, root, files).tests()
         found |= matched
         unsure["options", (".py",)] += [f"pytest `addopts` ({a})" for a in args_unread]
-    for folder, runner, args, _ in _commands(root, files):
-        if not runner:
-            unsure["options", _JS_SOURCE_EXTS].append(args[0][:80])
-        elif runner in OPTIONS:
-            matched, args_unread = _Command(folder, runner, args, root, files).tests()
-            found |= matched
-            where = folder or "."
-            unsure["options", RUNNER_EXTS[runner]] += [
-                f"the {runner} command in {where} ({a})" for a in args_unread
-            ]
+    matched, lost = _command_patterns(files, root)
+    found |= matched
+    for suffixes, why in lost:
+        unsure["options", suffixes].append(why)
     reasons = []
     for (kind, suffixes), named in unsure.items():
         if named and any(p.endswith(suffixes) for p in spans):

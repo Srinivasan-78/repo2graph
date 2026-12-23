@@ -380,3 +380,95 @@ def test_build_files_naming_tests(tmp_path, build, text, test):
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(body, encoding="utf-8")
     assert test in custom_tests([test], tmp_path)[0]
+
+
+# --- commands and configs that name set-up code indirectly
+
+
+def _recipe(command: str) -> str:
+    return f"test:\n\t{command}\n"
+
+
+def _scripts(**scripts: str) -> str:
+    return json.dumps({"scripts": scripts})
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"Makefile": _recipe("@A=1 $(BIN)/mocha --require ./s/x.js")},
+        {".github/workflows/ci.yml": "steps:\n  - run: |\n      npx mocha -r ./s/x.js\n"},
+        {".github/workflows/ci.yml": "steps:\n  - run: mocha -r ./s/x.js\n"},
+        {"package.json": _scripts(test="sh -c 'mocha -r ./s/x.js'")},
+        {"package.json": _scripts(test="timeout 60 mocha -r ./s/x.js")},
+        {"package.json": _scripts(test="npm exec -- mocha -r ./s/x.js")},
+        {"package.json": _scripts(test="bunx mocha -r ./s/x.js")},
+        {"package.json": _scripts(test="npm run unit -- -r ./s/x.js", unit="mocha")},
+        {"package.json": _scripts(test="yarn unit -r ./s/x.js", unit="mocha")},
+        {"test/mocha.opts": "--require ./s/x.js\n"},
+        {
+            "package.json": _scripts(test="mocha --config s/m.json"),
+            "s/m.json": '{"require":"./s/x"}',
+        },
+        {".mocharc.json": '{"node-option": "import=./s/x.js"}'},
+        {"playwright.config.js": "export default {webServer: {command: 'node s/x.js'}};\n"},
+    ],
+)
+def test_set_up_code_named_indirectly_is_selected(tmp_path, files):
+    files = {"test/a.test.js": "it('a', () => {});\n", "s/x.js": "globalThis.X = 1;\n", **files}
+    result = _affected(tmp_path, files, "s/x.js")
+    assert "test/a.test.js" in result["affected_tests"] or result["truncated"], result
+
+
+def test_a_preset_folder_is_read(tmp_path):
+    files = {
+        "package.json": '{"jest": {"preset": "./s"}}',
+        "s/jest-preset.js": "module.exports = {};\n",
+        "test/a.test.js": "it('a', () => {});\n",
+    }
+    result = _affected(tmp_path, files, "s/jest-preset.js")
+    assert result["affected_tests"] == ["test/a.test.js"]
+
+
+def test_the_set_up_keys_of_an_imported_base_config_are_not_lost(tmp_path):
+    files = {
+        "jest.config.js": "module.exports = {...require('./s/base')};\n",
+        "s/base.js": "module.exports = {setupFiles: ['<rootDir>/s/x.js']};\n",
+        "s/x.js": "globalThis.X = 1;\n",
+        "test/a.test.js": "it('a', () => {});\n",
+    }
+    result = _affected(tmp_path, files, "s/x.js")
+    assert "test/a.test.js" in result["affected_tests"] or result["truncated"], result
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"Makefile": _recipe("python3.12 -m pytest -p s.x")},
+        {"Makefile": _recipe("rye run pytest -p s.x")},
+        {"Makefile": _recipe("pytest --ds=s.x")},
+        {"tox.ini": "[testenv]\nsetenv =\n    PYTEST_ADDOPTS = -p s.x\ncommands = pytest\n"},
+        {
+            "conftest.py": "def pytest_configure(config):\n"
+            "    config.pluginmanager.import_plugin('s.x')\n"
+        },
+    ],
+)
+def test_a_plugin_named_indirectly_selects_the_tests(tmp_path, files):
+    files = {
+        "tests/test_a.py": "def test_a():\n    pass\n",
+        "s/__init__.py": "",
+        "s/x.py": "def f():\n    return 1\n",
+        **files,
+    }
+    assert _affected(tmp_path, files, "s/x.py")["affected_tests"] == ["tests/test_a.py"]
+
+
+def test_a_recipes_unreadable_options_do_not_flag(tmp_path):
+    files = {
+        "Makefile": _recipe("pytest $(ARGS) --some-plugin-flag $$EXTRA"),
+        "lib.py": "def f():\n    return 1\n",
+        "tests/test_a.py": "from lib import f\ndef test_a():\n    f()\n",
+    }
+    result = _affected(tmp_path, files, "lib.py")
+    assert result["affected_tests"] == ["tests/test_a.py"] and not result["truncated"], result

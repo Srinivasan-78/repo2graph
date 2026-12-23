@@ -58,6 +58,7 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- Affected tests read the code that Makefile recipes, GitHub workflow steps, `sh -c`, `npm run` indirection, `mocha.opts`, a mocha config's folder, a jest preset folder, an imported base config, a Playwright `webServer` command and `import_plugin` load.
 - `diff --affected-tests` no longer returns a short list without saying so when a test command or
   config changes which tests run or what they load: every option of the runners it reads is applied
   or marks the selection incomplete (unknown options included), now also for `composer.json`
