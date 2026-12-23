@@ -412,13 +412,8 @@ def _never_called(kind: str | None, lang: str | None, name: str, qualname: str) 
 
 
 _JS_LANGS = ("javascript", "typescript", "tsx")
-#: First segments of the Go standard library's import paths.
-_GO_STDLIB = frozenset(
-    "archive bufio bytes compress container context crypto database debug embed encoding errors"
-    " expvar flag fmt go hash html image index io iter log maps math mime net os path plugin"
-    " reflect regexp runtime slices sort strconv strings sync syscall testing text time unicode"
-    " unsafe".split()
-)
+#: Languages whose functions read module- or package-level names.
+_MODULE_SCOPE_LANGS = frozenset({"go", "python", "rust", "c", "cpp", "swift", "kotlin", "scala"})
 #: How deep `x = a.f()` may need `a = b.g()` resolved first.
 _MAX_RETURN_CHAIN = 8
 #: JDK methods whose result is a JDK stream, view or string.
@@ -464,15 +459,8 @@ def _external_names(
         if pf.lang in ("java", "kotlin")
         for s in pf.symbols
     }
-    gomod = (Path(g.root) / "go.mod").exists()
     for rel, pf in parsed.items():
         if pf.lang == "go":
-            if not gomod:  # the last-segment guess may have linked a repo `http` to "net/http"
-                external_specs[rel].update(
-                    i.module
-                    for i in getattr(pf, "import_details", [])
-                    if i.module.split("/")[0] in _GO_STDLIB
-                )
             # `encoding/json` binds `json`; `gopkg.in/yaml.v3` `yaml`; `.../cobra/v2` `cobra`;
             # `stdjson "encoding/json"` binds `stdjson`, and `_` or `.` bind no name.
             aliases = {i.module: i.alias for i in getattr(pf, "import_details", []) if i.alias}
@@ -2118,6 +2106,9 @@ class _CallResolver:
         # (file, callee, qualifier, lines) -> the sure target; `_resolving` counts the open ones.
         self._callees: dict[tuple[str, str, str, tuple[int, int]], str | None] = {}
         self._resolving = 0
+        self._module_texts: dict[str, str] = {}
+        self._module_scans: dict[tuple[str, str, frozenset[str]], set[str]] = {}
+        self._pytest: dict[str, dict[str, Any]] = {}
         # file -> callee -> (calling symbol, its parent, its calls of that name)
         self._sites: dict[str, dict[str, list[tuple[Symbol, Symbol | None, list[Record]]]]] = {}
         # Receiver typing reads each file once per build, not once per calling function.
@@ -2637,8 +2628,139 @@ class _CallResolver:
                     return found, False
         if local:
             return local, False
+        if not declared:  # the function binds no such name itself: a fixture, or a global
+            found = self._fixture_types(rel, name, sym, keep) or self._module_types(
+                rel, name, sym, keep
+            )
+            if found:
+                return found, False
         # Nothing in scope says: a fixture or a call result, typed as elsewhere in the file.
         return self._file_scan(rel, name, keep), True
+
+    def _module_types(self, rel: str, name: str, sym: Symbol, keep: frozenset[str]) -> set[str]:
+        """Types of the module or package binding `name`, declared outside every function,
+        when the calling functions only read members through it (`v.Get()`), never bind it."""
+        lang = self.parsed[rel].lang
+        if lang not in _MODULE_SCOPE_LANGS and lang not in _JS_LANGS:
+            return set()
+        lines = self._file_lines(rel)
+        other_use = rf"(?<![\w$@.])(?<!->){re.escape(name)}(?![\w$])(?![ \t]*(?:\.|->|\?\.|!!\.))"
+        if any(
+            re.search(other_use, "\n".join(lines[a - 1 : b])) for a, b in self._enclosing(rel, sym)
+        ):
+            return set()
+        files = [rel]
+        if lang == "go":
+            files = self._go_packages[rel.rpartition("/")[0], rel.endswith("_test.go")]
+        types: set[str] = set()
+        for f in files:
+            key = (f, name, keep)
+            if key not in self._module_scans:
+                self._module_scans[key] = self._scan(f, self._module_text(f), name, keep, (0, 0))
+            types |= self._module_scans[key]
+        return types
+
+    @cached_property
+    def _go_packages(self) -> dict[tuple[str, bool], list[str]]:
+        """(directory, seen from a test) -> the Go files whose package-level names are visible."""
+        found: dict[tuple[str, bool], list[str]] = defaultdict(list)
+        for f, pf in self.parsed.items():
+            if pf.lang == "go":
+                home = f.rpartition("/")[0]
+                found[home, True].append(f)
+                if not f.endswith("_test.go"):
+                    found[home, False].append(f)
+        return found
+
+    def _module_text(self, rel: str) -> str:
+        """`rel`'s unindented lines outside every function, plus Go's `var (...)` blocks."""
+        if rel not in self._module_texts:
+            spans = [(a, b) for a, b, _ in self._functions(rel)]
+            text = "\n".join(_blank_lines(self._file_lines(rel), spans))
+            quoted = (
+                r"(\"\"\"|''')[\s\S]*?\1"
+                if self.parsed[rel].lang == "python"
+                else r"/\*[\s\S]*?\*/|`[^`]*`"
+            )
+            kept, block = [], False
+            for line in re.sub(quoted, "", text).split("\n"):
+                if block or not line[:1].isspace():
+                    kept.append(line)
+                block = (
+                    not line.startswith(")")
+                    if block
+                    else bool(re.match(r"(?:var|const)[ \t]*\(", line))
+                )
+            self._module_texts[rel] = "\n".join(kept)
+        return self._module_texts[rel]
+
+    def _pytest_facts(self, rel: str) -> dict[str, Any]:
+        if rel not in self._pytest:
+            from .bindings import extract_pytest_facts
+
+            self._pytest[rel] = extract_pytest_facts((self._file_text(rel) or "").encode())
+        return self._pytest[rel]
+
+    def _fixture_types(self, rel: str, name: str, sym: Symbol, keep: frozenset[str]) -> set[str]:
+        """The repo class of the pytest fixture the calling test's parameter `name` binds to:
+        the one such fixture visible here, typed by its annotation or what it constructs."""
+        if self.parsed[rel].lang != "python":
+            return set()
+        lines, h = self._file_lines(rel), re.escape(name)
+        for a, b, fn in self._functions(rel):
+            if not a <= sym.start_line <= b:
+                continue
+            for test in self._pytest_facts(rel)["tests"]:
+                if test["name"] != fn or not a <= test["start_line"] <= b:
+                    continue
+                if name not in test["params"]:
+                    continue
+                text = "\n".join(lines[a - 1 : b])
+                body = _after_parens(text, text.find("(", text.find(f"def {fn}")))
+                decorators = "\n".join(lines[max(0, a - 12) : b]).split(f"def {fn}")[0]
+                if re.search(  # a nested parameter or an assignment rebinds it
+                    rf"(?:\bdef[ \t]+\w+[ \t]*\(|\blambda\b)[^\n]*\b{h}\b"
+                    rf"|(?m:^)[ \t]*\(?[\w \t,*]*\b{h}\b[\w \t,*)]*=(?!=)",
+                    body,
+                ) or re.search(rf"parametrize\(\s*\(?\s*[\"'][^\"']*\b{h}\b", decorators):
+                    return set()
+                return self._fixture_value(rel, name, test["parent"], keep)
+        return set()
+
+    def _fixture_value(
+        self, rel: str, name: str, cls: str | None, keep: frozenset[str]
+    ) -> set[str]:
+        parts = rel.split("/")[:-1]
+        paths = ["/".join([*parts[:i], "conftest.py"]) for i in range(len(parts) + 1)]
+        found = [
+            (path, fix)
+            for path in dict.fromkeys([*paths, rel])
+            if path in self.parsed
+            for fix in self._pytest_facts(path)["fixtures"]
+            if fix["name"] == name
+            and fix.get("parent") in ((None, cls) if path == rel else (None,))
+        ]
+        if len(found) != 1:
+            return set()
+        path, fix = found[0]
+        for a, b, fn in self._functions(path):
+            if fn != fix["fn_name"] or not a <= fix["start_line"] <= b:
+                continue
+            body = "\n".join(self._file_lines(path)[a - 1 : b])
+            made = _return_type("python", body, fn)
+            returns = re.findall(r"(?m)^[ \t]*(?:return|yield)\b[ \t]*(.*?)[ \t\r]*$", body)
+            if not made and len(returns) == 1:
+                call = re.match(r"((?:\w+\.)*)([A-Z]\w*)\(", returns[0])
+                if call and not _after_parens(returns[0], call.end() - 1):
+                    made = "" if self._external_qualifier(path, call[1]) else call[2]
+                elif returns[0].isidentifier():
+                    types = self._span_scan(path, a, b, returns[0], keep) - {"def"}
+                    made = next(iter(types)) if len(types) == 1 else ""
+            named = [c for c in self.by_name.get(made, ()) if self.g.nodes[c]["kind"] == "class"]
+            classes = self._drop_nested(named, True)  # not a test-local namesake
+            external = made in self.external_names.get(path, ())
+            return {made} if len(classes) == 1 and not external else set()
+        return set()
 
     def _file_lines(self, rel: str) -> list[str]:
         if rel not in self._lines:
@@ -3073,6 +3195,80 @@ class _CallResolver:
             and self.parsed[rel].lang != "lua"
             and not any(self._typed_receiver(rel, sym, callee, cd, chosen) for cd in sites)
         )
+
+    def _past_external_base(
+        self, rel: str, sym: Symbol, callee: str, target: str, sites: Sequence[Record]
+    ) -> bool:
+        """`self.m()` or a bare member call that neither the class nor its repo bases define,
+        under a base the graph cannot see: that base's `m` may well be the one."""
+        receivers = {cd.get("receiver") for cd in sites}
+        bare_member = (
+            receivers == {"none"}
+            and self.parsed[rel].lang in IMPLICIT_THIS_LANGS
+            and target in self.methods
+            and self.g.nodes[target].get("kind") in _CALLABLE_KINDS  # not `new X()`
+            and callee not in self.import_bound.get(rel, {})  # a static import names it
+        )
+        if receivers != {"self"} and not bare_member:
+            return False
+        cls_id = f"sym:{rel}::{symbol_parent_key(sym)}"
+        return _owner_name(self.g.nodes[target]) not in _untemplated(sym.qualname).split(
+            "."
+        ) and self._past_lineage(cls_id, target, callee)
+
+    def _past_lineage(self, cls_id: str, target: str, callee: str) -> bool:
+        """Whether `cls_id` has a base outside the repository and `target` is in none of the
+        repo classes, traits (`use HasEvents;`) or modules (`include X`) it is made of."""
+        owner = _owner_name(self.g.nodes[target])
+        todo, seen, external = [cls_id], set(), False
+        while todo:
+            cid = todo.pop()
+            if cid in seen:
+                continue
+            seen.add(cid)
+            if target in self._scope_methods(cid, callee):
+                return False
+            node = self.g.nodes.get(cid, {})
+            rel, lang = str(node.get("path")), node.get("lang")
+            mixed = self._mixins(cid) if lang in ("php", "ruby") else set()
+            if owner in mixed:
+                return False
+            todo += [c for name in sorted(mixed) for c in self._class_ids(rel, name)]
+            crel, bases = self.class_bases.get(cid, ("", []))
+            for base in bases:
+                matched, named = self.match_bases(crel, base, exclude_sid=cid)
+                if lang == "php":
+                    matched = self._php_base(crel, base, matched, named)
+                external = external or not matched
+                todo += matched
+        return external
+
+    def _php_base(self, rel: str, base: str, matched: list[str], named: list[str]) -> list[str]:
+        """A PHP base for lineage: `use A\\B\\Model as Eloquent;` names its file, and a name
+        with no alias is first its own namespace's (directory's) class."""
+        if alias := self.import_aliases.get(rel, {}).get(base):
+            tail = "/".join(str(alias[0]).split("\\")[-2:]) + ".php"
+            return matched or [
+                c
+                for c in self.by_name.get(alias[1] or "", ())
+                if str(self.g.nodes[c].get("path")).endswith(tail)
+            ]
+        home = rel.rpartition("/")[0]
+        near = [c for c in named if str(self.g.nodes[c].get("path")).rpartition("/")[0] == home]
+        return near or matched or named
+
+    def _mixins(self, cid: str) -> set[str]:
+        node = self.g.nodes[cid]
+        body = self._file_lines(str(node.get("path")))[
+            int(node.get("start_line") or 1) - 1 : int(node.get("end_line") or 0)
+        ]
+        found = re.findall(
+            r"(?m)^[ \t]+(?:use|include|extend|prepend)[ \t]+((?:[\\\w:]+[ \t]*,\s*)*[\\\w:]+)",
+            "\n".join(body),
+        )
+        return {
+            _last_segment(n.strip().rpartition("\\")[2]) for m in found for n in m.split(",")
+        } - {""}
 
     def _not_a_member(self, rel: str, cands: list[str], sites: Sequence[Record]) -> set[str]:
         """Java/C# `x.Retry()` is a method call: never a class (or constructor) called `Retry`."""
@@ -4333,6 +4529,9 @@ class _CallResolver:
             and not guessed_call
             and (
                 borrowed
+                or self._past_external_base(
+                    rel, sym, callee, chosen[0], facts.details.get(callee, [])
+                )
                 or self._unknown_receiver(
                     rel, sym, callee, chosen, res_kind, facts.details.get(callee, [])
                 )
