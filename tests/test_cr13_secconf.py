@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 
 import pytest
@@ -67,6 +68,16 @@ LEAKS = [
     ("Makefile", "DB_PASSWORD += @\n", "Ab1)" + TAIL),
     ("Makefile", "DB_PASSWORD=@\n", PW + "(Summer99)"),
     (".pgpass.sample", "db:5432:app:app:@\n", RAND),
+    # a Procfile command: the value runs to whitespace
+    ("Procfile", "web: DB_PASSWORD=@ node a.js\n", "Ab1&" + TAIL),
+    ("Procfile", "web: API_TOKEN=@ node a.js\n", "Ab1;" + TAIL),
+    ("Procfile.dev", "web: DB_PASSWORD=@ node a.js\n", "Ab1'" + TAIL),
+    ("Procfile", "web: DB_PASSWORD=@ node a.js\n", 'Ab1"' + TAIL),
+    ("Procfile", "clock: run --password @\n", "Ab1;" + TAIL),
+    # a password shaped like a call, in prose and code samples
+    ("a.md", "password: @\n", PW + "(Summer99)"),
+    ("a.rst", "::\n\n    password: @\n", PW + "(Summer99)"),
+    ("a.adoc", "----\npassword: @\n----\n", PW + "(Summer99)"),
     # SC-7: children of a credentials parent
     ("app.yml", "credentials:\n  admin: @\n", PW + "!"),
     ("app.yml", "auth:\n  basic:\n    admin: @\n", PW + "!"),
@@ -106,6 +117,14 @@ KEPT = [
     ("Makefile", "SECRETS_DIR := ./deploy/secrets-v2\n"),
     ("Dockerfile", "RUN apt-get install -y passwd=1:4.13+dfsg1-4\n"),
     ("settings.json", '{"editor.semanticTokenColors": "monokai-v2"}\n'),
+    ("Procfile", "web: PASSWORD=$DB_PASSWORD node a.js\n"),
+    ("Procfile", "web: node --secret-path ./conf/x1 a.js\n"),
+    ("a.md", "password: get_password(name)\n"),
+    ("a.md", "password: getPassword()\n"),
+    ("a.md", 'password: os.getenv("X")\n'),
+    ("a.md", "password: SHA256(password1)\n"),
+    ("a.md", "password: Base64Encode(secret)\n"),
+    ("a.yml", "a: {requests: {tokens: 100000}}\n"),
     # an AMQP routing key is a topic name, not PagerDuty's token
     ("app.yml", "routing_key: order-events-v2\n"),
     ("app.yml", 'routing_key: "orders.created.v2"\n'),
@@ -123,6 +142,21 @@ def test_secret_is_redacted(path: str, template: str, secret: str) -> None:
 @pytest.mark.parametrize(("path", "text"), KEPT)
 def test_ordinary_text_is_kept(path: str, text: str) -> None:
     assert redact_content(text, path=path) == (text, 0)
+
+
+@pytest.mark.parametrize(
+    ("template", "rest"),
+    [
+        ("{secret: @}", "{secret: *}"),
+        ("a: {b: {password: @}}", "a: {b: {password: *}}"),
+        ("[password=@]", "[password=*]"),
+        ("[{password: @},{x: 1}]", "[{password: *},{x: 1}]"),
+        ("<a k={token=@}>", "<a k={token=*}>"),
+    ],
+)
+def test_flow_brackets_are_not_swallowed(template: str, rest: str) -> None:
+    out = redact_content(template.replace("@", RAND), path="a.yml")[0]
+    assert re.sub(r"\[REDACTED:\w+\]", "*", out) == rest
 
 
 def test_connection_string_keeps_the_next_key() -> None:
@@ -168,6 +202,10 @@ SLOW = [
     ("env.csv", "password,"),
     ("trace.har", '"name":"Cookie",'),
     ("app.xml", "password value "),
+    ("Procfile", "--password "),
+    ("Procfile", "a.password."),
+    ("a.yml", "{password=abcdef1}]"),
+    ("a.md", "password: A1(" + "b" * 60 + "\n"),
 ]
 
 

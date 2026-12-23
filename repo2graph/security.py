@@ -2465,7 +2465,7 @@ def _header_and_env_spans(
         if VENDOR_KEY_RE in live
         else ()
     ):
-        if _key_shaped(m.group("value")) and not _CAMEL_LABEL_RE.fullmatch(m.group("value")):
+        if _key_shaped(m.group("value")) and not _camel_label(m.group("value")):
             out.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
     for rx in CLI_SECRET_RES:
         if rx not in live:
@@ -2597,6 +2597,32 @@ _CLI_NAME_NOT_SECRET_RE = re.compile(
 
 
 _CAMEL_LABEL_RE = re.compile(r"[a-z]{2,}(?:[A-Z][a-z]+)+V?\d{1,2}")
+#: The commonest letter pairs of English words and identifiers, to tell words from noise.
+_WORD_BIGRAMS = frozenset(
+    "th he in er an re on at en nd ti es or te of ed is it al ar st to nt ng se ha as ou io le "
+    "ve co me de hi ri ro ic ne ea ra ce li ch ll be ma si om ur ca el ta la ns di fo ho pe ec "
+    "pr no ct us ac ot il tr ly nc et ut ss so rs un lo wa ge ie wh ee wi em ad ol rt po we na "
+    "ul ni ts mo ow pa im mi ai sh ir su id os iv ia am fi ci vi pl ig ck ey tp pt ue ui ld ty "
+    "ry mp ex ab ap od sp do bu ov ep oc ef ff ag ub db ms tx tu ua ob ju ct du gu mu um up ba fa ga sa af ft fe ak ke ik ok ks va lu ux oo".split()
+)
+#: Humps of technical names that hold no common pair (`bytesToUtf8`, `linuxArm64`).
+_TECH_WORDS = frozenset({"utf", "md", "sha", "arm", "ipv", "uint", "tvos", "hmac", "crc"})
+
+
+def _camel_label(value: str) -> bool:
+    """`accessTokenV2`: words run together, ending in a number. A random value of the
+    same shape (`xlTrKqrXzWdIz5`) is mostly letter pairs that no word holds."""
+    if not _CAMEL_LABEL_RE.fullmatch(value):
+        return False
+    words = re.findall(r"[A-Z]?[a-z]+", re.sub(r"V?\d+$", "", value))
+    pairs = [
+        w[k : k + 2].lower()
+        for w in words
+        if w.lower() not in _TECH_WORDS
+        for k in range(len(w) - 1)
+    ]
+    return sum(pair in _WORD_BIGRAMS for pair in pairs) >= 0.6 * len(pairs)
+
 
 #: One `-`/`_` part of a flag name that says the flag takes a secret.
 _SECRET_FLAG_PART_RE = re.compile(
@@ -2639,7 +2665,7 @@ def _cli_name_ok(groups: dict[str, str | None]) -> bool:
 def _self_named(key: str, value: str) -> bool:
     """A lowercase label made of parts, one of them the key's own secret word; or camelCase
     words with a version (`ACCESS_TOKEN_KEY = "accessTokenV2"`): a storage or cookie name."""
-    if _CAMEL_LABEL_RE.fullmatch(value):
+    if _camel_label(value):
         words = {w.lower() for w in re.findall(r"[A-Z]?[a-z]+", value)}
         return any(w.lower() in words for w in re.findall(r"(?i)token|password|secret", key))
     if not _SELF_NAMED_VALUE_RE.fullmatch(value):
@@ -2786,6 +2812,28 @@ _GO_CODE_VALUE_RE = re.compile(
 )
 
 
+#: What may follow a closer that ends a flow value: more closers, or the next item.
+_FLOW_TAIL_RE = re.compile(r"(?:$|[,}\]>.<`/:#])")
+
+
+def _flow_value(text: str, start: int, value: str) -> str:
+    """`value` cut where the `{`/`[` its line opened closes: `{token: x}}` keeps its braces."""
+    if "}" not in value and "]" not in value:
+        return value
+    before = text[_line_start(text, start, 2000) : start]
+    depth = {"}": before.count("{") - before.count("}"), "]": before.count("[") - before.count("]")}
+    own = {"{": "}", "[": "]"}
+    open_in_value: list[str] = []
+    for i, char in enumerate(value):
+        if char in own:
+            open_in_value.append(own[char])
+        elif open_in_value and char == open_in_value[-1]:
+            open_in_value.pop()
+        elif depth.get(char, 0) > 0 and _FLOW_TAIL_RE.match(value, i + 1):
+            return value[:i]
+    return value
+
+
 def _unquoted_spans(text: str, matches: Iterable[re.Match[str]]) -> list[tuple[str, int, int]]:
     """Unquoted `key=value` credentials (`UNQUOTED_SECRET_RE` or `_DATA_LINE_RE` matches),
     code and markup left out."""
@@ -2795,7 +2843,7 @@ def _unquoted_spans(text: str, matches: Iterable[re.Match[str]]) -> list[tuple[s
             m.group("suffix") or ""
         ):
             continue
-        value = m.group("value")
+        value = _flow_value(text, m.start("value"), m.group("value"))
         if (
             _unquoted_not_secret(text, m, value)
             or value.startswith("=")
@@ -3148,7 +3196,7 @@ def _context_value_ok(value: str) -> bool:
         # a UUID reads as a name, but next to a secret name it is the secret
         and (_UUID_RE.fullmatch(value) is not None or not _CONTEXT_NAME_VALUE_RE.fullmatch(value))
         and not _DOTTED_PATH_RE.fullmatch(value)
-        and not _CAMEL_LABEL_RE.fullmatch(value)  # `accessTokenV2`: a storage key's name
+        and not _camel_label(value)  # `accessTokenV2`: a storage key's name
         and _json_secret_value_ok(value)
     )
 
@@ -3397,7 +3445,7 @@ def _scalar_span(line: str, at: int, *, item: bool = False) -> tuple[int, int] |
         or any(c.isspace() for c in value)
         or "://" in value
         or _DOTTED_PATH_RE.fullmatch(value)
-        or _CAMEL_LABEL_RE.fullmatch(value)
+        or _camel_label(value)
         or _HEX_COLOUR_RE.fullmatch(value)
         or (item and _NAME_ITEM_RE.fullmatch(value))
         or not value
@@ -3967,7 +4015,8 @@ def _command_spans(text: str, folded: str) -> list[tuple[str, int, int]]:
 _LIT = r"""(?P<q>["'])(?P<value>[^"'\n]{6,512})(?P=q)"""
 #: `"password" to "x"` (Kotlin), `"password" -> "x"` (Scala): only after a quoted key.
 _PAIR_RE = re.compile(
-    r"""(?P<kq>["'])(?P<name>[\w.-]{1,80})(?P=kq)(?:[ \t]+to[ \t]+|[ \t]*[-=]>[ \t]*)""" + _LIT
+    r"""(?P<kq>["'])(?P<name>[\w.-]{1,80})(?P=kq)(?:\s{1,40}to\s{1,40}|[ \t]*[-=]>\s{0,40})"""
+    + _LIT
 )
 #: A call without parentheses at the start of its line: `config.password "x"`,
 #: `client:set_password "x"`, `Set-ApiKey -Value "x"`, `login "admin", "x"`.
@@ -4005,7 +4054,7 @@ _REVERSED_TEST_RE = re.compile(
 )
 #: `password to "x"` opening a line or an argument (Kotlin).
 _BARE_PAIR_RE = re.compile(
-    r"""(?m)(?:^|[(,{])[ \t]*(?P<name>[A-Za-z_]\w{0,60})[ \t]+to[ \t]+""" + _LIT
+    r"""(?m)(?:^|[(,{])[ \t]*(?P<name>[A-Za-z_]\w{0,60})[ \t]+to\s{1,40}""" + _LIT
 )
 #: An annotation or attribute and the declaration it sits on.
 _ANNOTATION_RE = re.compile(
@@ -4094,11 +4143,11 @@ _IMPORT_PATH_RE = re.compile(r"[\w-]+(?:\.[\w-]+)+/")
 
 #: (needles in the folded text, rule): each rule's `name` group must name a secret.
 _NAMED_LITERAL_RULES: tuple[tuple[tuple[str, ...], re.Pattern[str]], ...] = (
-    (("->", "=>", " to ", "\tto "), _PAIR_RE),
+    (("->", "=>", " to", "\tto", "\nto"), _PAIR_RE),
     (("-eq", "-ne", "-ceq", "-cne", "should"), _COMPARE_RE),
     (("$",), _SHELL_TEST_RE),
     (("$",), _REVERSED_TEST_RE),
-    ((" to ",), _BARE_PAIR_RE),
+    ((" to",), _BARE_PAIR_RE),
     (("_equal",), _ASSERT_EQUAL_RE),
     (("when",), _CASE_WHEN_RE),
     (("option(",), _COMMANDER_RE),
@@ -4503,6 +4552,8 @@ def _file_kind(path: str) -> str:
         return "docker"
     if name == "makefile" or name.endswith(".mk"):
         return "make"
+    if name == "procfile" or name.startswith("procfile."):
+        return "procfile"
     if name.endswith((".yml", ".yaml")):
         return "yaml"
     rc = name.startswith(".") and name.endswith("rc")  # `.yarnrc`, `.fetchmailrc`
@@ -4520,6 +4571,18 @@ def _file_kind(path: str) -> str:
     if name.endswith(".sql"):
         return "sql"
     return "data" if name.endswith(_DATA_SUFFIXES) else ""
+
+
+#: A `Procfile` command line: `NAME=value` or `--password value` anywhere on it. The value
+#: runs to whitespace: a password holding `;`, `&` or a quote must not be cut there.
+_PROCFILE_RE = re.compile(
+    r"(?i)(?<![\w.-])(?P<flag>--?)?"
+    r"(?P<key>[\w.-]{0,40}?"
+    r"(?:pass(?:word|wd|phrase)|pass|pwd|secret|token|api[-_.]?key|auth[-_]?key"
+    rf"|(?:private|secret|access)[-_]?key|{_QUALIFIED_KEY})"
+    r"(?P<suffix>[\w.-]{0,40}?))"
+    r"(?:=|(?(flag)[ \t]+(?!-)|(?!)))(?P<value>(?![\"'$`<{\[*%])\S{6,1024})"
+)
 
 
 #: A whole key/value line. Unlike `UNQUOTED_SECRET_RE` the value runs to whitespace (no
@@ -4572,6 +4635,30 @@ def _opaque_key(value: str) -> bool:
     return _OPAQUE_KEY_RE.fullmatch(value) is not None
 
 
+#: `Winter2024(Summer99)`: a capitalised or number-ridden word around one bare token.
+_CALL_SHAPED_PASSWORD_RE = re.compile(
+    r"(?P<callee>(?=[A-Za-z]*\d)(?:[A-Z][A-Za-z0-9]*|[a-z]+\d{3,}[A-Za-z0-9]*))"
+    r"\((?P<args>[^()\"'.,_\s\[\]]{1,64})\)"
+)
+#: Functions and types whose name carries a number (`SHA256(x)`, `Base64Encode(x)`).
+_NUMBERED_NAME_RE = re.compile(
+    r"(?i)sha|md[245]|base\d\d|utf|hmac|crc|argon2|pbkdf2|x509|ipv[46]|oauth2|u?int\d|s3|ec2|i18n"
+)
+
+
+def _is_call(value: str) -> bool:
+    """Code calling a function (`get_password(name)`), not a password with parentheses."""
+    if not _CALL_VALUE_RE.fullmatch(value):
+        return False
+    m = _CALL_SHAPED_PASSWORD_RE.fullmatch(value)
+    return (
+        m is None
+        or _NUMBERED_NAME_RE.search(m["callee"]) is not None
+        or _CONTEXT_NAME_RE.search(m["args"]) is not None
+        or (m["args"].isalpha() and not re.search(r"\d{4}", m["callee"]))
+    )
+
+
 def _data_line_spans(text: str, kind: str) -> list[tuple[str, int, int]]:
     matches = []
     for m in _DATA_LINE_RE.finditer(text):
@@ -4586,7 +4673,7 @@ def _data_line_spans(text: str, kind: str) -> list[tuple[str, int, int]]:
             continue  # a recipe line is shell
         if kind in ("doc", "make") and not _END_OF_LINE_RE.match(text, m.end()):
             continue  # prose and code samples: only a value that ends its line
-        if kind == "doc" and _CALL_VALUE_RE.fullmatch(value.rstrip(";,")):
+        if kind == "doc" and _is_call(value.rstrip(";,")):
             continue
         if "routing_key" in m.group("key").lower() and not _opaque_key(value.rstrip(",;")):
             continue
@@ -4762,6 +4849,15 @@ def _config_spans(text: str, path: str) -> list[tuple[str, int, int]]:
             if (test is None or test(value)) and not _JSON_PLACEHOLDER_RE.match(value):
                 out.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
 
+    if kind == "procfile":
+        matches = [
+            m
+            for m in _PROCFILE_RE.finditer(text)
+            if _json_secret_value_ok(m["value"].rstrip(";&\"'"))
+        ]
+        for label, start, end in _unquoted_spans(text, matches):
+            out.append((label, start, start + len(text[start:end].rstrip(";&\"'"))))
+        return out
     if kind == "sql":
         add(_COLUMN_DEFAULT_RE, _cli_value_ok)
         return out + _copy_spans(text)

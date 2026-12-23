@@ -225,11 +225,43 @@ HOSTILE = {
     "decorated": 'password = r#"' * 800,
     "decorated_lines": 'x = L"abc"\n' * 800,
     "extra": "aes_key" * 1500,
+    "split_pairs": '"password" to\n' * 800,
+    "split_spaces": '"password"' + " " * 4000 + "to" + " " * 4000,
 }
 
 
 def test_a_secret_word_after_tokenizer_still_counts() -> None:
     assert FAKE not in redact_content(f'tokenization_secret = "{FAKE}"')[0]
+
+
+# A random value shaped like a camelCase name (`accessTokenV2`), and real such names.
+CAMEL_SHAPED = ["xlTrKqr" + "XzWdIz5", "pQzXvKrt" + "WqBnHj7", "jvGxQzk" + "RwXpMf42"]
+CAMEL_NAMES = ["accessTokenV2", "defaultArgumentValue1", "linuxArm64", "looksLikeUtf8"]
+CALLS = [
+    ('config.password "§"', "a.rb"),
+    ('client:set_password "§"', "a.lua"),
+    ('mapOf("password" to "§")', "a.kt"),
+]
+
+
+@pytest.mark.parametrize(("template", "path"), CALLS)
+def test_random_value_shaped_like_a_name_is_redacted(template: str, path: str) -> None:
+    for value in CAMEL_SHAPED:
+        assert value not in redact_content(template.replace("§", value), path=path)[0]
+    for name in CAMEL_NAMES:
+        text = template.replace("§", name)
+        assert redact_content(text, path=path)[0] == text
+
+
+@pytest.mark.parametrize(
+    "template",
+    ['mapOf("password" to\n "§")', 'mapOf("password"\n    to "§")', 'password to\n "§"'],
+)
+def test_pair_split_over_two_lines(template: str) -> None:
+    text = template.replace("§", FAKE)
+    out = redact_content(text)[0]
+    assert FAKE not in out
+    assert out.count("\n") == text.count("\n")
 
 
 def _cpu(text: str) -> float:
