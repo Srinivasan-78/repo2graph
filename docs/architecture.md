@@ -516,13 +516,13 @@ language has been exercised against real code".
 | **rust** | Tier 3 | **70 (B-)** | 90 (A-) | 75 (B-) | 55 (D) | 100 (A) | 56 (D) | 0 (F) | 42 funcs |
 | **ruby** | Tier 3 | **68 (C+)** | 90 (A-) | 45 (F) | 80 (B) | 80 (B) | 94 (A) | 0 (F) | 27 funcs |
 | **c** | Tier 3 | **60 (C)** | 75 (B-) | 60 (C) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 6 funcs |
-| **cpp** | Tier 3 | **60 (C)** | 75 (B-) | 60 (C) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 35 funcs |
+| **cpp** | Tier 3 | **60 (C)** | 75 (B-) | 60 (C) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 37 funcs |
 | **scala** | Tier 4 | **71 (B-)** | 90 (A-) | 75 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 5 funcs |
 | **swift** | Tier 4 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 16 funcs |
 | **objc** | Tier 4 | **67 (C+)** | 85 (B+) | 85 (B+) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 2 funcs |
 | **bash** | Tier 4 | **57 (D)** | 85 (B+) | 35 (F) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 4 funcs |
 | **hcl** | Tier 4 | **46 (F)** | 85 (B+) | 10 (F) | 55 (D) | 50 (D) | 56 (D) | 0 (F) | 4 funcs |
-| **lua** | Tier 4 | **43 (F)** | 85 (B+) | 45 (F) | 55 (D) | 0 (F) | 56 (D) | 0 (F) | 7 funcs |
+| **lua** | Tier 4 | **43 (F)** | 85 (B+) | 45 (F) | 55 (D) | 0 (F) | 56 (D) | 0 (F) | 9 funcs |
 <!-- END GENERATED: language-scorecard -->
 
 Regenerate with `python scripts/generate_language_scorecard.py`;

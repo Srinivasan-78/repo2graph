@@ -4298,6 +4298,17 @@ def _ruby_reasons(spans: Any, walk: _TestWalk) -> list[str]:
     ]
 
 
+def _lua_reasons(spans: Any) -> list[str]:
+    """Lua tests are blocks at file level, and `require` makes no import edge to find them by."""
+    lua = [p for p in spans if p.endswith(".lua") and not is_test_path(p.replace("\\", "/"))]
+    if not lua:
+        return []
+    return [
+        f"{len(lua)} Lua file(s) changed; a test that calls them from a block "
+        "(`it('..', function() .. end)`) has no edge"
+    ]
+
+
 def _uncalled_reasons(index: Any, walk: _TestWalk) -> list[str]:
     """Notes for reached code nothing in the graph calls: framework entry points and Go
     function values (whose same-package tests are selected by name)."""
@@ -4826,6 +4837,7 @@ def find_affected_tests(
         reasons += walk.fixture_reasons(conftests)
     reasons += _uncalled_reasons(index, walk)
     reasons += _ruby_reasons(spans, walk)
+    reasons += _lua_reasons(spans)
     reasons += url_reasons
     reasons += _unreferenced_reasons(index, walk, spans)
     if gone:

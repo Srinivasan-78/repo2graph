@@ -56,6 +56,9 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 #### Affected tests
 
+- A call through a Go interface or a C++ base class reaches every implementation, not only the one in
+  the caller's file, whose tests alone used to be selected. A Lua change always marks the selection
+  incomplete: tests written as blocks have no edge.
 - A CommonJS export of a function under its own name (`module.exports = {a}`, `exports.a = a`) no
   longer marks the selection incomplete, and `diff` is faster on large repositories.
 - `diff --affected-tests` marks the selection incomplete when it reaches a Rust trait method that has
@@ -150,6 +153,9 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 #### Call graph and symbols
 
+- Lua `self:m()` and `x:m()` are linked to `function T:m()`; they had no edge. A C++ virtual call
+  through a base pointer is no longer a certain call of one override. A header whose only C++ sign is
+  `struct T : Base` or a virtual member is parsed as C++, not C.
 - Java, Kotlin and Scala imports no longer bring a same-named nested type into reach, and `this.m()`
   next to `m()` links the base's `m`, not another class's. A Java method named like its class is
   linked.

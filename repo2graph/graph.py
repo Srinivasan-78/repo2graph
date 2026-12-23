@@ -3750,9 +3750,17 @@ class _CallResolver:
             types |= found
             borrowed = borrowed or far
         typed = self._members_of(types, callee, all_cands, rel)
-        if not typed and self.parsed[rel].lang == "cpp" and self._declares_virtual(types, callee):
-            # A pure virtual has no definition of its own: the subclasses' are what runs.
-            typed = [c for c in all_cands if self._is_subtype_member(c, types)]
+        if (
+            self.parsed[rel].lang == "cpp"
+            and not (typed and set(typed) & set(chosen))
+            and self._declares_virtual(types, callee)
+        ):
+            # Any subclass's may run: all of them, not the one that sits in this file. A pure
+            # virtual has no definition of its own.
+            subs = [c for c in all_cands if self._is_subtype_member(c, types)]
+            if set(chosen) <= set(subs):
+                return list(dict.fromkeys([*chosen, *typed, *subs])), borrowed
+            typed = typed or subs
         if not typed:
             return [], False
         fits = [c for c in chosen if c in typed or self._is_subtype_member(c, types)]
@@ -6038,9 +6046,9 @@ class _CallResolver:
         all_cands: list[str],
         pool: Container[str],
     ) -> list[str]:
-        """Methods of other files a JS/Python `x.m()` may as well mean as this file's `m`,
+        """Methods of other files a JS/Python/Go `x.m()` may as well mean as this file's `m`,
         when nothing says what `x` is."""
-        if self.parsed[rel].lang not in (*_JS_LANGS, "python") or not sites:
+        if self.parsed[rel].lang not in (*_JS_LANGS, "python", "go") or not sites:
             return []
         if any(cd.get("receiver") != "other" for cd in sites):
             return []
@@ -6388,6 +6396,16 @@ class _CallResolver:
     def _lua_modules(self) -> list[str]:
         return [rel for rel, pf in self.parsed.items() if pf.lang == "lua"]
 
+    @cached_property
+    def _lua_methods(self) -> dict[str, list[str]]:
+        """Method name -> every `function T:m` and `function T.m` of the Lua files."""
+        out: dict[str, list[str]] = {}
+        for rel in self._lua_modules:
+            for name in dict.fromkeys(s.name for s in self.parsed[rel].symbols):
+                if m := re.search(r"[.:](\w+)$", name):
+                    out.setdefault(m[1], []).extend(self.by_name_path.get((name, rel), ()))
+        return out
+
     def _lua_module(self, spec: str) -> str | None:
         stem = spec.replace(".", "/")
         ends = (f"{stem}.lua", f"{stem}/init.lua")
@@ -6454,6 +6472,13 @@ class _CallResolver:
         tables = {str(cd.get("lua_table") or "") for cd in sites}
         head = tables.pop() if len(tables) == 1 else ""
         name = callee.rpartition(":")[2]
+        if ":" in callee or head == "self":
+            # `x:m()` is recorded as written, and the method as `T:m`.
+            cands = cands or self._lua_methods.get(name, [])
+            table = re.split(r"[.:](?=\w+$)", sym.qualname)[0] if head == "self" else ""
+            for method in (f"{table}:{name}", f"{table}.{name}"):
+                if table and (found := self.by_name_path.get((method, rel))):
+                    return cands, (list(found), "same_class", 0, False), False
         requires, locals_ = self._lua_bindings(rel)
         params = re.search(
             r"function\b[^(\n]*\(([^)\n]*)\)", "\n".join(lines[sym.start_line - 1 : sym.start_line])
