@@ -107,6 +107,7 @@ makes keeping it current a release-blocking step rather than a good intention.
   writes there are skipped.
 - A test file that `--include` rescued from an excluded folder is no longer reported as left out of
   the index, and a build's own lock file no longer counts as a skipped dotfile.
+- A killed or interrupted build no longer leaves parse workers running. They waited forever and held the build's error stream open, so a script capturing its output hung.
 - On a busy or slow machine, local git calls no longer give up after 5 seconds and report an unreadable git config, no provenance or an unknown index state.
 - Files with Windows line ends no longer lose the type of a Ruby memoising reader, and a file with thousands of Kotlin, Java or Scala imports builds in linear time.
 - An output name the filesystem rejects (such as `a<b` on Windows) is reported at once instead of
