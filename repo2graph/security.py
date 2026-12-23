@@ -191,7 +191,7 @@ SECRET_WORD_RE = re.compile(r"[a-z0-9]+")
 _QUALIFIED_KEY = (
     r"(?-i:(?<![a-z])|(?=[A-Z]))(?:server|jwt|api|secret|private|signing|master|encryption"
     r"|access|client|app|auth|account|license|webhook|hmac|session|admin|root|service)"
-    r"[-_]?keys?(?-i:(?![a-z]))"
+    r"[-_.]?keys?(?-i:(?![a-z]))"
 )
 
 # Field names whose *value* is a credential whatever it looks like.
@@ -885,13 +885,17 @@ CLI_SECRET_RES = tuple(
         # `<Pass encoding="base64">X</Pass>`, WS-Security `<wsse:Password Type=...>`,
         # Windows unattend `<AdministratorPassword><Value>X</Value>`, pretty-printed or CDATA.
         r"(?i)<(?P<tag>[\w:.-]{0,40}(?:password|passphrase|passwd|(?<![a-z])pass|pwd|secret|token"
-        r"|api[-_]?key|(?:access|secret|private)[-_]?key|(?:store|key)[-_]?pass))(?:[ \t][^<>]{0,300})?>"
+        r"|api[-_]?key|(?:access|secret|private)[-_]?key|(?:store|key)[-_]?pass|"
+        + _QUALIFIED_KEY
+        + r"))(?:[ \t][^<>]{0,300})?>"
         r"\s*(?:<value>\s*)?(?:<!\[CDATA\[)?(?P<value>[^<\s]{6,1024}?)(?:\]\]>)?\s*(?:</value>|</(?P=tag)>)",
         # `persistence.xml`: `<property name="...password" value="X"/>` or `>X</property>`;
         # .NET `<add key="DbPassword" value="X" />`, `<entry key="db.password">X</entry>`.
         # Also phpunit `<env name=...>`, Tomcat `<Environment>`/`<Parameter>`, `<param>`, `<server>`.
         r"""(?i)<(?:property|add|entry|item|env|environment|parameter|param|server)\b[^>]{0,200}?"""
-        r"""\b(?:name|key)=["'][\w.:-]{0,80}?(?:password|passwd|secret|token|api[-_. ]?key|(?:secret|encryption|signing|private|master|access)[-_. ]?key)["']"""
+        r"""\b(?:name|key)=["'][\w.:-]{0,80}?(?:password|passwd|secret|token|api[-_. ]?key|(?:secret|encryption|signing|private|master|access)[-_. ]?key|"""
+        + _QUALIFIED_KEY
+        + r""")["']"""
         r"""(?:[^>]{0,200}?\bvalue=["'](?P<value>[^"'\n]{6,1024})["']|[ \t]*>(?P<body>[^<\s]{6,1024})<)""",
         # `props.setProperty("password", "X")`, `props.put("password", "X")`, a header
         # (`Headers.Add("X-Api-Key", "X")`), `SetEnvironmentVariable("DB_PASSWORD", "X")`.
@@ -1132,9 +1136,13 @@ CLI_SECRET_RES = tuple(
         r"""[\w.-]{0,40}):[ \t]*[|>][-+]?[ \t]*\r?\n(?P=ind)[ \t]+(?P<value>\S{6,4096})[ \t]*\r?$""",
         # .NET `<add value="X" key="ApiKey"/>` (value first), and `<setting name="ApiToken"><value>X</value>`.
         r"""(?i)<(?:add|entry|item)\b[^>]{0,200}?\bvalue=["'](?P<value>[^"'\n]{6,1024})["'][^>]{0,200}?\bkey=["']"""
-        r"""[\w.:-]{0,80}?(?:password|passwd|secret|token|api[-_. ]?key|(?:secret|encryption|signing|private|master|access)[-_. ]?key)["']""",
+        r"""[\w.:-]{0,80}?(?:password|passwd|secret|token|api[-_. ]?key|(?:secret|encryption|signing|private|master|access)[-_. ]?key|"""
+        + _QUALIFIED_KEY
+        + r""")["']""",
         r"""(?i)<setting\b[^>]{0,200}?\bname=["'][\w.:-]{0,80}?"""
-        r"""(?:password|passwd|secret|token|api[-_. ]?key|(?:secret|encryption|signing|private|master|access)[-_. ]?key)["']"""
+        r"""(?:password|passwd|secret|token|api[-_. ]?key|(?:secret|encryption|signing|private|master|access)[-_. ]?key|"""
+        + _QUALIFIED_KEY
+        + r""")["']"""
         r"""[^>]{0,200}>\s*<value>(?P<value>[^<\s]{6,1024})</value>""",
         # A quoted key assigned a quoted value: PowerShell `@{ 'X-Api-Key' = 'X' }`, Lua `["token"] = "X"`.
         r"""(?i)(?P<kq>["'])(?P<name>[\w.-]{0,40}?(?:password|passwd|secret|token|api[-_. ]?key|subscription[-_]key"""
@@ -1144,23 +1152,33 @@ CLI_SECRET_RES = tuple(
         r""""(?P<value>[^"\s]{6,1024})\"""",
         # Android `res/values/strings.xml`: `<string name="weather_api_key">X</string>`.
         r"""(?i)<string\b[^>]{0,200}?\bname=["'](?P<name>[\w.-]{0,80}?(?:password|secret|token|api[-_. ]?key"""
-        r"""|client[-_]?key|maps?[-_]?key)[\w.-]{0,40})["'][^>]{0,100}>(?P<value>[^<\s]{6,1024})</string>""",
+        r"""|client[-_]?key|maps?[-_]?key|"""
+        + _QUALIFIED_KEY
+        + r""")[\w.-]{0,40})["'][^>]{0,100}>(?P<value>[^<\s]{6,1024})</string>""",
         # AndroidManifest `<meta-data android:name="com.x.API_KEY" android:value="X"/>`.
-        r"""(?i)android:name=["'](?P<name>[\w.-]{0,120}?(?:password|secret|token|api[-_. ]?key)[\w.-]{0,40})["']"""
+        r"""(?i)android:name=["'](?P<name>[\w.-]{0,120}?(?:password|secret|token|api[-_. ]?key|"""
+        + _QUALIFIED_KEY
+        + r""")[\w.-]{0,40})["']"""
         r"""[^>]{0,200}?android:value=["'](?P<value>[^"'\s]{6,1024})["']""",
         # iOS `Info.plist`: `<key>WEATHER_API_KEY</key>` / `<string>X</string>`.
-        r"""(?i)<key>(?P<name>[\w.-]{0,80}?(?:password|secret|token|api[-_. ]?key)[\w.-]{0,40})</key>\s*"""
+        r"""(?i)<key>(?P<name>[\w.-]{0,80}?(?:password|secret|token|api[-_. ]?key|"""
+        + _QUALIFIED_KEY
+        + r""")[\w.-]{0,40})</key>\s*"""
         r"""<(?P<el>string|data)>\s*(?P<value>[^<\s]{6,1024})\s*</(?P=el)>""",
         # Gradle `buildConfigField("String", "API_KEY", "\"X\"")`, call or command form.
         r"""\bbuildConfigField[ \t]*\(?[ \t]*["']String["'][ \t]*,[ \t]*["'](?P<name>[\w.]{0,80}?"""
         r"""(?i:key|secret|token|password)[\w.]{0,40})["'][ \t]*,[ \t]*["'](?:\\?["'])?(?P<value>[^"'\\\s]{6,1024})""",
         # Java EE `web.xml`: `<param-name>db.password</param-name><param-value>X</param-value>`,
         # `<env-entry-name>` / `<env-entry-value>`.
-        r"""(?i)<(?P<tag>[\w-]{0,30})-?name>[ \t]*(?P<name>[\w.:-]{0,80}?(?:password|passwd|secret|token|api[-_. ]?key|(?:secret|encryption|signing|private|master|access)[-_. ]?key)[\w.:-]{0,40})[ \t]*"""
+        r"""(?i)<(?P<tag>[\w-]{0,30})-?name>[ \t]*(?P<name>[\w.:-]{0,80}?(?:password|passwd|secret|token|api[-_. ]?key|(?:secret|encryption|signing|private|master|access)[-_. ]?key|"""
+        + _QUALIFIED_KEY
+        + r""")[\w.:-]{0,40})[ \t]*"""
         r"""</(?P=tag)-?name>\s*<(?P=tag)-?value>[ \t]*(?P<value>[^<\s]{6,1024})[ \t]*<""",
         # Any element: `<environmentVariable name="API_KEY" value="X"/>`, `<Setting Name=...
         # Value=...>`, `<input name="api_key" type="hidden" value="X">`.
-        r"""(?i)<[\w:.-]{1,60}\b[^>]{0,200}?\bname=["'](?P<name>[\w.:-]{0,80}?(?:password|passwd|secret|token|api[-_. ]?key|(?:secret|encryption|signing|private|master|access)[-_. ]?key)[\w.:-]{0,40})["']"""
+        r"""(?i)<[\w:.-]{1,60}\b[^>]{0,200}?\bname=["'](?P<name>[\w.:-]{0,80}?(?:password|passwd|secret|token|api[-_. ]?key|(?:secret|encryption|signing|private|master|access)[-_. ]?key|"""
+        + _QUALIFIED_KEY
+        + r""")[\w.:-]{0,40})["']"""
         r"""[^>]{0,200}?\b(?:default)?value=\{?["'`](?P<value>[^"'`\n]{6,1024})["'`]""",
         # `<input type="password" defaultValue={"X"}>`, the type before or after the value.
         r"""(?i)<input\b(?:[^<>]|=>){0,200}?\btype=\{?["']password["'](?:[^<>]|=>){0,200}?"""
@@ -1168,7 +1186,9 @@ CLI_SECRET_RES = tuple(
         r"""(?i)<input\b(?:[^<>]|=>){0,200}?\b(?:default)?value=\{?["'`](?P<value>[^"'`\n]{6,1024})["'`]"""
         r"""\}?(?=(?:[^<>]|=>){0,200}?\btype=\{?["']password["'])""",
         # `<meta name="api-key" content="X">`; no space in X, so a description is not one.
-        r"""(?i)<meta\b[^>]{0,200}?\b(?:name|property)=["'][\w.:-]{0,80}?(?:password|secret|token|api[-_. ]?key)"""
+        r"""(?i)<meta\b[^>]{0,200}?\b(?:name|property)=["'][\w.:-]{0,80}?(?:password|secret|token|api[-_. ]?key|"""
+        + _QUALIFIED_KEY
+        + r""")"""
         r"""[\w.:-]{0,40}["'][^>]{0,200}?\bcontent=["'](?P<value>[^"'\s]{6,1024})["']""",
         # A Gmail app password, whose spaces the assignment rules stop at:
         # `EMAIL_HOST_PASSWORD = 'xkqz plmw rtyb vncd'`.
@@ -2469,7 +2489,9 @@ def _cli_name_ok(groups: dict[str, str | None]) -> bool:
     if flag := groups.get("flag"):
         if _NOT_SECRET_FLAG_RE.search(flag) or _CLI_NAME_NOT_SECRET_RE.search(flag):
             return False
-        return any(_SECRET_FLAG_PART_RE.fullmatch(part) for part in re.split(r"[-_]", flag))
+        return bool(re.search(_QUALIFIED_KEY, flag, re.I)) or any(
+            _SECRET_FLAG_PART_RE.fullmatch(part) for part in re.split(r"[-_]", flag)
+        )
     if var := groups.get("var") or groups.get("var2") or groups.get("var3"):
         return _secret_var(var)
     # `variable "secret_name"`, `${OAUTH_TOKEN_URI:...}`, `'password_reset' =>`
@@ -2919,7 +2941,8 @@ _CONTEXT_HEADER_RE = re.compile(
 )
 #: Spring XML: `<property name="password">` then `<value>X</value>`.
 _CONTEXT_XML_RE = re.compile(
-    r"""(?i)<property\b[^<>]{0,200}?\bname=["'][\w.:-]{0,80}?(?:password|passwd|secret|token|api[-_.]?key)"""
+    r"""(?i)<property\b[^<>]{0,200}?\bname=["'][\w.:-]{0,80}?(?:password|passwd|secret|token|api[-_.]?key"""
+    rf"""|{_QUALIFIED_KEY})"""
     r"""[\w.:-]{0,40}["'][^<>]{0,200}>\s{0,80}<value>(?P<value>[^<\s]{6,512})</value>"""
 )
 #: The literal is a log or error message, not a value.
@@ -3415,13 +3438,21 @@ _DEFINE_RE = re.compile(
 )
 
 
+#: Secret words only a `#define` needs: `_SECRET_NAME_RE` lacks them. `_AUTH` only as the ending.
+_DEFINE_NAME_RE = re.compile(r"(?i)(?<![a-z])(?:psk|salt|pepper)(?![a-z])|_auth$")
+
+
 def _define_spans(text: str) -> list[tuple[str, int, int]]:
     """C/C++/Arduino `#define NAME value` is an assignment."""
     out = []
     for m in _DEFINE_RE.finditer(text) if "define" in text else ():
         group = "quoted" if m["quoted"] is not None else "bare"
         value = m[group]
-        if not value or not _secret_name(m["name"]) or not _cli_value_ok(value):
+        name = m["name"]
+        named = _secret_name(name) or bool(
+            _DEFINE_NAME_RE.search(name) and not _CLI_NAME_NOT_SECRET_RE.search(name)
+        )
+        if not value or not named or not _cli_value_ok(value):
             continue
         # Unquoted: not a number, another constant or a type (`int32_t`).
         if group == "bare" and (
@@ -3444,6 +3475,28 @@ _HCL_SECRET_ATTR_RE = re.compile(
 )
 
 
+#: A `kubernetes_secret` map's opening, a string (a key when `=`/`:` follows), a comment, a brace.
+_HCL_MAP_TOKEN_RE = re.compile(
+    r"""(?m)(?P<open>^[ \t]*(?:data|string_data|binary_data)[ \t]*=[ \t]*\{)"""
+    r"""|(?<!\\)"(?P<value>(?:\\.|[^"\\\n])*)"(?P<key>[ \t]*[=:](?!=))?"""
+    r"""|\#[^\n]*|//[^\n]*|(?P<brace>[{}])"""
+)
+
+
+def _hcl_map_spans(text: str, start: int, end: int) -> list[tuple[str, int, int]]:
+    """Every literal value in a `data`/`string_data`/`binary_data` map: all of them are secrets."""
+    out: list[tuple[str, int, int]] = []
+    depth = 0
+    for t in _HCL_MAP_TOKEN_RE.finditer(text, start, end):
+        if t["open"]:
+            depth += 1
+        elif depth and t["brace"]:
+            depth += 1 if t["brace"] == "{" else -1
+        elif depth and not t["key"] and t["value"] and not t["value"].startswith("${"):
+            out.append(("CREDENTIAL_ASSIGNMENT", *t.span("value")))
+    return out
+
+
 def _hcl_spans(text: str) -> list[tuple[str, int, int]]:
     """A secret-holding Terraform block's value attributes, whatever lies between."""
     heads = list(_HCL_BLOCK_RE.finditer(text))
@@ -3453,7 +3506,10 @@ def _hcl_spans(text: str) -> list[tuple[str, int, int]]:
             continue
         limit = heads[i + 1].start() if i + 1 < len(heads) else len(text)
         end = text.find(f"\n{m['indent']}}}", m.end(), limit)
-        for a in _HCL_SECRET_ATTR_RE.finditer(text, m.end(), limit if end < 0 else end):
+        end = limit if end < 0 else end
+        if m["type"].startswith("kubernetes_secret"):
+            out += _hcl_map_spans(text, m.end(), end)
+        for a in _HCL_SECRET_ATTR_RE.finditer(text, m.end(), end):
             if a["value"] and _cli_value_ok(a["value"]):
                 out.append(("CREDENTIAL_ASSIGNMENT", *a.span("value")))
     return out
@@ -3464,9 +3520,18 @@ _JWT_TOKEN_RE = re.compile(rf"{_CONTEXT_STRING_RE.pattern}|[\[\](){{}},]")
 _JWT_REACH = 2000
 
 
-def _second_argument(text: str, start: int) -> tuple[int, int] | None:
-    """The span of the second positional argument of the call whose `(` ends at `start`."""
-    depth, first = 0, -1
+#: A string (kept) or a comment (blanked): an apostrophe in a comment opens no string.
+_JWT_COMMENT_RE = re.compile(
+    rf"(?P<keep>{_CONTEXT_STRING_RE.pattern.replace('?P<d>', '?:').replace('?P<s>', '?:').replace('?P<b>', '?:')})"
+    r"|//[^\n]*+|/\*(?:[^*]++|\*(?!/))*+(?:\*/)?|\#[^\n]*+"
+)
+_JWT_KEY_KEYWORD_RE = re.compile(r"\s*+key\s*+=(?!=)")
+
+
+def _call_arguments(text: str, start: int) -> list[tuple[int, int]]:
+    """The argument spans of the call whose `(` ends at `start`, as far as they close."""
+    depth, first = 0, start
+    args: list[tuple[int, int]] = []
     for m in _JWT_TOKEN_RE.finditer(text, start, start + _JWT_REACH):
         c = m[0]
         if c in ("(", "[", "{"):
@@ -3476,41 +3541,56 @@ def _second_argument(text: str, start: int) -> tuple[int, int] | None:
         elif c in (")", "]", "}") and depth:
             depth -= 1
         elif c in (",", ")") and not depth:
-            if first >= 0:
-                return first, m.start()
-            if c == ")":
+            args.append((first, m.start()))
+            if c == ")" or len(args) > 8:
                 break
             first = m.end()
-    return None
+    return args
 
 
 def _jwt_spans(text: str) -> list[tuple[str, int, int]]:
-    """A literal signing secret, however the payload before it is written."""
-    out = []
-    for call in _JWT_CALL_RE.finditer(text):
-        span = _second_argument(text, call.end())
-        if span is None:
-            continue
-        arg = text[span[0] : span[1]]
-        at = span[0] + len(arg) - len(arg.lstrip())
-        m = _CONTEXT_STRING_RE.match(text, at + (text[at : at + 1] in ("b", "r")), span[1])
-        if not m or text[m.end() : span[1]].strip() or m.lastgroup is None:
-            continue
-        value = m[m.lastgroup]
-        if (
-            len(value) >= 4
-            and not value.startswith(("$", "%", "<"))
-            and "${" not in value
-            and not _JSON_PLACEHOLDER_RE.match(value)
-            and not re.fullmatch(r"(?i)(?:hs|rs|es|ps)\d{3}|utf-?8|base64", value)
-        ):
-            out.append(("CREDENTIAL_ASSIGNMENT", *m.span(m.lastgroup)))
-    return out
+    """A literal signing secret (second argument, or `key=`), however the payload is written."""
+    calls = [call.end() for call in _JWT_CALL_RE.finditer(text)]
+    views = [text]
+    # Blanked copy, offsets kept. The text itself is read too: `//` is division in Python.
+    if calls and ("//" in text or "/*" in text or "#" in text):
+        views.append(_JWT_COMMENT_RE.sub(lambda m: m["keep"] or " " * len(m[0]), text))
+    out: set[tuple[str, int, int]] = set()
+    for view in views:
+        for start in calls:
+            if view[start - 1] != "(":
+                continue  # the call itself sits in a comment: the raw text reads it
+            for i, span in enumerate(_call_arguments(view, start)):
+                keyword = _JWT_KEY_KEYWORD_RE.match(view, *span)
+                if not keyword and i != 1:
+                    continue
+                at = keyword.end() if keyword else span[0]
+                arg = view[at : span[1]]
+                at += len(arg) - len(arg.lstrip())
+                m = _CONTEXT_STRING_RE.match(view, at + (view[at : at + 1] in ("b", "r")), span[1])
+                if not m or view[m.end() : span[1]].strip() or m.lastgroup is None:
+                    continue
+                value = m[m.lastgroup]
+                if (
+                    len(value) >= 4
+                    and not value.startswith(("$", "%", "<"))
+                    and "${" not in value
+                    and not _JSON_PLACEHOLDER_RE.match(value)
+                    and not re.fullmatch(r"(?i)(?:hs|rs|es|ps)\d{3}|utf-?8|base64", value)
+                ):
+                    out.add(("CREDENTIAL_ASSIGNMENT", *m.span(m.lastgroup)))
+    return sorted(out)
 
 
 #: A shell command with its `\` or PowerShell backtick continuation lines.
 _COMMAND_RE = re.compile(r"(?m)^(?:[^\n]*[\\`]\r?\n){0,30}[^\n]*")
-_SECRET_VERB_RE = re.compile(r"(?i)\b(?:secrets?|keyvault|secretsmanager)\b|\bvault[ \t]+kv\b")
+_SECRET_VERB_RE = re.compile(
+    r"(?i)\b(?:secrets?|keyvault|secretsmanager)\b|\bvault[ \t]+(?:kv|write)\b"
+)
+#: A command whose `name=value` words are the secrets it stores.
+_SECRET_PAIRS_RE = re.compile(
+    r"\bvault[ \t]+(?:kv[ \t]+(?:put|patch)|write)\b|\bsecrets[ \t]+set\b"
+)
 _WORD = r"""(?:"(?P<dq>(?:\\.|[^"\\\n])*)"|'(?P<sq>[^'\n]*)'|(?P<bare>[^\s"'`|;&<>]++))"""
 _SECRET_VALUE_FLAG_RE = re.compile(
     r"""(?<![\w-])--(?:value|secret-string|from-literal(?:[ \t]*=[ \t]*|[ \t]+)["']?[\w.-]+)"""
@@ -3536,7 +3616,7 @@ def _command_spans(text: str, folded: str) -> list[tuple[str, int, int]]:
     """Values handed to a secret manager's command (`az keyvault secret set --value X`,
     `vault kv put p k=v`) and `npm config set <...authToken> X`."""
     out: list[tuple[str, int, int]] = []
-    if not any(n in folded for n in ("secret", "keyvault", "vault", "config")):
+    if not any(n in folded for n in ("secret", "keyvault", "vault", "config", "put-parameter")):
         return out
     for command in _COMMAND_RE.finditer(text):
         a, b = command.span()
@@ -3545,11 +3625,14 @@ def _command_spans(text: str, folded: str) -> list[tuple[str, int, int]]:
                 _CLI_NAME_NOT_SECRET_RE.search(m["name"]) or _NOT_SECRET_FLAG_RE.search(m["name"])
             ):
                 out += _word_span(m)
-        if not _SECRET_VERB_RE.search(text, a, b):
+        secure_parameter = (  # SSM stores it encrypted: the value is a secret
+            text.find("put-parameter", a, b) >= 0 and text.find("SecureString", a, b) >= 0
+        )
+        if not (secure_parameter or _SECRET_VERB_RE.search(text, a, b)):
             continue
         for m in _SECRET_VALUE_FLAG_RE.finditer(text, a, b):
             out += _word_span(m)
-        if put := re.compile(r"\bvault[ \t]+kv[ \t]+(?:put|patch)\b").search(text, a, b):
+        if put := _SECRET_PAIRS_RE.search(text, a, b):
             for m in _VAULT_PAIR_RE.finditer(text, put.end(), b):
                 out += _word_span(m)
     return out
