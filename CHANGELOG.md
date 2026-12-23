@@ -39,7 +39,7 @@ makes keeping it current a release-blocking step rather than a good intention.
   package-level declarations and unambiguous pytest fixtures count as scope; a `self.m()` that only an external
   base can supply is 0.5. Without go.mod, a Go standard-library import links no repo folder.
 - A member call on a receiver whose type is unknown (`x.m()` where nothing declares, constructs or imports `x`'s type) that matches a single repo method by name is now `confidence: 0.5` with `ambiguous: true`, not 1.0: confidence 1.0 means the target is certain. `rag` (default `--min-conf 1.0`) no longer expands through such edges; pass `--min-conf 0.5` to include them. `diff --affected-tests` still walks them. A declared or constructed receiver type now wins over a same-file or same-class method of another type.
-- Methods are `kind: "method"` in every language but Lua; Python, Swift and Kotlin methods used to be
+- Methods are `kind: "method"` in every language but Lua, and interface or trait member signatures `kind: "method_signature"`; Python, Swift and Kotlin methods used to be
   `function`. The parse cache format changes, so the first build after upgrading reparses.
 - Pack blocks are grouped by file in the order their files were first picked, not sorted by path,
   so the best match leads instead of `CHANGELOG.md` or an unrelated module header.
@@ -58,6 +58,77 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- `repo_read` no longer redacts its own cite header for files named like secrets (`password.py:120-124`).
+- MCP reports an index lacking `nodes.jsonl` or `edges.jsonl`, or holding damaged files, with the rebuild
+  command instead of a traceback or an internal error. A missing or damaged manifest is no longer called
+  a foreign index.
+- Unreadable or over-long paths, and index files holding the wrong JSON shape, give a one-line error
+  instead of a traceback.
+- `repo_neighbours` shows both directions of a mutual call, and paged replies label rows as unpaged ones do.
+- `diff --affected-tests` with a mistyped index directory is an error.
+- `repo_blast_radius` also lists tests, pytest fixture users, injectors, routes, readers, writers, type
+  references and related models, and gives each row's confidence.
+- `--git-history` on a subdirectory of a checkout uses that directory's own paths (it gave other files'
+  co-change edges and authors), and names holding quotes keep their history.
+- A shallow clone's boundary commits no longer count as having written every file; the build warns.
+- `--scip` matches a definition on the line of the name, so annotated and multi-line declarations resolve.
+- A garbled or cut-off LLM or Neo4j reply, a model that cannot load or encode, and a refused `github` ref or
+  output directory are one-line errors instead of tracebacks.
+- An answer the provider cut off (length limit, mid-stream error, stream ending early) exits with status 3,
+  and is no longer used for HyDE or answer verification.
+- `build --watch` reports a failed rebuild and keeps watching.
+- File and symbol names render as written in the generated Markdown.
+- Credentials in `OLLAMA_HOST`, `GITHUB_SERVER_URL` or a Neo4j URI are refused without being printed, and are
+  removed from the recorded remote URL.
+- A clean subdirectory holding its own index is no longer recorded as dirty.
+- A repository nested a thousand directories deep no longer fails `build` with `RecursionError`; neither does removing such a clone, or `diff --affected-tests` over an equally long chain of test helpers.
+- Lines and files made to defeat a pattern (long runs of quotes, spaces, `by`, unclosed `/*`) are read once instead of once per character, in import, config and declaration parsing.
+- `index-status` names the index in its `doctor` hint, and a path holding a backslash is quoted in printed commands outside Windows.
+- `doctor` and `index-status` report a deleted `nodes.jsonl` even when its checksum entry is gone too, and a build without `jsonl` re-checks under the lock before removing one.
+- MCP: `--secret-keyword` hides a matching directory node, and `stats.json` drops a hub the held index does not know.
+- A whole line that exactly fills a chunk is no longer marked as cut; a split caller whose joined body is too big still shows its declaring part.
+
+- Redaction now catches many more secrets written in source code: vendor tokens recognised by
+  their own prefix with no name beside them; `"password" to`/`->` pairs; UUID secrets in
+  comparisons and arguments; calls without parentheses; raw, triple-quoted and other decorated
+  literals; comparisons and assertions; annotation values, column defaults and getter bodies; and
+  names such as `aes_key` or `mnemonic`. Tokenizer settings and dotted reads like
+  `settings.API_KEY_V2` are no longer redacted.
+- Redaction now reads config, infrastructure, data and document files by their format. An unquoted
+  value in a line-based file runs to the next space, so a password holding `;`, `&`, parentheses or
+  quotes is no longer cut or missed (shell scripts and code are unchanged). Quoted keys with unquoted
+  values, `curl -u` passwords containing `@`, separator-less directives, CSV, `COPY`, column
+  `DEFAULT` and RST table values, children of a `credentials:` mapping, digit-only passwords and more
+  secret names are covered, and vault password, API key, token, `shadow` and `.yarnrc` files are no
+  longer indexed. Secret-store references, relative paths and `%env()%` placeholders are now left as
+  written. A `routing_key` is redacted only when it is one random token, so AMQP topic names
+  stay visible. `Procfile` commands, a password shaped like a call in documents, random values that
+  look like camelCase names and `"password" to` pairs split over lines are covered, and a redacted
+  value in a `{...}` or `[...]` list no longer takes the closing bracket with it.
+- GitHub Action: a set input is passed to the CLI even at its default, so it beats the repo's
+  config file, and `limit-policy: fail` (the default) now fails on a truncated index. `git-history`,
+  `secret-policy` and `max-call-candidates` default to blank; blank `secret-policy` still redacts
+  unless the config file asks for the stricter `exclude-file`.
+- GitHub Action: `incremental: true` with `repo:` no longer fails the build; it is ignored with a notice.
+- VS Code extension: build and status commands act on the folder the view shows; unsaved edits are
+  noted; a removed workspace folder's server is stopped; Index Status reports an incomplete or
+  damaged index.
+- `USES_FIXTURE` edges are listed in `manifest.json`, followed by `repo_path_between` when named, and
+  shown by `repo_neighbours`. Both MCP tools now cover the reference and framework edge types too.
+  Default retrieval still does not follow `USES_FIXTURE`.
+- The npm launcher's README states its version pin.
+- `diff --affected-tests` no longer silently misses tests for code run through a value, an instance
+  or an attribute: a callback or class held where nothing calls it by name (decorator arguments,
+  lists of classes, module-level instances, class bodies) is followed until a caller is found, an
+  edited class attribute selects the code reading it, and an edited protocol method such as
+  `__repr__` marks the selection incomplete. More selections are marked incomplete and more test
+  files are selected than before.
+- `diff --affected-tests` follows a JS/TS file that exports a name it imported to that file's
+  importers, and no longer counts a guessed caller as knowing who calls a Go standard-library
+  interface method such as `Unwrap`.
+- A Python function-local import with the enclosing function's name (`def pager(): from ._impl
+  import pager`) now links the call to the import, and no longer breaks calls to `pkg.pager()`.
+
 - The per-file parse budget (`--parse-timeout`) now counts CPU time, so a loaded machine no longer
   drops ordinary files and builds a different graph; a parse stuck without using the CPU is
   still stopped after 30 times the budget (at least 60 s).
@@ -70,6 +141,10 @@ makes keeping it current a release-blocking step rather than a good intention.
   JSON config during affected-test selection, no longer raise.
 - VS Code extension: rows for external modules are plain text instead of links that only warned, and a late reply no longer replaces the message for the file now in the editor. Docs and the CLI help now say Django `urlpatterns` routes get `ROUTES_TO` edges, and the environment variable table, the MCP `kind` filter and the module table are corrected.
 - `diff --affected-tests` no longer selects every reader of a class when only the inside of one of its methods changed, and it now follows a module-level call through a longer dotted path (`app.u.build_table()`) and a Rust associated constant initialised by a call. It also no longer misses the tests reading a field deleted beside an edited method, a PHP class constant read from the same namespace without a `use`, or an edited Rust associated constant.
+- A name now binds only what the source can reach. A bare call no longer links to a method or nested type of an unrelated class, to another file's `static`, `private` or unexported symbol, or to a repository symbol that shares its name with an explicitly imported external one (Java, Kotlin, Scala, C#, Rust, C++, PHP, JS/TS and Ruby `Ext::X`); where an unseen base or import could still provide it, the edge is kept at low confidence. A declared receiver type now picks its own method over same-named ones, inherited calls resolve under bases with common names such as `Base` in C#, Scala and Swift, and Scala `new X()` and Kotlin `import a.b as c` calls now have edges.
+- A bare Go call now binds to the caller's own package (or a dot import), never to a same-named function of an imported package, so editing it selects its tests. Likewise a Swift module's and a C++ namespace's own declaration wins over an imported one, and a Java, Kotlin or C# `Foo.bar()` picks the `Foo` imported by name or else the one in its own package.
+- Typed and qualified receivers narrow the candidates in PHP and Ruby and after Java `instanceof`; a PHP, Ruby or JS name bound to an external module no longer lands on a repository namesake, also through a subclass of an external base.
+- Calls that had lost their edge or confidence are back: Scala package object members, imported Kotlin extension functions, extensions of external types, Kotlin and Java classes with private members, Swift `.member()` calls, C# `a?.M()` and methods of same-named generic classes.
 - Secrets passed by position are now redacted: passwords typed into password fields in UI tests, literals given to password hashing and verification calls, HMAC keys (Go, PHP, Ruby, Python, .NET, Rust), `create_user`, Firebase sign-in and LDAP bind passwords, and the .NET and Ruby forms of an SSM `SecureString` parameter.
 - Secret redaction now covers C, Arduino and Go array declarations of password and pre-shared-key names, Jenkins parameter defaults, the Jinja default fallback under a secret key, SSM SecureString values written through the SDK (including Java-style builders, and calls with a nested `Tags` object) and kubernetes_secret maps wrapped in a function call. A long unbroken run of dotted key names no longer takes seconds per few kilobytes to scan.
 - `diff --affected-tests` no longer silently misses three changes. A change that reaches a Go
@@ -84,6 +159,11 @@ makes keeping it current a release-blocking step rather than a good intention.
   `Billing::Invoice.build`) now picks the one it names, the parts of a C# `partial` class are one
   class, a Kotlin explicit import beats a wildcard, and Ruby `JSON.parse` or `YAML.generate` reach
   no repository method.
+- Which names a function declares (Go, Rust, Kotlin, Swift, Scala, C, C++, C#) is now read off
+  the syntax tree at parse time instead of its text, so a type named in a pattern or function type
+  (`is Circle -> Circle(..)`, `(Item) -> Unit`) keeps its constructor edge, a `for`/`if` header
+  binding ends with its block, and large functions no longer take quadratic time. A Rust turbofish
+  call inside a macro (`Stack::<u8>::new()`) keeps its type.
 - A PHP `use A\B\Model as BaseModel` base is found by the namespace its file declares, so PSR-4
   layouts keep certain `$this->` calls. A Rust `self.m()` sees the trait defaults of the type's other
   `impl` blocks. Without go.mod, an in-repo import such as `myproj/util` links its package again,

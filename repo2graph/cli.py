@@ -202,7 +202,7 @@ def _explicit_dests(
 
 # Commands that only read an index: run from a subdirectory, they find the
 # repo's `.r2g` the way git finds `.git`. `build` still writes where it is told.
-# Every edge type a graph can hold (viz.EDGE_TYPES + REFERENCE_ + FRAMEWORK_ + USES_FIXTURE);
+# Every edge type a graph can hold (viz.EDGE_TYPES + REFERENCE_ + FRAMEWORK_);
 # kept inline so the parser stays import-light. test_rag_edge_type_choices guards drift.
 RAG_EDGE_TYPES = (
     "CALLS",
@@ -222,6 +222,10 @@ RAG_EDGE_TYPES = (
     "WRITES",
 )
 _READS_INDEX = frozenset({"query", "rag", "embed", "map", "stats", "index-status", "explain"})
+
+
+#: The commands that read an index, so a failure in one may be the index's fault.
+_DAMAGE_CHECKED = _READS_INDEX | {"diff", "doctor", "bug-report"}
 
 
 def _nearest_index(start: Path) -> str | None:
@@ -671,7 +675,8 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
         type=str.upper,
         choices=RAG_EDGE_TYPES,
         help="follow only this edge type (CALLS, IMPORTS, INHERITS, DEFINES, CO_CHANGE, TESTS; "
-        "with framework edges built: ROUTES_TO, INJECTS, MODELS); repeatable, overrides the preset's types",
+        "with framework edges built: ROUTES_TO, INJECTS, MODELS, USES_FIXTURE); repeatable, "
+        "overrides the preset's types",
     )
     r.add_argument("--format", choices=("markdown", "json"), default="markdown")
     r.add_argument(
@@ -1104,6 +1109,25 @@ def _build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argumen
     return p, {"build": build_p, "rag": rag_p, "explain-path": explain_path_p}
 
 
+def _run_reporting_damage(args: argparse.Namespace) -> int:
+    """`args.func`, naming a damaged index instead of showing where it broke a reader."""
+    from .indexcheck import DAMAGE_ERRORS, index_damage
+
+    try:
+        return args.func(args) or 0
+    except BrokenPipeError:  # an OSError, but about stdout
+        raise
+    except DAMAGE_ERRORS as exc:
+        if getattr(args, "cmd", None) in _DAMAGE_CHECKED and not os.environ.get("REPO2GRAPH_DEBUG"):
+            for name in ("out", "from_dir", "to_dir", "target"):
+                where = getattr(args, name, None)
+                if where and (problem := index_damage(where)):
+                    from .cli_query import _corrupt_index
+
+                    raise _corrupt_index(Path(where), ValueError(problem)) from exc
+        raise
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     if argv is None:
         # Only as the real entry point: in-process callers own their streams.
@@ -1146,7 +1170,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not hasattr(args, "func"):
             p.print_help()
             return 0
-        return args.func(args) or 0
+        return _run_reporting_damage(args)
     except KeyboardInterrupt:
         return 130
     except BrokenPipeError:
@@ -1157,8 +1181,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     except RuntimeError as exc:
         # Looked up, not imported: a command that never loaded `graph` cannot raise it.
-        graph = sys.modules.get(f"{__package__}.graph")
-        if graph is None or not isinstance(exc, graph.GraphLimitExceeded):
+        expected = (("graph", "GraphLimitExceeded"), ("embed", "EmbeddingError"))
+        if not any(
+            (module := sys.modules.get(f"{__package__}.{name}")) is not None
+            and isinstance(exc, getattr(module, cls))
+            for name, cls in expected
+        ):
             raise
         diagnostic(f"repo2graph: error: {exc}")
         return 1
@@ -1166,7 +1194,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if os.environ.get("REPO2GRAPH_DEBUG"):
             raise
         diagnostic(f"repo2graph: error: {exc}")
-        raise SystemExit(1) from None
+        return 1
 
 
 if __name__ == "__main__":

@@ -934,9 +934,7 @@ def cmd_diff(args: argparse.Namespace) -> int | None:
         if getattr(args, "to_dir", None):
             index_dir = Path(args.to_dir)
         elif getattr(args, "from_dir", None):
-            p = Path(args.from_dir)
-            if (p / "agent" / "nodes.jsonl").exists() or (p / "nodes.jsonl").exists():
-                index_dir = p
+            index_dir = Path(args.from_dir)  # a lone index; a mistyped one is an error
         if index_dir is None and getattr(args, "out", None):
             index_dir = Path(args.out)
         if index_dir is None:
@@ -953,6 +951,9 @@ def cmd_diff(args: argparse.Namespace) -> int | None:
             if (getattr(args, "from_dir", None) and getattr(args, "to_dir", None))
             else None
         )
+        if old_idx is not None:  # a mistyped FROM must not read as an incomplete selection
+            _require_index(old_idx, "nodes.jsonl")
+            _require_index(old_idx, "edges.jsonl")
 
         try:
             pr_result = find_affected_tests(

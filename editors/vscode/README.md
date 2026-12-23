@@ -52,7 +52,7 @@ After that, put the cursor inside a function.
 |---|---|
 | Reveal in Graph | Opens the index's `graph.html` in your browser, selected on the symbol (`graph.html#node=<id>`). Offers to draw the page with `repo2graph map` if the index has none. |
 | Show Impact | What depends on the symbol (`repo_blast_radius`): callers of callers, subclasses, importers and co-changed files, by hop, in a panel beside the editor. |
-| Index Status | `repo2graph index-status`: when the index was built, from which commit, and whether the working tree has moved since; offers a rebuild. |
+| Index Status | `repo2graph index-status`: when the index was built, from which commit, and whether the working tree has moved since; warns when the index is stale, incomplete (a build limit was hit) or damaged, and offers a rebuild. |
 | Go to Co-changed Files | A quick pick of the files most often committed together with this one. Needs an index built with `--git-history`. |
 | Build Index | `repo2graph build` for the workspace folder. |
 | Rebuild Index (incremental) | The same with `--incremental`, re-parsing only changed files. |
@@ -61,6 +61,9 @@ After that, put the cursor inside a function.
 
 When the server reports the index as stale, the view shows its note with a
 **Rebuild index** button.
+
+Build, Rebuild and Index Status act on the folder of the file in the editor, or,
+when focus is elsewhere, on the folder the view is showing.
 
 ## Settings
 
@@ -90,8 +93,9 @@ listed -- never a path the page supplies.
 
 ## Limits
 
-- Line numbers are the index's. Edits since the last build shift them; the
-  stale note says when, and **Rebuild index** fixes it.
+- Line numbers are the index's. Edits since the last build shift them: the
+  view notes unsaved changes, the stale note covers saved ones, and saving then
+  **Rebuild index** fixes both.
 - "Symbol at the cursor" is the innermost indexed symbol whose span contains
   the line; outside every symbol it is the file.
 - Reveal in Graph shows only nodes drawn in `graph.html` (300 by default,

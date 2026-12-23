@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -71,7 +72,10 @@ def test_rt3_index_flag_honours_edge_type(tmp_path, capsys):
 )
 def test_rt4_stale_index_warns(tmp_path, capsys, argv):
     out = _index(tmp_path, {"m.py": "def beta():\n    return 2\n"})
-    (tmp_path / "src" / "m.py").write_text("\n\n\ndef beta():\n    return 3\n", encoding="utf8")
+    source = tmp_path / "src" / "m.py"
+    source.write_text("\n\n\ndef beta():\n    return 3\n", encoding="utf8")
+    later = source.stat().st_mtime + 5  # a coarse filesystem may not move it by itself
+    os.utime(source, (later, later))
     capsys.readouterr()
     main([str(out) if a == "IDX" else a for a in argv])
     assert "stale" in capsys.readouterr().err

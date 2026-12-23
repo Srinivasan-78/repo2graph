@@ -131,7 +131,7 @@ _FAKE_GIT = """\
 import pathlib, sys
 
 total, sentinel = int(sys.argv[1]), pathlib.Path(sys.argv[2])
-block = b"H\\na.py\\nb.py\\nc.py\\n\\n"
+block = b"\\x01" + b"1" * 40 + b"\\0\\0\\na.py\\0b.py\\0c.py\\0\\0"
 page = block * 256
 out = sys.stdout.buffer
 written = 0
@@ -157,6 +157,8 @@ def _fake_git(tmp_path: Path, args: list[str], monkeypatch):
 
     def popen(cmd, **kwargs):
         assert cmd[0] == "git", cmd
+        if "log" not in cmd:  # the shallow-clone probe
+            return real_popen(cmd, **kwargs)
         proc = real_popen([sys.executable, str(script), *args], **kwargs)
         started.append(proc)
         return proc

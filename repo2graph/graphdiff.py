@@ -39,7 +39,7 @@ from .edgemeta import (
     is_test_path,
     same_name_constructor,
 )
-from .export import AGENT_DIR, atomic_write, make_path
+from .export import AGENT_DIR, atomic_write, make_path, md_name
 from .export import path as artifact_path
 from .graph import Graph
 from .query import read_jsonl
@@ -1808,22 +1808,98 @@ _PLAIN_BASES = frozenset(
 )
 
 
+#: What a JS/TS file binds with an import or `require`.
+#: One way to split a clause into words, and a cap on them: linear on a run of spaces.
+_JS_BOUND_RE = re.compile(
+    r"\bimport\s+(?:type\s+)?(?P<clause>[\w$*{},]+(?:\s+[\w$*{},]+){0,400}?)\s+from\b"
+    r"|\b(?:const|let|var)\s+(?P<target>[\w$]+|\{[^{}=]*\})\s*=\s*require\s*\("
+)
+#: What it exports by name without `from`: `export {a}`, `export default a`,
+#: `module.exports = {a}`, `exports.x = a`, `export const x = a`.
+_JS_OUT_RE = re.compile(
+    r"\bexport\s*(?:type\s*)?\{(?P<braces>[^{}]*)\}(?!\s*from\b)"
+    r"|\bmodule\.exports\s*=\s*\{(?P<object>[^{}]*)\}"
+    r"|(?:\bexport\s+default\s+|\bexport\s*=\s*|\bmodule\.exports\s*=\s*"
+    r"|\bexports\.[\w$]+\s*=\s*|\bexport\s+(?:const|let|var)\s+[\w$]+\s*=\s*)"
+    r"(?P<name>[A-Za-z_$][\w$]*)(?![\w$])(?!\s*[(\w$])"
+)
+
+
+@lru_cache(maxsize=4096)
+def _exports_an_import(root: Any, path: str) -> bool:
+    """Whether a JS/TS file exports a name it imported (`import {X}; export {X}`): it
+    forwards that name to its own importers, whatever else it defines."""
+    if not path.endswith(_JS_SOURCE_EXTS):
+        return False
+    src = _source(root, path) or ""
+    bound: set[str] = set()
+    for m in _JS_BOUND_RE.finditer(src):
+        clause = re.sub(r"[\w$]+\s*(?:as\s+|:\s*)", "", m["clause"] or m["target"])
+        bound.update(re.findall(r"[A-Za-z_$][\w$]*", clause))
+    if not bound:
+        return False
+    return any(
+        not bound.isdisjoint(
+            re.findall(r"[A-Za-z_$][\w$]*", m["braces"] or m["object"] or m["name"] or "")
+        )
+        for m in _JS_OUT_RE.finditer(src)
+    )
+
+
+#: Methods the standard library calls through its own interfaces (`errors.Is` calls
+#: `Unwrap`, `sort.Sort` calls `Less`): no call in the repository leads to them.
+_GO_STDLIB_METHODS = frozenset(
+    "Error String GoString Format Unwrap Is As Timeout Temporary MarshalJSON UnmarshalJSON "
+    "MarshalText UnmarshalText MarshalBinary UnmarshalBinary MarshalXML UnmarshalXML "
+    "MarshalYAML UnmarshalYAML GobEncode GobDecode ServeHTTP RoundTrip Header WriteHeader "
+    "Flush Hijack CloseNotify Push Pop Less Len Swap Read Write Close Seek ReadAt WriteAt "
+    "ReadFrom WriteTo ReadByte WriteByte WriteString Scan Value Set Get Type Open Stat ReadDir "
+    "ReadFile Sub Glob LogValue Handle Enabled WithAttrs WithGroup Deadline Done Err".split()
+)
+
+
+def _go_value_names(walk: _TestWalk, names: set[str]) -> set[str]:
+    """Those of `names` some Go file mentions other than to declare or call them."""
+    left, out = set(names), set()
+    for path in walk.by_path:
+        if not left or not path.endswith(".go"):
+            continue
+        src = _source(walk.root, path) or ""
+        for name in [n for n in left if n in src]:
+            for m in re.finditer(rf"\b{re.escape(name)}\b(?![ \t]*[(\[])", src):
+                line = src[src.rfind("\n", 0, m.start()) + 1 : m.start()]
+                if "//" not in line and not re.match(r"func\b[ \t]*(?:\([^)]*\))?[ \t]*$", line):
+                    out.add(name)
+                    left.discard(name)
+                    break
+    return out
+
+
 def _uncalled_go_functions(walk: _TestWalk) -> list[str]:
     """Reached Go functions and methods nothing calls: almost always a function value
     (`map[string]func(int) int{"a": handleA}`, `h.List`), whose users have no edge."""
     out = []
+    free: dict[str, str] = {}
     for nid in walk.visited:
         node = walk.index.store.node(nid) or {}
         path = str(node.get("path") or "")
         name = str(node.get("name") or "")
+        # A guess (`x.Unwrap()` on some other type) is no proof of who calls it.
         if (
-            node.get("kind") in ("function", "method")
-            and path.endswith(".go")
-            and name not in ("main", "init")
-            and not is_test_path(path)
-            and not any(e.get("type") in _CALLER_EDGES for e in walk.reverse_edges.get(nid, ()))
+            node.get("kind") not in ("function", "method")
+            or not path.endswith(".go")
+            or name in ("main", "init")
+            or is_test_path(path)
+            or _has_sure_caller(walk.reverse_edges, nid)
         ):
+            continue
+        called = any(e.get("type") in _CALLER_EDGES for e in walk.reverse_edges.get(nid, ()))
+        if not called or (node.get("kind") == "method" and name in _GO_STDLIB_METHODS):
             out.append(nid)
+        elif node.get("kind") == "function":
+            free[nid] = name  # guessed calls only: a value use can hide the real caller
+    values = _go_value_names(walk, set(free.values()))
+    out += [nid for nid, name in free.items() if name in values]
     return sorted(out)
 
 
@@ -1901,14 +1977,24 @@ def _value_ref_re(
     """How a value use of `node` reads, or None when none can be told from other text.
     `local`: in the method's own file, where `self.m` / `this.m` is the method too.
     `module`: the use must name it (`users::list`), for a Rust file no import ties to it."""
-    name = str(node.get("name") or "")
-    path = str(node.get("path") or "").replace("\\", "/")
-    kind = node.get("kind")
+    return _value_ref(
+        str(node.get("name") or ""),
+        str(node.get("path") or "").replace("\\", "/"),
+        node.get("kind"),
+        str(node.get("qualname") or node.get("name") or ""),
+        local,
+        module,
+    )
+
+
+@lru_cache(maxsize=16384)
+def _value_ref(
+    name: str, path: str, kind: Any, qual: str, local: bool, module: str | None
+) -> re.Pattern[str] | None:
     # Kotlin's `::g` is unambiguous at any length.
     short = len(name) < 3 and not (path.endswith((".kt", ".kts")) and kind == "function")
     if kind not in ("function", "method", "class") or not name or short or is_test_path(path):
         return None
-    qual = str(node.get("qualname") or name)
     if kind == "class":
         return _class_value_re(name, path, qual)
     if path.endswith(".go"):
@@ -2269,14 +2355,14 @@ def _value_line(rx: re.Pattern[str], text: str) -> str | None:
     return None
 
 
-def _value_users(index: Any, walk: _TestWalk, near: set[str], root: Any = None) -> set[str]:
+def _value_users(
+    index: Any, walk: _TestWalk, near: set[str], root: Any = None, seen: set[str] | None = None
+) -> set[str]:
     """Symbols that use a reached function as a value (`xs.map(fmt)`, `map(fmt, xs)`,
     `Sum(Calculator.Gross)`): no CALLS edge records that, so the walk stops short.
     Looked for in the function's own file, its importers and its folder. Go has its own
     fallback (`_uncalled_go_functions`)."""
-    by_path: dict[str, list[Record]] = defaultdict(list)
-    for c in index.chunks:
-        by_path[str(c.get("path") or "").replace("\\", "/")].append(c)
+    by_path = walk.by_path
     out: set[str] = set()
     for nid in sorted(near):
         node = index.store.node(nid) or {}
@@ -2284,11 +2370,12 @@ def _value_users(index: Any, walk: _TestWalk, near: set[str], root: Any = None) 
             out |= _dependency_users(index, walk, by_path, nid, root)
             # A class value (`{"gzip": GzipDecoder}`) is built elsewhere: only its
             # constructor or class body runs there, not an edited `flush`.
-            edited = {m.rpartition(".")[2] for m in near if m.startswith(nid + ".")}
-            if edited and not edited & _CONSTRUCTORS:
+            edited = [m for m in seen or near if m.startswith(nid + ".")]
+            if edited and not any(_run_by_holder(walk, m) for m in edited):
                 continue
         name = str(node.get("name") or "")
         path = str(node.get("path") or "").replace("\\", "/")
+        out |= _alias_readers(index, walk, nid, root)
         # Go functions have no value-use regex, but a package-level `var x = f()` call.
         go_fn = path.endswith(".go") and node.get("kind") == "function" and len(name) >= 3
         if _value_ref_re(node) is None and not go_fn:
@@ -2312,21 +2399,24 @@ def _value_users(index: Any, walk: _TestWalk, near: set[str], root: Any = None) 
                     continue
                 # Without the chunk's `# calls: src/core/Button.tsx::...` header lines.
                 text = _code_of(str(c.get("text") or ""))
-                if (index.store.node(user) or {}).get("kind") == "class":
-                    # A class window's method lines belong to the methods; its own
+                holder = index.store.node(user) or {}
+                if holder.get("kind") == "class":
+                    # A class's method lines belong to the methods; its own
                     # statements (`serializer_class = UserSerializer`) to the class.
-                    code, decorators = _class_level_code(text, f)
+                    code, decorators = _class_level_code(_body(root, holder) or text, f)
                     if (
                         ln := next(filter(None, (_value_line(r, code) for r in rxs)), None)
                     ) is not None:
                         out.add(str(user))
-                        out |= _field_readers(by_path.get(f, ()), str(user), code, ln)
+                        out |= _field_readers(index, walk, str(user), code, ln)
                     for line, method in decorators:  # `@cached(key=cache_key)` on a method
                         if any(_value_line(r, line) for r in rxs):
                             mid = f"{user}.{method}"
                             out.add(mid if index.store.node(mid) else str(user))
                     continue
-                sig = _SIGNATURE_END_RE.search(text)
+                # A later window of a long function is all body: no signature in it.
+                first = (c.get("start_line") or 0) <= (holder.get("start_line") or 0)
+                sig = _SIGNATURE_END_RE.search(text) if first else None
                 head = text[: sig.start() + 1] if sig else ""  # with the `)`: `cb=helper)`
                 if re.search(_DEFAULT_USE.format(re.escape(name)), head):
                     # `def run(x, cb=helper)`, FastAPI `db = Depends(get_db)`: a default.
@@ -2373,8 +2463,8 @@ _ASSIGNED_NAME_RE = re.compile(
 )
 
 
-def _field_readers(chunks: Iterable[Record], cls: str, code: str, line: str) -> set[str]:
-    """The methods of class `cls` that read the field whose statement holds `line`
+def _field_readers(index: Any, walk: _TestWalk, cls: str, code: str, line: str) -> set[str]:
+    """The code reading the field of class `cls` whose statement holds `line`
     (`FMTS = Map.of(` ... `"lower", Fmt::lower,`): a static method's callers build nothing."""
     lines = code.splitlines()
     name = next(
@@ -2385,15 +2475,167 @@ def _field_readers(chunks: Iterable[Record], cls: str, code: str, line: str) -> 
         ),
         None,
     )
-    if name is None:
+    return _attr_readers(index, walk, cls, name) if name else set()
+
+
+def _family(walk: _TestWalk, cls: str) -> set[str]:
+    """`cls`, its bases and its subclasses: whose `self.x` can be `cls`'s `x`."""
+    out = {cls}
+    for down in (False, True):
+        queue = [cls]
+        while queue:
+            here = queue.pop()
+            more = (
+                [
+                    str(e["src"])
+                    for e in walk.reverse_edges.get(here, ())
+                    if e.get("type") == "INHERITS"
+                ]
+                if down
+                else walk.bases.get(here, [])
+            )
+            queue += [c for c in more if c not in out]
+            out.update(more)
+    return out
+
+
+def _attr_readers(index: Any, walk: _TestWalk, cls: str, name: str) -> set[str]:
+    """Code reading attribute `name` of class `cls`: any mention in its own methods and
+    its family's, and, in Python, `x.name` on a receiver other than `self` anywhere
+    (`app.permanent_session_lifetime`), which no edge records and no type is known for."""
+    if name.startswith("__"):
         return set()
-    rx = re.compile(rf"\b{re.escape(name)}\b")
-    return {
-        str(c["node_id"])
-        for c in chunks
-        if str(c.get("node_id") or "").startswith(cls + ".")
-        and rx.search(_CHUNK_HEADER_RE.sub("", str(c.get("text") or "")))
-    }
+    if (cls, name) in walk.attr_readers:
+        return walk.attr_readers[cls, name]
+    family = _family(walk, cls)
+    own = re.compile(rf"\b{re.escape(name)}\b")
+    other = None
+    if str((index.store.node(cls) or {}).get("path") or "").endswith(".py"):
+        other = re.compile(
+            rf"(?<![\w$])(?!(?:self|cls)\.)(?:[A-Za-z_]\w*|(?<=[)\]]))\."
+            rf"{re.escape(name)}\b(?![ \t]*=(?!=))"
+        )
+    out: set[str] = walk.attr_readers.setdefault((cls, name), set())
+    for c in index.chunks:
+        user = str(c.get("node_id") or "")
+        text = str(c.get("text") or "")
+        if not user.startswith("sym:") or name not in text:
+            continue
+        if (index.store.node(user) or {}).get("kind") not in ("function", "method"):
+            continue
+        mine = user.rpartition(".")[0] in family
+        if (mine and own.search(_code_of(text))) or (
+            other and str(c.get("path") or "").endswith(".py") and other.search(_code_of(text))
+        ):
+            out.add(user)
+    return out
+
+
+def _body(root: Any, node: Record) -> str:
+    """The source lines of a symbol, "" when the file cannot be read."""
+    src = _source(root, str(node.get("path") or "").replace("\\", "/")) or ""
+    start, end = node.get("start_line"), node.get("end_line")
+    if not (isinstance(start, int) and isinstance(end, int)):
+        return ""
+    return "\n".join(src.split("\n")[start - 1 : end])
+
+
+#: `a = b = value`, `a: T = value` or a bare annotated field `a: T`; `names` the targets.
+_ATTR_TARGETS_RE = re.compile(
+    r"^\s*(?P<names>(?:[A-Za-z_]\w*[ \t]*=(?!=)[ \t]*)+|[A-Za-z_]\w*(?=[ \t]*:))"
+)
+
+
+def _targets(line: str) -> list[str]:
+    m = _ATTR_TARGETS_RE.match(line)
+    return re.findall(r"[A-Za-z_]\w*", m["names"]) if m else []
+
+
+def _alias_readers(index: Any, walk: _TestWalk, nid: str, root: Any) -> set[str]:
+    """Readers of the names a Python class body binds to method `nid`: `tag = to_json`,
+    `clear = pop = _fail`, `value = property(_get, _set)`."""
+    cls, _, name = nid.rpartition(".")
+    node = index.store.node(cls) or {}
+    if node.get("kind") != "class" or not str(node.get("path") or "").endswith(".py"):
+        return set()
+    code, _ = _class_level_code(_body(root, node), str(node.get("path") or ""))
+    rx = re.compile(rf"(?<![\w.]){re.escape(name)}\b(?![ \t]*[=:(])")
+    out: set[str] = set()
+    target: list[str] = []
+    for ln in code.splitlines():
+        target = _targets(ln) or target
+        if rx.search(ln):
+            for attr in target:
+                out |= _attr_readers(index, walk, cls, attr)
+    return out
+
+
+def _edited_attr_readers(
+    index: Any, walk: _TestWalk, spans: Any, modified: set[str], root: Any
+) -> set[str]:
+    """Readers of the Python class attributes whose class-body lines changed
+    (`mimetype = "application/json"`, read as `self.mimetype`)."""
+    out: set[str] = set()
+    for nid in sorted(modified):
+        node = index.store.node(nid) or {}
+        path = str(node.get("path") or "").replace("\\", "/")
+        start, end = node.get("start_line"), node.get("end_line")
+        if node.get("kind") != "class" or not path.endswith(".py") or not isinstance(start, int):
+            continue
+        lines = (_source(root, path) or "").split("\n")
+        members = [index.store.node(m) or {} for m in walk.symbols_by_path.get(path, ())]
+        inside = {
+            i
+            for m in members
+            if str(m.get("id", "")).startswith(nid + ".")
+            for i in range(m.get("start_line") or 0, (m.get("end_line") or -1) + 1)
+        }
+        body = [ln for ln in lines[start : end or start] if ln[:1].isspace() and ln.strip()]
+        level = min((len(ln) - len(ln.lstrip()) for ln in body), default=0)
+        names: set[str] = set()
+        for a, b in spans.get(path, ()):
+            for i in range(max(a, start + 1), min(b, end or b, len(lines)) + 1):
+                if i in inside:
+                    continue
+                # Back to the statement's first line: at the body's indent, no closer.
+                for ln in reversed(lines[start:i]):
+                    text = ln.lstrip()
+                    if text and len(ln) - len(text) <= level and text[0] not in ")]}":
+                        names.update(_targets(ln))
+                        break
+        for name in sorted(names):
+            out |= _attr_readers(index, walk, nid, name)
+    return out
+
+
+def _run_by_holder(walk: _TestWalk, nid: str) -> bool:
+    """A method whoever holds an instance may run with no call edge: a constructor, a
+    protocol dunder (`__call__`), or one nothing is known to call."""
+    name = nid.rpartition(".")[2]
+    return (
+        name in _CONSTRUCTORS
+        or (name.startswith("__") and name.endswith("__"))
+        or not walk._has_code_caller(nid)
+    )
+
+
+def _protocol_reasons(walk: _TestWalk, modified: set[str]) -> list[str]:
+    """An edited Python dunder is run by syntax and builtins (`repr(x)`, `with x`), which
+    leave no edge."""
+    hit = sorted(
+        _format_sym(n)
+        for n in modified
+        if walk._path_of(n).endswith(".py")
+        and (name := n.rpartition(".")[2]).startswith("__")
+        and name.endswith("__")
+        and name not in _CONSTRUCTORS | {"__call__"}
+    )
+    if not hit:
+        return []
+    return [
+        f"edited protocol method(s) Python calls implicitly ({', '.join(hit[:5])}), "
+        "so tests running them through an operator or builtin may be missing"
+    ]
 
 
 def _holder_readers(index: Any, walk: _TestWalk, files: set[str]) -> set[str]:
@@ -3075,6 +3317,13 @@ class _TestWalk:
             if n.get("kind") in ("function", "class")
             and not str(n.get("name", "_")).startswith("_")
         }
+        self._test_paths: dict[str, bool] = {}
+        self._load_built: dict[str, bool] = {}
+        # (class, attribute) -> readers, and file -> its chunks.
+        self.attr_readers: dict[tuple[str, str], set[str]] = {}
+        self.by_path: dict[str, list[Record]] = defaultdict(list)
+        for c in index.chunks:
+            self.by_path[str(c.get("path") or "").replace("\\", "/")].append(c)
         # Kept out of `tests`: pytest collects nothing from a conftest, but
         # reaching one means fixture consumers may be invisible (#513).
         self.conftests: set[str] = set()
@@ -3174,6 +3423,11 @@ class _TestWalk:
 
     def _test_like(self, path: str) -> bool:
         """Under the usual test layout, or collected by pytest's own `python_files` (`shop/x_tests.py`)."""
+        if (known := self._test_paths.get(path)) is None:
+            known = self._test_paths[path] = self._looks_tested(path)
+        return known
+
+    def _looks_tested(self, path: str) -> bool:
         return (
             path in self.custom_tests
             or self.is_test_path(path)
@@ -3303,12 +3557,35 @@ class _TestWalk:
         holder = nid.rpartition(".")[0]
         if kind not in ("method", "function") or "::" not in holder:
             return None
-        if _has_sure_caller(self.reverse_edges, nid) and not self._called_only_within(nid, holder):
+        # A test calling it directly is not how the code under test reaches it.
+        if (
+            _has_sure_caller(self.reverse_edges, nid)
+            and not self._called_only_within(nid, holder)
+            # A method of a module-level instance that only tests call by name.
+            and (self._has_code_caller(nid) or not self._built_at_load(holder))
+        ):
             return None
         hk = (self.index.store.node(holder) or {}).get("kind")
         if hk in ("function", "method") or (kind == "method" and hk in _CLASS_KINDS):
             return holder
         return None
+
+    def _built_at_load(self, cls: str) -> bool:
+        """Whether non-test module code holds an instance, `serializer = Serializer()`:
+        whoever reads that name runs its methods, typed or not."""
+        if (known := self._load_built.get(cls)) is None:
+            node = self.index.store.node(cls) or {}
+            name = re.escape(str(node.get("name") or ""))
+            rx = re.compile(
+                rf"(?m)^[A-Za-z_]\w*[ \t]*(?::[^=\n]*)?=[ \t]*(?:[A-Za-z_]\w*\.)*{name}\("
+            )
+            known = self._load_built[cls] = node.get("kind") == "class" and any(
+                path.endswith(".py")
+                and not self._test_like(path)
+                and rx.search(_source(self.root, path) or "")
+                for path in self.by_path
+            )
+        return known
 
     def _handler_names(self, nid: str) -> set[str]:
         """The names code that registers `nid` reads: its own, and its decorators' objects
@@ -3475,9 +3752,16 @@ class _TestWalk:
 
     def note_test_importers(self, path: str) -> None:
         """Record the test files that import `path`."""
-        file_id = f"file:{path}"
-        self.visited.add(file_id)
-        for e in self.reverse_edges.get(file_id, []):
+        # A stack, not recursion: a chain of helpers importing helpers can be 1000 long.
+        pending = [path]
+        while pending:
+            pending += self._note_importers_of(pending.pop())
+
+    def _note_importers_of(self, path: str) -> list[str]:
+        """Record the test files that import `path`; return the paths to walk next."""
+        self.visited.add(f"file:{path}")
+        more: list[str] = []
+        for e in self.reverse_edges.get(f"file:{path}", []):
             if e.get("type") != "IMPORTS":
                 continue
             imp_src = e.get("src", "")
@@ -3490,19 +3774,27 @@ class _TestWalk:
                 # Walked even when recorded: what imports a "test" depends on it.
                 if imp_src not in self.visited:
                     # A helper (`spec/spec_helper.rb`, `test/helpers.ts`): the tests that load it.
-                    self.note_test_importers(imp_path)
+                    more.append(imp_path)
                     if imp_path in self.rspec_requires:  # `.rspec`: `--require spec_helper`
                         self.tests.update(_rspec_files(self.index))
-                self.visited.add(imp_src)
             elif (
                 imp_path
                 and imp_src not in self.visited
                 # A barrel that re-exports `path` forwards it, symbols of its own or not.
-                and (imp_path not in self.has_symbols or e.get("reexport") or e.get("alternate"))
+                and (
+                    imp_path not in self.has_symbols
+                    or e.get("reexport")
+                    or e.get("alternate")
+                    or _exports_an_import(self.root, imp_path)
+                )
                 # A package's `__init__` re-exports for callers the call edges already find.
                 and not imp_path.endswith("__init__.py")
             ):
-                self.note_test_importers(imp_path)
+                more.append(imp_path)
+            else:
+                continue
+            self.visited.add(imp_src)
+        return more
 
     def run(self, start: set[str], max_hops: int) -> list[str]:
         """Walk up to `max_hops`; return the frontier still unexpanded at the limit."""
@@ -3634,7 +3926,7 @@ def _uncalled_reasons(index: Any, walk: _TestWalk) -> list[str]:
     if uncalled := _uncalled_go_functions(walk):
         walk.tests.update(_go_tests_naming(index, uncalled))
         reasons.append(
-            f"{len(uncalled)} Go function(s) reached have no callers in the graph "
+            f"{len(uncalled)} Go function(s) reached have no callers in the graph, or only guessed ones, "
             f"({', '.join(_format_sym(n) for n in uncalled[:5])}); one used as a value "
             "(`RunE: run`, `map[string]func{...}`) has users the call graph cannot see"
         )
@@ -3850,6 +4142,68 @@ def _framework_reasons(
     return reasons
 
 
+def _walk_held_values(
+    index: Any,
+    walk: _TestWalk,
+    spans: Any,
+    modified: set[str],
+    near: set[str],
+    root: Any,
+    max_hops: int,
+) -> tuple[list[str], list[str]]:
+    """Walk on from the code holding a reached function, class or attribute as a value,
+    until nothing new is found. Returns (reasons, unexpanded frontier)."""
+    frontier: list[str] = []
+    attr_users = _edited_attr_readers(index, walk, spans, modified, root)
+    held: set[str] = set()  # modules already reported as holding an edited value
+    pending, looked = near, set(near)
+    for _ in range(max_hops + 1):
+        raw = _value_users(index, walk, pending, root, looked) | attr_users
+        attr_users = set()
+        raw |= _load_time_members(index, pending, root)
+        raw |= _class_attr_readers(index, walk, pending, root, spans, modified)
+        raw |= _dynamic_importers(index, pending)
+        if users := {u for u in raw if u.startswith("file:")} | (raw - walk.visited):
+            # Module code holds it (`HANDLERS = {"up": fmt}`): what imports that file reads it.
+            files = {u.removeprefix("file:") for u in users if u.startswith("file:")}
+            for f in [f for f in files if walk._test_like(f)]:
+                walk.record_test_path(f)  # a test's own module code: the test file itself
+            files -= {f for f in files if walk._test_sink(f)}
+            users -= {f"file:{f}" for f in files}
+            files -= held
+            held |= files
+            users |= _importer_symbols(index, walk, files) | _holder_readers(index, walk, files)
+            for f in files:
+                walk.note_test_importers(f)
+            users -= walk.visited
+            for u in users:  # `CliRunner().invoke(cli)` in a test: the user is the test
+                if walk._test_like(u_path := walk._path_of(u)):
+                    walk.record_test_path(u_path)
+            walk.impacted |= users
+            frontier += walk.run(users, max_hops)
+        # Where the walk stopped for want of a caller, the code is held as a value
+        # (`callback=handle_help`, `formatter_class = HelpFormatter`): look again.
+        pending = {
+            n
+            for n in walk.visited
+            if n.startswith("sym:")
+            and n not in looked
+            and not walk._test_like(walk._path_of(n))
+            and not walk._has_code_caller(n)
+        }
+        if not pending:
+            break
+        looked |= pending
+    else:
+        frontier += sorted(pending)  # still finding holders: flag the walk as unfinished
+    if not held:
+        return [], frontier
+    return [
+        f"{len(held)} module(s) hold an edited function in a module-level value "
+        f"({', '.join(sorted(held)[:5])}); every importer of them was walked"
+    ], frontier
+
+
 def find_affected_tests(
     index_or_dir: Any,
     *,
@@ -3893,6 +4247,7 @@ def find_affected_tests(
 
     _source.cache_clear()  # the files may have changed since the last run
     _words.cache_clear()
+    _exports_an_import.cache_clear()
     _import_aliases.cache_clear()
     _alias_map.cache_clear()
     _imports_module.cache_clear()
@@ -3956,42 +4311,17 @@ def find_affected_tests(
     }
     reasons_early = pattern_reasons
     reasons_early += _alias_imports(index, walk, spans, repo_path or index.repo_root)
-    raw = _value_users(index, walk, near, repo_path or index.repo_root)
-    raw |= _load_time_members(index, near, repo_path or index.repo_root)
-    raw |= _class_attr_readers(
-        index, walk, near, repo_path or index.repo_root, spans, modified_sym_ids
+    root = repo_path or index.repo_root
+    held_reasons, more = _walk_held_values(
+        index, walk, spans, modified_sym_ids, near, root, max_hops
     )
-    raw |= _dynamic_importers(index, near)
-    if users := {u for u in raw if u.startswith("file:")} | (raw - walk.visited):
-        # Module code holds it (`HANDLERS = {"up": fmt}`): what imports that file reads it.
-        files = {u.removeprefix("file:") for u in users if u.startswith("file:")}
-        for f in [f for f in files if walk._test_like(f)]:
-            walk.record_test_path(f)  # a test's own module code: the test file itself
-        files -= {f for f in files if walk._test_sink(f)}
-        if files:
-            reasons_early.append(
-                f"{len(files)} module(s) hold an edited function in a module-level value "
-                f"({', '.join(sorted(files)[:5])}); every importer of them was walked"
-            )
-        users = (
-            (users - {f"file:{f}" for f in files})
-            | _importer_symbols(index, walk, files)
-            | _holder_readers(index, walk, files)
-        )
-        for f in files:
-            walk.note_test_importers(f)
-        users -= walk.visited
-        for u in users:  # `CliRunner().invoke(cli)` in a test: the user is the test
-            if walk._test_like(u_path := walk._path_of(u)):
-                walk.record_test_path(u_path)
-        walk.impacted |= users
-        frontier += walk.run(users, max_hops)
+    reasons_early += held_reasons
+    frontier += more
     for rel_path in spans:
         walk.note_test_importers(rel_path.replace("\\", "/"))
         _record_snapshot_test(walk, rel_path.replace("\\", "/"))
 
     walk.tests.update(_in_source_tests(index, walk, spans))
-    root = repo_path or index.repo_root
     # Every handler the walk reached, however far above the edit.
     url_tests, url_reasons = _url_tests(index, walk, walk.visited | near, root)
     for t in _tests_naming_classes(index, walk, near, root) | url_tests:
@@ -4003,6 +4333,7 @@ def find_affected_tests(
     reasons_early += _framework_reasons(index, walk, spans, module_level, root)
     reasons_early += config_reasons(index, walk, spans, root)
     reasons_early += _rust_included_tests(index, walk, spans, root)
+    reasons_early += _protocol_reasons(walk, modified_sym_ids)
 
     blast_radius = len(walk.visited)
     risk_score = round(min(1.0, len(walk.impacted) * 0.08 + blast_radius * 0.02), 2)
@@ -4285,18 +4616,14 @@ def _reason_md(reason: Any) -> str:
     return re.sub(r"([\\`*_\[\]<>|.@:])", r"\\\1", _reason_text(reason))
 
 
-def _escape_md(text: Any) -> str:
-    return str(text or "").replace("`", "'").replace("|", "\\|")
-
-
 def _node_line(n: dict[str, Any]) -> str:
-    return f"- {_escape_md(n.get('id'))}  ({_escape_md(n.get('type', ''))})"
+    return f"- {md_name(n.get('id'))}  ({n.get('type', '')})"
 
 
 def _edge_line(e: dict[str, Any]) -> str:
     conf = e.get("confidence")
     suffix = f"  (confidence: {conf})" if conf is not None else ""
-    return f"- {_escape_md(e.get('type'))}: {_escape_md(e.get('src'))} → {_escape_md(e.get('dst'))}{suffix}"
+    return f"- {e.get('type')}: {md_name(e.get('src'))} → {md_name(e.get('dst'))}{suffix}"
 
 
 def _section(lines: list[str], count: int) -> list[str]:
@@ -4362,7 +4689,7 @@ def build_changelog_markdown(
         out += _section([_edge_line(e) for e in removed_edges], len(removed_edges))
     if hotspots:
         out += ["", "### New hotspots (nodes that gained 3+ in-degree since last build)"]
-        lines = [f"- {_escape_md(nid)}  (was {old}, now {new})" for nid, old, new in hotspots]
+        lines = [f"- {md_name(nid)}  (was {old}, now {new})" for nid, old, new in hotspots]
         out += _section(lines, len(hotspots))
 
     return "\n".join(out) + "\n"

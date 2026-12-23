@@ -19,7 +19,7 @@ from .edgemeta import is_test_path
 from .embed import CROSS_ENCODER_CANDIDATES, Reranker
 from .embed import rerank as _rerank
 from .events import shell_arg
-from .export import atomic_write
+from .export import atomic_write, md_name
 from .export import path as artifact_path
 from .export import paths as artifact_paths
 from .integrity import MAX_JSONL_LINE_BYTES, _iter_raw_lines
@@ -88,9 +88,9 @@ _T = TypeVar("_T")
 Postings = dict[str, list[tuple[int, int]]]
 
 
-def _redact_once(text: str) -> str | None:
+def _redact_once(text: str, path: str) -> str | None:
     """`text` redacted, or None when it holds nothing to redact."""
-    red, n = redact_content(text)
+    red, n = redact_content(text, path=path)
     return red if n else None
 
 
@@ -105,13 +105,13 @@ _redact_small = functools.lru_cache(maxsize=2048)(_redact_once)
 _redact_large = functools.lru_cache(maxsize=32)(_redact_once)
 
 
-def _redact_served(text: str) -> str | None:
+def _redact_served(text: str, path: str = "") -> str | None:
     """`_redact_once`, memoised for texts within the size bounds above."""
     if len(text) <= _SERVED_MEMO_MAX_CHARS:
-        return _redact_small(text)
+        return _redact_small(text, path)
     if len(text) <= _SERVED_MEMO_MAX_LARGE_CHARS:
-        return _redact_large(text)
-    return _redact_once(text)
+        return _redact_large(text, path)
+    return _redact_once(text, path)
 
 
 # Unicode-aware (`[^\W\d]` is a letter or `_`): `数据处理`, `café_ouvert` are identifiers too.
@@ -264,6 +264,8 @@ DEFAULT_EDGE_DIRS = {
     "ROUTES_TO": ("in",),
     "INJECTS": ("out",),
     "MODELS": ("out", "in"),
+    # USES_FIXTURE is left out on purpose, like TESTS below: it is test wiring.
+    # Ask for it with `edge_types`.
 }
 DEFAULT_EDGE_TYPES = frozenset(DEFAULT_EDGE_DIRS)
 # Edge types whose `confidence` can fall below 1.0 (an ambiguous name split
@@ -1196,7 +1198,7 @@ class Index:
         text = c.get("text")
         if not isinstance(text, str) or not text:
             return c
-        red = _redact_served(text)
+        red = _redact_served(text, str(c.get("path") or ""))
         return c if red is None else {**c, "text": red}
 
     def score(self, query: str) -> list[tuple[float, int]]:
@@ -1966,7 +1968,7 @@ class Index:
                     continue
                 reach = e.get("reach")
                 tail = f" (reach {reach})" if isinstance(reach, int) else ""
-                lines.append(f"- `{qual}` - {where}{tail}")
+                lines.append(f"- `{qual}` - {md_name(where)}{tail}")
             if len(lines) > 1:
                 parts.append("\n".join(lines))
         return "\n\n".join(parts)
@@ -2607,7 +2609,9 @@ def _cut_mid_line(chunk: Mapping[str, Any], parts: Sequence[Record]) -> bool:
     cut = {
         p.get("end_line")
         for p in parts
-        if len(text := p.get("text") or "") >= MAX_CHARS
+        # The chunker records it; an older index leaves it to be read off the length.
+        if p.get("cut_line", True)
+        and len(text := p.get("text") or "") >= MAX_CHARS
         and len(_without_header(text).removesuffix("\n").rpartition("\n")[2]) >= MAX_CHARS
     }
     start, end = chunk.get("start_line"), chunk.get("end_line")
@@ -2742,13 +2746,17 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
     ahead = FILL_NEIGHBOURS if more else len(graph_neighbours)
     missed: list[Record] = []
 
-    def oversized(forms: list[Record]) -> bool:
+    def oversized(c: Record) -> bool:
         # A neighbour is context: one caller bigger than half the budget would
         # crowd out the answer and every other neighbour, so it is shown compressed.
-        return bounded and measure(_cite_block(forms[0], forms[0].get("text") or "")) > budget // 2
+        return bounded and measure(_cite_block(c, c.get("text") or "")) > budget // 2
 
     def neighbour(forms: list[Record]) -> None:
-        if not any(shown(c) for c in forms) and (oversized(forms) or not take_any(forms)):
+        if any(shown(c) for c in forms):
+            return
+        # Each form on its own size: the joined body of a split caller may be too
+        # big while its declaring part still fits.
+        if not take_any([c for c in forms if not oversized(c)]):
             missed.append(forms[-1])
 
     for forms in graph_neighbours[:ahead]:

@@ -198,6 +198,9 @@ symbols and imports parsed out of it. With `--incremental`, the next build into
 the same `--out` re-reads every file but only *re-parses* the ones whose hash or
 language changed. An incremental build with nothing changed, including the first one after a
 full build with the same flags, keeps the index as it is and reports `"unchanged": true`.
+Some builds are always redone, because their result can differ with nothing changed: those with
+`--git-history`, `--max-build-seconds`, `--max-memory-mb`, `--include-secrets`,
+`--parse-policy warn`, or a secret policy other than redacting or excluding.
 
 The result is byte-for-byte identical to a full rebuild, and that is a property
 of the design rather than a hope. A file's symbol table depends on its own bytes
@@ -666,7 +669,9 @@ LLM provider over HTTPS, and streams the grounded answer back to stdout.
 - **Every request is bounded.** 30 s to connect, 300 s between bytes, 600 s and
   8 MiB for the whole stream, 200,000 characters of answer text. A bound that cuts
   an answer short says so on stderr and makes `rag` exit with status 3, so a
-  script cannot mistake a partial answer for a whole one. Provider error bodies
+  script cannot mistake a partial answer for a whole one. The same holds when the
+  provider stops at its own length limit or a filter, sends an error part-way,
+  or the stream ends without saying the answer is finished. Provider error bodies
   are echoed with the key and anything secret-shaped redacted.
 - **Zero SDKs.** All four providers are spoken to with the standard library's
   `urllib`. Nothing extra to install, and nothing extra with an opinion about your
@@ -1197,7 +1202,7 @@ the step.
 | `ref` | `""` | Branch or tag to map, used with `repo`. Blank means the default branch. |
 | `out` | `.r2g` | Where the map is written. |
 | `formats` | `jsonl,overview,html` | Which files to write. Add `graphml` or `cypher` to export the graph to Gephi or Neo4j. |
-| `git-history` | `0` | Commits to read for `CO_CHANGE` arrows. `0` skips it. Needs `fetch-depth: 0`. |
+| `git-history` | `""` | Commits to read for `CO_CHANGE` arrows. `0` skips it. Blank takes `git-history` from the [config file](#config-file), else `0`. Needs `fetch-depth: 0`. |
 | `include` | `""` | Space-separated globs to keep, e.g. `"src/**"`. |
 | `exclude` | `""` | Space-separated globs to skip, e.g. `"**/test/** vendor/**"`. |
 | `query` | `""` | Also pack a cited GraphRAG context for this question. Blank skips it. |
@@ -1217,10 +1222,10 @@ the step.
 | `token` | `""` | Token that can read `repo` when the target is private. Note: cross-repo indexing stores the target repository's graph and chunk excerpts in the caller's workflow artifacts. |
 | `version` | `""` | pip spec to install repo2graph from, e.g. `repo2graph==5.3.0`. Blank installs the action checkout you pinned with `uses:`, which is what every run did before. |
 | `include-secrets` | `false` | Set to `true` to index secret/credential files. By default, sensitive files (.env, keys, certs) are excluded. |
-| `secret-policy` | `redact-match` | Policy for inline content secrets: `redact-match`, `exclude-file`, `warn-only`, `off`. |
-| `incremental` | `false` | Set to `true` to enable incremental graph builds using the parse cache. |
+| `secret-policy` | `""` | Policy for inline content secrets: `redact-match`, `exclude-file`, `warn-only`, `off`. Blank means `redact-match`: a [config file](#config-file) cannot weaken it, only tighten it to `exclude-file`. With `repo`, blank is always `redact-match`. |
+| `incremental` | `false` | Set to `true` to enable incremental graph builds using the parse cache. Ignored, with a notice, when `repo` is set. |
 | `parse-policy` | `best-effort` | Policy for AST parse errors: `best-effort`, `warn`, `strict`. |
-| `max-call-candidates` | `5` | Maximum call edge candidates to retain per ambiguous call site. |
+| `max-call-candidates` | `""` | Maximum call edge candidates to retain per ambiguous call site. Blank takes `max-call-candidates` from the [config file](#config-file), else `5`. |
 | `max-chunks` | `""` | Maximum chunks to build (`0` or blank = no limit). |
 | `max-nodes` | `""` | Maximum graph nodes to retain (`0` or blank = no limit). |
 | `max-total-bytes` | `""` | Maximum total source bytes to index (`0` or blank = no limit). |
@@ -1230,6 +1235,11 @@ the step.
 | `secret-dirs` | `""` | Additional directory names to exclude as secret path (space- or newline-separated). |
 | `pr-summary` | `true` | On a `pull_request` run, add the changed symbols, their callers and the tests that reach them to the job summary. |
 | `smoke-check` | `true` | Fail build if discovery is not `git` or symbol count is 0 (`true` or `false`). |
+
+An input you set is passed to the CLI even when it is the default, so it beats the
+[config file](#config-file). A blank one leaves the config file, then the CLI default, in
+charge, except `secret-policy` (above). `limit-policy` and `parse-policy` have no config-file
+key and are always passed.
 
 ### Pinning the package instead of the checkout
 

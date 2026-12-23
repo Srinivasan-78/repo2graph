@@ -63,6 +63,7 @@ AGG_EDGE_TYPES = (
     "ROUTES_TO",
     "INJECTS",
     "MODELS",
+    "USES_FIXTURE",
 )
 AGG_TOP_MEMBERS = 8
 # Directory groups in the summary: past this a summary stops being one.
@@ -121,6 +122,7 @@ FRAMEWORK_EDGE_TYPES = {
         "(Django `ForeignKey`/`ManyToManyField`, SQLAlchemy `relationship`); "
         "carries `relation` and the declaring `field`"
     ),
+    "USES_FIXTURE": "pytest test or fixture -> a fixture it receives or names",
 }
 
 # Only with `build --framework-edges`.

@@ -40,6 +40,8 @@ test("a late reply does not replace the message for the file now in the editor",
       getConfiguration: () => ({ get: (_key: string, fallback: unknown) => fallback }),
       getWorkspaceFolder: () => ({ uri: { fsPath: root, toString: () => root } }),
       onDidChangeConfiguration: disposable,
+      onDidSaveTextDocument: disposable,
+      onDidChangeWorkspaceFolders: disposable,
     },
   };
   const Module = require("node:module");

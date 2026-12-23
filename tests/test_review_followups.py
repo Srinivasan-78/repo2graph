@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import itertools
 import json
-import time
 
 import pytest
+from conftest import assert_linear
 
 import repo2graph.export as export
 from repo2graph import cli
@@ -36,10 +36,11 @@ def _calls(g):
 
 @pytest.mark.parametrize("pattern", ["*a*a*a*a*b", "**a**a**a**a**b", "**/a/**/a/**/a/**/a/**/b"])
 def test_a_pattern_with_many_wildcards_does_not_backtrack(pattern):
-    started = time.perf_counter()
-    assert not matches_any("a" * 400, [pattern])
-    assert not matches_any("a/" * 200 + "a", [pattern])
-    assert time.perf_counter() - started < 2
+    def run(n):
+        assert not matches_any("a" * n, [pattern])
+        assert not matches_any("a/" * (n // 2) + "a", [pattern])
+
+    assert_linear(run, 400)
 
 
 def test_walking_a_glob_agrees_with_its_regex():
@@ -73,9 +74,7 @@ def test_an_ordinary_config_with_several_wildcards_is_accepted(tmp_path):
 
 @pytest.mark.parametrize("text", ["<script>", "<script>x</script", "<script"])
 def test_unclosed_script_tags_are_read_in_linear_time(text):
-    started = time.perf_counter()
-    component_script((text * 100_000).encode())
-    assert time.perf_counter() - started < 5
+    assert_linear(lambda n: component_script((text * n).encode()), 100_000)
 
 
 def test_script_blocks_keep_their_lines_and_language():
