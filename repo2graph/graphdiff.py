@@ -1811,22 +1811,97 @@ _PLAIN_BASES = frozenset(
 )
 
 
+#: What a JS/TS file binds with an import or `require`.
+_JS_BOUND_RE = re.compile(
+    r"\bimport\s+(?:type\s+)?(?P<clause>[\w$*{},\s]+?)\s+from\b"
+    r"|\b(?:const|let|var)\s+(?P<target>[\w$]+|\{[^{}=]*\})\s*=\s*require\s*\("
+)
+#: What it exports by name without `from`: `export {a}`, `export default a`,
+#: `module.exports = {a}`, `exports.x = a`, `export const x = a`.
+_JS_OUT_RE = re.compile(
+    r"\bexport\s*(?:type\s*)?\{(?P<braces>[^{}]*)\}(?!\s*from\b)"
+    r"|\bmodule\.exports\s*=\s*\{(?P<object>[^{}]*)\}"
+    r"|(?:\bexport\s+default\s+|\bexport\s*=\s*|\bmodule\.exports\s*=\s*"
+    r"|\bexports\.[\w$]+\s*=\s*|\bexport\s+(?:const|let|var)\s+[\w$]+\s*=\s*)"
+    r"(?P<name>[A-Za-z_$][\w$]*)(?![\w$]*\s*[(\w$])"
+)
+
+
+@lru_cache(maxsize=4096)
+def _exports_an_import(root: Any, path: str) -> bool:
+    """Whether a JS/TS file exports a name it imported (`import {X}; export {X}`): it
+    forwards that name to its own importers, whatever else it defines."""
+    if not path.endswith(_JS_SOURCE_EXTS):
+        return False
+    src = _source(root, path) or ""
+    bound: set[str] = set()
+    for m in _JS_BOUND_RE.finditer(src):
+        clause = re.sub(r"[\w$]+\s*(?:as\s+|:\s*)", "", m["clause"] or m["target"])
+        bound.update(re.findall(r"[A-Za-z_$][\w$]*", clause))
+    if not bound:
+        return False
+    return any(
+        not bound.isdisjoint(
+            re.findall(r"[A-Za-z_$][\w$]*", m["braces"] or m["object"] or m["name"] or "")
+        )
+        for m in _JS_OUT_RE.finditer(src)
+    )
+
+
+#: Methods the standard library calls through its own interfaces (`errors.Is` calls
+#: `Unwrap`, `sort.Sort` calls `Less`): no call in the repository leads to them.
+_GO_STDLIB_METHODS = frozenset(
+    "Error String GoString Format Unwrap Is As Timeout Temporary MarshalJSON UnmarshalJSON "
+    "MarshalText UnmarshalText MarshalBinary UnmarshalBinary MarshalXML UnmarshalXML "
+    "MarshalYAML UnmarshalYAML GobEncode GobDecode ServeHTTP RoundTrip Header WriteHeader "
+    "Flush Hijack CloseNotify Push Pop Less Len Swap Read Write Close Seek ReadAt WriteAt "
+    "ReadFrom WriteTo ReadByte WriteByte WriteString Scan Value Set Get Type Open Stat ReadDir "
+    "ReadFile Sub Glob LogValue Handle Enabled WithAttrs WithGroup Deadline Done Err".split()
+)
+
+
+def _go_value_names(walk: _TestWalk, names: set[str]) -> set[str]:
+    """Those of `names` some Go file mentions other than to declare or call them."""
+    left, out = set(names), set()
+    for path in walk.by_path:
+        if not left or not path.endswith(".go"):
+            continue
+        src = _source(walk.root, path) or ""
+        for name in [n for n in left if n in src]:
+            for m in re.finditer(rf"\b{re.escape(name)}\b(?![ \t]*[(\[])", src):
+                line = src[src.rfind("\n", 0, m.start()) + 1 : m.start()]
+                if "//" not in line and not re.match(r"func\b[ \t]*(?:\([^)]*\))?[ \t]*$", line):
+                    out.add(name)
+                    left.discard(name)
+                    break
+    return out
+
+
 def _uncalled_go_functions(walk: _TestWalk) -> list[str]:
     """Reached Go functions and methods nothing calls: almost always a function value
     (`map[string]func(int) int{"a": handleA}`, `h.List`), whose users have no edge."""
     out = []
+    free: dict[str, str] = {}
     for nid in walk.visited:
         node = walk.index.store.node(nid) or {}
         path = str(node.get("path") or "")
         name = str(node.get("name") or "")
+        # A guess (`x.Unwrap()` on some other type) is no proof of who calls it.
         if (
-            node.get("kind") in ("function", "method")
-            and path.endswith(".go")
-            and name not in ("main", "init")
-            and not is_test_path(path)
-            and not any(e.get("type") in _CALLER_EDGES for e in walk.reverse_edges.get(nid, ()))
+            node.get("kind") not in ("function", "method")
+            or not path.endswith(".go")
+            or name in ("main", "init")
+            or is_test_path(path)
+            or _has_sure_caller(walk.reverse_edges, nid)
         ):
+            continue
+        called = any(e.get("type") in _CALLER_EDGES for e in walk.reverse_edges.get(nid, ()))
+        if not called or (node.get("kind") == "method" and name in _GO_STDLIB_METHODS):
             out.append(nid)
+        elif node.get("kind") == "function":
+            free[nid] = name  # guessed calls only: a value use can hide the real caller
+    values = _go_value_names(walk, set(free.values()))
+    out += [nid for nid, name in free.items() if name in values]
     return sorted(out)
 
 
@@ -3712,7 +3787,12 @@ class _TestWalk:
                 imp_path
                 and imp_src not in self.visited
                 # A barrel that re-exports `path` forwards it, symbols of its own or not.
-                and (imp_path not in self.has_symbols or e.get("reexport") or e.get("alternate"))
+                and (
+                    imp_path not in self.has_symbols
+                    or e.get("reexport")
+                    or e.get("alternate")
+                    or _exports_an_import(self.root, imp_path)
+                )
                 # A package's `__init__` re-exports for callers the call edges already find.
                 and not imp_path.endswith("__init__.py")
             ):
@@ -3848,7 +3928,7 @@ def _uncalled_reasons(index: Any, walk: _TestWalk) -> list[str]:
     if uncalled := _uncalled_go_functions(walk):
         walk.tests.update(_go_tests_naming(index, uncalled))
         reasons.append(
-            f"{len(uncalled)} Go function(s) reached have no callers in the graph "
+            f"{len(uncalled)} Go function(s) reached have no callers in the graph, or only guessed ones, "
             f"({', '.join(_format_sym(n) for n in uncalled[:5])}); one used as a value "
             "(`RunE: run`, `map[string]func{...}`) has users the call graph cannot see"
         )
@@ -4169,6 +4249,7 @@ def find_affected_tests(
 
     _source.cache_clear()  # the files may have changed since the last run
     _words.cache_clear()
+    _exports_an_import.cache_clear()
     _import_aliases.cache_clear()
     _alias_map.cache_clear()
     _imports_module.cache_clear()
