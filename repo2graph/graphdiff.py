@@ -1964,6 +1964,37 @@ def _uncalled_go_functions(walk: _TestWalk) -> list[str]:
     return sorted(out)
 
 
+_RUST_TRAIT_IMPL_RE = re.compile(r"\bfor\s+[^<\s]")  # `impl T for X`, not `for<'a> Fn(&'a)`
+
+
+def _uncalled_rust_trait_methods(walk: _TestWalk) -> list[str]:
+    """Reached methods of an `impl Trait for X` or a trait that nothing surely calls: they
+    run through the trait (`Display::fmt`, a generic bound), and no edge records that."""
+    reached: dict[str, list[tuple[str, int]]] = defaultdict(list)
+    for nid in walk.visited:
+        node = walk.index.store.node(nid) or {}
+        path = str(node.get("path") or "")
+        if (
+            node.get("kind") in ("method", "function", "signature", "method_signature")
+            and path.endswith(".rs")
+            and not is_test_path(path)
+            and not _has_sure_caller(walk.reverse_edges, nid)
+        ):
+            reached[path].append((nid, int(node.get("start_line") or 0)))
+    if not reached:
+        return []
+    out: set[str] = set()
+    for n in walk.index.nodes.values():
+        methods = reached.get(str(n.get("path") or ""))
+        if methods and (
+            n.get("kind") == "trait"
+            or (n.get("kind") == "impl" and _RUST_TRAIT_IMPL_RE.search(str(n.get("signature"))))
+        ):
+            low, high = int(n.get("start_line") or 0), int(n.get("end_line") or 0)
+            out.update(nid for nid, line in methods if low <= line <= high)
+    return sorted(out)
+
+
 def _go_init_tests(index: Any, walk: _TestWalk, spans: Any) -> set[str]:
     """The tests of each package whose `init` was reached, and of its transitive
     importers: `init` runs on import, so no call edge leads from it to a test.
@@ -4051,6 +4082,12 @@ def _uncalled_reasons(index: Any, walk: _TestWalk) -> list[str]:
             f"{len(uncalled)} Go function(s) reached have no callers in the graph, or only guessed ones, "
             f"({', '.join(_format_sym(n) for n in uncalled[:5])}); one used as a value "
             "(`RunE: run`, `map[string]func{...}`) has users the call graph cannot see"
+        )
+    if uncalled := _uncalled_rust_trait_methods(walk):
+        reasons.append(
+            f"{len(uncalled)} Rust trait method(s) reached have no certain caller "
+            f"({', '.join(_format_sym(n) for n in uncalled[:5])}); a call through the trait "
+            "(`{}` formatting, a generic bound, `dyn Trait`) has no edge"
         )
     return reasons
 

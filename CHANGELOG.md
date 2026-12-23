@@ -58,6 +58,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- `diff --affected-tests` marks the selection incomplete when it reaches a Rust trait method that has
+  no certain caller (`Display::fmt`, a visitor's `expecting`), instead of silently selecting nothing.
 - PHP `$this->m()` in a class whose base comes from a package keeps its guessed link to a
   repository method, so editing a trait that package uses still selects those tests.
 - Affected tests read the shell scripts a test command runs, noxfile `session.run` calls and the `addopts` of a `pytest -c` file, and say the selection is incomplete when one cannot be read.
