@@ -1252,7 +1252,8 @@ def _config_patterns(
     if runner in ("vitest", "vite") and config is not None:
         # A `vite(st).config.*` above the change is flagged by `_custom_js_matchers`.
         if ".workspace." in name or not name.startswith(("vite.config.", "vitest.config.")):
-            unsure |= re.search(r"\binclude(?:Source)?\b['\"]?\s*:", config.text) is not None
+            included = re.search(r"\binclude(?:Source)?\b['\"]?\s*:", config.text) is not None
+            unsure |= included and not js_named_tests(rel, root, files)[1]
     found: set[str] = set()
     bases = inherited or (config.bases if config else [folder])
     for key, entries in values.items():
@@ -1779,6 +1780,44 @@ def _command_patterns(
     return found, lost
 
 
+#: A file that holds tests, whatever its name.
+_JS_TEST_CALL_RE = re.compile(r"(?<![\w.])(?:it|test|describe)(?:\.\w+)*\s*[(`]")
+
+
+def js_named_tests(rel: str, root: Any, files: list[str]) -> tuple[set[str], bool]:
+    """The test files a jest `testRegex` / `testMatch` or vitest `include` names, and
+    whether that is all of them: every value a literal that applies, naming some file."""
+    stem = posixpath.basename(rel).split(".")[0]
+    if not (rel.endswith("package.json") or stem in ("jest", "vitest", "vite")):
+        return set(), False
+    config = _JsConfig(rel, root)
+    if stem in ("vitest", "vite"):
+        # Coverage's `include` names sources; `root` and `dir` move the base.
+        config.text = re.sub(r"coverage\s*:\s*\{[^{}]*\}", "", config.text)
+        if re.search(r"\b(?:root|dir)\b['\"]?\s*:", config.text):
+            return set(), False
+        keys: tuple[str, ...] = ("include", "includeSource")
+    else:
+        if re.search(r"\bprojects\b", config.text or str(config.data)):
+            return set(), False  # each project has its own base
+        keys = ("testMatch", "testRegex")
+    sources = [f for f in files if f.endswith(_JS_SOURCE_EXTS)]
+    found: set[str] = set()
+    complete = True
+    for key in keys:
+        entries, dynamic = config.values(key)
+        complete &= not dynamic
+        for entry in entries:
+            if config.text:
+                entry = entry.replace("\\\\", "\\")
+            kind = "testRegex" if key == "testRegex" else "testMatch"
+            matched = _union(_jest_pattern(b, kind, entry, sources) for b in config.bases)
+            complete &= matched is not None
+            found |= matched or set()
+    found = {f for f in found if _JS_TEST_CALL_RE.search(_source(root, f) or "")}
+    return found, complete and bool(found)
+
+
 def custom_tests(spans: Any, root: Any) -> tuple[set[str], list[str]]:
     """Files the runner configs' own patterns and commands call tests, and why some may
     be missed."""
@@ -1810,6 +1849,7 @@ def custom_tests(spans: Any, root: Any) -> tuple[set[str], list[str]]:
                 unread |= more
         elif _RUNNER_CONFIG_RE.fullmatch(name):
             matched, unread = _config_patterns(_runner_of_config(rel), rel, root, files)
+            matched |= js_named_tests(rel, root, files)[0]
         found |= matched
         if unread:
             unsure[what, exts].append(rel)

@@ -19,6 +19,7 @@ from .events import diagnostic
 from .parse import (
     _JS_STRING_OR_COMMENT_RE,
     JAVA_IMPORT_RE,
+    JS_ATTRIBUTES_RE,
     PHP_INCLUDE_RE,
     PY_FROM_IMPORT_RE,
     PY_IMPORT_RE,
@@ -119,6 +120,8 @@ def import_targets(raw: str, lang: str) -> list[str]:
                 return [f"{module}.{n}" for n in names]
             return [module]
         return [p.strip().split(" as ")[0].strip() for p in m.group(3).split(",") if p.strip()]
+    if lang in ("javascript", "typescript", "tsx"):
+        raw = JS_ATTRIBUTES_RE.sub("", raw)
     if lang == "ruby":
         raw_stripped = raw.strip()
         m = _IMPORT_RE["ruby"].search(raw_stripped)

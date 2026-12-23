@@ -6,6 +6,9 @@ from __future__ import annotations
 import pytest
 from test_cr7_tw import _affected
 
+from repo2graph.imports import import_targets
+from repo2graph.parse import parse_import_details
+
 TEST = ["tests/test_it.py"]
 
 CALLBACK = {
@@ -227,3 +230,183 @@ def test_import_clauses_are_read_whole(src, names):
     from repo2graph.graphdiff import _JS_BOUND_RE
 
     assert next(_JS_BOUND_RE.finditer(src))["clause"] == names
+
+
+JEST = {
+    "jest.config.js": "module.exports = { testRegex: 'checks/.*\\\\.ts$' };\n",
+    "src/core.ts": "export function price(x: number) {\n  return x * 2;\n}\n",
+    "checks/core.ts": ("import { price } from '../src/core';\nit('p', () => {\n  price(1);\n});\n"),
+}
+
+
+def test_a_jest_test_regex_that_can_be_read_is_applied(tmp_path):
+    res = _affected(tmp_path, JEST, "src/core.ts", "x * 2", "x * 3")
+    assert res["affected_tests"] == ["checks/core.ts"]
+    assert "test patterns" not in res["incomplete_reason"]
+
+
+def test_an_import_attribute_names_no_module():
+    raw = "import p from './package.json' with { type: 'json' };"
+    assert import_targets(raw, "typescript") == ["./package.json"]
+    assert [d.module for d in parse_import_details(raw, "typescript")] == ["./package.json"]
+
+
+def test_a_skipped_guess_from_a_reached_caller_does_not_flag(tmp_path):
+    files = {
+        "lib/bag.py": (
+            "class Bag:\n    def get(self, k):\n        return k\n\n\n"
+            "class Box:\n    def get(self, k):\n        return k\n"
+            + "".join(
+                f"\n\nclass C{i}:\n    def get(self, k):\n        return k\n" for i in range(12)
+            )
+        ),
+        "lib/use.py": (
+            "from lib.bag import Bag\n\n\ndef read(d):\n    Bag().get(1)\n    return d.get(2)\n"
+        ),
+        "tests/test_it.py": "from lib.use import read\n\n\ndef test_it():\n    read({})\n",
+    }
+    res = _affected(
+        tmp_path, files, "lib/bag.py", "return k\n\n\nclass Box", "return [k]\n\n\nclass Box"
+    )
+    assert res["affected_tests"] == TEST
+    assert "shadowed builtin" not in res["incomplete_reason"]
+
+
+def test_a_test_file_the_index_does_not_hold_is_selected(tmp_path):
+    files = {
+        "lib/core.js": "export function price(x) {\n  return x * 2;\n}\n",
+        # A dotenv-like name: discovery keeps it out of the index as a secret file.
+        "tests/options.env.test.js": (
+            "import { price } from '../lib/core.js';\ntest('p', () => {\n  price(1);\n});\n"
+        ),
+        "tests/test_other.py": "def test_other():\n    pass\n",
+    }
+    res = _affected(tmp_path, files, "lib/core.js", "x * 2", "x * 3")
+    assert res["affected_tests"] == ["tests/options.env.test.js"]
+
+
+@pytest.mark.parametrize(
+    "files, edited",
+    [
+        (
+            {
+                "pkg/__init__.py": "",
+                "pkg/core.py": "class Box:\n    def size(self):\n        return 1\n",
+                "tests/helpers.py": (
+                    "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n"
+                    "    from pkg.core import Box\n\n\ndef helper():\n    return 0\n"
+                ),
+                "tests/test_it.py": (
+                    "from pkg.core import Box\n\n\ndef test_it():\n    Box().size()\n"
+                ),
+                "tests/test_other.py": (
+                    "from tests.helpers import helper\n\n\ndef test_other():\n    helper()\n"
+                ),
+            },
+            ("pkg/core.py", "return 1", "return 2"),
+        ),
+        (
+            {
+                "src/core.ts": "export function size() {\n  return 1;\n}\n",
+                "tests/helpers.ts": (
+                    "import type { size } from '../src/core';\nexport function helper() {}\n"
+                ),
+                "tests/it.test.ts": (
+                    "import { size } from '../src/core';\ntest('a', () => {\n  size();\n});\n"
+                ),
+                "tests/other.test.ts": (
+                    "import { helper } from './helpers';\ntest('b', () => {\n  helper();\n});\n"
+                ),
+            },
+            ("src/core.ts", "return 1", "return 2"),
+        ),
+    ],
+)
+def test_nothing_is_forwarded_through_a_type_only_import(tmp_path, files, edited):
+    res = _affected(tmp_path, files, *edited)
+    assert [t for t in res["affected_tests"] if "other" in t] == []
+    assert len(res["affected_tests"]) == 1
+
+
+def test_a_function_held_under_an_alias_as_a_parameter_default_is_followed(tmp_path):
+    files = {
+        "src/utils.ts": "export function toString(v: any) {\n  return String(v);\n}\n",
+        "src/item.ts": (
+            "import { toString as toStringImpl } from './utils';\n\nexport class Item {\n"
+            "  constructor(\n"
+            "    // Not `toString`: that would override `Object.prototype.toString`.\n"
+            "    private readonly stringify = toStringImpl,\n  ) {}\n\n"
+            "  run(v: any) {\n    return this.stringify(v);\n  }\n}\n"
+        ),
+        "src/chain.ts": (
+            "import { Item } from './item';\n\nexport function chain(v: any) {\n"
+            "  return new Item().run(v);\n}\n"
+        ),
+        "tests/chain.test.ts": (
+            "import { chain } from '../src/chain';\ntest('a', () => {\n  chain(1);\n});\n"
+        ),
+    }
+    res = _affected(tmp_path, files, "src/utils.ts", "String(v)", "`${v}`")
+    assert res["affected_tests"] == ["tests/chain.test.ts"]
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [
+        "var up = require('./util').up;\n",
+        "const shout = require('./util').up;\n",
+        "var up = require('./util').up, down = require('./util').down;\n",
+    ],
+    ids=["same-name", "renamed", "two-declarators"],
+)
+def test_a_commonjs_function_bound_from_a_require_member_is_followed(tmp_path, binding):
+    name = "shout" if "shout" in binding else "up"
+    files = {
+        "lib/util.js": (
+            "exports.up = function (s) {\n  return s.toUpperCase();\n};\n\n"
+            "exports.down = function (s) {\n  return s.toLowerCase();\n};\n"
+        ),
+        "lib/app.js": f"{binding}\nexports.go = function (s) {{\n  return {name}(s);\n}};\n",
+        "test/app.js": (
+            "var app = require('../lib/app');\nit('goes', function () {\n  app.go('a');\n});\n"
+        ),
+        "test/util.js": (
+            "var util = require('../lib/util');\nit('ups', function () {\n  util.up('a');\n});\n"
+        ),
+    }
+    res = _affected(tmp_path, files, "lib/util.js", "toUpperCase", "toLocaleUpperCase")
+    assert {"test/app.js", "test/util.js"} <= set(res["affected_tests"])
+
+
+def test_a_test_many_calls_away_is_selected_by_default(tmp_path):
+    files = {
+        "lib/chain.py": "def f0():\n    return 1\n"
+        + "".join(f"\n\ndef f{i}():\n    return f{i - 1}()\n" for i in range(1, 12)),
+        "tests/test_it.py": "from lib.chain import f11\n\n\ndef test_it():\n    assert f11()\n",
+    }
+    res = _affected(tmp_path, files, "lib/chain.py", "return 1", "return 2")
+    assert res["affected_tests"] == TEST
+    assert "max_hops" not in res["incomplete_reason"]
+
+
+def test_go_constructors_of_a_stdlib_interface_implementation_are_followed(tmp_path):
+    files = {
+        "go.mod": "module x\n",
+        "vfs/fs.go": (
+            "package vfs\n\ntype FS struct{ dir string }\n\n"
+            "func (f FS) Open(name string) (int, error) {\n\treturn 1, nil\n}\n"
+        ),
+        "render/render.go": (
+            'package render\n\nimport (\n\t"html/template"\n\n\t"x/vfs"\n)\n\n'
+            'func Load() {\n\ttemplate.ParseFS(vfs.FS{}, "*")\n}\n'
+        ),
+        "render/render_test.go": (
+            'package render\n\nimport "testing"\n\nfunc TestLoad(t *testing.T) {\n\tLoad()\n}\n'
+        ),
+        "vfs/fs_test.go": (
+            'package vfs\n\nimport "testing"\n\n'
+            'func TestOpen(t *testing.T) {\n\tvar f FS\n\tf.Open("a")\n}\n'
+        ),
+    }
+    res = _affected(tmp_path, files, "vfs/fs.go", "return 1", "return 2")
+    assert {"render/render_test.go", "vfs/fs_test.go"} <= set(res["affected_tests"])
