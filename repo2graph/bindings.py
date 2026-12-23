@@ -803,6 +803,11 @@ def _js_declarator(b: Bindings, node: Node, owner: Symbol | None) -> None:
         )
         return
     value = node.child_by_field_name("value")
+    if value is None and name is not None and name.type == "identifier":
+        # `let x; x = require('./m')` declares what the next line imports.
+        word = re.escape(_text(b.src, name)).encode()
+        if re.search(rb"(?m)^[ \t]*" + word + rb"[ \t]*=[ \t]*require\(", b.src):
+            return
     is_fn = value is not None and value.type in (
         "arrow_function",
         "function",
@@ -828,6 +833,8 @@ def _is_require(b: Bindings, value: Node | None) -> bool:
     """`require('./m')` or `await import('./m')`."""
     if value is not None and value.type == "await_expression" and value.named_children:
         value = value.named_children[0]
+    if value is not None and value.type == "member_expression":  # `require('./m').f`
+        value = value.child_by_field_name("object")
     if value is None or value.type != "call_expression":
         return False
     fn = value.child_by_field_name("function")
@@ -836,7 +843,8 @@ def _is_require(b: Bindings, value: Node | None) -> bool:
 
 def _js_assignment(b: Bindings, node: Node, owner: Symbol | None) -> None:
     left = node.child_by_field_name("left")
-    hint = b.value(node.child_by_field_name("right"))
+    right = node.child_by_field_name("right")
+    hint = FREE if _is_require(b, right) else b.value(right)  # `x = require('./m')`
     simple = left is not None and left.type in ("identifier", "member_expression")
     b.bind_all(owner, left, hint if simple else UNKNOWN)
 

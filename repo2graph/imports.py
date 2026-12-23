@@ -285,7 +285,19 @@ def _python_cands(target: str, src_dir: Path, files: set[str], ctx: dict[str, An
     return cands
 
 
-_JS_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".d.ts", ".vue", ".svelte")
+_JS_EXTENSIONS = (
+    ".ts",
+    ".tsx",
+    ".js",
+    ".jsx",
+    ".mjs",
+    ".d.ts",
+    ".vue",
+    ".svelte",
+    ".mts",
+    ".cts",
+    ".cjs",
+)
 
 
 def js_alias_paths(target: str, ctx: dict[str, Any] | None) -> list[str]:
@@ -1030,7 +1042,21 @@ def _js_uncomment(code: str) -> str:
 
 
 _REQUIRE = r"""(?<![\w$.])require\(\s*['"]([^'"\n]+)['"]\s*\)"""
-_CJS_REQUIRE_RE = re.compile(rf"\b(?:const|let|var)\s+([\w$]+)\s*=\s*{_REQUIRE}(?![ \t]*[.(\[])")
+_CJS_REQUIRE_RE = re.compile(
+    rf"(?:\b(?:const|let|var|import)\s+|^[ \t]*)([\w$]+)[ \t]*=\s*{_REQUIRE}(?![ \t]*[.(\[])", re.M
+)
+# `const f = require('./m').f`
+_CJS_REQUIRE_MEMBER_RE = re.compile(
+    rf"\b(?:const|let|var)\s+([\w$]+)[ \t]*=\s*{_REQUIRE}[ \t]*\.[ \t]*([A-Za-z_$][\w$]*)"
+    r"(?![\w$]|\s*[.(\[])"
+)
+# TypeScript `export = f`
+_TS_EXPORT_EQ_RE = re.compile(r"^export[ \t]*=[ \t]*([\w$]+)", re.M)
+# An object literal's own method or function-valued property.
+_CJS_METHOD_RE = re.compile(
+    r"(?:(?:async|get|set)\s+)?\*?\s*([\w$]+)\s*"
+    r"(?:\(|:\s*(?:async\s+)?(?:function\b|\([^()]*\)\s*=>|[\w$]+\s*=>))"
+)
 # `module.exports = X`, `exports.f = X`, `const api = module.exports = {}`, at the top level.
 _CJS_EXPORT_RE = re.compile(
     r"^(?:(?:const|let|var)\s+(?P<alias>[\w$]+)\s*=\s*)?(?:exports\s*=\s*)?"
@@ -1040,6 +1066,7 @@ _CJS_EXPORT_RE = re.compile(
 _CJS_FUNCTION_RE = re.compile(r"(?:async\s+)?function\b|(?:async\s*)?(?:\([^()]*\)|[\w$]+)\s*=>")
 _CJS_CLASS_RE = re.compile(r"class\s+(?!extends\b)([\w$]+)")
 _CJS_NAME_RE = re.compile(r"(?!require\b)([\w$]+)[ \t\r]*(?:;|$)", re.M)
+_CJS_DOTTED_RE = re.compile(r"([\w$]+\.[\w$]+)[ \t\r]*(?:;|$)", re.M)
 _CJS_FORWARD_RE = re.compile(rf"{_REQUIRE}(?:\.([\w$]+))?[ \t\r]*(?:;|$)", re.M)
 
 # A module-level `name = value`, at column 0; `{n}` is the escaped name.
@@ -1094,6 +1121,87 @@ def _object_members(text: str, start: int) -> list[str]:
     return [p.strip() for p in [*out, piece] if p.strip()]
 
 
+def js_pair(line: str, name: str) -> bool:
+    """`{ name: () => .. }`: an object's property, which parse.py lists as a function."""
+    return re.search(rf"(?:^|[{{,])\s*{re.escape(name)}\s*:", line) is not None
+
+
+def _split_nested(
+    pf: ParsedFile,
+    defs: Mapping[str, list[Symbol]],
+    imports: dict[str, list[ImportDetail]],
+) -> dict[str, list[tuple[tuple[int, int], ImportDetail]]]:
+    """Take the imports written inside a function out of a file's module bindings, and
+    return them with that function's lines. A name nothing binds at module level keeps them:
+    they are all the file says about it."""
+    spans = [(s.start_line, s.end_line) for s in pf.symbols if s.kind in _FUNC_KINDS]
+    nested: dict[str, list[tuple[tuple[int, int], ImportDetail]]] = defaultdict(list)
+    for name, details in list(imports.items()):
+        top = []
+        for d in details:
+            line = d.line or 0
+            inside = [span for span in spans if span[0] <= line <= span[1]]
+            if inside:
+                nested[name].append((min(inside, key=lambda s: s[1] - s[0]), d))
+            else:
+                top.append(d)
+        if top:
+            imports[name] = top
+        elif defs.get(name):
+            del imports[name]
+    return nested
+
+
+def _cjs_requires(code: str) -> dict[str, dict[str, int]]:
+    """name -> module -> line of every `name = require('module')`."""
+    required: dict[str, dict[str, int]] = defaultdict(dict)
+    line, at_line = 1, 0
+    for m in _CJS_REQUIRE_RE.finditer(code):
+        line += code.count("\n", at_line, m.start(1))
+        at_line = m.start(1)
+        required[m[1]].setdefault(m[2], line)
+    return required
+
+
+def _cjs_bind(code: str, imports: dict[str, list[ImportDetail]]) -> dict[str, dict[str, int]]:
+    """Add what `require()` binds to the import table; return the whole-module ones."""
+    required = _cjs_requires(code)
+    for name, modules in required.items():
+        if name not in imports:
+            imports[name] = [
+                ImportDetail("", module, "=", line=at) for module, at in sorted(modules.items())
+            ]
+    line, at_line = 1, 0
+    for m in _CJS_REQUIRE_MEMBER_RE.finditer(code):
+        line += code.count("\n", at_line, m.start(1))
+        at_line = m.start(1)
+        imports.setdefault(m[1], [ImportDetail("", m[2], m[3], line=line)])
+    return required
+
+
+def _cjs_object(
+    entries: list[str],
+    member: Callable[[str], ImportDetail | None],
+    symbols: list[Symbol],
+    defs: dict[str, list[Symbol]],
+    found: dict[str, set[str]],
+    forwards: dict[str, list[ImportDetail]],
+) -> None:
+    """What `module.exports = {..}` hands out: names, a required module's, its own methods."""
+    for entry in entries:
+        if pair := re.fullmatch(r"([\w$]+)(?:\s*:\s*([\w$]+(?:\.[\w$]+)?))?", entry):
+            if through := member(pair[2] or ""):
+                forwards[pair[1]].append(through)
+            else:
+                found[pair[1]].add(pair[2] or pair[1])
+        elif method := _CJS_METHOD_RE.match(entry):
+            found[method[1]].add(method[1])
+            if not defs.get(method[1]):
+                defs[method[1]].extend(
+                    s for s in symbols if s.qualname == method[1] and s.kind == "method"
+                )
+
+
 def _load_commonjs(
     text: str,
     symbols: list[Symbol],
@@ -1105,32 +1213,37 @@ def _load_commonjs(
     `module.exports` / `exports.f` hand out ("=" is the whole `module.exports` value).
 
     shortcut: textual, so only statements at the start of a line are exports."""
-    if "require(" not in text and "exports" not in text:
+    if "require(" not in text and "export" not in text:
         return
     code = _js_uncomment(text)
-    required: dict[str, set[str]] = defaultdict(set)
-    for name, module in _CJS_REQUIRE_RE.findall(code):
-        required[name].add(module)
-    for name, modules in required.items():
-        if name not in imports and not defs.get(name):
-            imports[name] = [ImportDetail("", module, "=") for module in sorted(modules)]
+    required = _cjs_bind(code, imports)
+
+    def member(value: str) -> ImportDetail | None:
+        head, _, attr = value.partition(".")
+        if attr and len(required.get(head, ())) == 1:  # `impl.f` of a required `impl`
+            return ImportDetail("", next(iter(required[head])), attr)
+        return None
+
     found: dict[str, set[str]] = defaultdict(set)
     forwards: dict[str, list[ImportDetail]] = defaultdict(list)
     aliases = set()
+    for name in _TS_EXPORT_EQ_RE.findall(code):
+        found["="].add(name)
     for m in _CJS_EXPORT_RE.finditer(code):
         key, lhs, at = m["prop"] or "=", m["lhs"], m.end()
         if m["alias"]:
             aliases.add(m["alias"])
-        if forward := _CJS_FORWARD_RE.match(code, at):
+        dotted_value = _CJS_DOTTED_RE.match(code, at)
+        if dotted_value and (through := member(dotted_value[1])):
+            forwards[key].append(through)
+        elif forward := _CJS_FORWARD_RE.match(code, at):
             forwards[key].append(ImportDetail("", forward[1], forward[2] or "="))
         elif named := _CJS_CLASS_RE.match(code, at) or _CJS_NAME_RE.match(code, at):
             found[key].add(named[1])
         elif _CJS_FUNCTION_RE.match(code, at):
             found[key].add(lhs)
         elif key == "=" and code.startswith("{", at):
-            for entry in _object_members(code, at):
-                if pair := re.fullmatch(r"([\w$]+)(?:\s*:\s*([\w$]+))?", entry):
-                    found[pair[1]].add(pair[2] or pair[1])
+            _cjs_object(_object_members(code, at), member, symbols, defs, found, forwards)
     for alias in aliases:  # `api.f = ..` after `const api = module.exports = {}`
         for m in re.finditer(rf"^{re.escape(alias)}\.([\w$]+)\s*=(?![=>])[ \t]*", code, re.M):
             named = _CJS_NAME_RE.match(code, m.end())
@@ -1231,7 +1344,9 @@ class ReceiverResolver:
         match_bases: Callable[[str, str, str | None, str | None], tuple[list[str], list[str]]],
         text: Callable[[str], str | None],
         external_names: Mapping[str, set[str]],
+        own_packages: set[str],
     ) -> None:
+        self.own_packages = own_packages
         self.text = text
         self.external_names = external_names
         self.g = g
@@ -1241,6 +1356,9 @@ class ReceiverResolver:
         self.members = members
         self.match_bases = match_bases
         self._by_key: dict[str, dict[str, Symbol]] = {}
+        # file -> name -> ((first, last line of the function), its import) for imports in one
+        self._nested: dict[str, dict[str, list[tuple[tuple[int, int], ImportDetail]]]] = {}
+        self._at: tuple[str, Symbol] | None = None  # the symbol whose call is being resolved
         self._defs: dict[str, dict[str, list[Symbol]]] = {}
         self._imports: dict[str, dict[str, list[ImportDetail]]] = {}
         self._stars: dict[str, list[ImportDetail]] = {}
@@ -1262,6 +1380,22 @@ class ReceiverResolver:
         self._tops = {part for p in file_index for part in PurePosixPath(p).with_suffix("").parts}
 
     # ---- per-file tables ----
+    def _drop_pairs(self, rel: str, defs: dict[str, list[Symbol]]) -> None:
+        """Object properties are no names of the module."""
+        lines = (self.text(rel) or "").split("\n")
+        for name, found in list(defs.items()):
+            defs[name] = [
+                s
+                for s in found
+                if not (
+                    s.kind == "function"
+                    and 0 < s.start_line <= len(lines)
+                    and js_pair(lines[s.start_line - 1], name)
+                )
+            ]
+            if not defs[name]:
+                del defs[name]
+
     def _load(self, rel: str) -> None:
         if rel in self._defs:
             return
@@ -1274,9 +1408,14 @@ class ReceiverResolver:
         if pf is not None:
             for s in pf.symbols:
                 keys[symbol_key(s)] = s
-                if s.qualname == s.name:
+                # A JS object literal's method is no name of the file.
+                if s.qualname == s.name and not (
+                    s.kind == "method" and pf.lang in ("javascript", "typescript", "tsx")
+                ):
                     defs[s.name].append(s)
             python = pf.lang == "python"
+            if pf.lang in ("javascript", "typescript", "tsx"):
+                self._drop_pairs(rel, defs)
             for d in pf.import_details:
                 if python:
                     if d.name == "*":
@@ -1302,9 +1441,33 @@ class ReceiverResolver:
                     exports[m["name"]].append(ImportDetail(raw, "", m["name"]))
         if pf is not None and pf.lang in ("javascript", "typescript", "tsx"):
             _load_commonjs(self.text(rel) or "", pf.symbols, defs, imports, exports)
+        self._nested[rel] = _split_nested(pf, defs, imports) if pf is not None else {}
         self._defs[rel], self._imports[rel], self._stars[rel] = defs, imports, stars
         self._exports[rel] = exports
         self._by_key[rel] = keys
+
+    def own_imports(self, rel: str, sym: Symbol, name: str) -> list[ImportDetail]:
+        """The imports of `name` inside `sym` or a function around it, innermost only."""
+        self._load(rel)
+        around = [
+            (span, d)
+            for span, d in self._nested[rel].get(name, ())
+            if span[0] <= sym.start_line <= span[1]
+        ]
+        if not around:
+            return []
+        inner = min((s for s, _ in around), key=lambda s: s[1] - s[0])
+        return [d for span, d in around if span == inner]
+
+    def _here(self, rel: str, name: str) -> Value | None:
+        """What `name` is where the call being resolved is written."""
+        if self._at is not None and self._at[0] == rel:
+            if own := self.own_imports(rel, self._at[1], name):
+                pf = self.parsed[rel]
+                resolve = self._py_import if pf.lang == "python" else self._js_import
+                found = {resolve(rel, d) for d in own}
+                return found.pop() if len(found) == 1 else None
+        return self.name(rel, name)
 
     def _symbol(self, sid: str) -> tuple[str, Symbol] | None:
         rel, _, key = sid[4:].partition("::")
@@ -1527,20 +1690,35 @@ class ReceiverResolver:
         return self.name(path, d.name, True)
 
     # ---- what an import can reach ----
-    def imported(self, rel: str, sym: Symbol, name: str) -> tuple[list[str], bool] | None:
-        """For a `name` that `rel` imports from a repository file and does not define:
-        (the definitions that import can reach, whether an empty list is proof that no
-        definition is meant). None when the question does not arise."""
+    def imported(self, rel: str, sym: Symbol | None, name: str) -> tuple[list[str], bool] | None:
+        """For a `name` that `rel` binds by an import where `sym` is written: (the
+        definitions that import can reach, whether an empty list is proof that no
+        definition of the repository is meant). None when the question does not arise."""
         pf = self.parsed.get(rel)
         if pf is None or pf.lang not in BINDING_LANGS:
             return None
         self._load(rel)
-        imports = self._imports[rel].get(name, [])
-        # `def a(): from x import g as f`: the caller's own import, not another function's.
-        own = [d for d in imports if sym.start_line <= (d.line or 0) <= sym.end_line]
-        imports = own or imports
-        if self._defs[rel].get(name) or not any(self._import_file(rel, d) for d in imports):
+        # A function's own import wins over the module's names, and over another function's.
+        own = self.own_imports(rel, sym, name) if sym is not None else []
+        imports = own
+        if not imports:
+            if self._defs[rel].get(name):
+                return None
+            imports = self._imports[rel].get(name, [])
+        if not imports:
             return None
+        if not any(self._import_file(rel, d) for d in imports):
+            if pf.lang == "python":
+                # `def f(): from ext import Base`: that package's, not the module's `Base`.
+                gone = own and all(
+                    not d.module.startswith(".") and self._is_outside(d.module) for d in own
+                )
+                return ([], True) if gone else None
+            missing = [d for d in imports if d.module and not self._js_outside(rel, d.module)]
+            if not missing:
+                return [], True
+            # `require('./missing')`, `require('../dist/x')`: perhaps built from the source.
+            return ([], False) if any(d.module.startswith(".") for d in missing) else None
         found: list[str] = []
         closed = True
         seen: set[tuple[str, str]] = set()
@@ -1553,6 +1731,14 @@ class ReceiverResolver:
                 seen.add(key)
                 closed &= self._binding(*key, todo, found)
         return sorted(set(found)), closed and not todo
+
+    def _js_outside(self, rel: str, module: str) -> bool:
+        """A bare specifier that is a package's, not an alias or the repository's own."""
+        if module.startswith((".", "#", "~", "@/", "/")) or js_alias_paths(module, self.ctx):
+            return False
+        if resolve_import(module, rel, self.parsed[rel].lang, self.files, self.ctx):
+            return False
+        return not any(module == n or module.startswith(f"{n}/") for n in self.own_packages)
 
     def _import_file(self, rel: str, d: ImportDetail) -> str | None:
         """The repository file an import statement of `rel` reads."""
@@ -1746,7 +1932,7 @@ class ReceiverResolver:
         if root in SELF_NAMES:
             value = Value("class" if root == "cls" else "inst", cls, False) if cls else None
         else:
-            value = self.name(rel, root)
+            value = self._here(rel, root)
         for attr in rest:
             if value is None:
                 return None
@@ -1966,6 +2152,13 @@ class ReceiverResolver:
     # ---- verdicts ----
     def resolve(self, rel: str, sym: Symbol, cd: Mapping[str, Any]) -> Verdict | None:
         """Where one call goes, or None when the source does not say."""
+        self._at = rel, sym
+        try:
+            return self._resolve(rel, sym, cd)
+        finally:
+            self._at = None
+
+    def _resolve(self, rel: str, sym: Symbol, cd: Mapping[str, Any]) -> Verdict | None:
         if cd.get("local"):
             return None
         receiver = cd.get("receiver")
@@ -2009,7 +2202,7 @@ class ReceiverResolver:
     def _bare(self, rel: str, name: str) -> Verdict | None:
         if not self._imports_name(rel, name):
             return None
-        value = self.name(rel, name)
+        value = self._here(rel, name)
         if value is None:
             return None
         if value.kind in ("class", "func"):
@@ -2020,6 +2213,8 @@ class ReceiverResolver:
     def _imports_name(self, rel: str, name: str) -> bool:
         """`name` comes from an import; a same-file definition is the tiers' to find."""
         self._load(rel)
+        if self._at is not None and self.own_imports(rel, self._at[1], name):
+            return True
         if self._defs[rel].get(name):
             return False
         return bool(self._imports[rel].get(name) or self._stars[rel]) and (

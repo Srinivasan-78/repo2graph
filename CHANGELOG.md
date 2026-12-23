@@ -58,6 +58,19 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- A `require()` or import of an external package is no longer bound to a same-named function in the
+  repository, and a base class, receiver or constructor imported as a plain value no longer resolves to a
+  same-named class elsewhere.
+- JavaScript and TypeScript: object properties and `o.x = function` members are not names of their file,
+  an import written inside a function applies to that function only, and `this.x()` reaching another
+  file's `obj.x` is 0.5. Import statements longer than 300 characters keep their IMPORTS edge. `.mts` and
+  `.cts` specifiers, `export =`, `import x = require()`, `x = require()` and `{ g: impl.f }` exports resolve.
+- Lua: `local` values, parameters and `local function`s are file scoped, and `local M = require(..)` then
+  `M.f()` resolves to that module's function.
+- Bash: a command does not call a function of the same name from a script that is never sourced; other
+  unsourced matches are 0.5.
+- Ruby `super` inside a module reaches what the including classes inherit. PHP `use function A\b as c`
+  resolves `c()`.
 - Python, JavaScript and TypeScript: a name imported from a repository file that holds no function or class
   of that name (an assigned value, a re-export of an external package) no longer resolves to a same-named
   function elsewhere. When the source does not show what the name is, the edge is kept at 0.5.

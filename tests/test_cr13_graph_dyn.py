@@ -419,14 +419,19 @@ def test_a_commonjs_forward_keeps_its_edge(tmp_path):
     assert _calls(edges(tmp_path, files)) == {"lib/impl.js::create": 1.0}
 
 
-def test_two_requires_of_one_name_are_not_certain(tmp_path):
+def test_each_function_keeps_its_own_require(tmp_path):
     files = {
         "a.js": "module.exports = function f() {};\n",
         "b.js": "module.exports = function f() {};\n",
         "main.js": "function run() { const m = require('./a'); m(); }\n"
         "function other() { const m = require('./b'); m(); }\n",
     }
-    assert 1.0 not in _calls(edges(tmp_path, files)).values()
+    got = edges(tmp_path, files)
+    calls = {(k[1], k[2]) for k, c in got.items() if k[0] == "CALLS" and c == 1.0}
+    assert calls == {
+        ("main.js::run", "a.js::module.exports"),
+        ("main.js::other", "b.js::module.exports"),
+    }
 
 
 def test_a_function_local_alias_is_not_another_functions(tmp_path):
@@ -448,3 +453,259 @@ def test_php_an_interface_does_not_dilute_the_inherited_method(tmp_path):
     }
     got = edges(tmp_path, files)
     assert {k[2]: c for k, c in got.items() if k[0] == "CALLS"} == {"L/A.php::A.m": 1.0}
+
+
+# ---- review round 14 ----
+
+
+def _edges_of(got, kind="CALLS", src=""):
+    return {(k[1], k[2]): c for k, c in got.items() if k[0] == kind and k[1].startswith(src)}
+
+
+@pytest.mark.parametrize(
+    "main",
+    [
+        "const express = require('express');\nfunction run() { express(); }\n",
+        "const express = require('express');\nfunction run() { new express(); }\n",
+        "function run() { const express = require('express'); express(); }\n",
+        "const express = require('./missing');\nfunction run() { express(); }\n",
+    ],
+)
+def test_a_required_package_is_no_namesake(tmp_path, main):
+    got = edges(tmp_path, {"z.js": "export function express() {}\n", "a.js": main})
+    assert got.get(("CALLS", "a.js::run", "z.js::express"), 0) < 1.0
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {
+            "db.py": "Widget = declarative_base()\n",
+            "other.py": "class Widget:\n    def save(self):\n        pass\n",
+            "a.py": "from db import Widget\n\nclass User(Widget):\n    def run(self):\n        self.save()\n",
+        },
+        {
+            "lib/mod.js": "export const Widget = make();\n",
+            "z/o.js": "export class Widget { save() {} }\n",
+            "a.js": "import {Widget} from './lib/mod';\n"
+            "export class User extends Widget { run() { this.save(); } }\n",
+        },
+        {
+            "lib/mod.py": "Widget = make()\n",
+            "lib/__init__.py": "",
+            "z.py": "class Widget:\n    def save(self):\n        pass\n",
+            "a.py": "from lib.mod import Widget\n\nclass User:\n    def run(self):\n        Widget.save(None)\n",
+        },
+        {
+            "lib/mod.js": "export const Widget = make();\n",
+            "z/o.js": "export class Widget { save() {} }\n",
+            "a.js": "import {Widget} from './lib/mod';\n"
+            "export function run() { new Widget().save(); Widget.save(); }\n",
+        },
+    ],
+)
+def test_an_imported_value_is_no_namesake_as_base_or_receiver(tmp_path, files):
+    got = edges(tmp_path, files)
+    assert not [k for k, c in got.items() if k[0] == "INHERITS" and c == 1.0]
+    assert not [k for k, c in got.items() if "save" in k[2] and k[0] == "CALLS" and c == 1.0]
+
+
+def test_a_function_local_external_base_is_no_module_class(tmp_path):
+    text = (
+        "class Base:\n    pass\n\ndef make():\n    from ext import Base\n\n"
+        "    class K(Base):\n        pass\n"
+    )
+    assert not _edges_of(edges(tmp_path, {"a.py": text}), "INHERITS")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "export const api = { save(x) { return save(x); } };",
+        "export const api = { save: (x) => save(x) };",
+        "const inst = {};\ninst.save = function (c) { return save(c); };",
+    ],
+)
+def test_a_js_property_is_not_what_a_bare_name_calls(tmp_path, body):
+    files = {"db.js": "export function save(x) {}\n", "a.js": "import {save} from './db';\n" + body}
+    got = _edges_of(edges(tmp_path, files), src="a.js")
+    assert set(got.values()) == {1.0} and {k[1] for k in got} == {"db.js::save"}, got
+
+
+def test_a_js_object_method_does_not_make_an_export_ambiguous(tmp_path):
+    files = {
+        "s.ts": "export const proto = { array() {} };\nexport function array(x) { return x; }\n",
+        "main.ts": "import * as z from './s';\nimport {array} from './s';\n"
+        "export function run() { z.array(); }\nexport function two() { array(); }\n",
+    }
+    got = _edges_of(edges(tmp_path, files), src="main.ts")
+    assert set(got.values()) == {1.0} and len(got) == 2, got
+
+
+@pytest.mark.parametrize(
+    "ext, wrapper",
+    [
+        ("py", "def pager():\n    from pkg.impl import pager\n    return pager()\n"),
+        (
+            "js",
+            "export function pager() { const pager = require('./impl').pager; return pager(); }",
+        ),
+    ],
+)
+def test_a_function_local_import_is_not_the_modules(tmp_path, ext, wrapper):
+    use = {
+        "py": "from pkg.termui import pager\n\ndef run():\n    pager()\n",
+        "js": "import {pager} from './termui';\nexport function run() { pager(); }\n",
+    }[ext]
+    impl = {"py": "def pager():\n    pass\n", "js": "exports.pager = function () {};\n"}[ext]
+    files = {
+        "pkg/__init__.py": "",
+        f"pkg/impl.{ext}": impl,
+        f"pkg/termui.{ext}": wrapper,
+        f"pkg/t.{ext}": use,
+    }
+    got = _edges_of(edges(tmp_path, files), src="pkg/t.")
+    assert got == {(f"pkg/t.{ext}::run", f"pkg/termui.{ext}::pager"): 1.0}
+
+
+@pytest.mark.parametrize(
+    "view",
+    [
+        "function View(o) { this.engine = o.e; }\n"
+        "View.prototype.render = function () { this.engine(); };\n",
+        "class View { constructor(h) { this.engine = h; }\n  render() { this.engine(); } }\n",
+    ],
+)
+def test_a_data_property_call_is_only_a_guess(tmp_path, view):
+    app = "var app = module.exports = {};\napp.engine = function engine() {};\n"
+    got = _edges_of(edges(tmp_path, {"app.js": app, "view.js": view}), src="view.js")
+    assert all(c < 1.0 for c in got.values()), got
+
+
+LUA_M = "local M = {}\nfunction M.go() end\nreturn M\n"
+
+
+def test_a_lua_required_module_call(tmp_path):
+    main = "local M = require('lib.m')\nlocal function run()\n  M.go()\nend\n"
+    got = edges(tmp_path, {"lib/m.lua": LUA_M, "z.lua": "function go() end\n", "a.lua": main})
+    assert _edges_of(got) == {("a.lua::run", "lib/m.lua::M.go"): 1.0}
+
+
+@pytest.mark.parametrize(
+    "main",
+    [
+        "local go = require('ext').go\nlocal function run() go() end\n",
+        "local function run(go) go() end\n",
+        "local go = ngx.log\nlocal function run() go() end\n",
+    ],
+)
+def test_a_lua_local_is_not_another_files_function(tmp_path, main):
+    got = edges(tmp_path, {"z.lua": "function go() end\n", "a.lua": main})
+    assert not _edges_of(got)
+
+
+def test_a_lua_local_function_is_its_files_own(tmp_path):
+    files = {"z.lua": "local function go() end\n", "a.lua": "local function run() go() end\n"}
+    assert not _edges_of(edges(tmp_path, files))
+
+
+@pytest.mark.parametrize("statement", ["import", "export"])
+def test_a_long_js_import_keeps_its_specifier(tmp_path, statement):
+    names = [f"someExportedName{i}" for i in range(20)]
+    listed = ",\n  ".join(names)
+    files = {
+        "x.js": "".join(f"export const {n} = 1;\n" for n in names),
+        "t.js": f"{statement} {{\n  {listed}\n}} from './x';\n",
+    }
+    for path, text in files.items():
+        (tmp_path / path).write_text(text, encoding="utf-8")
+    found = {(e["src"], e["dst"]) for e in build(tmp_path, jobs=1).edges if e["type"] == "IMPORTS"}
+    assert ("file:t.js", "file:x.js") in found
+
+
+@pytest.mark.parametrize("command", ["install", "test", "git"])
+def test_a_shell_command_is_no_unsourced_function(tmp_path, command):
+    files = {"z.sh": f"{command}() {{ :; }}\n", "a.sh": f"run() {{ {command} x; }}\n"}
+    assert not _edges_of(edges(tmp_path, files), src="a.sh")
+
+
+def test_an_unsourced_shell_function_is_a_guess(tmp_path):
+    files = {"z.sh": "deploy() { :; }\n", "a.sh": "run() { deploy; }\n"}
+    assert _edges_of(edges(tmp_path, files)) == {("a.sh::run", "z.sh::deploy"): 0.5}
+    files["a.sh"] = ". ./z.sh\nrun() { deploy; }\n"
+    assert _edges_of(edges(tmp_path, files)) == {("a.sh::run", "z.sh::deploy"): 1.0}
+
+
+@pytest.mark.parametrize(
+    "mixin, target",
+    [("include T", "a.rb::Base.run"), ("prepend T", "a.rb::Job.run")],
+)
+def test_ruby_super_in_a_module(tmp_path, mixin, target):
+    own = "  def run\n  end\n" if "prepend" in mixin else ""
+    text = (
+        "module T\n  def run\n    super\n  end\nend\nclass Base\n  def run\n  end\nend\n"
+        f"class Job < Base\n  {mixin}\n{own}end\n"
+    )
+    assert _edges_of(edges(tmp_path, {"a.rb": text}), src="a.rb::T") == {
+        ("a.rb::T.run", target): 1.0
+    }
+
+
+@pytest.mark.parametrize(
+    "mod, main, ext",
+    [
+        (
+            "export function f() {}",
+            "import {f} from './mod.mjs';\nexport function run() { f(); }",
+            "mts",
+        ),
+        (
+            "export function f() {}",
+            "import {f} from './mod.cjs';\nexport function run() { f(); }",
+            "cts",
+        ),
+        (
+            "function f() {}\nexport = f;",
+            "import g = require('./mod');\nexport function run() { g(); }",
+            "ts",
+        ),
+        (
+            "function f() {}\nmodule.exports = f;",
+            "let x;\nx = require('./mod');\nfunction run() { x(); }",
+            "js",
+        ),
+        (
+            "const impl = require('./impl');\nmodule.exports = { g: impl.f };",
+            "const {g} = require('./mod');\nfunction run() { g(); }",
+            "js",
+        ),
+    ],
+)
+def test_more_module_forms(tmp_path, mod, main, ext):
+    files = {
+        f"mod.{ext}": mod,
+        f"main.{ext}": main,
+        "impl.js": "exports.f = function () {};\n",
+        "zzz.js": "function g() {}\nfunction x() {}\n",
+    }
+    got = _edges_of(edges(tmp_path, files), src="main.")
+    assert list(got.values()) == [1.0], got
+    assert next(iter(got))[1].partition("::")[0] in (f"mod.{ext}", "impl.js"), got
+
+
+def test_a_required_member_is_that_export(tmp_path):
+    files = {
+        "u.js": "exports.f = function (v) {};\n",
+        "a.js": "var f = require('./u').f;\nfunction run() { f(1); }\n",
+    }
+    assert _edges_of(edges(tmp_path, files)) == {("a.js::run", "u.js::exports.f"): 1.0}
+
+
+def test_php_used_function_alias(tmp_path):
+    files = {
+        "y.php": "<?php\nnamespace Y;\nfunction collect() {}\n",
+        "z.php": "<?php\nnamespace Z;\nfunction collect() {}\n",
+        "u.php": "<?php\nnamespace App;\nuse function Y\\collect as c;\n"
+        "class U { function run() { c(); } }\n",
+    }
+    assert _edges_of(edges(tmp_path, files)) == {("u.php::U.run", "y.php::collect"): 1.0}
