@@ -58,6 +58,10 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- An edit to an override now selects the tests that reach it through the base class in C++ (out-of-line or pure virtual), C# `partial` classes, Swift extensions and Rust `impl` blocks.
+- A C# or Kotlin extension function called as `this.name()` in a class with a base outside the repository is linked, not dropped as external.
+- A base named in one C# `partial` part or on a Swift type now serves `this.`, `self.`, `base.` and `super.` calls in the other parts.
+- Links that were missing again exist: a C++ `friend` function, a Java static import of an inherited method, a Kotlin `Type.name()` for a companion extension or an inherited companion method, and a Kotlin constructor whose name is also an imported annotation.
 - `diff --affected-tests` marks the selection incomplete when it reaches a Rust trait method that has
   no certain caller (`Display::fmt`, a visitor's `expecting`), instead of silently selecting nothing.
 - PHP `$this->m()` in a class whose base comes from a package keeps its guessed link to a
