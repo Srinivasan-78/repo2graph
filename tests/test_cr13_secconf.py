@@ -26,6 +26,8 @@ LEAKS = [
     ("Dockerfile", "ENV DB_PASSWORD=@\n", "Ab1;" + TAIL),
     ("Dockerfile", "ENV A=1 \\\n    DB_PASSWORD=@\n", "Ab1;" + TAIL),
     ("Makefile", "DB_PASSWORD := @\n", "Ab1;" + TAIL),
+    ("Makefile", "DB_PASSWORD ?= @\n", "Kp4(w)" + TAIL),
+    ("Makefile", "export API_TOKEN := @\n", "Kp4(w)" + TAIL),
     ("app.service", 'Environment="DB_PASSWORD=@"\n', "Ab1;" + TAIL),
     ("docker-compose.yml", '  - "POSTGRES_PASSWORD=@"\n', "Ab1;" + TAIL),
     ("README.md", "```bash\nexport API_KEY=@\n```\n", "Ab1;" + TAIL),
