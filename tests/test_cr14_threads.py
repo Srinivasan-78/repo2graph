@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import time
-
 import pytest
+from conftest import assert_linear
 
 from repo2graph.security import _is_secret_path, redact_content
 
@@ -68,11 +67,5 @@ def test_metadata_under_a_secret_key_is_kept(text: str) -> None:
 
 @pytest.mark.parametrize("quote", ["'", '"'])
 def test_unterminated_sql_string_is_linear(quote: str) -> None:
-    def cpu(count: int) -> float:
-        text = "INSERT INTO u (password) VALUES (" + quote + ("\\" + quote) * count
-        start = time.process_time()
-        redact_content(text, path="a.sql")
-        return time.process_time() - start
-
-    small = max(cpu(4000), 0.01)
-    assert cpu(16000) < small * 10
+    head = "INSERT INTO u (password) VALUES (" + quote
+    assert_linear(lambda n: redact_content(head + ("\\" + quote) * n, path="a.sql"), 16_000)
