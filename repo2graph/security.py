@@ -217,6 +217,12 @@ _SERVICE_NAMES = (
     r"|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key"
     r"|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)"
 )
+#: `pw` glued to a service name (`dbpw`), looked for from its `p` so other text costs nothing.
+_SERVICE_PW = (
+    "pw(?:"
+    + "|".join(f"(?<={n}pw)" for n in re.sub(r"\w\?", "", _SERVICE_NAMES[3:-1]).split("|"))
+    + ")"
+)
 #: `key` behind a word that makes it a credential (`serverKey`, `JWT_KEY`, `appkey`; not `key`,
 #: `keyName`, `primaryKey`, `sortKey`, `cacheKey`). The lookarounds split camelCase, snake and
 #: kebab tokens. Every rule that judges a name holds it, so the vocabulary grows in one place.
@@ -1453,7 +1459,7 @@ UNQUOTED_SECRET_RE = re.compile(
     r"(?:pass(?:word|wd|phrase)|pass|pwd|(?<![A-Za-z])pw(?![A-Za-z0-9_])|secret|token"
     r"|api[-_. ]?key|auth[-_]?key|(?<![A-Za-z])(?:salt|pepper|psk)(?![a-z])"
     r"|access[-_]?token|(?:private|signing|encryption|master|client|fernet|secret)[-_ ]?key|access[-_. ]?key"
-    rf"|{_SERVICE_NAMES}pw(?![A-Za-z0-9_])|accountkey|client[-_]key[-_]data|\.?dockerconfigjson|{_QUALIFIED_KEY})"
+    rf"|{_SERVICE_PW}(?![A-Za-z0-9_])|accountkey|client[-_]key[-_]data|\.?dockerconfigjson|{_QUALIFIED_KEY})"
     r"(?P<suffix>[A-Za-z0-9_.-]{0,40}?))"
     r"[ \t]*[:=][ \t]*(?:![A-Za-z!][\w!./:-]{0,60}[ \t]+(?=\S))?"
     rf"(?P<value>{_UNQUOTED_VALUE_CHAR}{{6,1024}})"
@@ -5163,7 +5169,7 @@ _ENTRY_WORD_RE = re.compile(
     r"|api[-_. ]?key|(?:private|access|signing|encryption|master|client|secret|auth|account|fernet)"
     r"[-_ ]?key|(?<![a-z])(?:salt|pepper|psk)(?![a-z])|credentials?|masterauth|dockerconfigjson"
     rf"|client[-_]key[-_]data|routing_key|(?:validation|decryption)[-_]?key|{_QUALIFIED_KEY}"
-    rf"|(?<![\w-])_auth(?![\w-])|(?:{_SERVICE_NAMES}[-_]?pw|authtok)(?![a-z])"
+    rf"|(?<![\w-])_auth(?![\w-])|(?:{_SERVICE_PW}|authtok)(?![a-z])"
 )
 #: What may follow that word: `password2`, `secret_access_key`, `token_prod`, not `token_url`.
 _ENTRY_TAIL_RE = re.compile(
@@ -5179,7 +5185,7 @@ _NOT_ENTRY_NAME_RE = re.compile(
 )
 #: Names whose digits-only value is a password, not a count or an id.
 _PASSWORD_NAME_RE = re.compile(
-    rf"(?i)(?:pass(?:word|wd|phrase|code)?|pwd|secret|(?<![a-z])pw|{_SERVICE_NAMES}pw|authtok|masterauth)"
+    rf"(?i)(?:pass(?:word|wd|phrase|code)?|pwd|secret|(?<![a-z])pw|{_SERVICE_PW}|authtok|masterauth)"
     r"(?:[-_.]?\d{1,3})?$"
 )
 
