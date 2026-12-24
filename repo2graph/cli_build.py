@@ -9,12 +9,13 @@ import time
 import traceback
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
+from dataclasses import fields
 from pathlib import Path
 from typing import Any
 
 from . import safeio
 from .chunks import iter_chunks
-from .cli_common import PARSE_TIMEOUT_S, _effective_exclude, _emit, _with_repo_config, parse_formats
+from .cli_common import _effective_exclude, _emit, _with_repo_config, parse_formats
 from .events import diagnostic, shell_arg
 from .export import atomic_write, dump_all, load_parse_cache_report, register_written
 from .export import path as artifact_path
@@ -124,40 +125,11 @@ def _build_config(args: argparse.Namespace, **extra: Any) -> BuildConfig:
             diagnostic(
                 "warning: --include-secrets is enabled; sensitive credentials may be indexed into artifacts"
             )
-    return BuildConfig(
-        max_file_bytes=int(args.max_file_mb * 1_000_000),
-        extra_exclude_dirs=args.extra_exclude_dirs or [],
-        include_vendor=args.include_vendor,
-        chunk_large_files=args.chunk_large_files,
-        reference_edges=getattr(args, "reference_edges", False),
-        framework_edges=getattr(args, "framework_edges", False),
-        max_nodes=getattr(args, "max_nodes", 0),
-        max_edges=getattr(args, "max_edges", 0),
-        max_chunks=getattr(args, "max_chunks", 0),
-        max_bytes=getattr(args, "max_bytes", 0),
-        max_memory_mb=getattr(args, "max_memory_mb", 0.0),
-        max_build_seconds=getattr(args, "max_build_seconds", 0.0),
-        limit_policy=getattr(args, "limit_policy", None),
-        include_secrets=include_secrets,
-        secret_policy=getattr(args, "secret_policy", "redact-match"),
-        extra_secret_keywords=getattr(args, "extra_secret_keywords", None) or [],
-        extra_secret_dirs=getattr(args, "extra_secret_dirs", None) or [],
-        parse_policy=getattr(args, "parse_policy", "best-effort"),
-        parse_timeout=getattr(args, "parse_timeout", PARSE_TIMEOUT_S),
-        **extra,
-    )
-
-
-def _limit_kwargs(args: argparse.Namespace) -> dict[str, Any]:
-    """The resource-limit keywords `graph.build` and `fetch.index_github` both take."""
-    return {
-        "cochange_min": getattr(args, "cochange_min", 3),
-        "max_bytes": getattr(args, "max_bytes", 0),
-        "max_edges": getattr(args, "max_edges", 0),
-        "limit_policy": getattr(args, "limit_policy", None),
-        "max_memory_mb": getattr(args, "max_memory_mb", 0.0),
-        "max_build_seconds": getattr(args, "max_build_seconds", 0.0),
-    }
+    # Every other `BuildConfig` field is a flag of the same name; `extra` sets the two that are not.
+    given = {f.name: getattr(args, f.name, None) for f in fields(BuildConfig)}
+    given = {name: value for name, value in given.items() if value is not None}
+    given["max_file_bytes"] = int(args.max_file_mb * 1_000_000)
+    return BuildConfig(**{**given, **extra})
 
 
 @contextmanager
@@ -254,7 +226,7 @@ def cmd_build(args: argparse.Namespace) -> int:
             max_call_candidates=args.max_call_candidates,
             config=config,
             clean=(scan_clean(outdir, key) if cache else None) or (),
-            **_limit_kwargs(args),
+            cochange_min=getattr(args, "cochange_min", 3),
         )
         if cache_invalidated:
             g.stats["parse_cache_invalidated"] = cache_invalidated  # type: ignore[assignment]
@@ -619,7 +591,7 @@ def cmd_github(args: argparse.Namespace) -> int:
                 force=getattr(args, "force", False),
                 allow_symlink=getattr(args, "allow_symlink_out", False),
                 max_chunks=getattr(args, "max_chunks", 0),
-                **_limit_kwargs(args),
+                cochange_min=getattr(args, "cochange_min", 3),
             )
         # A failed clone, refused input or a path that cannot be used: a
         # message, not a traceback. Any other error is a bug and stays one.

@@ -300,3 +300,18 @@ def test_a_dangling_config_symlink_is_an_error(tmp_path):
         pytest.skip("cannot create a symlink here")
     with pytest.raises(ConfigError, match="cannot be read"):
         load(tmp_path)
+
+
+@pytest.mark.parametrize("command", ["build", "github"])
+def test_a_limit_flag_limits_build_and_github(command, tmp_path, monkeypatch):
+    from repo2graph import fetch
+
+    repo = _repo(tmp_path / "repo")
+    monkeypatch.setattr(fetch, "clone", lambda *a, **k: repo)
+    target = str(repo) if command == "build" else "owner/repo"
+    out = tmp_path / "idx"
+    main([command, target, "-o", str(out), "--formats", "jsonl", "--max-edges", "1"])
+    edges = (out / "agent" / "edges.jsonl").read_text(encoding="utf8").splitlines()
+    assert len(edges) == 1
+    manifest = json.loads((out / "agent" / "manifest.json").read_text(encoding="utf8"))
+    assert manifest["limits_hit"]
