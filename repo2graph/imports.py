@@ -120,7 +120,11 @@ def import_targets(raw: str, lang: str) -> list[str]:
             return [module]
         return [p.strip().split(" as ")[0].strip() for p in m.group(3).split(",") if p.strip()]
     if lang in ("javascript", "typescript", "tsx"):
-        raw = JS_ATTRIBUTES_RE.sub("", _js_uncomment(raw))  # `{ a, // don't` opens no string
+        # `{ a, // don't` opens no string. In `module.exports = {..}` a `/*` or `//` may also
+        # stand in a template or a regex, and starts no comment there.
+        if not re.match(r"\s*(?:(?:module\.)?exports|Object)\b", raw):
+            raw = _js_uncomment(raw)
+        raw = JS_ATTRIBUTES_RE.sub("", raw)
     if lang == "ruby":
         raw_stripped = raw.strip()
         m = _IMPORT_RE["ruby"].search(raw_stripped)

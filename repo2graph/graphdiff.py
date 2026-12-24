@@ -5214,7 +5214,11 @@ def _build_tests(root: Any, files: list[str], mains: set[str]) -> list[str]:
     tested: dict[str, str] = {}  # a word of a test's command -> its build file
     # Who runs a program named by a variable, or one no build file here names.
     hidden = unnamed = ""
-    ours = {var for text in texts.values() for var, _ in _BUILD_SET_RE.findall(text)}
+    set_here = [x for text in texts.values() for x in _BUILD_SET_RE.findall(text)]
+    ours = {var for var, _ in set_here}
+    # `set(PYTHON_EXECUTABLE ${Python3_EXECUTABLE})` renames a found tool, no program of ours.
+    tool = re.compile(r"[\s\"']*\$\{(\w+_EXECUTABLE)\}")
+    ours = {v for v, value in set_here if not (m := tool.match(value)) or m[1] in ours}
     for f, command in commands:
         words = _build_command(command, ours)
         tested.update((w, f) for w in words)

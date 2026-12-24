@@ -1197,6 +1197,11 @@ UNIT = "add_executable(unit_tests tests/unit.cc src/lib.cc)\n"
             False,
         ),
         ("add_executable(app src/main.cc)\n# add_test(NAME cli COMMAND app)", False),
+        (
+            "add_executable(app src/main.cc)\nset(PYTHON_EXECUTABLE ${Python3_EXECUTABLE})\n"
+            "add_test(NAME format COMMAND ${PYTHON_EXECUTABLE} tools/check_format.py)",
+            False,
+        ),
         # They run the program.
         ("add_executable(app src/main.cc)\nadd_test(NAME cli COMMAND app --help)", True),
         (
@@ -1222,6 +1227,11 @@ UNIT = "add_executable(unit_tests tests/unit.cc src/lib.cc)\n"
         (
             "add_executable(app src/main.cc)\nset(APP_EXECUTABLE $<TARGET_FILE:app>)\n"
             "add_test(NAME cli COMMAND ${APP_EXECUTABLE} --version)",
+            True,
+        ),
+        (
+            "add_executable(app src/main.cc)\nset(APP_EXECUTABLE $<TARGET_FILE:app>)\n"
+            "set(RUN_EXECUTABLE ${APP_EXECUTABLE})\nadd_test(NAME cli COMMAND ${RUN_EXECUTABLE} -v)",
             True,
         ),
         (

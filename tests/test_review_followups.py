@@ -198,3 +198,11 @@ def test_an_apostrophe_in_a_comment_between_imported_names_opens_no_string(lang)
     assert import_targets(f"import {names} from './foo';", lang) == ["./foo"]
     assert import_targets(f"export {names} from './foo';", lang) == ["./foo"]
     assert import_targets(f"const {names} = require('./foo')", lang) == ["./foo"]
+
+
+@pytest.mark.parametrize(
+    "member", ["files: `${__dirname}/*.js`", "isUrl: (s) => /^https?:\\/\\//.test(s)"]
+)
+def test_a_template_or_a_regex_in_module_exports_starts_no_comment(member):
+    raw = f"module.exports = {{ {member}, ...require('./util') }}"
+    assert import_targets(raw, "javascript") == ["./util"]
