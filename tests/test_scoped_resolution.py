@@ -2,6 +2,7 @@
 Strictness Modes, Quality Metrics, Base Subtypes, and Path Precedence (Issues #270-#277)."""
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -414,6 +415,26 @@ def test_explain_path_models_the_path_shape_rules_discover_applies(tmp_path: Pat
 
     # The ordinary file beside it is untouched by the new rule.
     assert explain_path(tmp_path, tmp_path / "plain.py")["included"] is True
+
+
+@pytest.mark.parametrize("git", [True, False], ids=["git", "walk"])
+@pytest.mark.parametrize(
+    "include", [None, ["*.py"], ["vendor/**"], ["**/vendor/**", "src/**"], ["build/**"]]
+)
+def test_explain_path_includes_exactly_the_files_a_build_does(tmp_path: Path, git, include):
+    """Without git, `--include "*.py"` leaves vendor/ out, and explain-path said INCLUDED."""
+    from repo2graph.discovery import discover
+
+    names = ["a.py", "src/a.py", "src/b.js", "vendor/v.py", "deep/vendor/w.py", "build/b.py"]
+    names += ["src/build/c.py", "credentials.json", ".env", "node_modules/p/i.py"]
+    for name in names:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("x = 1\n", encoding="utf8")
+    if git:
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    built = {rel for rel, _ in discover(tmp_path, include, announce=False)}
+    said = {n for n in names if explain_path(tmp_path, n, include_globs=include)["included"]}
+    assert said == built and built
 
 
 def test_cli_explain_path_command(tmp_path: Path, capsys):
