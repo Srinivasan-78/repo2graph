@@ -134,7 +134,8 @@ CPP_HEADER_HINTS = (
 )
 # A header can be C++ by its base classes or virtual members alone.
 _CPP_HEADER_RE = re.compile(
-    rb"^[ \t]*(?:struct[ \t]+\w+[ \t]*(?:final[ \t]*)?:[^:;{}]*\{|virtual\b[^;{}()\n]*\()", re.M
+    rb"^[ \t]*(?:struct[ \t]+\w+[ \t]*(?:final[ \t]*)?:[^:;{}]*\{|virtual\b[^;{}()\n]*\(|~\w+[ \t]*\()",
+    re.M,
 )
 
 

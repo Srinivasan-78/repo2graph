@@ -471,6 +471,15 @@ def _blank_lines(lines: list[str], spans: Iterable[tuple[int, int]]) -> list[str
     return out
 
 
+def _std_group_names(imports: Iterable[str]) -> set[str]:
+    """The names a grouped Rust `use std::{env, io::{self}}` binds: its details hold none."""
+    found: set[str] = set()
+    for raw in imports:
+        if m := re.search(r"\buse\s+(?:::)?std::\{(.*)\}", raw, re.S):
+            found.update(re.findall(r"\b(\w+)(?:::\{\s*self\b|(?=\s*(?:[,}]|$)))", m[1]))
+    return found - {"self"}
+
+
 def _owner_name(node: Record) -> str:
     """The simple name of the class (or module) that declares `node`; "" for a free one."""
     return _qualname_owner(str(node.get("qualname") or ""))
@@ -2856,6 +2865,10 @@ class _CallResolver:
             return False
         if not cd.get("local") and self._bound_outside(rel, str(cd.get("receiver_head") or "")):
             return True
+        if self.parsed[rel].lang == "rust" and re.match(
+            r"(?:::)?std(?:::|$)", str(cd.get("receiver_head") or "")
+        ):
+            return True  # `std::mem::replace`: never a `replace` of the repository
         m = _RECEIVER_ROOT_RE.match(cd.get("receiver_head", ""))
         if not m or m.group(1) in self.by_name:  # the repository defines that name itself
             return False
@@ -4066,7 +4079,38 @@ class _CallResolver:
         } - {""}
 
     def _not_a_member(self, rel: str, cands: list[str], sites: Sequence[Record]) -> set[str]:
-        """Java/C# `x.Retry()` is a method call: never a class (or constructor) called `Retry`."""
+        """Candidates the receiver rules out. Java/C# `x.Retry()` is a method call: never a class
+        (or constructor) called `Retry`. Rust `fs::read()` names a module or a primitive: never
+        a method of some other type."""
+        if self.parsed[rel].lang == "rust" and sites:
+            paths = [
+                str(cd.get("receiver_head") or "") for cd in sites if cd.get("receiver_static")
+            ]
+            leaves = {path.rpartition("::")[2] for path in paths}
+            if len(paths) < len(sites) or not all(leaf[:1].islower() for leaf in leaves):
+                return set()
+            out = {
+                c
+                for c in cands
+                if self.g.nodes[c].get("kind") == "method"
+                and _owner_name(self.g.nodes[c]) not in leaves
+            }
+            # `server::run()` beside a `run` of this file: the named module's, when it has one.
+            if any(
+                _owner_name(self.g.nodes[c]) in leaves
+                or any(_in_module(str(self.g.nodes[c].get("path")), leaf) for leaf in leaves)
+                for c in cands
+                if c not in out
+            ):
+                out |= {
+                    c
+                    for c in cands
+                    if self.g.nodes[c].get("path") == rel
+                    and self.g.nodes[c].get("kind") == "function"
+                    and _owner_name(self.g.nodes[c]) not in leaves
+                    and not any(_in_module(rel, leaf) for leaf in leaves)
+                }
+            return out
         if (
             self.parsed[rel].lang not in ("java", "csharp")
             or not sites
@@ -4913,6 +4957,7 @@ class _CallResolver:
                     path = f"{imp.module}::{imp.name}" if imp.name else imp.module
                     if imp.name != "*" and self._rust_external_path(rel, path):
                         found.add(imp.alias or imp.name or imp.module.rpartition("::")[2])
+                found |= _std_group_names(pf.imports)
             elif pf.lang == "csharp":
                 for imp in details:
                     root = imp.module.split(".")[0]
@@ -5921,7 +5966,9 @@ class _CallResolver:
         excluded = self._go_types_on_attr(rel, all_cands, sites)
         excluded |= self._out_of_reach(rel, sym, callee, sites, all_cands)
         excluded |= self._kotlin_unimported(rel, callee, sites, all_cands)
-        excluded |= self._not_a_member(rel, all_cands, sites)
+        no_member = self._not_a_member(rel, all_cands, sites)
+        excluded |= no_member
+        recurse_ok = recurse_ok and sid not in no_member
         excluded |= self.uncallable
         bare_methods = self._uncallable_bare(rel, sites, all_cands)
         excluded |= bare_methods
@@ -5990,6 +6037,7 @@ class _CallResolver:
         tier2 = self._drop_nested(tier2, attr_only)
         if tier2:
             tier2 += self._other_homes(rel, callee, sites, tier2, all_cands, pool)
+            tier2 += self._go_package_funcs(rel, sym, callee, sites, pool)
             return tier2, "same_file", 1, False
         # A call through a local binding (a parameter shadowing the import) is
         # not a call of the import, so the imported file's symbols are no tier.
@@ -6036,6 +6084,30 @@ class _CallResolver:
             return self._lone_global(rel, callee, globals_, all_cands, sites, attr_only)
         several = self._jvm_visible(rel, globals_) if globals_ else []
         return several, "ambiguous_global_name" if several else "", 5 if several else 0, False
+
+    def _go_package_funcs(
+        self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record], pool: Container[str]
+    ) -> list[str]:
+        """Go `store.Open()` in a file with a method `Open`: the imported package's `Open`
+        may as well be meant."""
+        if self.parsed[rel].lang != "go":
+            return []
+        called = []
+        for cd in sites:
+            head = str(cd.get("receiver_head") or "")
+            if cd.get("receiver") != "other" or head not in self.import_bound.get(rel, {}):
+                continue
+            types, borrowed = self._receiver_types(rel, head, sym)
+            # `import st "x/pkg"` reads as a declaration of type `import`.
+            if borrowed or not types - {"import"}:  # else a variable of that name
+                called.append(cd)
+        if not called:
+            return []
+        return [
+            c
+            for c in self.tier3_imported(rel, callee, pool)[0]
+            if c not in self.methods and any(self.names_home(rel, cd, c) for cd in called)
+        ]
 
     def _other_homes(
         self,

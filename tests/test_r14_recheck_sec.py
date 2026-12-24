@@ -185,3 +185,11 @@ def test_spaces_after_a_securestring_call_are_read_once() -> None:
     text = "ConvertTo-SecureString{}x\n"
     assert_linear(lambda n: scan_content_secrets(text.format(" " * n), "a.ps1"), 40)
     assert X not in redact_content(text.format(f'  -AsPlainText  -Force "{X}" '), path="a.ps1")[0]
+
+
+def test_unclosed_k8s_secret_maps_are_read_once() -> None:
+    # Every `"data": {` was read to the end of the file.
+    line = '{"kind": "Secret", "data": {"blob": "' + X + "\n"
+    assert_linear(lambda n: scan_content_secrets(line * n, "a.json"), 100)
+    nested = '{"kind": "Secret", "data": {"a": "' + X + '", "data": {"b": "' + X + '"}}}\n'
+    assert X not in redact_content(nested, path="a.json")[0]

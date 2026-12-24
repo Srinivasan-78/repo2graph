@@ -737,13 +737,16 @@ _FLOW_TOKEN_RE = re.compile(r""""(?:\\.|[^"\\\n])*"|'[^'\n]*'|[{}\[\],:]|[^\s{}\
 _K8S_KEY_RE = re.compile(r"[ \t]+[\"']?[-\w.]{1,253}[\"']?:")
 
 
-def _flow_value_spans(text: str, start: int) -> list[tuple[int, int]]:
-    """Every value (not key) of the `{...}` mapping opening at `start`, quotes kept."""
+def _flow_value_spans(text: str, start: int, opened: set[int]) -> list[tuple[int, int]]:
+    """Every value (not key) of the `{...}` mapping opening at `start`, quotes kept, and
+    into `opened` where each mapping inside it starts."""
     spans: list[tuple[int, int]] = []
     depth, in_value = 0, False
     for m in _FLOW_TOKEN_RE.finditer(text, start):
         tok = m.group()
         if tok in "{}[],":
+            if tok == "{":
+                opened.add(m.start())
             depth += (tok in "{[") - (tok in "}]")
             in_value = False
             if depth <= 0:
@@ -766,8 +769,10 @@ def _k8s_secret_spans(text: str) -> list[tuple[int, int]]:
     if "Secret" not in text or not _K8S_SECRET_KIND_RE.search(text):
         return []
     spans: list[tuple[int, int]] = []
+    opened: set[int] = set()
     for flow in _K8S_FLOW_RE.finditer(text):
-        spans.extend(_flow_value_spans(text, flow.end()))
+        if flow.end() not in opened:  # else the mapping around it gave its values already
+            spans.extend(_flow_value_spans(text, flow.end(), opened))
     for block in _K8S_DATA_RE.finditer(text):
         indent = len(block.group("indent"))
         pos = block.end() + 1

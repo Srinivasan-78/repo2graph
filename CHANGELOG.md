@@ -156,6 +156,9 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 #### Call graph and symbols
 
+- A Rust path call such as `store::open()` or `std::fs::read()` is no longer linked to a method or
+  same-file function of that name, and names from `use std::{..}` count as outside the repository.
+- A Go call `pkg.Name()` in a file with a method `Name` also links the imported package's function.
 - Lua `self:m()` and `x:m()` are linked to `function T:m()`; they had no edge. A C++ virtual call
   through a base pointer is no longer a certain call of one override. A header whose only C++ sign is
   `struct T : Base` or a virtual member is parsed as C++, not C.
