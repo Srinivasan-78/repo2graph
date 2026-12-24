@@ -68,6 +68,12 @@ makes keeping it current a release-blocking step rather than a good intention.
   implicits. Compared with the real test coverage of leveldb (744 functions), 85 edits used to miss a
   needed test without a warning; none do now. A macro, a free operator or other code the graph
   cannot link marks the selection incomplete.
+- A function used as a value is followed wherever it stands, in every language: `x ? work : other`,
+  `x or work`, a Go `pkg.Work`, `(Fn)work`, PHP `array_map('work', $xs)`, Ruby `method(:work)`, a line
+  of a list, and however many calls lie between it and the edit. When the function also had a direct
+  caller, the tests of whoever held it used to be missed without a warning.
+- Reading a small file no longer sets aside 32 MB, which cost 4 ms a file on Windows; `diff` reads
+  hundreds.
 - C++ `struct LIB_EXPORT Foo {` is indexed as a struct, not as a function.
 - A CommonJS export of a function under its own name (`module.exports = {a}`, `exports.a = a`) no
   longer marks the selection incomplete, and `diff` is faster on large repositories.

@@ -2180,7 +2180,7 @@ def _value_position(ref: str, path: str) -> str:
     elif path.endswith(".py"):  # `for f in work, other`
         before += r"|\bin\b"
     return (
-        rf"(?:{before})[ \t]*(?:\.\.\.|\*)?(?:{ref})[ \t]*(?={after})"
+        rf"(?:{before})[ \t]*\*?(?:{ref})[ \t]*(?={after})"
         rf"|(?:\?|:=)[ \t]*(?:{ref})[ \t]*:|^[ \t]*(?:{ref})[ \t]*[,;]?[ \t]*$"
     )
 
@@ -2211,7 +2211,7 @@ def _value_ref(
     if path.endswith(".rb"):
         sure.append(rf"{_RUBY_NAMES_METHOD}(?::{n}\b(?!:)|[\"']{n}[\"'])")
     if path.endswith((".java", ".kt", ".kts")):  # `Fmt::shout`, `mapper::toDto`, `::transform`
-        sure.append(rf"(?<![\w$])(?:[A-Za-z_$][\w$.]*)?::{n}\b")
+        sure.append(rf"(?<![\w$.])(?:[A-Za-z_$][\w$.]*)?::{n}\b")
     if path.endswith(".go"):
         if kind == "method":  # through any receiver: `mux.HandleFunc("/x", h.List)`
             ref = rf"(?<![\w$.])[A-Za-z_]\w*\.{n}\b"
@@ -2246,8 +2246,8 @@ def _value_ref(
         # `fmt`, or through its module: `fmt.fmt_lower`, `fmt::shout`
         dot = "::" if path.endswith(_C_EXTS) else r"(?:\.|::)"
         ref = rf"(?<![\w$.:])(?:[A-Za-z_$][\w$]*{dot}){{0,4}}{n}\b"
-        if path.endswith(".php"):  # `array_map('fmt', $xs)`
-            ref += rf"|[\"']\\?(?:\w+\\)*{n}[\"']"
+        if path.endswith(".php"):  # `array_map('fmt', $xs)`; `$xs['fmt']` is a key
+            ref += rf"|(?<![\w)\]]\[)[\"']\\?(?:\w+\\)*{n}[\"']"
         elif path.endswith(_JS_SOURCE_EXTS):
             sure.append(rf"(?<![\w$.]){n}\.(?:bind|call|apply)\(")
     # A mention that is no call, and no `Owner.method = ...` putting another in its place.
@@ -2449,7 +2449,7 @@ def _class_attr_readers(
             for c in by_path.get(f, ()):
                 user = str(c.get("node_id") or "")
                 text = str(c.get("text") or "")
-                if not (consts or f in static_files or name in text):
+                if not (f in static_files or name in text or any(k in text for k in consts)):
                     continue
                 if not user or user == nid or user.startswith(nid + "."):
                     continue
@@ -2667,6 +2667,37 @@ def _value_line(rx: re.Pattern[str], text: str, names: tuple[str, ...]) -> str |
     return None
 
 
+def _function_value_line(
+    node: Record,
+    aliases: tuple[str, ...],
+    rxs: list[re.Pattern[str]],
+    text: str,
+    first: bool,
+    path: str,
+) -> str | None:
+    """The line of a function's `text` that uses `node` as a value, "" for a default in its
+    signature, None for no use. `first`: `text` starts with the signature."""
+    name = str(node.get("name") or "")
+    names = (name, *aliases)
+    text = _without_docstring(text) if first and path.endswith(".py") else text
+    sig = _SIGNATURE_END_RE.search(text) if first else None
+    head = text[: sig.start() + 1] if sig else ""  # with the `)`: `cb=helper)`
+    if any(x in head and re.search(_DEFAULT_USE.format(re.escape(x)), head) for x in names):
+        return ""  # `def run(x, cb=helper)`, FastAPI `db = Depends(get_db)`
+    ln = next(filter(None, (_value_line(r, text, names) for r in rxs)), None)
+    n = re.escape(name)
+    if ln is None or not (
+        re.search(rf"\b{n}\b", head)
+        or re.search(rf"\b(?:let|var|val|const)[ \t]+{n}\b|^[ \t]*{n}[ \t]*=(?!=)", text, re.M)
+    ):
+        return ln
+    # A parameter or local of that name shadows it (`let price = n + 1`), not its aliases:
+    # `import {a as b}`.
+    return next(
+        filter(None, (_value_line(r, text, names) for r in _named_uses(node, aliases))), None
+    )
+
+
 def _value_users(
     index: Any, walk: _TestWalk, near: set[str], root: Any = None, seen: set[str] | None = None
 ) -> set[str]:
@@ -2692,20 +2723,24 @@ def _value_users(
         go_fn = path.endswith(".go") and node.get("kind") == "function" and len(name) >= 3
         if _value_ref_re(node) is None and not go_fn:
             continue
-        scope = _value_scope(index, walk, by_path, path)
-        scope |= walk.declared_scope(path, name)
-        bare = walk.bare_uses(node)
-        # Code only: a CHANGELOG naming the function holds no value.
-        readers = scope | _rust_crate_files(by_path, path)
-        for f in sorted(x for x in readers if _is_code_file(index, x)):
+        scope, readers = walk.value_files(index, path)
+        if declared := walk.declared_scope(path, name) - scope:
+            scope, readers = scope | declared, sorted({*readers, *declared})
+        bare: list[re.Pattern[str]] | None = None
+        in_c = path.endswith(_C_EXTS)  # no import gives a name there
+        for f in readers:
+            aliases = _import_aliases(root, f, name) if f != path and not in_c else ()
+            names = (name, *aliases)  # every use regex holds one of these literally
+            code = walk.module_code(root, f)
+            in_chunks, in_module = walk.names_in(f, names), any(x in code for x in names)
+            if not in_chunks and not in_module:
+                continue  # before any regex is built: most files
             # `mod x;` is no import edge: the rest of the crate must name the module.
             module = None if f in scope else _rust_module(path)
             rx = _value_ref_re(node, local=f == path, module=module)
-            aliases = _import_aliases(root, f, name) if f != path else ()
-            rxs = [rx] if rx else []
-            rxs += bare + _named_uses(node, aliases)
-            names = (name, *aliases)  # every use regex holds one of these literally
-            for c in by_path.get(f, ()) if walk.names_in(f, names) else ():
+            bare = walk.bare_uses(node) if bare is None else bare
+            rxs = [*([rx] if rx else []), *bare, *_named_uses(node, aliases)]
+            for c in by_path.get(f, ()) if in_chunks else ():
                 user = c.get("node_id")
                 if not user or user == nid or (user in walk.visited and user[:5] != "file:"):
                     continue
@@ -2717,12 +2752,12 @@ def _value_users(
                 if holder.get("kind") == "class":
                     # A class's method lines belong to the methods; its own
                     # statements (`serializer_class = UserSerializer`) to the class.
-                    code, decorators = _class_level_code(_body(root, holder) or text, f)
+                    own, decorators = _class_level_code(_body(root, holder) or text, f)
                     if (
-                        ln := next(filter(None, (_value_line(r, code, names) for r in rxs)), None)
+                        ln := next(filter(None, (_value_line(r, own, names) for r in rxs)), None)
                     ) is not None:
                         out.add(str(user))
-                        out |= _field_readers(index, walk, str(user), code, ln)
+                        out |= _field_readers(index, walk, str(user), own, ln)
                     for line, method in decorators:  # `@cached(key=cache_key)` on a method
                         if any(_value_line(r, line, names) for r in rxs):
                             mid = f"{user}.{method}"
@@ -2730,31 +2765,12 @@ def _value_users(
                     continue
                 # A later window of a long function is all body: no signature in it.
                 first = (c.get("start_line") or 0) <= (holder.get("start_line") or 0)
-                text = _without_docstring(text) if first and f.endswith(".py") else text
-                sig = _SIGNATURE_END_RE.search(text) if first else None
-                head = text[: sig.start() + 1] if sig else ""  # with the `)`: `cb=helper)`
-                if any(re.search(_DEFAULT_USE.format(re.escape(x)), head) for x in names):
-                    # `def run(x, cb=helper)`, FastAPI `db = Depends(get_db)`: a default.
-                    out.add(str(user))
-                    continue
-                if re.search(rf"\b{re.escape(name)}\b", head) or re.search(
-                    rf"\b(?:let|var|val|const)[ \t]+{re.escape(name)}\b|^[ \t]*{re.escape(name)}[ \t]*=(?!=)",
-                    text,
-                    re.M,
-                ):
-                    # A parameter or local of that name shadows it (`let price = n + 1`), not
-                    # its aliases: `import {a as b}`.
-                    live = _named_uses(node, aliases)
-                else:
-                    live = rxs
-                if (
-                    ln := next(filter(None, (_value_line(r, text, names) for r in live)), None)
-                ) is not None:
-                    out.add(_decorated(index, root, f, ln) or str(user))
+                ln = _function_value_line(node, aliases, rxs, text, first, f)
+                if ln is not None:
+                    out.add((ln and _decorated(index, root, f, ln)) or str(user))
             # Module code using it: a small file has no chunk for that, and a module-level
             # call (`FLAGS = load_flags()`) leaves no edge.
-            code = walk.module_code(root, f)
-            if not any(x in code for x in names):
+            if not in_module:
                 continue
             code = _without_declarations(code, f, names)
             regexes = [*rxs, _call_re([*names], in_c=f.endswith(_C_EXTS))]
@@ -3733,6 +3749,8 @@ class _TestWalk:
         self._symbol_spans: dict[str, list[tuple[int, int, str]]] = {}
         self._mixed: dict[str, list[str]] = {}
         self._included_by: dict[str, set[str]] = {}
+        self._includers_of: dict[str, set[str]] = {}
+        self._value_files: dict[str, tuple[set[str], list[str]]] = {}
         # (class, attribute) -> readers, and file -> its chunks.
         self.attr_readers: dict[tuple[str, str], set[str]] = {}
         self.by_path: dict[str, list[Record]] = defaultdict(list)
@@ -4047,6 +4065,9 @@ class _TestWalk:
             return holder
         return None
 
+    def _is_function(self, nid: str) -> bool:
+        return (self.index.store.node(nid) or {}).get("kind") in ("function", "method")
+
     def _is_class(self, nid: str) -> bool:
         return (self.index.store.node(nid) or {}).get("kind") in _CLASS_KINDS
 
@@ -4144,6 +4165,16 @@ class _TestWalk:
         headers = [h for h in self._included(path) if self.names_in(h, (name,))]
         return {f for h in headers for f in self._includers(h)}
 
+    def value_files(self, index: Any, path: str) -> tuple[set[str], list[str]]:
+        """`_value_scope` of `path`, and the code files to look in for a value use of its
+        functions. Not a CHANGELOG, which holds no value."""
+        if (known := self._value_files.get(path)) is None:
+            scope = _value_scope(index, self, self.by_path, path)
+            files = scope | _rust_crate_files(self.by_path, path)
+            known = scope, sorted(f for f in files if _is_code_file(index, f))
+            self._value_files[path] = known
+        return known
+
     def bare_uses(self, node: Record) -> list[re.Pattern[str]]:
         """How a value use of C++ function `Foo::work` reads without the `Foo::`: in its own
         class when it is `static` (`Schedule(work, this)`), or in its namespace."""
@@ -4205,14 +4236,16 @@ class _TestWalk:
 
     def _includers(self, path: str) -> set[str]:
         """`path` and the C or C++ files that include it, through other headers."""
-        files, queue = {path}, [path]
-        while queue:
-            for e in self.reverse_edges.get(f"file:{queue.pop()}", ()):
-                src = str(e.get("src") or "").removeprefix("file:").replace("\\", "/")
-                if e.get("type") == "IMPORTS" and src and src not in files:
-                    files.add(src)
-                    if src.endswith(_C_HEADER_EXTS):
-                        queue.append(src)
+        if (files := self._includers_of.get(path)) is None:
+            files, queue = {path}, [path]
+            while queue:
+                for e in self.reverse_edges.get(f"file:{queue.pop()}", ()):
+                    src = str(e.get("src") or "").removeprefix("file:").replace("\\", "/")
+                    if e.get("type") == "IMPORTS" and src and src not in files:
+                        files.add(src)
+                        if src.endswith(_C_HEADER_EXTS):
+                            queue.append(src)
+            self._includers_of[path] = files
         return files
 
     def _runs_implicitly(self, nid: str, cls: str) -> bool:
@@ -5132,8 +5165,9 @@ def _walk_held_values(
     held: set[str] = set()  # modules whose importers were walked
     others: set[str] = set()  # those some other reader holds a value in
     pending, looked = near, set(near)
+    deep: set[str] = set()  # reached functions with a caller, which may be held as well
     for _ in range(max_hops + 1):
-        raw = _value_users(index, walk, pending, root, looked)
+        raw = _value_users(index, walk, pending | deep, root, looked)
         other, attr_users = attr_users, set()
         other |= _load_time_members(index, pending, root)
         other |= _class_attr_readers(index, walk, pending, root, spans, modified)
@@ -5159,21 +5193,20 @@ def _walk_held_values(
                     walk.record_test_path(u_path)
             walk.impacted |= users
             frontier += walk.run(users, max_hops)
+        new = {
+            n
+            for n in walk.visited - looked
+            if n.startswith("sym:") and not walk._test_like(walk._path_of(n))
+        }
         # Where the walk stopped for want of a caller, the code is held as a value
         # (`callback=handle_help`, `formatter_class = HelpFormatter`): look again.
-        pending = {
-            n
-            for n in walk.visited
-            if n.startswith("sym:")
-            and n not in looked
-            and not walk._test_like(walk._path_of(n))
-            and not walk._has_code_caller(n)
-        }
-        if not pending:
+        pending = {n for n in new if not walk._has_code_caller(n)}
+        deep = {n for n in new - pending if walk._is_function(n)}
+        if not pending | deep:
             break
-        looked |= pending
+        looked |= pending | deep
     else:
-        frontier += sorted(pending)  # still finding holders: flag the walk as unfinished
+        frontier += sorted(pending | deep)  # still finding holders: flag the walk as unfinished
     # A module that only exports the function by its name holds nothing to warn about.
     shown = held - (walk.exports - walk.holds - others)
     if not shown:
