@@ -142,7 +142,7 @@ def test_w22_git_status_failure_handles_dirty_cleanly(tmp_path):
     with patch("repo2graph.integrity.run_git") as mock_run_git:
 
         def fake_run_git(root, args, **kwargs):
-            if args == ["rev-parse", "HEAD"]:
+            if args == ["rev-parse", "HEAD", "--short", "HEAD"]:
                 return "abcdef123456"
             if args == ["status", "--porcelain"]:
                 return None

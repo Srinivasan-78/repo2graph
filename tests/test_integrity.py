@@ -1042,3 +1042,32 @@ def test_plain_directory_walk_is_silent(tmp_path, capsys):
     (tmp_path / "a.py").write_text("def f():\n    pass\n", encoding="utf8")
     build(tmp_path, jobs=1)
     assert "gitignore" not in capsys.readouterr().err
+
+
+def test_provenance_starts_git_once_for_the_commit_and_asks_the_top_only_for_untracked(
+    tmp_path, monkeypatch
+):
+    import subprocess
+
+    from repo2graph import integrity
+
+    git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@e"]
+    subprocess.run([*git, "init", "-q"], check=True, stdin=subprocess.DEVNULL)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "c"], check=True)
+    calls = []
+    real = integrity.run_git
+
+    def spy(root, args, **kwargs):
+        calls.append(args)
+        return real(root, args, **kwargs)
+
+    monkeypatch.setattr(integrity, "run_git", spy)
+    prov = integrity.get_source_provenance(tmp_path)
+    assert prov["dirty"] is False
+    assert len(prov["short_commit"]) < len(prov["commit"]) == 40
+    assert prov["commit"].startswith(prov["short_commit"])
+    assert sum(a[0] == "rev-parse" and "HEAD" in a and "--abbrev-ref" not in a for a in calls) == 1
+    assert ["rev-parse", "--show-toplevel"] not in calls
+    (tmp_path / "new.py").write_text("A = 1\n", encoding="utf8")
+    assert integrity.get_source_provenance(tmp_path)["dirty_files"] == 1
+    assert ["rev-parse", "--show-toplevel"] in calls
