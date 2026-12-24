@@ -128,6 +128,11 @@ def test_w16_lfs_pointer_skipped(tmp_path):
     verdict = explain_path(src, "model.py")
     assert (verdict["included"], verdict["rule"]) == (False, "lfs_pointer")
 
+    # A longer text that starts the same way is indexed, and explained so.
+    lfs_file.write_text(lfs_content + "# about LFS\n" * 60, encoding="utf8")
+    assert len(list(discover(src))) == 1
+    assert explain_path(src, "model.py")["included"]
+
 
 def test_w20_planted_manifest_does_not_drop_directory(tmp_path):
     """W20: A directory containing manifest.json without nodes.jsonl is not treated as an index directory."""

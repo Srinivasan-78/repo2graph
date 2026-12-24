@@ -5956,7 +5956,11 @@ def redact_content(text: str, policy: str = "redact-match", path: str = "") -> t
     findings = scan_content_secrets(text, path)
     if not findings:
         return text, 0
+    return _replace_spans(text, findings)
 
+
+def _replace_spans(text: str, findings: list[tuple[str, int, int]]) -> tuple[str, int]:
+    """`text` with a marker for each finding (sorted by start), and how many there are."""
     # Overlapping spans are merged (extended, never dropped): dropping the later
     # one left its non-overlapping tail in clear.
     filtered_findings: list[tuple[str, int, int]] = []
@@ -6144,12 +6148,12 @@ def sanitize_value(
         if ("/" in text or "\\" in text) and _is_secret_path(text):
             return f"[redacted:secret_path fp={_fingerprint(text)}]"
 
-        # Scanned past the cut: half a secret is not recognised as one.
-        shown = redact_content(text[: MAX_VALUE_CHARS + 4096])[0]
-        if len(text) > MAX_VALUE_CHARS:
-            return shown[:MAX_VALUE_CHARS] + f"…[+{len(text) - MAX_VALUE_CHARS} chars]"
-
-        return shown
+        # Scanned past the cut, as half a secret is not recognised as one, but
+        # nothing that stands behind the cut is logged.
+        cap = MAX_VALUE_CHARS
+        found = scan_content_secrets(text[: cap + 4096])
+        shown, _ = _replace_spans(text[:cap], [(t, a, min(b, cap)) for t, a, b in found if a < cap])
+        return shown if len(text) <= cap else shown[:cap] + f"…[+{len(text) - cap} chars]"
     finally:
         if isinstance(value, (dict, list, tuple, set)):
             seen.discard(val_id)

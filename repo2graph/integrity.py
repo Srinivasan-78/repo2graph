@@ -573,9 +573,10 @@ def get_source_provenance(root: str | Path) -> dict[str, Any]:
 
     # `origin/HEAD` is authoritative but CI checkouts often lack it.
     base = None
-    head_ref = _run_git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+    # In full: `--short` keeps more of the name when a tag is called `origin/main`.
+    head_ref = _run_git(["symbolic-ref", "refs/remotes/origin/HEAD"])
     if head_ref:
-        base = head_ref.split("/", 1)[1] if "/" in head_ref else head_ref
+        base = head_ref.removeprefix("refs/remotes/origin/")
     else:
         for candidate in ("main", "master", "develop", "trunk"):
             if _run_git(["rev-parse", "--verify", f"refs/remotes/origin/{candidate}"]) or _run_git(

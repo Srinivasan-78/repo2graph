@@ -43,10 +43,10 @@ def test_js_declarations_do_not_each_search_the_whole_file():
 
 def test_js_names_bound_to_a_module_are_still_found():
     src = (
-        "import * as ns$ from './n';\nconst u =  require ('./u');\nlet later;\n  later = require('./l');\n"
-        "const up = u.up;\nconst { x } = ns$;\nconst n = ns.y;\nconst w = local.up;\n"
-        "function f() { up.go(); x.go(); later.go(); n.go(); w.go(); }\n"
+        "import * as ns$ from './n';\nimport * as \\u006d from './m';\nconst u =  require ('./u');\nlet later;\n  later = require('./l');\n"
+        "const up = u.up;\nconst m1 = \\u006d.a;\nconst { x } = ns$;\nconst n = ns.y;\nconst w = local.up;\n"
+        "function f() { up.go(); m1.go(); x.go(); later.go(); n.go(); w.go(); }\n"
     )
     calls = parse_source(src.encode(), "javascript").symbols[-1].call_details
     local = {c["receiver_head"]: bool(c.get("local") or c.get("receiver_type")) for c in calls}
-    assert local == {"up": False, "x": False, "later": False, "n": True, "w": True}
+    assert local == {"up": False, "m1": False, "x": False, "later": False, "n": True, "w": True}

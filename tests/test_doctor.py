@@ -217,6 +217,11 @@ def test_doctor_calls_a_limited_index_incomplete_not_corrupt(tmp_path):
         res = check_artifact_integrity(tmp_path)
     assert (res.status, res.details) == ("warn", stale.warnings) and "embed" in res.remediation
 
+    stale.warnings.append("Index is marked incomplete due to resource limits: {'max_files': 1}")
+    with patch("repo2graph.integrity.verify_artifacts", return_value=stale):
+        res = check_artifact_integrity(tmp_path)
+    assert "higher limit" in res.remediation and "embed" in res.remediation
+
 
 def test_doctor_artifact_integrity_corrupt_chunks(tmp_path):
     """Verify corrupt chunks.jsonl produces a FAIL."""

@@ -266,6 +266,7 @@ def explain_retrieval(
         "hops": hops,
         "has_vectors": idx.vectors is not None,
         "vector_model": (idx.vector_meta or {}).get("model_id"),
+        "vectors_unavailable": idx.vectors_unavailable,
         "seeds": seeds_info,
         "primary_seeds": primary_seeds,
         "expansion_steps": expansion_steps,
@@ -362,7 +363,11 @@ def format_explain_retrieval(data: dict[str, Any]) -> str:
         f"Retrieval Explanation for query: {data['query']!r}",
         f"Tokens: {data['query_tokens']}",
         "Dense vectors: "
-        + (f"not used here (index has {data['vector_model']})" if data["has_vectors"] else "none"),
+        + (
+            f"not used here (index has {data['vector_model']})"
+            if data["has_vectors"]
+            else data["vectors_unavailable"] or "none"
+        ),
         "",
         f"Candidate seeds ({len(data['seeds'])} short-listed):",
     ]

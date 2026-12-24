@@ -392,7 +392,7 @@ def annotation_type(text: str, ts: bool = False) -> str:
 
 _JS_MODULE_NAME_RE = re.compile(
     rb"\b(?:const|let|var|import)\s+([^\s=]+)\s*=\s*require\s*\("
-    rb"|\bimport\s*\*\s*as\s+([\w$\x80-\xff]+)"
+    rb"|\bimport\s*\*\s*as\s+([^\s,;/]+)"
 )
 _JS_REQUIRED_LATER_RE = re.compile(rb"(?m)^[ \t]*([^\s=]+)[ \t]*=[ \t]*require\(")
 
