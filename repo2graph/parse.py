@@ -3357,6 +3357,7 @@ def parse_source(
 # in literals; what redacting a whole file finds leaves every parsed string, and `has_secrets`
 # marks a file whose chunks are scrubbed; HCL block names take no strings from a block's body.
 # Also in 39: each `require` of a `module.exports = {..}` is an import of its own.
+# Also in 39: a password under a service name with `pw` (`dbpw`) is redacted like `dbpass`.
 # Also in 39: an `import * as` name with a `$` is one name, not the part before the `$`.
 # Also in 39: a symbol no longer records the line of its name.
 # Also in 39: no `used_cpp` key; the C preprocessor retry is gone, and an old key is ignored.

@@ -211,11 +211,17 @@ APPSETTINGS_OVERLAY_RE = re.compile(r"^appsettings\..+\.json$")
 
 SECRET_WORD_RE = re.compile(r"[a-z0-9]+")
 
-#: A service or account before a glued `pass`: `smtpPass`, `dbpass`, `ldapBindPass`.
+#: A service or account before a glued `pass` or `pw`: `smtpPass`, `dbpass`, `ldapBindPw`.
 _SERVICE_NAMES = (
     r"(?:require|smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind"
     r"|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key"
     r"|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)"
+)
+#: `pw` glued to a service name (`dbpw`), looked for from its `p` so other text costs nothing.
+_SERVICE_PW = (
+    "pw(?:"
+    + "|".join(f"(?<={n}pw)" for n in re.sub(r"\w\?", "", _SERVICE_NAMES[3:-1]).split("|"))
+    + ")"
 )
 #: `key` behind a word that makes it a credential (`serverKey`, `JWT_KEY`, `appkey`; not `key`,
 #: `keyName`, `primaryKey`, `sortKey`, `cacheKey`). The lookarounds split camelCase, snake and
@@ -328,27 +334,36 @@ PAIRED_TYPES = frozenset({"private_key", "ansible_vault_blob"})
 # delimiter keeps a match inside its own URL; possessive, so it stays linear.
 _URL_USERINFO_TAIL = r"""(?:@[^/\s@?#"'`<>]*+(?=@))*+"""
 
-# (type_name, regex). Order matters when two patterns match the same span
+# (type_name, needles, regex). Order matters when two patterns match the same span
 # (`sk-ant-...` is also an `openai_key`): matches are appended in tuple order and
 # sorted stably, so the more specific vendor pattern must come first.
-CONTENT_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("aws_access_key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
-    ("github_fine_grained_pat", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
-    ("github_token", re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{16,}\b")),
-    ("gitlab_token", re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}\b")),
-    ("slack_token", re.compile(r"\bxox[abprs]-[-0-9A-Za-z]{10,}\b")),
-    ("anthropic_key", re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}\b")),
-    ("openai_key", re.compile(r"\bsk-[-A-Za-z0-9_]{20,}\b")),
-    ("google_key", re.compile(r"\bAIza[-0-9A-Za-z_]{35}\b")),
-    ("notion_token", re.compile(r"\b(?:ntn_[A-Za-z0-9]{40,60}|secret_[A-Za-z0-9]{43})\b")),
-    ("google_oauth_client_secret", re.compile(r"\bGOCSPX-[A-Za-z0-9_-]{20,}\b")),
-    ("stripe_key", re.compile(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}\b")),
-    ("stripe_webhook_secret", re.compile(r"\bwhsec_[A-Za-z0-9]{20,}\b")),
-    ("npm_token", re.compile(r"\bnpm_[A-Za-z0-9]{20,}\b")),
-    ("pypi_token", re.compile(r"\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{20,}\b")),
-    ("huggingface_token", re.compile(r"\bhf_[A-Za-z0-9]{20,}\b")),
+# A needle is a literal the pattern cannot match without, checked with `in` before its
+# regex runs (#456). Each must be implied by its pattern, or the fast path misses what
+# the slow path finds. A row without needles always runs its regex.
+# fmt: off
+_PATTERN_ROWS: tuple[tuple[str, tuple[str, ...], re.Pattern[str]], ...] = (
+    ("aws_access_key", ("AKIA", "ASIA"), re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    ("github_fine_grained_pat", ("github_pat_",), re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
+    ("github_token", ("ghp_", "gho_", "ghu_", "ghs_", "ghr_"), re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{16,}\b")),
+    ("gitlab_token", ("glpat-",), re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}\b")),
+    ("slack_token", ("xox",), re.compile(r"\bxox[abprs]-[-0-9A-Za-z]{10,}\b")),
+    ("anthropic_key", ("sk-ant-",), re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}\b")),
+    ("openai_key", ("sk-",), re.compile(r"\bsk-[-A-Za-z0-9_]{20,}\b")),
+    ("google_key", ("AIza",), re.compile(r"\bAIza[-0-9A-Za-z_]{35}\b")),
+    ("notion_token", ("ntn_", "secret_"), re.compile(r"\b(?:ntn_[A-Za-z0-9]{40,60}|secret_[A-Za-z0-9]{43})\b")),
+    ("google_oauth_client_secret", ("GOCSPX-",), re.compile(r"\bGOCSPX-[A-Za-z0-9_-]{20,}\b")),
+    ("stripe_key", ("_live_", "_test_"), re.compile(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}\b")),
+    ("stripe_webhook_secret", ("whsec_",), re.compile(r"\bwhsec_[A-Za-z0-9]{20,}\b")),
+    ("npm_token", ("npm_",), re.compile(r"\bnpm_[A-Za-z0-9]{20,}\b")),
+    ("pypi_token", ("pypi-AgEIcHlwaS5vcmc",), re.compile(r"\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{20,}\b")),
+    ("huggingface_token", ("hf_",), re.compile(r"\bhf_[A-Za-z0-9]{20,}\b")),
     (
         "vendor_token",
+        (
+            "dckr_pat_", "gsk_", "glsa_", "glc_", "lin_api_", "sbp_", "PMAK-", "NRAK-", "pul-",
+            "dapi", "ATATT3", "sq0", "EAAA", "xapp-", "ya29.", "tvly-", "pplx-", "nvapi-",
+            "vercel_blob_rw_", "sntrys_", "ops_",
+        ),
         re.compile(
             r"\b(?:dckr_pat_[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9]{40,}|gl(?:sa|c)_[A-Za-z0-9_+/=-]{30,}"
             r"|lin_api_[A-Za-z0-9]{32,}|sbp_[a-f0-9]{40}|PMAK-[a-f0-9]{24}-[a-f0-9]{34}"
@@ -359,25 +374,28 @@ CONTENT_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"|sntrys_[A-Za-z0-9_=+/-]{20,}|ops_[A-Za-z0-9_-]{40,})"
         ),
     ),
-    ("digitalocean_token", re.compile(r"\bdop_v1_[a-f0-9]{20,}\b")),
-    ("shopify_token", re.compile(r"\bshp(?:at|ss)_[a-fA-F0-9]{20,}\b")),
-    ("sendgrid_key", re.compile(r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b")),
-    ("telegram_bot_token", re.compile(r"(?:\b|(?<=/bot))\d{8,10}:[A-Za-z0-9_-]{35}\b")),
+    ("digitalocean_token", ("dop_v1_",), re.compile(r"\bdop_v1_[a-f0-9]{20,}\b")),
+    ("shopify_token", ("shpat_", "shpss_"), re.compile(r"\bshp(?:at|ss)_[a-fA-F0-9]{20,}\b")),
+    ("sendgrid_key", ("SG.",), re.compile(r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b")),
+    ("telegram_bot_token", (), re.compile(r"(?:\b|(?<=/bot))\d{8,10}:[A-Za-z0-9_-]{35}\b")),
     # A user id (base64, `M`/`N`/`O`), a timestamp and an HMAC: `client.run("MTA4...")`.
     (
         "discord_bot_token",
+        (),
         re.compile(r"\b[MNO][A-Za-z\d_-]{23,27}\.[A-Za-z\d_-]{6}\.[A-Za-z\d_-]{27,38}\b"),
     ),
-    ("hashicorp_vault_token", re.compile(r"\bhv[sb]\.[A-Za-z0-9_-]{20,}\b")),
-    ("ansible_vault_blob", _ANSIBLE_VAULT_RE),
+    ("hashicorp_vault_token", ("hvs.", "hvb."), re.compile(r"\bhv[sb]\.[A-Za-z0-9_-]{20,}\b")),
+    ("ansible_vault_blob", (), _ANSIBLE_VAULT_RE),
     # An Azure Storage SAS query string (`sv=...&...&sig=...`) is a bearer credential.
     (
         "azure_storage_sas_token",
+        ("sig=",),
         re.compile(r"\bsv=\d{4}-\d{2}-\d{2}&(?:[^&\s\"'<>]+&){1,10}sig=[A-Za-z0-9%+/]{20,}"),
     ),
     # A bare `sig=` (Azure SAS without `sv=` first) or a presigned S3/GCS signature.
     (
         "url_signature",
+        ("sig=", "-Signature="),
         re.compile(
             r"(?:(?<=[?&])sig|\bX-(?:Amz|Goog)-Signature)="
             r"(?!(?i:your|example|placeholder|change[-_]?me|x{8}))[A-Za-z0-9%+/=_-]{16,}"
@@ -386,6 +404,7 @@ CONTENT_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     # A session value in an HTTP header dump.
     (
         "session_cookie",
+        ("Cookie:", "cookie:", "COOKIE:"),
         # Stops at a quote (the string it sits in) and skips `{x}`, `${x}`, `<x>` values;
         # a `name="value"` pair further on is taken whole.
         re.compile(
@@ -395,20 +414,23 @@ CONTENT_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"""(?:="[^"\r\n]*"|[^\r\n"'`])*"""
         ),
     ),
-    ("slack_webhook_url", re.compile(r"https://hooks\.slack\.com/services/[A-Za-z0-9/+]{20,}")),
+    ("slack_webhook_url", ("https://hooks.slack.com/services/",), re.compile(r"https://hooks\.slack\.com/services/[A-Za-z0-9/+]{20,}")),
     (
         "teams_webhook_url",
+        (".webhook.office.com/webhookb2/",),
         re.compile(r"https://[a-z0-9.-]+\.webhook\.office\.com/webhookb2/[A-Za-z0-9@/_-]{20,}"),
     ),
     (
         "discord_webhook_url",
+        ("/api/webhooks/",),
         re.compile(r"https://discord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_-]{20,}"),
     ),
-    ("private_key", PEM_BEGIN_RE),
+    ("private_key", (), PEM_BEGIN_RE),
     # Not in PAIRED_TYPES: PuTTY keys carry no END marker to pair with.
-    ("putty_private_key", PUTTY_KEY_RE),
+    ("putty_private_key", ("PuTTY-User-Key-File-",), PUTTY_KEY_RE),
     (
         "jwt",
+        ("eyJ",),
         # Linear without a ceiling, so a token with a huge claims segment is
         # still redacted: possessive segments are scanned once, and the
         # lookbehind starts a match only at the head of a run of segment chars.
@@ -427,6 +449,7 @@ CONTENT_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     (
         "basic_auth_url",
+        ("://",),
         # `host:443?contact=a@b` holds no credential: a numeric port followed by
         # a query or fragment is not a password. A password may itself hold `?`
         # or `#` (`u:pa#ss@host`), so only that port shape is excluded.
@@ -451,7 +474,7 @@ _VENDOR_SHAPE = (
 )
 _PATH_TOKEN_RE = re.compile(rf"(?<![A-Za-z0-9]){_VENDOR_SHAPE}")
 # In content only after `_`: elsewhere the vendor rules above already match.
-CONTENT_SECRET_PATTERNS += (("embedded_token", re.compile(rf"(?<=_){_VENDOR_SHAPE}")),)
+_PATTERN_ROWS += (("embedded_token", ("gh", "_live_", "_test_", "sk-", "xox", "AKIA", "ASIA"), re.compile(rf"(?<=_){_VENDOR_SHAPE}")),)
 
 
 # --- Review round 13 (S1): vendor formats told apart by their own prefix, so no secret name
@@ -523,18 +546,24 @@ _PREFIXED_TOKENS: tuple[tuple[str, str], ...] = (  # (needle, shape)
     ("pat-", r"pat-(?:na|eu)\d-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}"),
     ("figd_", r"figd_[A-Za-z0-9_-]{40,100}"),
 )
-CONTENT_SECRET_PATTERNS += (
+_PATTERN_ROWS += (
     (
         "prefixed_token",
+        tuple(needle for needle, _ in _PREFIXED_TOKENS),
         re.compile(rf"\b(?:{'|'.join(shape for _, shape in _PREFIXED_TOKENS)})(?![A-Za-z0-9_])"),
     ),
     # An Azure AD client secret is marked by the `8Q~` after its third character.
     (
         "azure_client_secret",
+        ("Q~",),
         re.compile(
             r"(?<![A-Za-z0-9_~.-])[A-Za-z0-9_~.]{3}\dQ~[A-Za-z0-9_~.-]{31,34}(?![A-Za-z0-9_~-])"
         ),
     ),
+)
+# fmt: on
+CONTENT_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (name, rx) for name, _, rx in _PATTERN_ROWS
 )
 
 
@@ -556,65 +585,7 @@ def _bounded(text: str) -> str:
     return _ESCAPED_BOUNDARY_RE.sub(lambda m: " " * len(m[0]), text)
 
 
-# A literal each pattern cannot match without, checked with `in` before its
-# regex runs (#456). Each needle must be implied by its pattern, or the fast path
-# misses what the slow path finds. A type missing here always runs its regex.
-_PATTERN_NEEDLES: dict[str, tuple[str, ...]] = {
-    "aws_access_key": ("AKIA", "ASIA"),
-    "github_fine_grained_pat": ("github_pat_",),
-    "github_token": ("ghp_", "gho_", "ghu_", "ghs_", "ghr_"),
-    "embedded_token": ("gh", "_live_", "_test_", "sk-", "xox", "AKIA", "ASIA"),
-    "gitlab_token": ("glpat-",),
-    "slack_token": ("xox",),
-    "anthropic_key": ("sk-ant-",),
-    "openai_key": ("sk-",),
-    "google_key": ("AIza",),
-    "notion_token": ("ntn_", "secret_"),
-    "google_oauth_client_secret": ("GOCSPX-",),
-    "stripe_key": ("_live_", "_test_"),
-    "stripe_webhook_secret": ("whsec_",),
-    "npm_token": ("npm_",),
-    "pypi_token": ("pypi-AgEIcHlwaS5vcmc",),
-    "huggingface_token": ("hf_",),
-    "vendor_token": (
-        "dckr_pat_",
-        "gsk_",
-        "glsa_",
-        "glc_",
-        "lin_api_",
-        "sbp_",
-        "PMAK-",
-        "NRAK-",
-        "pul-",
-        "dapi",
-        "ATATT3",
-        "sq0",
-        "EAAA",
-        "xapp-",
-        "ya29.",
-        "tvly-",
-        "pplx-",
-        "nvapi-",
-        "vercel_blob_rw_",
-        "sntrys_",
-        "ops_",
-    ),
-    "digitalocean_token": ("dop_v1_",),
-    "shopify_token": ("shpat_", "shpss_"),
-    "sendgrid_key": ("SG.",),
-    "hashicorp_vault_token": ("hvs.", "hvb."),
-    "azure_storage_sas_token": ("sig=",),
-    "url_signature": ("sig=", "-Signature="),
-    "session_cookie": ("Cookie:", "cookie:", "COOKIE:"),
-    "slack_webhook_url": ("https://hooks.slack.com/services/",),
-    "teams_webhook_url": (".webhook.office.com/webhookb2/",),
-    "discord_webhook_url": ("/api/webhooks/",),
-    "putty_private_key": ("PuTTY-User-Key-File-",),
-    "jwt": ("eyJ",),
-    "basic_auth_url": ("://",),
-    "prefixed_token": tuple(needle for needle, _ in _PREFIXED_TOKENS),
-    "azure_client_secret": ("Q~",),
-}
+_PATTERN_NEEDLES = {name: needles for name, needles, _ in _PATTERN_ROWS if needles}
 _ALL_PATTERN_NEEDLES = frozenset(n for needles in _PATTERN_NEEDLES.values() for n in needles)
 
 # Docker registry logins: `"auth": "<base64 user:password>"`. Too common a key
@@ -1255,7 +1226,7 @@ CLI_SECRET_RES = tuple(
         # Perl `(password => 'X')`. No space or `|` in the value: Laravel's
         # `'password' => 'required|min:8'` and translation strings are not credentials.
         r"""(?i)(?:(?P<kq>["'])|(?<![\w:]):|(?<=["']:)[ \t]+|(?<=[({,])[ \t]*|(?<=[({,])\s{1,40}|(?<![^\n])[ \t]*)(?P<name>[\w.-]{0,40}?"""
-        r"""(?:pass(?:word|wd|phrase)|pwd|(?:(?<![A-Za-z])pass|(?:smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)pass|(?-i:(?<=[a-z0-9])Pass))(?![A-Za-z])|secret|token|api[-_. ]?key"""
+        r"""(?:pass(?:word|wd|phrase)|pwd|(?:(?<![A-Za-z])pass|(?:smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)p(?:ass|w)|(?-i:(?<=[a-z0-9])Pass))(?![A-Za-z])|secret|token|api[-_. ]?key"""
         r"""|(?:private|access|secret|master|encryption|fernet)[-_]?key)"""
         r"""[\w.-]{0,40}?)(?(kq)(?P=kq))\s{0,40}=>[ \t]*(?P<vq>["'])(?P<value>[^\s"'|\\(]{6,1024})(?P=vq)""",
         # PowerShell `ConvertTo-SecureString [-AsPlainText -Force] [-String] "X"`, with
@@ -1453,7 +1424,7 @@ DB_URL_RE = re.compile(
 # annotation or walrus between: `password: str = "..."`, `let password: &str = "..."`,
 # `password := "..."`, and Go's `var password string = "..."` and backquoted raw strings.
 ASSIGNMENT_RE = re.compile(
-    r"""(?i)(?:^|(?<=[^A-Za-z0-9_]))([A-Za-z0-9_.-]{0,40}?(?:pass(?:word|wd|phrase)|(?:(?<![A-Za-z])pass|(?:smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)pass|(?-i:(?<=[a-z0-9])Pass))(?![A-Za-z])|pwd|(?<![A-Za-z])pw(?![A-Za-z0-9_])|secret|token|api[-_. ]?key|auth[-_]?key|(?<![A-Za-z])(?:salt|pepper|psk)(?![a-z])|access[-_]?token|(?:private|signing|encryption|master|client|fernet|secret)[-_ ]?key|access[-_. ]?key|"""
+    r"""(?i)(?:^|(?<=[^A-Za-z0-9_]))([A-Za-z0-9_.-]{0,40}?(?:pass(?:word|wd|phrase)|(?:(?<![A-Za-z])pass|(?:smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)p(?:ass|w)|(?-i:(?<=[a-z0-9])Pass))(?![A-Za-z])|pwd|(?<![A-Za-z])pw(?![A-Za-z0-9_])|secret|token|api[-_. ]?key|auth[-_]?key|(?<![A-Za-z])(?:salt|pepper|psk)(?![a-z])|access[-_]?token|(?:private|signing|encryption|master|client|fernet|secret)[-_ ]?key|access[-_. ]?key|"""
     + _QUALIFIED_KEY
     + r""")(?P<suffix>[A-Za-z0-9_.-]{0,40}?)(?:["'`]\])?(?:[ \t]?\[\w{0,40}\](?:byte|rune|string)?)?(?:\s*:[ \t]*&?(?:'[A-Za-z_]+[ \t]+)?[A-Za-z_][\w.\[\]<>| \t,]{0,40}?|[ \t]+\*?[A-Za-z_][\w.\[\]]{0,40}?)?\s*:?[:=]\s*(?:(?:(?<==)|(?<== ))(?P<br>\{)[ \t]*)?(?:[rRuUfFbB@$]{1,2}(?=["']))?(?P<vq>["'`]))(?P<value>[A-Za-z0-9_\-\.\+\/=]{6,}|(?:(?!(?P=vq))[^\\\s]|\\[^\r\n]){6,1024})(?P=vq)(?(br)(?=[ \t]*\}))"""
 )
@@ -1467,7 +1438,7 @@ _PLAIN_VALUE_RE = re.compile(r"[A-Za-z0-9_\-.+/=]+")
 JSON_SECRET_RE = re.compile(
     r"(?im)(?:(?P<kq>[\"'])|^[ \t]*(?:-[ \t]+)?)"
     r"[A-Za-z0-9_.-]{0,40}?"
-    r"(?:pass(?:word|wd|phrase)|(?:(?<![A-Za-z])pass|(?:smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)pass|(?-i:(?<=[a-z0-9])Pass))(?![A-Za-z])|pwd|(?<![A-Za-z])pw(?![A-Za-z0-9_])|secret"
+    r"(?:pass(?:word|wd|phrase)|(?:(?<![A-Za-z])pass|(?:smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)p(?:ass|w)|(?-i:(?<=[a-z0-9])Pass))(?![A-Za-z])|pwd|(?<![A-Za-z])pw(?![A-Za-z0-9_])|secret"
     r"|token|api[-_. ]?key|(?:private|signing|encryption|master|client|fernet|secret)[-_ ]?key|access[-_. ]?key"
     rf"|dockerconfigjson|(?<![A-Za-z])(?:salt|pepper|psk)(?![a-z])|{_QUALIFIED_KEY})"
     r"(?P<suffix>[A-Za-z0-9_.-]{0,40})(?(kq)(?P=kq))\s*:\s*(?:![\w!./:-]{0,60}[ \t]+)?(?:(?(kq)[rRuUfF]{1,2}|(?!))(?=[\"']))?(?P<vq>[\"'`])"
@@ -1488,7 +1459,7 @@ UNQUOTED_SECRET_RE = re.compile(
     r"(?:pass(?:word|wd|phrase)|pass|pwd|(?<![A-Za-z])pw(?![A-Za-z0-9_])|secret|token"
     r"|api[-_. ]?key|auth[-_]?key|(?<![A-Za-z])(?:salt|pepper|psk)(?![a-z])"
     r"|access[-_]?token|(?:private|signing|encryption|master|client|fernet|secret)[-_ ]?key|access[-_. ]?key"
-    rf"|accountkey|client[-_]key[-_]data|\.?dockerconfigjson|{_QUALIFIED_KEY})"
+    rf"|{_SERVICE_PW}(?![A-Za-z0-9_])|accountkey|client[-_]key[-_]data|\.?dockerconfigjson|{_QUALIFIED_KEY})"
     r"(?P<suffix>[A-Za-z0-9_.-]{0,40}?))"
     r"[ \t]*[:=][ \t]*(?:![A-Za-z!][\w!./:-]{0,60}[ \t]+(?=\S))?"
     rf"(?P<value>{_UNQUOTED_VALUE_CHAR}{{6,1024}})"
@@ -3311,7 +3282,7 @@ _CONTEXT_HINT_RE = re.compile(r"(?i)pass|pwd|secret|token|key|auth|credential")
 _CONTEXT_NAME_RE = re.compile(
     r"(?i)(?:password|passwd|pwd|secret|token(?!i[sz])|api[-_]?key"
     r"|(?:access|private|session|signing|encryption)[-_]?key"
-    rf"|{_SERVICE_NAMES}[-_]?pass(?![a-z])"
+    rf"|{_SERVICE_NAMES}[-_]?p(?:ass|w)(?![a-z])"
     rf"|credential|auth(?![a-z])|authorization|{_QUALIFIED_KEY})s?"
 )
 _CONTEXT_COUNT_RE = re.compile(
@@ -3384,7 +3355,7 @@ _CONTEXT_HEADER_RE = re.compile(
 #: Spring XML: `<property name="password">` then `<value>X</value>`.
 _CONTEXT_XML_RE = re.compile(
     r"""(?i)<property\b[^<>]{0,200}?\bname=["'][\w.:-]{0,80}?(?:password|passwd|secret|token|api[-_.]?key"""
-    rf"""|(?<![a-z])pass(?![a-z])|{_SERVICE_NAMES}[-_]?pass(?![a-z])|{_QUALIFIED_KEY})"""
+    rf"""|(?<![a-z])pass(?![a-z])|{_SERVICE_NAMES}[-_]?p(?:ass|w)(?![a-z])|{_QUALIFIED_KEY})"""
     r"""[\w.:-]{0,40}["'][^<>]{0,200}>\s{0,80}<value>(?P<value>[^<\s]{6,512})</value>"""
 )
 #: The literal is a log or error message, not a value.
@@ -3409,7 +3380,6 @@ _COMMENT_LINE_RE = re.compile(
     r"[ \t]*(?:#(?!\[|(?:define|expect|require)\b)|//|/\*|\*(?=[ \t/]|\r?$))"
 )
 #: A name that makes a passphrase of a hyphenated value.
-_PASSWORD_WORD_RE = re.compile(r"(?i)passw|passphrase|pwd")
 _CONTEXT_REACH = 200
 #: A statement that goes on: a line ending on an operator, or the next one starting with one.
 _OPEN_END_RE = re.compile(
@@ -5199,7 +5169,7 @@ _ENTRY_WORD_RE = re.compile(
     r"|api[-_. ]?key|(?:private|access|signing|encryption|master|client|secret|auth|account|fernet)"
     r"[-_ ]?key|(?<![a-z])(?:salt|pepper|psk)(?![a-z])|credentials?|masterauth|dockerconfigjson"
     rf"|client[-_]key[-_]data|routing_key|(?:validation|decryption)[-_]?key|{_QUALIFIED_KEY}"
-    r"|(?<![\w-])_auth(?![\w-])|(?:(?:root|bind)[-_]?pw|authtok)(?![a-z])"
+    rf"|(?<![\w-])_auth(?![\w-])|(?:{_SERVICE_PW}|authtok)(?![a-z])"
 )
 #: What may follow that word: `password2`, `secret_access_key`, `token_prod`, not `token_url`.
 _ENTRY_TAIL_RE = re.compile(
@@ -5215,7 +5185,7 @@ _NOT_ENTRY_NAME_RE = re.compile(
 )
 #: Names whose digits-only value is a password, not a count or an id.
 _PASSWORD_NAME_RE = re.compile(
-    r"(?i)(?:pass(?:word|wd|phrase|code)?|pwd|secret|(?<![a-z])pw|(?:root|bind)pw|authtok|masterauth)"
+    rf"(?i)(?:pass(?:word|wd|phrase|code)?|pwd|secret|(?<![a-z])pw|{_SERVICE_PW}|authtok|masterauth)"
     r"(?:[-_.]?\d{1,3})?$"
 )
 
