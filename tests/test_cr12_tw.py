@@ -53,7 +53,7 @@ def test_module_level_call_through_a_dotted_path(tmp_path):
 
 
 def _cpu(text: str) -> float:
-    rx = _call_re(["build_table"])
+    rx = _call_re(("build_table",))
     start = time.process_time()
     rx.search(text)
     return time.process_time() - start

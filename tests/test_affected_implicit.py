@@ -1099,7 +1099,7 @@ def test_lines_with_finds_what_splitting_every_line_finds():
     ],
 )
 def test_the_c_patterns_stay_linear(unit):
-    call = graphdiff._call_re(["work"], in_c=True)
+    call = graphdiff._call_re(("work",), in_c=True)
     module = graphdiff
     for rx in (
         *(module._C_ALIAS_RE, module._C_DEFINE_RE, module._C_NO_CODE_RE, call),
@@ -1142,7 +1142,7 @@ def test_a_header_whose_only_cpp_sign_is_the_base_of_an_exported_struct_is_cpp()
 )
 def test_a_c_prototype_in_any_form_is_no_call(prototype):
     code = graphdiff._without_declarations(prototype, "a.h", ("Work",))
-    assert not graphdiff._value_line(graphdiff._call_re(["Work"], in_c=True), code, ("Work",))
+    assert not graphdiff._value_line(graphdiff._call_re(("Work",), in_c=True), code, ("Work",))
 
 
 @pytest.mark.parametrize(
@@ -1162,7 +1162,7 @@ def test_a_c_prototype_in_any_form_is_no_call(prototype):
 )
 def test_a_c_call_at_load_time_in_any_form_is_a_call(statement):
     code = graphdiff._without_declarations(statement, "a.cc", ("Work",))
-    assert graphdiff._value_line(graphdiff._call_re(["Work"], in_c=True), code, ("Work",))
+    assert graphdiff._value_line(graphdiff._call_re(("Work",), in_c=True), code, ("Work",))
 
 
 UNIT = "add_executable(unit_tests tests/unit.cc src/lib.cc)\n"
