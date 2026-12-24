@@ -103,14 +103,14 @@ def test_rag_github_target_refuses_a_foreign_out_dir_before_cloning(tmp_path, mo
 
 def test_rag_source_target_validates_out_before_building(tmp_path, monkeypatch):
     """An unusable `-o` is refused before the (possibly long) auto-build, not after it."""
-    from repo2graph import cli
+    from repo2graph import cli_build
 
     repo = _repo(tmp_path / "repo")
 
     def no_build(*_a, **_k):
         raise AssertionError("built before validating -o")
 
-    monkeypatch.setattr(cli, "build", no_build)
+    monkeypatch.setattr(cli_build, "build", no_build)
     with pytest.raises(SystemExit) as exc:
         main(["rag", str(repo), "anything", "-o", str(repo)])
     assert "repository root" in str(exc.value)

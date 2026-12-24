@@ -10,7 +10,8 @@ from pathlib import Path
 import pytest
 
 from repo2graph.chunks import _split, build_chunks
-from repo2graph.cli import main, parse_formats
+from repo2graph.cli import main
+from repo2graph.cli_common import parse_formats
 from repo2graph.export import path as artifact_path
 from repo2graph.graph import build, import_targets, parse_all, path_index, resolve_import
 from repo2graph.parse import discover, matches_any, parse_source
@@ -1887,7 +1888,7 @@ def test_action_yml_and_ci_artifact_paths_match_the_layout():
 
 def test_action_and_workflow_format_defaults_are_valid_cli_formats():
     """`formats` defaults duplicated in YAML must stay inside cli.FORMATS."""
-    from repo2graph.cli import FORMATS
+    from repo2graph.cli_common import FORMATS
 
     index_repo = (WORKFLOW_DIR / "index-repo.yml").read_text(encoding="utf-8")
     spec = _defaults(_action_text())["formats"]
@@ -1948,10 +1949,10 @@ def test_action_rag_defaults_are_the_cli_rag_defaults(monkeypatch):
     """Cross-check the action's query-* defaults against what argparse actually
     defaults to, so a CLI default change and a stale action input cannot both
     stay green. The YAML strings are the pinned side; argparse is the subject."""
-    from repo2graph import cli
+    from repo2graph import cli, cli_query
 
     seen = {}
-    monkeypatch.setattr(cli, "cmd_rag", lambda args: seen.update(vars(args)))
+    monkeypatch.setattr(cli_query, "cmd_rag", lambda args: seen.update(vars(args)))
     cli.main(["rag", "a question"])
 
     defaults = _defaults(_action_text())

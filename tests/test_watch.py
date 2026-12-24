@@ -206,7 +206,7 @@ def test_an_interrupted_rebuild_leaves_the_index_and_no_lock(tmp_path, capsys, m
             return real_dump(*a, **k)
         raise KeyboardInterrupt
 
-    monkeypatch.setattr("repo2graph.cli.dump_all", first_then_interrupt)
+    monkeypatch.setattr("repo2graph.cli_build.dump_all", first_then_interrupt)
     main(["build", str(repo), "-o", str(out), "--formats", "jsonl", "--watch"])
     assert "stopped watching" in capsys.readouterr().err
     assert artifact_path(out, "nodes.jsonl").read_bytes() == before

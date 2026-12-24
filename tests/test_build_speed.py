@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 import repo2graph
-from repo2graph import cli, discovery, export
+from repo2graph import cli_build, discovery, export
 from repo2graph import status as unchanged
 from repo2graph.cli import main
 from repo2graph.export import path as artifact_path
@@ -256,7 +256,7 @@ def test_a_timed_out_parse_is_retried_not_skipped(build, monkeypatch):
 def test_every_build_flag_is_in_the_key_or_listed_as_neutral(repo, tmp_path, monkeypatch):
     """A flag added later is in the key unless someone decides otherwise."""
     seen = {}
-    monkeypatch.setattr(cli, "cmd_build", lambda args: seen.update(vars(args)) or 0)
+    monkeypatch.setattr(cli_build, "cmd_build", lambda args: seen.update(vars(args)) or 0)
     main(["build", str(repo)])
     stale = unchanged._NEUTRAL_FLAGS - set(seen)
     assert not stale, f"neutral flags that no longer exist: {stale}"
@@ -364,26 +364,8 @@ def test_lazy_names_resolve_and_unknown_ones_do_not():
     assert repo2graph.build is real_build
     assert all(hasattr(repo2graph, n) for n in (*repo2graph.__all__, *repo2graph._SUBMODULES))
     assert set(repo2graph.__all__) <= set(dir(repo2graph))
-    for name in cli._HOME_OF:
-        assert getattr(cli, name) is not None, name
-    for module in (repo2graph, cli):
-        with pytest.raises(AttributeError):
-            module.no_such_name  # noqa: B018
-
-
-@pytest.mark.parametrize(
-    "name, home", [(n, h) for n, h in sorted(cli._HOME_OF.items()) if h.startswith("cli_")]
-)
-def test_a_patch_on_cli_reaches_the_module_that_uses_the_name(name, home):
-    import importlib
-
-    module = importlib.import_module(f"repo2graph.{home}")
-    original = getattr(module, name)
-    with pytest.MonkeyPatch.context() as m:
-        fake = object()
-        m.setattr(cli, name, fake)
-        assert getattr(module, name) is fake and getattr(cli, name) is fake
-    assert getattr(module, name) is original and getattr(cli, name) is original
+    with pytest.raises(AttributeError):
+        repo2graph.no_such_name  # noqa: B018
 
 
 def test_the_dist_info_beside_the_package_answers_only_when_it_is_unambiguous(tmp_path):
@@ -444,7 +426,7 @@ def test_the_rag_auto_build_takes_the_build_lock(repo, tmp_path, monkeypatch, ca
         held.append(True)
         return real(*a, **k)
 
-    monkeypatch.setattr(cli, "dump_all", dump)
+    monkeypatch.setattr(cli_build, "dump_all", dump)
     assert main(["rag", str(repo), "helper", "-o", str(out)]) == 0
     assert held == [True]
 

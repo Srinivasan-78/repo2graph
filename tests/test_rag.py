@@ -1630,10 +1630,10 @@ def test_configurable_secret_denylist(rag_index):
 
 def test_cli_flags(monkeypatch):
     """Issue 83: CLI supports the --secret-keyword and --secret-dir flags."""
-    from repo2graph import cli
+    from repo2graph import cli, cli_query
 
     seen = {}
-    monkeypatch.setattr(cli, "cmd_rag", lambda args: seen.update(vars(args)))
+    monkeypatch.setattr(cli_query, "cmd_rag", lambda args: seen.update(vars(args)))
     cli.main(
         [
             "rag",
