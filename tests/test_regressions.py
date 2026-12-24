@@ -19,7 +19,7 @@ import pytest
 import yaml
 from conftest import MINI_QUERY, REPO_ROOT, assert_linear
 
-from repo2graph import answer, fetch, graphdiff, integrity, scip
+from repo2graph import answer, fetch, graphdiff, integrity
 from repo2graph import export as neo4j
 from repo2graph.bindings import extract_pytest_facts
 from repo2graph.cli import main
@@ -644,83 +644,6 @@ def test_build_lock_still_acquires_and_cleans_up(tmp_path: Path) -> None:
         with pytest.raises(LockTimeoutError):
             BuildLock(out, timeout=0.2).acquire()
     assert not lock.lock_file.exists()
-
-
-# --- scip ---------------------------------------------------------------------
-
-
-def _varint(n: int) -> bytes:
-    out = bytearray()
-    while True:
-        b = n & 0x7F
-        n >>= 7
-        if n:
-            out.append(b | 0x80)
-        else:
-            out.append(b)
-            return bytes(out)
-
-
-def _len_field(number: int, payload: bytes) -> bytes:
-    return _varint(number << 3 | 2) + _varint(len(payload)) + payload
-
-
-def _peak_bytes(expr: str, data: bytes) -> int:
-    """Peak bytes `expr` (over `data`) allocates, measured in a fresh interpreter.
-
-    In-process, an earlier tracemalloc session would count its own allocations
-    into the peak and be stopped by this one; a child process has neither.
-    """
-    code = (
-        "import sys, tracemalloc\n"
-        "from repo2graph import scip\n"
-        "data = sys.stdin.buffer.read()\n"
-        "tracemalloc.start()\n"
-        "try:\n"
-        f"    {expr}\n"
-        "except scip.ScipError as exc:\n"
-        "    print('error', exc, file=sys.stderr)\n"
-        "print(tracemalloc.get_traced_memory()[1])\n"
-    )
-    proc = subprocess.run(
-        [sys.executable, "-c", code],
-        input=data,
-        capture_output=True,
-        check=True,
-        timeout=120,
-        cwd=REPO_ROOT,
-    )
-    peak = int(proc.stdout.decode().strip())
-    _peak_bytes.stderr = proc.stderr.decode()  # type: ignore[attr-defined]
-    return peak
-
-
-def test_scip_oversized_packed_range_is_refused_without_buffering_it() -> None:
-    packed = b"\x01" * 2_000_000
-    occurrence = _len_field(1, packed) + _len_field(2, b"sym")
-    doc = _len_field(1, b"a.py") + _len_field(2, occurrence)
-    data = _len_field(2, doc)
-    assert _peak_bytes("scip.decode_index(data)", data) < 4_000_000
-    assert "more than four" in _peak_bytes.stderr  # type: ignore[attr-defined]
-
-
-def test_scip_unwanted_document_occurrences_are_not_buffered() -> None:
-    doc = _len_field(1, b"other.py") + _len_field(2, b"") * 500_000
-    data = _len_field(2, doc)
-    assert _peak_bytes("scip.decode_index(data, wanted={'a.py'})", data) < 4_000_000
-    assert not _peak_bytes.stderr  # type: ignore[attr-defined]
-
-
-def test_scip_wanted_document_still_decodes() -> None:
-    occurrence = _len_field(1, b"\x02\x03\x07") + _len_field(2, b"local 1") + b"\x18\x01"
-    info = _len_field(1, b"local 1") + _len_field(6, b"x")
-    doc = _len_field(2, occurrence) + _len_field(1, b"./a.py") + _len_field(3, info)
-    index = scip.decode_index(_len_field(2, doc), wanted={"a.py"})
-    assert index.paths == ["a.py"]
-    d = index.documents["a.py"]
-    assert d.occurrences == [(3, 3, "local 1", 1)]
-    assert d.display_names == {"local 1": "x"}
-    assert index.occurrence_count == 1
 
 
 # --- graphdiff ----------------------------------------------------------------

@@ -26,16 +26,6 @@ from .status import check as check_unchanged
 from .status import record as record_build
 
 
-def _scip_index(args: argparse.Namespace, from_config: bool, repo_path: Path) -> str | None:
-    """`--scip` as typed, or the config key's path inside the repo (#380)."""
-    from .scip import ScipError, index_path
-
-    try:
-        return index_path(getattr(args, "scip", None), repo_path, from_config)
-    except ScipError as exc:
-        raise SystemExit(f"error: {exc}") from None
-
-
 def _require_history_for_authors(args: argparse.Namespace) -> None:
     if getattr(args, "git_authors", False) and not getattr(args, "git_history", 0):
         raise SystemExit(
@@ -180,17 +170,16 @@ def cmd_build(args: argparse.Namespace) -> int:
         raise SystemExit(
             f"error: repository directory does not exist or is not a directory: {repo_path}"
         )
-    args, applied = _with_repo_config(args, repo_path)
+    args, _ = _with_repo_config(args, repo_path)
     # After the config merge: both flags are also `[tool.repo2graph]` keys.
     _require_history_for_authors(args)
-    scip_index = _scip_index(args, "scip" in applied.values, repo_path)
     formats = parse_formats(args.formats)
     # Before the lock: `--exclude-group help` exits without touching -o.
     exclude_globs = _effective_exclude(args)
     outdir = _validated_outdir(args, repo_root=repo_path)
     first_build = _check_previous_index(args, repo_path, outdir)
     _refuse_dropping_jsonl(args, outdir, formats)
-    config = _build_config(args, output_dir=str(outdir), scip_index=scip_index)
+    config = _build_config(args, output_dir=str(outdir))
     # Before the build, so an edit made while it runs is a change the watch sees.
     baseline = (
         _watch_snapshot(args, repo_path, outdir, config) if getattr(args, "watch", False) else None

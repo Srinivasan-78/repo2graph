@@ -232,17 +232,6 @@ def test_git_state_is_part_of_the_answer(build, repo):
     assert "unchanged" not in build()
 
 
-def test_a_changed_scip_index_rebuilds(build, tmp_path):
-    index = tmp_path / "index.scip"
-    index.write_bytes(b"")
-    key = ["--scip", str(index)]
-    build(*key)
-    settled = build(*key).get("unchanged")
-    index.write_bytes(b"\x0a\x00")
-    assert "unchanged" not in build(*key)
-    assert settled in (True, None)
-
-
 def test_a_timed_out_parse_is_retried_not_skipped(build, monkeypatch):
     from repo2graph import graph
 

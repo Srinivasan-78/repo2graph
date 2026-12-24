@@ -91,7 +91,6 @@ from .parsepool import (
     claim_slot,
     supervised_map,
 )
-from .scip import ScipResolver
 
 # Under this many files a process pool costs more to start than it saves.
 PARALLEL_MIN_FILES = 64
@@ -1170,8 +1169,6 @@ def _chunk_and_parse(
             for sym in pf.symbols:
                 sym.start_line += line_offset
                 sym.end_line += line_offset
-                if sym.name_line:
-                    sym.name_line += line_offset
             slice_symbols.append(pf.symbols)
 
             all_imports.extend(pf.imports)
@@ -5310,7 +5307,7 @@ class _CallResolver:
         ]
         return (cands, "imported_symbol") if cands else ([], "")
 
-    def resolve_file(self, rel: str, pf: ParsedFile, scip: ScipResolver | None) -> None:
+    def resolve_file(self, rel: str, pf: ParsedFile) -> None:
         """Emit the CALLS / CALLS_EXTERNAL / INHERITS edges of every symbol in `rel`."""
         by_key = {symbol_key(s): s for s in pf.symbols}
         implicit_this = pf.lang in IMPLICIT_THIS_LANGS
@@ -5324,17 +5321,11 @@ class _CallResolver:
                 parent_sym is not None and parent_sym.kind in ("function", "method")
             )
             details: list[Record] = getattr(sym, "call_details", [])
-            # Grouped once: SCIP pairs a line's occurrences against the calls
-            # the symbol had before settlement, per callee.
-            original_by_name: dict[str, list[Record]] = defaultdict(list)
-            if scip is not None:
-                for cd in details:
-                    original_by_name[cd["name"]].append(cd)
             settled: dict[str, list[tuple[Verdict, Record]]] = {}
             self._maybes.clear()
             self._externals.clear()
             if typed or pf.lang == "ruby":
-                details = self._settle(rel, sym, details, settled, scip)
+                details = self._settle(rel, sym, details, settled)
             facts = _call_facts(details, parent_sym, in_type, implicit_this)
             for callee, count in Counter(sym.calls).items():
                 exact: dict[str, Record] = {}
@@ -5342,19 +5333,8 @@ class _CallResolver:
                     exact = self._emit_settled(rel, sid, callee, settled[callee])
                     count -= len(settled[callee])
                 if count > 0:
-                    self._resolve_call(
-                        rel,
-                        sym,
-                        sid,
-                        callee,
-                        count,
-                        facts,
-                        scip,
-                        exact,
-                        in_type,
-                        original_by_name.get(callee, []),
-                    )
-            self._resolve_bases(rel, sym, sid, scip)
+                    self._resolve_call(rel, sym, sid, callee, count, facts, exact, in_type)
+            self._resolve_bases(rel, sym, sid)
 
     def _settle(
         self,
@@ -5362,24 +5342,10 @@ class _CallResolver:
         sym: Symbol,
         details: list[Record],
         settled: dict[str, list[tuple[Verdict, Record]]],
-        scip: ScipResolver | None,
     ) -> list[Record]:
-        """Fill `settled` with the calls the source itself resolves; return the rest.
-
-        A site a SCIP index answers is left to it: the index has the better
-        answer there, and the captured bindings still cover the sites it skips.
-        """
+        """Fill `settled` with the calls the source itself resolves; return the rest."""
         rest = []
-        sites = Counter((cd.get("line"), cd["name"]) for cd in details)
-        # Decided once per (line, name): a function with thousands of same-line
-        # calls must not rescan the line's references for each of them.
-        scip_sites = {
-            site for site, n in sites.items() if scip is not None and scip.resolves(rel, *site, n)
-        }
         for cd in details:
-            if (cd.get("line"), cd["name"]) in scip_sites:
-                rest.append(cd)
-                continue
             verdict = (
                 self._ruby_super(rel, sym, cd)
                 if self.parsed[rel].lang == "ruby"
@@ -6793,30 +6759,12 @@ class _CallResolver:
         callee: str,
         count: int,
         facts: _CallFacts,
-        scip: ScipResolver | None,
         exact: dict[str, Record],
         in_type: bool,
-        original_details: Sequence[Record] = (),
     ) -> None:
         g = self.g
         call_kind = facts.kinds.get(callee, "static")
         call_evidence = make_evidence(rel, facts.lines.get(callee))
-        if scip is not None:
-            # Emits the sites SCIP resolves; the tiers get the rest.
-            count, rest = scip.calls(
-                rel,
-                sid,
-                callee,
-                count,
-                call_kind,
-                facts.details.get(callee, []),
-                exact=exact,
-                original_details=list(original_details),
-                emit_external=lambda s, c, attrs: self._add_external(s, c, **attrs),
-            )
-            if not count:
-                return
-            call_evidence = make_evidence(rel, rest) if rest else call_evidence
         d = self._decide(rel, sym, sid, callee, facts, in_type)
         all_cands, chosen, res_kind, scope_dist = d.all_cands, d.chosen, d.res_kind, d.scope_dist
         untyped_builtin, shadowed_builtin = d.untyped, d.shadowed
@@ -6874,21 +6822,17 @@ class _CallResolver:
             self._add_call(sid, c, confidence=conf, ambiguous=True, **common)
         g.stats["calls_ambiguous"] += 1
         g.stats["ambiguous_calls"] += 1
-        if scip is not None:
-            scip.note_ambiguous(rel)
         if untyped_builtin:
             g.stats["calls_untyped_receiver"] += 1
         if shadowed_builtin:
             g.stats["calls_shadowed_builtin"] += 1
 
-    def _resolve_bases(self, rel: str, sym: Symbol, sid: str, scip: ScipResolver | None) -> None:
+    def _resolve_bases(self, rel: str, sym: Symbol, sid: str) -> None:
         base_details_map = {bd["name"]: bd for bd in getattr(sym, "base_details", [])}
         for base in sym.bases:
             bd = base_details_map.get(base, {})
             raw_base = bd.get("raw", base)
             subtype = bd.get("subtype", "INHERITS")
-            if scip is not None and scip.base(rel, sid, sym, base, subtype, raw_base):
-                continue
             reach = None
             if (simple := re.split(r"[\[<(]", base)[0].strip()).isidentifier():
                 reach = self.receivers.imported(rel, sym, simple)
@@ -7041,12 +6985,8 @@ def build(
     _require_a_grammar(g, parsed)
 
     resolver = _CallResolver(g, parsed, max_call_candidates, file_index, ctx)
-    # `build --scip` (#380): exact targets where a SCIP index covers the site.
-    scip = ScipResolver.for_build(getattr(config, "scip_index", None), g, parsed)
-    if scip is not None:
-        scip.emit_call = resolver._add_call  # an exact edge upgrades an ambiguous one
     for rel, pf in parsed.items():
-        resolver.resolve_file(rel, pf, scip)
+        resolver.resolve_file(rel, pf)
 
     if getattr(config, "reference_edges", False):
         add_reference_edges(

@@ -300,3 +300,14 @@ def test_a_dangling_config_symlink_is_an_error(tmp_path):
         pytest.skip("cannot create a symlink here")
     with pytest.raises(ConfigError, match="cannot be read"):
         load(tmp_path)
+
+
+def test_the_removed_scip_option_and_key_fail_like_any_unknown_one(tmp_path, capsys):
+    repo = _repo(tmp_path)
+    with pytest.raises(SystemExit) as usage:
+        main(["build", str(repo), "-o", str(tmp_path / "out"), "--scip", "index.scip"])
+    assert usage.value.code == 2
+    assert "unrecognized arguments: --scip" in capsys.readouterr().err
+    _pyproject(repo, 'scip = "index.scip"\n')
+    with pytest.raises(ConfigError, match="unknown key 'scip'"):
+        load(repo)

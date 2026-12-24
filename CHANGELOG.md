@@ -52,6 +52,12 @@ makes keeping it current a release-blocking step rather than a good intention.
   60 MB). To keep them, pass `--formats jsonl,graphml,cypher,overview,html` (Action input
   `formats`). `--neo4j-uri` adds `cypher` itself.
 
+### Removed
+
+- SCIP import (the build option --scip and the config key scip). Delete both from scripts and
+  config files: calls and base classes are resolved by name. For compiler-exact references use a
+  language server.
+
 ### Fixed
 
 - The MCP audit log and event log no longer keep a password that is only part of a value, such as a
@@ -226,7 +232,6 @@ makes keeping it current a release-blocking step rather than a good intention.
 - CRLF files resolve like LF ones, cp1252 files are decoded as such, and import resolution no longer
   depends on Python's hash seed. `stats` hubs count only unambiguous calls, and tests and fixtures
   are not entry points.
-- `--scip` matches a definition on the line of the name, so multi-line declarations resolve.
 - Java, C# and C++ constructors are told from methods and functions that only share the class or
   namespace name, and more declared targets resolve: Ruby superclasses and block parameters, C#
   receivers beside an external base, Lua nested functions, Rust inline-module re-exports.

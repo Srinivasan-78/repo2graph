@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
 from . import safeio
-from .edgemeta import EDGE_SCHEMA_VERSION, METHOD_SCIP, counts_as_call, is_test_path
+from .edgemeta import EDGE_SCHEMA_VERSION, counts_as_call, is_test_path
 from .events import diagnostic
 from .integrity import hide_userinfo
 from .security import escape_hidden_unicode
@@ -1031,13 +1031,6 @@ EDGE_FIELDS = {
         "`evidence` cites the call in the test where that path starts"
     ),
 }
-# Appended to EDGE_FIELDS["method"] only when the graph has `build --scip`
-# edges (#380), so a default build's manifest is unchanged.
-SCIP_METHOD_NOTE = (
-    "; scip (build --scip only: the target a SCIP index names for that call site or base, "
-    "confidence 1.0, resolution_kind scip)"
-)
-
 ID_GRAMMAR = {
     "repo": "repo:<name>",
     "dir": "dir:<path>",
@@ -1187,9 +1180,6 @@ def write_manifest(
         **NODE_TYPES,
         **{k: v for k, v in FRAMEWORK_NODE_TYPES.items() if k in present_nodes},
     }
-    edge_fields = EDGE_FIELDS
-    if any(e.get("method") == METHOD_SCIP for e in getattr(g, "edges", ())):
-        edge_fields = {**EDGE_FIELDS, "method": EDGE_FIELDS["method"] + SCIP_METHOD_NOTE}
     cfg = getattr(g, "config", None)
     if cfg and getattr(cfg, "include_secrets", False):
         secret_filter_policy = "include-secrets"  # noqa: S105 - a policy/method name, not a credential
@@ -1240,7 +1230,7 @@ def write_manifest(
         },
         "node_types": node_types,
         "edge_types": edge_types,
-        "edge_fields": edge_fields,
+        "edge_fields": EDGE_FIELDS,
         "edge_schema_version": EDGE_SCHEMA_VERSION,
         "id_grammar": ID_GRAMMAR,
         "chunk_fields": [

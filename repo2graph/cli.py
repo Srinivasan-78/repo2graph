@@ -67,7 +67,6 @@ _HOMES: dict[str, tuple[str, ...]] = {
         "_peak_rss_mb",
         "_push_neo4j",
         "_require_history_for_authors",
-        "_scip_index",
         "_validate_auto_build_out",
         "_validated_outdir",
         "_watch_and_rebuild",
@@ -520,13 +519,6 @@ def _add_build_commands(
         metavar="SECONDS",
         help="seconds the tree must be still before a rebuild, so a burst of saves "
         "costs one rebuild (default: 1)",
-    )
-    b.add_argument(
-        "--scip",
-        default=None,
-        metavar="INDEX",
-        help="read this SCIP index (e.g. from scip-python) for exact CALLS and INHERITS "
-        "targets in the files it covers; other files stay name-resolved (default: off)",
     )
     b.add_argument(
         "--incremental",

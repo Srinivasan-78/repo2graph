@@ -876,7 +876,6 @@ _UNREPEATABLE_STATS = (
     "files_changed_during_build",  # a source read twice gave two different bytes
     "grammar_unavailable",
     "parse_cache_invalidated",
-    "scip_error",
     "skipped_parse_crash",
     "skipped_parse_timeout",
 )
@@ -927,7 +926,6 @@ def build_key(
 
     flags = {k: v for k, v in vars(args).items() if k not in _NEUTRAL_FLAGS}
     try:
-        scip = compute_file_checksum(config.scip_index) if config.scip_index else None
         parts = [
             __version__,
             sys.version,
@@ -942,29 +940,16 @@ def build_key(
             sorted(parse_cache_identity(config).items()),
             # go.mod and Cargo.toml decide imports even when they are not indexed.
             sorted(repo_context(repo).items()),
-            scip,
         ]
     except OSError:
         return None
-    key = hashlib.sha256(repr(parts).encode("utf8", "surrogateescape")).hexdigest()
-    if scip is not None:
-        _SCIP_DIGEST_OF_KEY[key] = scip
-    return key
-
-
-# build key -> the SCIP file digest hashed into it, so `record` can tell whether
-# the resolver read that same file (an index outside the repository is not
-# covered by the source checks). Process-local, like the key itself.
-_SCIP_DIGEST_OF_KEY: dict[str, str] = {}
+    return hashlib.sha256(repr(parts).encode("utf8", "surrogateescape")).hexdigest()
 
 
 def record(outdir: Path, key: str | None, g: Any, performance: dict[str, Any]) -> None:
     """Note in `local.json` that `key` produced the index now in `outdir`."""
     if key is None or g.limits_hit or any(g.stats.get(s) for s in _UNREPEATABLE_STATS):
         return
-    scip = getattr(getattr(g, "config", None), "scip_index", None)
-    if scip and getattr(g, "scip_digest", None) != _SCIP_DIGEST_OF_KEY.get(key):
-        return  # the key hashed one SCIP file, the resolver read another: no reuse
     try:
         local = safeio.loads(read_bounded(outdir / LOCAL_FILE, _MAX_LOCAL_BYTES))
         if not isinstance(local, dict):
