@@ -93,11 +93,12 @@ def config_reasons(index: Any, walk: _TestWalk, spans: Any, root: Any) -> list[s
     if any(p.endswith(".py") for p in reached):
         reasons += _pytest_plugins(index, walk, changed, reached, files, root)
     _doctest_globs(walk, changed, reached, files, root)
-    reasons += _referenced_files(index, walk, changed, reached, files, root)
+    limits = _setup_limits(files, root)
+    reasons += _referenced_files(index, walk, changed, reached, files, root, limits)
     reasons += _load_tests(index, changed, reached, files, root)
     reasons += _karma_globals(index, walk, changed, files, root)
     if any(p.endswith(_JS_SOURCE_EXTS) for p in reached):
-        reasons += _js_configs(index, walk, changed, reached, files, root)
+        reasons += _js_configs(index, walk, changed, reached, files, root, limits)
     return reasons
 
 
@@ -475,13 +476,116 @@ def _js_configs(
     reached: set[str],
     files: list[str],
     root: Any,
+    limits: dict[str, dict[str, set[str]]],
 ) -> list[str]:
     named = dict.fromkeys(f for f in files if _is_js_config(f))
     named.update(dict.fromkeys(_followed_configs(files, root)))
     configs = [_JsConfig(f, root) for f in named]
     configs = [c for c in configs if c.data is not None or c.text]
-    reasons = _setup_files(index, walk, configs, changed, reached, set(files))
+    reasons = _setup_files(index, walk, configs, changed, reached, set(files), limits)
     return reasons + _bare_imports(index, walk, configs, reached, files, root)
+
+
+#: Beside a `setupFiles` and its `include`, what can widen or move what `include` names.
+_WIDENS_INCLUDE_RE = re.compile(r"(?<![\w$.])(?:projects|dir|root|includeSource)\b|\.\.\.")
+_CONFIG_STRING_RE = re.compile(rf"{_QUOTED}")
+
+
+def _closing(masked: str, at: int) -> int:
+    """The offset of the bracket closing the one at `at`, else the end of `masked`."""
+    depth = 0
+    for i in range(at, len(masked)):
+        depth += (masked[i] in "([{") - (masked[i] in ")]}")
+        if not depth:
+            return i
+    return len(masked)
+
+
+def _include_beside(text: str, masked: str, at: int) -> tuple[list[str], int] | None:
+    """The literal `include` of the object holding offset `at`, and where that object starts."""
+    depth, start = 0, -1
+    for i in range(at, -1, -1):
+        depth += (masked[i] == "}") - (masked[i] == "{")
+        if depth < 0:
+            start = i
+            break
+    if start < 0:
+        return None
+    end = _closing(masked, start)
+    own, level = [], 0  # the object without what its values hold
+    for i in range(start + 1, end):
+        level -= masked[i] in ")]}"
+        own.append(text[i] if not level else " ")
+        level += masked[i] in "([{"
+    keys = "".join(own)
+    m = re.search(r"(?<![\w$.])include\b['\"]?\s*:\s*", keys)
+    if m is None or _WIDENS_INCLUDE_RE.search(keys):
+        return None
+    begin = start + 1 + m.end()
+    if masked[begin : begin + 1] != "[":
+        return None
+    value = text[begin : _closing(masked, begin) + 1]
+    if re.sub(r"[\[\],\s]", "", _STRING_RE.sub("", value)):
+        return None
+    return [s[1] for s in _STRING_RE.findall(value)], start
+
+
+def _setup_limits(files: list[str], root: Any) -> dict[str, dict[str, set[str]]]:
+    """Per vitest config, the only tests each of its set-up files runs for: those the literal
+    `include` beside the key names. A file not listed may run for every test."""
+    listed = set(files)
+    sources = [f for f in files if f.endswith(_JS_SOURCE_EXTS)]
+    configs = {
+        f: _JsConfig(f, root)
+        for f in files
+        if _is_js_config(f) and posixpath.basename(f).startswith(("vite.", "vitest."))
+    }
+    others = "\n".join(_source(root, f) or "" for f in files if _is_js_config(f))
+    limits: dict[str, dict[str, set[str]]] = {}
+    for rel, c in configs.items():
+        masked = _CONFIG_STRING_RE.sub(lambda m: m[0][0] + "_" * (len(m[0]) - 2) + m[0][0], c.text)
+        # A config that another one imports or extends passes its own keys on.
+        stem = re.escape(posixpath.splitext(posixpath.basename(rel))[0])
+        shared = re.search(
+            r"""(?:\bfrom\s+|\brequire\(\s*|\bextends['"]?\s*:\s*)['"][^'"\n]*"""
+            rf"""{stem}(?:\.\w+)?['"]""",
+            others,
+        )
+        inside = [
+            (m.end() - 1, _closing(masked, m.end() - 1))
+            for m in re.finditer(r"\bprojects\b['\"]?\s*:\s*\[", masked)
+        ]
+        own: dict[str, set[str]] = defaultdict(set)
+        here = [posixpath.dirname(rel)]  # what the config imports runs for every test
+        unlimited = {_resolve(v, here, listed, True) for v in _LOCAL_IMPORT_RE.findall(c.text)}
+        for m in re.finditer(rf"\b(?:{'|'.join(_SETUP_KEYS)})\b['\"]?\s*:\s*", c.text):
+            if masked[m.end() : m.end() + 1] == "[":
+                value = c.text[m.end() : _closing(masked, m.end()) + 1]
+            else:
+                value = c.text[m.end() :].partition("\n")[0]
+            found = {
+                s
+                for _, entry in _STRING_RE.findall(value)
+                for base in (*c.bases, c.folder)
+                for s in _js_stem_cands(c.join(base, entry.replace("<rootDir>", ".")), "")
+                if s in listed
+            }
+            beside = _include_beside(c.text, masked, m.start())
+            if beside and shared and not any(a < beside[1] < b for a, b in inside):
+                beside = None
+            # Relative to the folder vitest runs from: the config's, or the root.
+            globbed = [
+                _apply_glob(folder, glob.removeprefix("./"), sources)
+                for glob in (beside[0] if beside else ())
+                for folder in {c.folder, ""}
+            ]
+            if beside is None or None in globbed:
+                unlimited |= found
+                continue
+            for f in found:
+                own[f].update(*(g for g in globbed if g))
+        limits[rel] = {f: tests for f, tests in own.items() if f not in unlimited}
+    return limits
 
 
 def _setup_files(
@@ -491,11 +595,13 @@ def _setup_files(
     changed: set[str],
     reached: set[str],
     files: set[str],
+    limits: dict[str, dict[str, set[str]]],
 ) -> list[str]:
     """A setup file runs before every test of its project and is itself no test."""
     imports = _imports(index)
     setups: set[str] = set()
     projects: set[str] = set()
+    scopes: list[tuple[str, set[str] | None]] = []  # (folder, the only tests in it)
     unsure: list[str] = []
     for c in configs:
         if c.unread_projects():
@@ -518,6 +624,7 @@ def _setup_files(
                     setups.add(found)
                     if _loads_change(found, imports, changed, reached):
                         projects.add(base)
+                        scopes.append((base, limits.get(c.rel, {}).get(found)))
                 if not matched and local:  # else a package: `jest-extended/all`
                     unsure.append(c.rel)
     selected = False
@@ -527,7 +634,7 @@ def _setup_files(
             n.get("type") == "file"
             and path.endswith(_JS_SOURCE_EXTS)
             and path not in setups
-            and any(_under(path, p) for p in projects)
+            and any(_under(path, p) and (only is None or path in only) for p, only in scopes)
             and walk._test_like(path)
         ):
             walk.record_test_path(path)
@@ -1183,6 +1290,7 @@ def _referenced_files(
     reached: set[str],
     files: list[str],
     root: Any,
+    limits: dict[str, dict[str, set[str]]],
 ) -> list[str]:
     """A file a runner config references runs for every test of that runner: when it runs
     the change, select every test under the config's folder, else say they are unknown."""
@@ -1223,6 +1331,9 @@ def _referenced_files(
             and _under(p, folder)
             and walk._test_like(p)
         }
+        only = limits.get(rel, {})
+        if loaded <= only.keys():
+            tests &= set().union(*(only[f] for f in loaded))
         for p in tests:
             walk.record_test_path(p)
         if not tests & walk.tests:

@@ -67,6 +67,8 @@ makes keeping it current a release-blocking step rather than a good intention.
   (`path.join(dir, './fixtures/pm')`) when an edit reaches that script or what it imports.
 - `diff --affected-tests` reports code the graph has no link to only for a use nothing explains:
   not for a comment, a message, a declaration, or a call already bound to another symbol.
+- `diff --affected-tests` limits a vitest set-up file to the tests of the literal `include` beside it,
+  and keeps every test where the `include` is computed, extended, imported or split into projects.
 - The MCP audit log and event log no longer keep a password that is only part of a value, such as a
   command line or an `Authorization` header in a question. Old logs may hold some.
 - The build lock file no longer holds the command line: `github --token` left the token in plain text

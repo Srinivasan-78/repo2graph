@@ -269,3 +269,66 @@ def test_a_name_in_prose_a_declaration_or_a_bound_call_is_no_missing_link(tmp_pa
 def test_a_use_nothing_binds_is_still_a_missing_link(tmp_path, other):
     res = _unlinked(tmp_path, other)
     assert res["truncated"] and "no link" in res["incomplete_reason"], res
+
+
+# --- a vitest set-up file runs for the tests its own `include` names
+
+
+def _setup(tmp_path, config, extra=None):
+    """Two tests; the set-up file imports the edited module, neither test does."""
+    files = {
+        "src/flag.ts": "export function on() {\n  return 1;\n}\n",
+        "setup.ts": "import { on } from './src/flag';\non();\n",
+        "compiled/a.test.ts": "import { it } from 'vitest';\nit('a', () => {});\n",
+        "plain/b.test.ts": "import { it } from 'vitest';\nit('b', () => {});\n",
+        "vitest.config.ts": config,
+        **(extra or {}),
+    }
+    res = _affected(tmp_path, files, "src/flag.ts", "return 1", "return 2")
+    return res["affected_tests"]
+
+
+_INCLUDE = "include: ['compiled/**/*.test.ts']"
+_EVERY = ["compiled/a.test.ts", "plain/b.test.ts"]
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        f"export default {{ test: {{ {_INCLUDE}, setupFiles: ['./setup.ts'] }} }};\n",
+        "export default { test: { projects: [ 'packages/*', { extends: true, test: {\n"
+        f"  {_INCLUDE}, setupFiles: [resolve(__dirname, 'setup.ts')] }} }} ],\n"
+        "  typecheck: { include: ['**/*.ts'] } } };\n",
+    ],
+)
+def test_set_up_file_is_limited_to_the_include_beside_it(tmp_path, config):
+    assert _setup(tmp_path, config) == ["compiled/a.test.ts"]
+
+
+@pytest.mark.parametrize(
+    "config, extra",
+    [
+        ("export default { test: { setupFiles: ['./setup.ts'] } };\n", None),
+        (
+            f"export default {{ test: {{ {_INCLUDE} }}, x: {{ setupFiles: './setup.ts' }} }};\n",
+            None,
+        ),
+        (
+            f"export default {{ test: {{ ...base, {_INCLUDE}, setupFiles: './setup.ts' }} }};\n",
+            None,
+        ),
+        ("export default { test: { include: patterns, setupFiles: './setup.ts' } };\n", None),
+        (
+            f"export default {{ test: {{ {_INCLUDE}, setupFiles: './setup.ts' }} }};\n",
+            {
+                "plain/vitest.config.ts": "import base from '../vitest.config';\nexport default base;\n"
+            },
+        ),
+        (
+            f"export default {{ test: {{ {_INCLUDE}, setupFiles: './setup.ts' }} }};\n",
+            {"package.json": '{"scripts": {"t": "mocha --require ./setup.ts plain/*.ts"}}\n'},
+        ),
+    ],
+)
+def test_set_up_file_that_may_run_for_more_selects_every_test(tmp_path, config, extra):
+    assert _setup(tmp_path, config, extra) == _EVERY
