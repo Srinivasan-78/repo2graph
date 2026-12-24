@@ -82,9 +82,12 @@ def read_bytes(path: Path | str, limit: int = MAX_CONFIG_BYTES) -> bytes | None:
     """The bytes of the regular file at `path` (symlinks followed), else None."""
     try:
         with open_regular(path) as fh:
-            if os.fstat(fh.fileno()).st_size > limit:
+            size = os.fstat(fh.fileno()).st_size
+            if size > limit:
                 return None
-            return fh.read(limit)
+            # `read(n)` sets aside n bytes, 4 ms for the whole limit on Windows.
+            data = fh.read(size + 1)
+            return data + fh.read(limit - len(data)) if len(data) > size else data
     except (OSError, ValueError):  # ValueError: a NUL in the path
         return None
 

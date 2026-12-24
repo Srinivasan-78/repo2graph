@@ -59,6 +59,26 @@ makes keeping it current a release-blocking step rather than a good intention.
 - A call through a Go interface or a C++ base class reaches every implementation, not only the one in
   the caller's file, whose tests alone used to be selected. A Lua change always marks the selection
   incomplete: tests written as blocks have no edge.
+- A change that reaches a program's `main` or a Python console script marks the selection incomplete
+  when tests start programs (`Command::new`, `exec.Command`, `subprocess`, a CMake, Meson or Makefile
+  test), because no edge links them.
+- Affected tests follow code that runs without a visible call: C++ objects built by a declaration, a
+  member or a conversion, C++ operators, `&Class::method`, `typedef` names, Java `Foo::new` and
+  `Class.forName`, C# `new()`, Kotlin infix and extension references, PHP callable arrays and Scala
+  implicits. Compared with the real test coverage of leveldb (744 functions), 85 edits used to miss a
+  needed test without a warning; none do now. A macro, a free operator or other code the graph
+  cannot link marks the selection incomplete.
+- A function used as a value is followed wherever it stands, in every language: `x ? work : other`,
+  `x or work`, a Go `pkg.Work`, `(Fn)work`, PHP `array_map('work', $xs)`, Ruby `method(:work)`, a line
+  of a list, and however many calls lie between it and the edit. When the function also had a direct
+  caller, the tests of whoever held it used to be missed without a warning.
+- A method held through an object (`map(service.work, xs)`, `router.get("/", ctrl.list)`), `cls.work`,
+  `Self::work`, `self.work` in a subclass, a renamed default export and a Rust `serde` default are
+  followed too. A local, a field or an import that only shares the function's name selects nothing.
+- The code under `if __name__ == "__main__":` counts as run only when tests start programs.
+- Reading a small file no longer sets aside 32 MB, which cost 4 ms a file on Windows; `diff` reads
+  hundreds.
+- C++ `struct LIB_EXPORT Foo {` is indexed as a struct, not as a function.
 - A CommonJS export of a function under its own name (`module.exports = {a}`, `exports.a = a`) no
   longer marks the selection incomplete, and `diff` is faster on large repositories.
 - `diff --affected-tests` marks the selection incomplete when it reaches a Rust trait method that has

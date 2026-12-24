@@ -8,6 +8,7 @@ import re
 import signal
 import subprocess
 import sys
+from bisect import bisect_left
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
 from functools import cache, lru_cache
@@ -134,7 +135,7 @@ CPP_HEADER_HINTS = (
 )
 # A header can be C++ by its base classes or virtual members alone.
 _CPP_HEADER_RE = re.compile(
-    rb"^[ \t]*(?:struct[ \t]+\w+[ \t]*(?:final[ \t]*)?:[^:;{}]*\{|virtual\b[^;{}()\n]*\(|~\w+[ \t]*\()",
+    rb"^[ \t]*(?:struct[ \t]+(?:[A-Z][A-Z0-9_]+[ \t]+)?\w+[ \t]*(?:final[ \t]*)?:[^:;{}]*\{|virtual\b[^;{}()\n]*\(|~\w+[ \t]*\()",
     re.M,
 )
 
@@ -2747,9 +2748,49 @@ def _damage(tree: Tree) -> int:
     return count
 
 
+_C_TYPE_MACRO_RE = re.compile(
+    rb"\b(?:class|struct|union)[ \t]+([A-Z][A-Z0-9_]+)(?=[ \t]+[A-Za-z_])"
+)
+
+
+#: The name and the start of the base list, after the macro of `class API Foo : public Base`.
+_C_BASES_RE = re.compile(rb"[ \t]+\w+[ \t]*(?:final[ \t]*)?:(?!:)")
+
+
+def _without_type_macros(tree: Tree, source: bytes) -> bytes:
+    """`source` with the macro of `struct LIB_EXPORT Options {` blanked: that is read as a
+    function called `Options` with no parameter list, often without a parse error, and
+    `class API Foo : ns::Base {` as a variable after an error. A variable,
+    `struct timeval tv{..}`, is read as one."""
+    at = [m.start(1) for m in _C_TYPE_MACRO_RE.finditer(source)]
+    out, stack = bytearray(source), [tree.root_node] if at else []
+    while stack:
+        n = stack.pop()
+        kind, name = n.child_by_field_name("type"), n.child_by_field_name("declarator")
+        macro = kind.child_by_field_name("name") if kind is not None else None
+        if (
+            kind is not None
+            and name is not None
+            and macro is not None
+            and _C_TYPE_MACRO_RE.match(source, kind.start_byte)
+            and (
+                b"(" not in source[name.start_byte : name.end_byte]
+                if n.type == "function_definition"
+                else n.type == "declaration" and _C_BASES_RE.match(source, macro.end_byte)
+            )
+        ):
+            out[macro.start_byte : macro.end_byte] = b" " * (macro.end_byte - macro.start_byte)
+        stack += (
+            c for c in n.children if bisect_left(at, c.start_byte) < bisect_left(at, c.end_byte)
+        )
+    return bytes(out)
+
+
 def _parse_tree(parser: Parser, source: bytes, lang: str) -> Tree:
     """The tree of `source`, or of a preprocessor-blanked rewrite that parses better."""
     tree = parser.parse(source)
+    if lang in ("c", "cpp") and (plain := _without_type_macros(tree, source)) != source:
+        source, tree = plain, parser.parse(plain)
     if not tree.root_node.has_error:
         return tree
     best = _damage(tree)
@@ -3749,7 +3790,7 @@ class ChunkedParsedFile(ParsedFile):
 # Also in 39: values holding the other quote, cmd `set "K=v"` and `curl -u` passwords are redacted
 # in literals; what redacting a whole file finds leaves every parsed string, and `has_secrets`
 # marks a file whose chunks are scrubbed; HCL block names take no strings from a block's body.
-PARSE_CACHE_FORMAT = 39  # 39: a header whose only C++ sign is a struct base or a virtual member is C++; a C/C++ file that does not parse is also tried without its `#if` lines; a chained `a.x = a.y = function` answers to both names; TypeScript `{ type Foo }` and `import type Foo from` bind `Foo`; a JS `var x = require(m).y` is an import of `y`; a JS import attribute (`with {..}`) names no module; also constructors are marked, no CR in signatures and docstrings, Ruby block parameters bind in their block, route paths keep their quotes, no call name that is source text, HCL docstrings no longer cross an earlier attribute, shadowed and function-local-import receivers, Ruby super, no names from exported bodies, a long JS/TS import keeps its `from`, the line of a symbol's name when below its first line; Scala `new X()` is a call of `X`, Kotlin `import a.b as c` records its alias, PHP calls and JS `new` record a namespaced name as written, C# `a?.M()` records its receiver, Swift `.x()` is marked an implicit member (not after `self =`), a JS chain alias equal to its own name is dropped, line-based redaction rules for config, data and document files, `local` on a call of a declared local (compiled languages), Rust turbofish qualifiers inside macros, redaction of C array secrets, Jenkins parameter and Jinja defaults, SDK SecureString, wrapped kubernetes_secret maps, secrets passed by position (password fields, hash, HMAC and account calls), vendor-prefixed tokens, pairs, paren-less calls, decorated literals, comparisons, annotations, column defaults and getter bodies; 38: redaction of dotted and XML qualified keys, kubernetes_secret maps, camelCase flags, more secret-store commands, commented JWT calls; 37: redaction of qualified key names, #define, Terraform secret blocks, JWT calls, secret-manager commands, test Stripe keys, DSN passwords with @; 36: redaction of any secret-named flag, XML name/value attributes, Windows setters, pipes into secret stores, more escapes; 35: structural secret redaction (defaults, YAML subtrees, escaped tokens); 34: Kotlin `object : X by y() {}` reparse; 33: Rust lifetimes are no literal when redacting; 32: C++ `new X()` is a call of `X`; 31: C macro end_line; 30: string literals emptied in receiver heads, bases and other call facts; tokens inside names redacted; 29: preprocessor-blanked reparse (Swift/C# #if, C/C++ export macros), no keyword names; 28: default exports, TS ambient, PHP ?->, Ruby bare calls/DSL, @overload; 27: review round 3 (Swift extension kind; Rust generic impl names, type/union/macro_rules; C macros, `a::b` namespaces; Go/TS/Rust method signatures; Go func vars; Scala type/given); 26: route paths redacted, more secret rules; 25: review round 2 extraction (C/C++ operators, includes, typedefs; C# ctors, enums, members; PHP traits, enums, grouped use, include; Ruby mixins; Bash source; Swift init, protocols, modules; Java/Kotlin/Scala imports, annotations, Scala defs, Lua assigned functions); 24: 23's restriction undone (it dropped `got.extend` and zod's `inst._zod.parse`); 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
+PARSE_CACHE_FORMAT = 39  # 39: `struct LIB_EXPORT X {` is a struct, not a function; a header whose only C++ sign is a struct base or a virtual member is C++; a C/C++ file that does not parse is also tried without its `#if` lines; a chained `a.x = a.y = function` answers to both names; TypeScript `{ type Foo }` and `import type Foo from` bind `Foo`; a JS `var x = require(m).y` is an import of `y`; a JS import attribute (`with {..}`) names no module; also constructors are marked, no CR in signatures and docstrings, Ruby block parameters bind in their block, route paths keep their quotes, no call name that is source text, HCL docstrings no longer cross an earlier attribute, shadowed and function-local-import receivers, Ruby super, no names from exported bodies, a long JS/TS import keeps its `from`, the line of a symbol's name when below its first line; Scala `new X()` is a call of `X`, Kotlin `import a.b as c` records its alias, PHP calls and JS `new` record a namespaced name as written, C# `a?.M()` records its receiver, Swift `.x()` is marked an implicit member (not after `self =`), a JS chain alias equal to its own name is dropped, line-based redaction rules for config, data and document files, `local` on a call of a declared local (compiled languages), Rust turbofish qualifiers inside macros, redaction of C array secrets, Jenkins parameter and Jinja defaults, SDK SecureString, wrapped kubernetes_secret maps, secrets passed by position (password fields, hash, HMAC and account calls), vendor-prefixed tokens, pairs, paren-less calls, decorated literals, comparisons, annotations, column defaults and getter bodies; 38: redaction of dotted and XML qualified keys, kubernetes_secret maps, camelCase flags, more secret-store commands, commented JWT calls; 37: redaction of qualified key names, #define, Terraform secret blocks, JWT calls, secret-manager commands, test Stripe keys, DSN passwords with @; 36: redaction of any secret-named flag, XML name/value attributes, Windows setters, pipes into secret stores, more escapes; 35: structural secret redaction (defaults, YAML subtrees, escaped tokens); 34: Kotlin `object : X by y() {}` reparse; 33: Rust lifetimes are no literal when redacting; 32: C++ `new X()` is a call of `X`; 31: C macro end_line; 30: string literals emptied in receiver heads, bases and other call facts; tokens inside names redacted; 29: preprocessor-blanked reparse (Swift/C# #if, C/C++ export macros), no keyword names; 28: default exports, TS ambient, PHP ?->, Ruby bare calls/DSL, @overload; 27: review round 3 (Swift extension kind; Rust generic impl names, type/union/macro_rules; C macros, `a::b` namespaces; Go/TS/Rust method signatures; Go func vars; Scala type/given); 26: route paths redacted, more secret rules; 25: review round 2 extraction (C/C++ operators, includes, typedefs; C# ctors, enums, members; PHP traits, enums, grouped use, include; Ruby mixins; Bash source; Swift init, protocols, modules; Java/Kotlin/Scala imports, annotations, Scala defs, Lua assigned functions); 24: 23's restriction undone (it dropped `got.extend` and zod's `inst._zod.parse`); 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
 
 
 def cache_entry(

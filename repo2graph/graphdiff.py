@@ -27,8 +27,9 @@ import re
 import shlex
 import subprocess
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator
 from functools import cached_property, lru_cache, partial
+from itertools import islice
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -1847,29 +1848,37 @@ def _type_only_import(root: Any, importer: str, imported: str) -> bool:
             if (m["a"] or m["b"] or "").rstrip("/").split("/")[-1].split(".")[0] == stem:
                 seen.add(bool(m["type"]))
     elif importer.endswith(".py"):
-        src = _source(root, importer) or ""
-        if "TYPE_CHECKING" not in src:
-            return False
-        try:
-            todo: list[tuple[ast.AST, bool]] = [(ast.parse(src), False)]
-        except (SyntaxError, ValueError, RecursionError):
-            return False
-        while todo:
-            node, typed = todo.pop()
-            if isinstance(node, (ast.Import, ast.ImportFrom)):
-                names = [a.name for a in node.names]
-                names.append(getattr(node, "module", None) or "")
-                if any(stem in n.split(".") for n in names):
-                    seen.add(typed)
-                continue
-            guard = isinstance(node, ast.If) and (
-                getattr(node.test, "id", getattr(node.test, "attr", "")) == "TYPE_CHECKING"
-            )
-            for field, value in ast.iter_fields(node):
-                for child in value if isinstance(value, list) else [value]:
-                    if isinstance(child, ast.AST):
-                        todo.append((child, typed or (guard and field == "body")))
+        seen = {typed for names, typed in _python_imports(root, importer) if stem in names}
     return seen == {True}
+
+
+@lru_cache(maxsize=4096)
+def _python_imports(root: Any, importer: str) -> list[tuple[set[str], bool]]:
+    """The words of each import of a Python file that has a `TYPE_CHECKING`, and whether it
+    stands under one."""
+    src = _source(root, importer) or ""
+    if "TYPE_CHECKING" not in src:
+        return []
+    try:
+        todo: list[tuple[ast.AST, bool]] = [(ast.parse(src), False)]
+    except (SyntaxError, ValueError, RecursionError):
+        return []
+    found: list[tuple[set[str], bool]] = []
+    while todo:
+        node, typed = todo.pop()
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = [a.name for a in node.names]
+            names.append(getattr(node, "module", None) or "")
+            found.append(({w for n in names for w in n.split(".")}, typed))
+            continue
+        guard = isinstance(node, ast.If) and (
+            getattr(node.test, "id", getattr(node.test, "attr", "")) == "TYPE_CHECKING"
+        )
+        for field, value in ast.iter_fields(node):
+            for child in value if isinstance(value, list) else [value]:
+                if isinstance(child, ast.AST):
+                    todo.append((child, typed or (guard and field == "body")))
+    return found
 
 
 #: What a JS/TS file binds with an import or `require`.
@@ -2114,41 +2123,193 @@ def _go_init_tests(index: Any, walk: _TestWalk, spans: Any) -> set[str]:
 
 #: Languages whose files share a namespace with no import naming each other.
 _NAMESPACE_EXTS = frozenset({"cs", "go", "java", "kt", "kts", "scala", "swift"})
-#: The end of a definition's parameter list: `):`, `) -> T:`, `) {`.
-_SIGNATURE_END_RE = re.compile(r"\)\s*(?:->[^:{\n]*)?[:{]")
-#: A function given as a parameter's default or injected dependency, `{0}` its name.
 #: Where a one-line def's body starts: after `)`, a return type, and `{` or `=`.
 _DEF_BODY_RE = re.compile(r"\)[^(){}=\n]*?(?:\{|=(?![=>]))")
-_DEFAULT_USE = r"(?:=[ \t]*|\b(?:Depends|Security|Inject|Provide)\([ \t]*)(?:\w+\.)?{0}[ \t]*[,)]"
+#: A function given as a parameter's default or injected dependency, `{0}` its name.
+_DEFAULT_USE = (
+    r"=[ \t]*(?:[\w.]*[\[({{][^\])}}]*?(?<![\w$.]))?&?(?:[\w$]*(?:\.|::))*{0}[ \t]*[,)\]}}]"
+    r"|\b(?:Depends|Security|Inject|Provide)\([ \t]*(?:\w+\.)?{0}[ \t]*[,)]"
+)
+_MAIN_GUARD_RE = re.compile(r"(?m)^if __name__ == ['\"]__main__['\"]:.*(?:\n[ \t].*)*")
 _CHUNK_HEADER_RE = re.compile(r"\A(?:# [^\n]*\n)+")
-_COMMENT_LINE_RE = re.compile(r"^\s*(?:#|//|/?\*|--|;)")
-
-#: Lines whose mention of a name is no use of its value.
+#: Not Rust's `#[serde(..)]` or C's `*out = work;`.
+_COMMENT_LINE_RE = re.compile(r"^\s*(?:#(?!!?\[)|//|/\*|\*+(?=[\s/]|$)|--)")
+#: Lines whose mention of a name is no use of its value. C# `using var t = new Timer(work);`,
+#: RxJS `from(xs).pipe(map(work))` are code.
 _IMPORT_LINE_RE = re.compile(
-    r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:import|from|use|using|export\s*\{|export\s+\*|#include"
-    r"|require|package)\b"
+    r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:#include\b|using\b(?!\s*\(|\s+[\w.<>?]+\s+\w+\s*=)"
+    r"|(?:import|from|use|require|package)\b(?!\.|\s*[(=:,)\]]))"
+)
+#: An import whose names stand on lines of their own.
+_IMPORT_LIST_RE = re.compile(
+    r"(?m)^[ \t]*(?:from[ \t]+[\w.]+[ \t]+import[ \t]*\([^)]*\)"
+    r"|(?:pub(?:\([^)\n]*\))?[ \t]+)?use[ \t][^;{(\n]*\{[^;]*;|import\b[^\n;{(=]*\{[^}]*\})"
+)
+_STRING = r"\"(?:\\.|[^\"\\])*(?:\"|$)"
+#: The strings and the comment of one line, `#` or `//` its mark. Rust's `'a` is no string.
+_NO_CODE_RES = {
+    "#": re.compile(rf"{_STRING}|'(?:\\.|[^'\\])*'|(?:^|(?<=\s))#.*"),
+    "//": re.compile(rf"{_STRING}|'(?:\\.|[^'\\])*'|(?<!:)//.*|/\*.*?(?:\*/|$)"),
+    ".rs": re.compile(rf"{_STRING}|'(?:\\.[^']*|[^'\\])'|//.*|/\*.*?(?:\*/|$)"),
+}
+
+
+@lru_cache(maxsize=16384)
+def _imported_names(root: Any, path: str) -> frozenset[str] | None:
+    """The names the imports of a Python or JS/TS file bind, None where that cannot be told
+    (`import *`, a script that imports nothing): any other bare name is no function of
+    another file, nor is `row.name` a function `name`."""
+    src = _source(root, path) or ""
+    if path.endswith(".py"):
+        rx = _PY_BINDS_RE
+    elif path.endswith(_JS_SOURCE_EXTS):
+        rx = _JS_BINDS_RE
+    else:
+        return None
+    found = [m[0] for m in rx.finditer(src)]
+    if not found or any(re.search(r"import\s*\*\s*(?:#|$)", x) for x in found):
+        return None
+    return frozenset(re.findall(r"[A-Za-z_$][\w$]*", " ".join(found)))
+
+
+_PY_BINDS_RE = re.compile(
+    r"(?m)(?:^|[:;])[ \t]*(?:from[ \t]+[\w.]+[ \t]+import[ \t]*(?:\([^)]*\)|(?:[^\n\\]|\\\r?\n)*)"
+    r"|import[ \t](?:[^\n\\]|\\\r?\n)*)"
+    r"|^[ \t]*\w+[ \t]*=[^\n]*\b(?:import_\w+|__import__|importorskip|lazy\w*)\b"
+)
+#: `import x, {y} from`, `export {x} from`, `const {x} = require(..)`, `const {x} = foo`.
+_JS_BINDS_RE = re.compile(
+    r"\bimport\b[^'\"();=]{0,2000}|\bexport\s*(?:type\s*)?\{[^{}]*\}"
+    r"|\b(?:const|let|var)\s*(?:\{[^{}=]*\}\s*=|[\w$]+\s*=\s*(?:await\s+)?(?:require|import)\b)"
+)
+
+
+@lru_cache(maxsize=16384)
+def _go_package_names(root: Any, path: str, user: str) -> tuple[str, ...]:
+    """What Go file `user` calls the package of `path`: its name, an import's alias, "" for
+    its own folder or `import . "x"`."""
+    folder = path.rpartition("/")[0]
+    if user.rpartition("/")[0] == folder:
+        return ("",)
+    clause = re.search(r"(?m)^package[ \t]+(\w+)", _source(root, path) or "")
+    package = clause[1] if clause else folder.rpartition("/")[2]
+    found = {package}
+    for alias, target in re.findall(
+        r"(?m)^[ \t]*(?:import[ \t]+)?([\w.]+)[ \t]+\"([^\"\n]+)\"", _source(root, user) or ""
+    ):
+        last = re.sub(r"/v\d+\Z", "", target).rpartition("/")[2]
+        if last in (package, folder.rpartition("/")[2]):
+            found.add("" if alias == "." else alias)
+    return tuple(sorted(found))
+
+
+@lru_cache(maxsize=16384)
+def _default_names(root: Any, path: str, user: str) -> tuple[str, ...]:
+    """What JS/TS file `user` calls the default export of `path`."""
+    stem = path.rpartition("/")[2].partition(".")[0]
+    stem = re.escape(path.split("/")[-2] if stem == "index" and "/" in path else stem)
+    module = rf"['\"][^'\"\n]*(?<![\w-]){stem}(?:/index)?(?:\.\w+)?['\"]"
+    found = re.findall(
+        rf"\bimport\s+([\w$]+)\s*(?:,\s*\{{[^{{}}]*\}}\s*)?from\s*{module}"
+        rf"|\b(?:const|let|var)\s+([\w$]+)\s*=\s*(?:await\s+)?require\(\s*{module}",
+        _source(root, user) or "",
+    )
+    return tuple(sorted({a or b for a, b in found}))
+
+
+#: What a JS/TS file exports as its default.
+_JS_DEFAULT = (
+    r"(?:\bexport\s+default\s+|\bmodule\.exports\s*=\s*)(?:async\s+)?(?:function\s*\*?\s*|new\s+)?"
 )
 
 
 def _value_ref_re(
-    node: Record, local: bool = False, module: str | None = None
+    node: Record,
+    local: bool = False,
+    module: str | None = None,
+    through: tuple[str, ...] = (),
 ) -> re.Pattern[str] | None:
     """How a value use of `node` reads, or None when none can be told from other text.
-    `local`: in the method's own file, where `self.m` / `this.m` is the method too.
-    `module`: the use must name it (`users::list`), for a Rust file no import ties to it."""
-    return _value_ref(
-        str(node.get("name") or ""),
-        str(node.get("path") or "").replace("\\", "/"),
+    `local`: in a file of the method's class or a subclass, where `self.m` is the method too.
+    `module`: the use must name it (`users::list`), for a Rust file no import ties to it.
+    `through`: what holds an object of the method's class, or the Go names of its package."""
+    name, signature = str(node.get("name") or ""), str(node.get("signature") or "")
+    path, qual = str(node.get("path") or "").replace("\\", "/"), str(node.get("qualname") or name)
+    if path.endswith(_C_EXTS) and node.get("kind") == "function":
+        # `void Foo::run()` is a method; without the `Foo::`, a function of a namespace.
+        qual = qual if re.search(rf"::\s*{re.escape(name)}\s*\(", signature) else name
+    rx = _value_ref(
+        name,
+        path,
         node.get("kind"),
-        str(node.get("qualname") or node.get("name") or ""),
+        qual,
         local,
         module,
+        through,
     )
+    if re.match(r"[^(]*\binfix\s+fun\b", signature):  # `a plusOne b`
+        infix = rf"(?<=[\w)\]}}\"'])[ \t]+{re.escape(name)}[ \t]+(?=[\w(\[{{\"'])"
+        return re.compile(rf"{rx.pattern}|{infix}" if rx else infix)
+    return rx
+
+
+def _named_uses(node: Record, names: tuple[str, ...]) -> list[re.Pattern[str]]:
+    """How a value use of `node` reads under each of `names`."""
+    found = (_value_ref_re({**node, "name": x, "qualname": x}) for x in names)
+    return [r for r in found if r]
+
+
+def _value_position(ref: str, path: str) -> str:
+    """`ref` where a value stands (`map(fmt, xs)`, `x ? fmt : g`, `return fmt`, a line of a
+    list), so prose and docstrings that say "put" or "quote" are no use of `put` or `quote`."""
+    before = r"[(,=\[{:?]|=>|&&|\|\||\b(?:return|yield|else|or|and)\b"
+    after = r"[,)\]};]|$|&&|\|\||\?\?|(?:if|else|or|and|as|satisfies)\b"
+    if path.endswith(_C_EXTS):  # `(Fn)work`, `out << work`, `xs | work`, `{conv<int>, &work}`
+        before += r"|<<|\||\([\w:<>*& \t]+\)"
+        ref = rf"&?(?:{ref})(?:{_C_TEMPLATE})?"
+    elif path.endswith(".rs"):
+        before += "|&"
+    elif path.endswith((".scala", ".sc")):  # `xs map work`, `work _`
+        before += r"|[\w)\]][ \t]"
+        after += r"|_(?!\w)"
+    elif path.endswith(_JS_SOURCE_EXTS):  # `work!`
+        after += "|!(?!=)"
+    elif path.endswith(".py"):  # `for f in work, other`
+        before += r"|\bin\b"
+    return (
+        rf"(?:{before})[ \t]*\*?(?:{ref})[ \t]*(?={after})"
+        rf"|(?:\?|:=)[ \t]*(?:{ref})[ \t]*:|^[ \t]*(?:{ref})[ \t]*[,;]?[ \t]*$"
+    )
+
+
+#: Ruby code that names a method: `method(:work)`, `send("work")`, `before_action :work`, `&:work`.
+_RUBY_NAMES_METHOD = (
+    r"(?:\b(?:\w*method|\w*send\w*|try!?|\w+_(?:action|filter|save|create|update|destroy|commit"
+    r"|validation)|validate|delegate|rescue_from)\b[^\n]{0,80}?|&)"
+)
+
+
+def _sure_values(n: str, path: str) -> list[str]:
+    """What names the function `n` and nothing else, wherever it stands."""
+    if path.endswith(".rb"):
+        return [rf"{_RUBY_NAMES_METHOD}(?::{n}(?!:)|[\"']{n}[\"'])"]
+    if path.endswith((".java", ".kt", ".kts")):  # `Fmt::shout`, `mapper::toDto`, `::transform`
+        return [rf"(?<![\w$.])(?:[A-Za-z_$][\w$.]*)?::{n}"]
+    if path.endswith(".rs"):  # `#[serde(default = "work")]`
+        by_name = r"(?:default|with|getter|function|\w+_(?:with|if|fn))"
+        return [rf"\b{by_name}[ \t]*=[ \t]*\"(?:\w+::)*{n}\""]
+    return []
 
 
 @lru_cache(maxsize=16384)
 def _value_ref(
-    name: str, path: str, kind: Any, qual: str, local: bool, module: str | None
+    name: str,
+    path: str,
+    kind: Any,
+    qual: str,
+    local: bool,
+    module: str | None,
+    through: tuple[str, ...],
 ) -> re.Pattern[str] | None:
     # Kotlin's `::g` is unambiguous at any length.
     short = len(name) < 2 and not (path.endswith((".kt", ".kts")) and kind == "function")
@@ -2159,40 +2320,55 @@ def _value_ref(
         return None
     if kind == "class":
         return _class_value_re(name, path, qual)
+    n = re.escape(name) + (r"(?![\w?!])" if path.endswith(".rb") else r"(?![\w$])")
+    bare = rf"(?<![\w$.:]){n}"
+    sure = _sure_values(n, path)
     if path.endswith(".go"):
-        if kind != "method":
-            return None  # Go functions have their own fallback (`_uncalled_go_functions`)
-        # A method value through any receiver: `mux.HandleFunc("/x", h.List)`.
-        ref = rf"(?<![\w$.])[A-Za-z_]\w*\.{re.escape(name)}\b"
-    elif kind == "method":  # only `Owner.method` reads as the method itself
+        if kind == "method":  # through any receiver: `mux.HandleFunc("/x", h.List)`
+            ref = rf"(?<![\w$.])[A-Za-z_]\w*\.{n}"
+        else:
+            ref = "|".join(rf"(?<![\w$.]){x + '.' if x else ''}{n}" for x in through or ("",))
+    # A C++ method defined out of line is a function named `Foo.run`.
+    elif kind == "method" or ("." in qual and path.endswith(_C_EXTS)):
+        # Only `Owner.method` reads as the method itself.
         owner = qual.rpartition(".")[0].rpartition(".")[2]
         if not owner:
             return None
         # `Calculator.Gross`, Java/Kotlin/C++ `Fmt::shout`
-        owners = rf"(?:{re.escape(owner)}|self|this)" if local else re.escape(owner)
-        ref = rf"(?<![\w$]){owners}(?:\.|::){re.escape(name)}\b"
-        if path.endswith((".java", ".kt", ".kts")):  # a bound reference: `mapper::toDto`
-            ref += rf"|(?<![\w$])[A-Za-z_$][\w$.]*::{re.escape(name)}\b"
+        owners = "|".join(map(re.escape, (owner, *through)))
+        if local:
+            owners += r"|self|this|cls|Self|static|parent|super(?:\(\))?"
+        sure.append(rf"(?<![\w$])(?:{owners})(?:\??\.|::){n}")
+        ref = ""
+        if path.endswith(".php"):  # `array_map([self::class, "helper"], $xs)`
+            sure.append(rf"(?:[\w\\]+::class|\$\w+)[ \t]*,[ \t]*[\"']{n}[\"']")
+            sure.append(rf"[\"'](?:(?:[\w\\]*\\)?{re.escape(owner)}|self|static|parent)::{n}[\"']")
         elif path.endswith(_JS_SOURCE_EXTS):  # `xs.map(this.mapper.toDto)`
             # Through a field only: any `x.value` in value position is mostly a property.
-            ref += rf"|(?<![\w$.])this\.[A-Za-z_$][\w$]*\.{re.escape(name)}\b"
+            ref = rf"(?<![\w$.])this\.[A-Za-z_$][\w$]*\.{n}"
+        elif path.endswith(".cs"):  # `[Column]` is no constructor; `xs.Select(calc.Gross)`
+            ref = rf"(?<![\w$.:])(?:this\.)?(?:[A-Za-z_]\w*\.)?{n}" if name != owner else ""
+        elif path.endswith((".scala", ".sc")) or (local and path.endswith(".swift")):
+            ref = bare if name != owner else ""
+    elif path.endswith((".kt", ".kts")):
+        ref = ""  # only `::price`: a bare `price` is a variable, `item.price` a property
     elif "." in qual:
         return None  # nested (`run_command.app`): only its parent can name it
     elif module:
-        ref = rf"(?<![\w$.:])(?:[A-Za-z_]\w*::){{0,3}}{re.escape(module)}::{re.escape(name)}\b"
+        ref = rf"(?<![\w$.:])(?:[A-Za-z_]\w*::){{0,3}}{re.escape(module)}::{n}"
+    elif path.endswith(".swift"):
+        ref = bare  # `xs.map(price)`; `item.price` is a property
     else:
         # `fmt`, or through its module: `fmt.fmt_lower`, `fmt::shout`
-        ref = rf"(?<![\w$.:])(?:[A-Za-z_$][\w$]*(?:\.|::)){{0,4}}{re.escape(name)}\b"
-    # In value position only (`map(fmt, xs)`, `= fmt`, `return fmt`), so prose and
-    # docstrings that say "put" or "quote" are no use of `put` or `quote`.
-    if path.endswith((".kt", ".kts")) and kind == "function":
-        # A Kotlin function reference: `xs.map(::transform)`, `mapOf("a" to ::handleA)`.
-        # Only `::`: a bare `price` is a variable, `item.price` a property.
-        ref = rf"(?<![\w$.:])(?:[A-Za-z_]\w*)?::{re.escape(name)}\b"
-        return re.compile(r"(?:[(,=\[{:]|\breturn|\bto)[ \t]*" + ref + r"[ \t]*(?=[,)\]};]|$)")
-    if path.endswith(".swift") and kind == "function":
-        ref = rf"(?<![\w$.:]){re.escape(name)}\b"  # `xs.map(price)`; `item.price` is a property
-    return re.compile(r"(?:[(,=\[{:]|\breturn)[ \t]*" + ref + r"[ \t]*(?=[,)\]};]|$)")
+        dot = "::" if path.endswith((*_C_EXTS, ".rs", ".php")) else r"(?:\.|::)"
+        ref = rf"(?<![\w$.:])(?:[A-Za-z_$][\w$]*{dot}){{0,4}}{n}"
+        if path.endswith(".php"):  # `array_map('fmt', $xs)`; `$xs['fmt']` is a key
+            ref += rf"|(?<![\w)\]]\[)[\"']\\?(?:\w+\\)*{n}[\"']"
+        elif path.endswith(_JS_SOURCE_EXTS):
+            sure.append(rf"(?<![\w$.]){n}\.(?:bind|call|apply)\(")
+    # A mention that is no call, and no `Owner.method = ...` putting another in its place.
+    uses = [rf"(?:{x})(?![ \t]*(?:{_C_TEMPLATE})?\()(?![ \t]*=(?!=))" for x in sure]
+    return re.compile("|".join([*uses, *([_value_position(ref, path)] if ref else [])]))
 
 
 #: Methods the language or its standard library runs with no call naming them: duck-typed
@@ -2205,6 +2381,42 @@ _IMPLICIT_METHODS = frozenset(
 )
 #: A declaration naming a base: `extends`, `implements`, `: Base`, Ruby's `< Base`.
 _BASE_CLAUSE_RE = re.compile(r"\b(?:extends|implements)\b|(?<!:):(?!:)|<[ \t]+[A-Z]")
+#: How code uses a type with no call the graph can link, `{0}` the type's name: a C++
+#: declaration (`Foo f;`, a member, `vector<Foo>`; `Foo*` builds nothing) or a `const Foo&`
+#: parameter, which converts its argument, Scala's `case Foo(x)` and `import Foo._`,
+#: Java `Foo::new` and `Class.forName("a.Foo")`, Kotlin `::Foo`, C# `Foo f = new();`, Swift `@Foo` and `Foo.init`, PHP
+#: `[Foo::class, "m"]`.
+_TYPE_USE = {
+    "c": r"\b{0}\b(?!\s*(?:[*&]|::))",
+    "cpp": r"\b{0}\b(?!\s*(?:[*&]|::))|\bconst\s+{0}\s*&",
+    "scala": r"\b{0}\b",
+    "java": r"\b{0}\s*::\s*new\b|\"[\w.$]*\b{0}\"",
+    "kotlin": r"::{0}\b|\"[\w.$]*\b{0}\"",
+    "csharp": r"\b{0}\b",
+    "swift": r"@{0}\b|\b{0}\.init\b",
+    "php": r"\b{0}::class\b|[\"'][\w\\]*\b{0}::",
+}
+#: Where a method is passed through an object by name: `xs.map(svc.work)`.
+_INSTANCE_EXTS = (
+    *(".py", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"),
+    *(".swift", ".scala", ".sc"),
+)
+#: Where `_TYPE_USE` is more than building the type.
+_NAMED_USE_EXTS = (".scala", ".sc", ".swift", ".php")
+_TARGET_TYPED_NEW_RE = re.compile(r"\bnew\s*\(")
+_C_LANGS = ("c", "cpp", "objc")
+_C_HEADER_EXTS = (".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp", ".tpp")
+_C_EXTS = (".c", ".cc", ".cpp", ".cxx", ".ino", ".m", ".mm", *_C_HEADER_EXTS)
+#: `<int, Vec<int>>`
+_C_TEMPLATE = r"<[^<>;(){}]*(?:<[^<>;(){}]*>[^<>;(){}]*)*>"
+_C_ALIAS_RE = re.compile(
+    r"\btypedef\s([^;{}]{0,400}?)(\w+)\s*;|\busing\s+(\w+)\s*=([^;{}]{0,400});"
+)
+_C_DEFINE_RE = re.compile(r"(?m)^[ \t]*#[ \t]*define[ \t]+\w+(\([^()\n]*\))?((?:\\\r?\n|[^\n])*)")
+_C_NO_CODE_RE = re.compile(
+    r'"(?:\\.|[^"\\\n])*"?|\'(?:\\.|[^\'\\\n])\'|//[^\n]*|/\*(?:[^*]|\*(?!/))*(?:\*/)?'
+)
+_SPAN_EXTS = (*_C_EXTS, ".cs", ".java", ".kt", ".kts", ".scala", ".sc", ".swift", ".php", ".rs")
 _CONSTRUCTORS = frozenset({"__init__", "__new__", "__post_init__", "constructor"})
 #: Files where a class names its type in a value position: a dispatch table
 #: (`{"gzip": GzipDecoder}`), a default (`retry_cls=Retry`), an argument, a `return`.
@@ -2358,7 +2570,7 @@ def _class_attr_readers(
             for c in by_path.get(f, ()):
                 user = str(c.get("node_id") or "")
                 text = str(c.get("text") or "")
-                if not (consts or f in static_files or name in text):
+                if not (f in static_files or name in text or any(k in text for k in consts)):
                     continue
                 if not user or user == nid or user.startswith(nid + "."):
                     continue
@@ -2483,6 +2695,8 @@ def _value_scope(index: Any, walk: _TestWalk, by_path: dict[str, Any], path: str
         files |= _package_importers(walk, path, frozenset(defined - {""}))
         if path.endswith(".swift") and (target := re.match(r"(.*?Sources/[^/]+/)", path)):
             files |= {p for p in by_path if p.startswith(target[1])}  # one Swift module
+    if path.endswith((".php", ".rb")):  # autoloaded: no line of the user names the file
+        files |= {p for p in by_path if p.endswith(path[path.rfind(".") :])}
     queue = [path]
     while queue:
         for e in walk.reverse_edges.get(f"file:{queue.pop()}", []):
@@ -2541,26 +2755,224 @@ def _rust_module(path: str) -> str:
     return folder.rpartition("/")[2] if stem == "mod" else stem
 
 
-def _value_line(rx: re.Pattern[str], text: str, names: tuple[str, ...]) -> str | None:
-    """The first code line of `text` with a value use: not an import, a def, a comment or
-    inside a string. Every match of `rx` holds one of `names`."""
-    for ln in text.splitlines():
-        if not any(map(ln.__contains__, names)):  # far cheaper than the regex
+def _lines_with(text: str, names: tuple[str, ...]) -> Iterator[str]:
+    """The lines of `text` holding one of `names`. Splitting every text took most of the walk."""
+    at = {n: text.find(n) for n in names if n}  # the next place of each name
+    while found := [i for i in at.values() if i >= 0]:
+        first = min(found)
+        end = text.find("\n", first)
+        end = len(text) if end < 0 else end
+        for ln in text[text.rfind("\n", 0, first) + 1 : end].splitlines():
+            if any(map(ln.__contains__, names)):
+                yield ln
+        at = {n: text.find(n, end) if 0 <= i < end else i for n, i in at.items()}
+
+
+@lru_cache(maxsize=16384)
+def _without_import_lists(text: str) -> str:
+    return _IMPORT_LIST_RE.sub("", text)
+
+
+def _value_hits(
+    rx: re.Pattern[str],
+    text: str,
+    names: tuple[str, ...],
+    path: str = "",
+    bound: frozenset[str] | None = None,
+) -> Iterator[tuple[str, str]]:
+    """The code lines of `text` with a value use, and the use: not an import, a def, a
+    comment or inside a string. Every match of `rx` holds one of `names`; in Python and
+    JS/TS it starts at one of `bound`, the names the file imports, where these are known."""
+    if not any(map(text.__contains__, names)):
+        return
+    mark = path[path.rfind(".") :] if path.endswith(".rs") else "//"
+    dead = _NO_CODE_RES["#" if path.endswith((".py", ".rb")) else mark]
+    for ln in _lines_with(_without_import_lists(text), names):
+        if not rx.search(ln) or _IMPORT_LINE_RE.match(ln) or _COMMENT_LINE_RE.match(ln):
             continue
-        hit = rx.search(ln)
-        if hit and _DEF_LINE_RE.match(ln):
+        start = 0
+        if _DEF_LINE_RE.match(ln):
             # A one-line body counts: Kotlin `fun f() = xs.map(::g)`, Swift `{ return h(g) }`.
-            body = _DEF_BODY_RE.search(ln)
-            hit = rx.search(ln, body.end()) if body else None
-        if (
-            hit
-            and not _IMPORT_LINE_RE.match(ln)
-            and not _COMMENT_LINE_RE.match(ln)
-            and ln[: hit.start()].count('"') % 2 == 0
-            and ln[: hit.start()].count("'") % 2 == 0
-        ):
-            return ln
+            if (body := _DEF_BODY_RE.search(ln)) is None:
+                continue
+            start = body.end()
+        spans = [m.span() for m in dead.finditer(ln)]
+        for m in rx.finditer(ln, start):
+            at = m.start()
+            if any(
+                a < at < b and ln.count("{", a, at) <= ln.count("}", a, at) for a, b in spans
+            ):  # but in `f"{map(work, xs)}"`
+                continue
+            first = _FIRST_NAME_RE.search(m[0]) if bound is not None else None
+            if bound is None or first is None or first[1] in bound:
+                yield ln, m[0]
+
+
+#: `foo` of the use `(foo.bar.work`.
+_FIRST_NAME_RE = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]*)(?:\??\.[A-Za-z_$][\w$]*)*[^\w$]*\Z")
+
+
+def _value_line(
+    rx: re.Pattern[str],
+    text: str,
+    names: tuple[str, ...],
+    path: str = "",
+    bound: frozenset[str] | None = None,
+) -> str | None:
+    """The first line of `_value_hits`."""
+    return next((ln for ln, _ in _value_hits(rx, text, names, path, bound)), None)
+
+
+def _line_finder(
+    rxs: list[re.Pattern[str]], names: tuple[str, ...], path: str, bound: frozenset[str] | None
+) -> Callable[[str], str | None]:
+    """`_value_line` of the first of `rxs` that finds one."""
+    return lambda text: next(
+        filter(None, (_value_line(r, text, names, path, bound) for r in rxs)), None
+    )
+
+
+def _parameters(text: str, name: str, path: str) -> str:
+    """The parameter list of the function `name` that starts `text`, in Go with its receiver
+    and results; of `const run = useMemo((x) => {`, that of the callback."""
+    at = -1
+    while name and (at := text.find(name, at + 1)) >= 0:
+        start = text.rfind("\n", 0, at) + 1
+        begin = _TO_PARAMETERS_RE.match(text, at + len(name))
+        before = text[start:at]
+        if begin and not re.search(r"[\w$.]\Z", before) and not _NO_HEADER_RE.match(before):
+            break
+    else:
+        return ""
+    first = end = begin.end()
+    depth = 0
+    for i, ch in enumerate(text[end : end + 4000], end):
+        depth += (ch == "(") - (ch == ")")
+        if not depth and ch == ")":
+            end = i + 1
+            if not (path.endswith(".go") and text[end : end + 2] == " ("):
+                break
+    head = text[first:end]
+    if callback := re.search(r"[(,]\s*(?:async\s+)?(?:\([^()]*\)|[\w$]+)\s*=>", head):
+        head = head[: callback.end()]
+    return before + head if path.endswith(".go") else head
+
+
+_TO_PARAMETERS_RE = re.compile(r"(?![\w$])[^(){}\n]*(?=\()")
+#: Before a function's name: a comment, a decorator, or code that calls it.
+_NO_HEADER_RE = re.compile(r"[ \t]*(?:[#*@]|//|/\*)")
+
+
+@lru_cache(maxsize=4096)
+def _plain_re(name: str) -> re.Pattern[str]:
+    """`name` alone: not `Foo.work`, `:work` or `"work"`, which no parameter or local hides."""
+    return re.compile(rf"(?<![\w$.:\"']){re.escape(name)}(?![\w$])")
+
+
+@lru_cache(maxsize=4096)
+def _default_use_re(name: str) -> re.Pattern[str]:
+    return re.compile(_DEFAULT_USE.format(re.escape(name)))
+
+
+@lru_cache(maxsize=4096)
+def _local_re(name: str, ext: str) -> re.Pattern[str]:
+    """Where a function binds a local `name`, which hides the function of that name:
+    `let price = n + 1`. An argument on its own line (`work=work,`, `work={x}`) binds none."""
+    n = rf"(?<![\w$.]){re.escape(name)}(?![\w$])"
+    ways = [
+        rf"\b(?:let|var|val|const|auto)[ \t]+(?:mut[ \t]+)?{n}",
+        rf"^[ \t]*{n}(?:[ \t]+=|=(?!\{{))(?!=)(?![^\n]*,[ \t]*$)(?![ \t]*(?:::)?{n})",
+    ]
+    if ext == ".py":
+        ways += [
+            rf"\bfor[ \t]+[\w, \t()*]*{n}[\w, \t()*]*\bin\b",
+            rf"^[ \t]*(?:with|except)\b[^\n]*\bas[ \t]+\(?{n}",
+            rf"^[ \t]*(?:\w+,[ \t]*)*{n}[\w, \t]*=(?!=)(?![^\n]*,[ \t]*$)(?![ \t]*{n})",
+        ]
+    elif ext == ".go":
+        ways.append(rf"(?:^|[;{{(]|\b(?:if|for|switch|case)\b)[ \t]*(?:\w+,[ \t]*)*{n}[\w, \t]*:=")
+    elif ext in (*_C_EXTS, ".java", ".cs"):  # `Fn* work;`, `for (String work : xs)`
+        ways.append(
+            r"(?:^|[(;{,])[ \t]*(?:(?:const|final|static|unsigned|struct|readonly)[ \t]+)*"
+            r"(?!(?:return|else|throw|new|delete|goto|case|do|yield|await|sizeof|co_\w+)\b)"
+            r"[A-Za-z_][\w.]*(?:::\w+)*(?:<[^;(){}=\n]*>)?(?:\[\])*\??(?:[ \t]*[*&]+[ \t]*|[ \t]+)"
+            rf"{n}[ \t]*(?:=(?!=)|[;:,)\[]|\bin\b)"
+        )
+    return re.compile("|".join(ways), re.M)
+
+
+def _function_value_line(
+    node: Record,
+    names: tuple[str, ...],
+    rxs: list[re.Pattern[str]],
+    text: str,
+    holder: str | None,
+    path: str,
+    bound: frozenset[str] | None = None,
+) -> str | None:
+    """The line of a function's `text` that uses `node` as a value, "" for a default in its
+    signature, None for no use. `names`: the node's and its aliases in the file. `holder`:
+    the function's own name, None for a later window of a long one, which has no signature."""
+    text = _without_docstring(text) if holder and path.endswith(".py") else text
+    for x in names:
+        if holder and (bound is None or x in bound) and _default_use_re(x).search(text):
+            if _default_use_re(x).search(_parameters(text, holder, path)):
+                return ""  # `def run(x, cb=helper)`, FastAPI `db = Depends(get_db)`
+    name = str(node.get("name") or "")
+    hidden: bool | None = None
+    for rx in rxs:
+        for ln, use in _value_hits(rx, text, names, path, bound):
+            if not _plain_re(name).search(use):
+                return ln
+            if hidden is None:  # by a parameter or a local of that name
+                head = _parameters(text, holder, path) if holder else ""
+                local = _local_re(name, path[path.rfind(".") :])
+                hidden = bool(_plain_re(name).search(head) or local.search(text))
+            if not hidden:
+                return ln
     return None
+
+
+def _names_for(
+    root: Any, path: str, name: str, scope: set[str]
+) -> tuple[Callable[[str], tuple[str, ...]], bool]:
+    """What a file calls the function `name` of `path`: its name, then its aliases there.
+    And whether a file that never says `name` may have one."""
+    if path.endswith(_C_EXTS):  # no import gives a name there
+        return lambda f: (name,), False
+    renamed: set[str] = set()  # `from app.foo import work as do_work` in a package's file
+    if path.endswith(".py"):
+        packages = (f for f in scope if f.endswith("/__init__.py"))
+        renamed.update(*(_import_aliases(root, f, name) for f in packages))
+    default = path.endswith(_JS_SOURCE_EXTS) and re.search(
+        rf"{_JS_DEFAULT}{re.escape(name)}(?![\w$])", _source(root, path) or ""
+    )
+
+    def names(f: str) -> tuple[str, ...]:
+        if f == path:
+            return (name,)
+        default_names = _default_names(root, path, f) if default else ()
+        found = {*_import_aliases(root, f, name), *renamed, *default_names}
+        return (name, *sorted(found - {name}))
+
+    return names, bool(renamed or default)
+
+
+def _class_value_users(
+    index: Any, walk: _TestWalk, user: str, text: str, f: str, line: Callable[[str], str | None]
+) -> set[str]:
+    """What uses a value in the chunk `text` of class `user`: its method lines belong to the
+    methods, its own statements (`serializer_class = UserSerializer`) to the class. `line`
+    finds the line with the value."""
+    own, decorators = _class_level_code(_body(walk.root, index.store.node(user) or {}) or text, f)
+    out: set[str] = set()
+    if (ln := line(own)) is not None:
+        out = {user} | _field_readers(index, walk, user, own, ln)
+    for decorator, method in decorators:  # `@cached(key=cache_key)` on a method
+        if line(decorator) is not None:
+            mid = f"{user}.{method}"
+            out.add(mid if index.store.node(mid) else user)
+    return out
 
 
 def _value_users(
@@ -2586,85 +2998,88 @@ def _value_users(
         out |= _alias_readers(index, walk, nid, root)
         # Go functions have no value-use regex, but a package-level `var x = f()` call.
         go_fn = path.endswith(".go") and node.get("kind") == "function" and len(name) >= 3
-        if _value_ref_re(node) is None and not go_fn:
+        if _value_ref_re(node, local=True) is None and not go_fn:
             continue
-        scope = _value_scope(index, walk, by_path, path)
-        # Code only: a CHANGELOG naming the function holds no value.
-        readers = scope | _rust_crate_files(by_path, path)
-        for f in sorted(x for x in readers if _is_code_file(index, x)):
+        scope, readers = walk.value_files(index, path)
+        if declared := walk.declared_scope(path, name) - scope:
+            scope, readers = scope | declared, sorted({*readers, *declared})
+        bare: list[re.Pattern[str]] | None = None
+        names_of, renamed = _names_for(root, path, name, scope)
+        family: set[str] = {path}  # the files where `self.work` is this method
+        through: tuple[str, ...] = ()
+        if node.get("kind") == "method" and path.endswith(_INSTANCE_EXTS):
+            through, files = walk.instances(nid.rpartition(".")[0], path, readers)
+            family |= files
+        for f in readers:
+            if not renamed and not walk.mentions(f, name):
+                continue
+            names = names_of(f)  # every use regex holds one of these literally
             # `mod x;` is no import edge: the rest of the crate must name the module.
             module = None if f in scope else _rust_module(path)
-            rx = _value_ref_re(node, local=f == path, module=module)
-            aliases = _import_aliases(root, f, name) if f != path else ()
-            rxs = [rx] if rx else []
-            rxs += [r for a in aliases if (r := _value_ref_re({**node, "name": a, "qualname": a}))]
-            names = (name, *aliases)  # every use regex holds one of these literally
-            for c in by_path.get(f, ()) if walk.names_in(f, names) else ():
-                user = c.get("node_id")
-                if not user or user == nid or (user in walk.visited and user[:5] != "file:"):
-                    continue
-                if not any(x in str(c.get("text") or "") for x in names):
-                    continue
-                # Without the chunk's `# calls: src/core/Button.tsx::...` header lines.
-                text = _code_of(str(c.get("text") or ""))
-                holder = index.store.node(user) or {}
-                if holder.get("kind") == "class":
-                    # A class's method lines belong to the methods; its own
-                    # statements (`serializer_class = UserSerializer`) to the class.
-                    code, decorators = _class_level_code(_body(root, holder) or text, f)
-                    if (
-                        ln := next(filter(None, (_value_line(r, code, names) for r in rxs)), None)
-                    ) is not None:
-                        out.add(str(user))
-                        out |= _field_readers(index, walk, str(user), code, ln)
-                    for line, method in decorators:  # `@cached(key=cache_key)` on a method
-                        if any(_value_line(r, line, names) for r in rxs):
-                            mid = f"{user}.{method}"
-                            out.add(mid if index.store.node(mid) else str(user))
-                    continue
-                # A later window of a long function is all body: no signature in it.
-                first = (c.get("start_line") or 0) <= (holder.get("start_line") or 0)
-                sig = _SIGNATURE_END_RE.search(text) if first else None
-                head = text[: sig.start() + 1] if sig else ""  # with the `)`: `cb=helper)`
-                if any(re.search(_DEFAULT_USE.format(re.escape(x)), head) for x in names):
-                    # `def run(x, cb=helper)`, FastAPI `db = Depends(get_db)`: a default.
-                    out.add(str(user))
-                    continue
-                if re.search(rf"\b{re.escape(name)}\b", head) or re.search(
-                    rf"\b(?:let|var|val|const)[ \t]+{re.escape(name)}\b|^[ \t]*{re.escape(name)}[ \t]*=(?!=)",
-                    text,
-                    re.M,
-                ):
-                    # A parameter or local of that name shadows it (`let price = n + 1`), not
-                    # its aliases: `import {a as b}`.
-                    live = [
-                        r
-                        for x in aliases
-                        if (r := _value_ref_re({**node, "name": x, "qualname": x}))
-                    ]
-                else:
-                    live = rxs
-                if (
-                    ln := next(filter(None, (_value_line(r, text, names) for r in live)), None)
-                ) is not None:
-                    out.add(_decorated(index, root, f, ln) or str(user))
-            # Module code using it: a small file has no chunk for that, and a module-level
-            # call (`FLAGS = load_flags()`) leaves no edge.
-            code = walk.module_code(root, f)
-            if not any(x in code for x in names):
-                continue
-            if f.endswith(".go"):  # `type Shape interface{ Area() float64 }` declares, never calls
-                code = re.sub(r"\binterface\s*\{[^{}]*\}", "interface{}", code)
-            regexes = [*rxs, _call_re([*names])]
-            hits = (_value_line(r, code, names) for r in regexes)
-            if (ln := next(filter(None, hits), None)) is not None:
-                out.add(f"file:{f}")
-                walk.holder_lines[f].add(ln)
-                kept = code
-                if f == path and f.endswith(_JS_SOURCE_EXTS):
-                    kept = _without_own_export(code, name)
-                held = kept == code or any(_value_line(r, kept, names) for r in regexes)
-                (walk.holds if held else walk.exports).add(f)
+            if go_fn:
+                through = _go_package_names(root, path, f)
+            rx = _value_ref_re(node, local=f in family, module=module, through=through)
+            bare = walk.bare_uses(node) if bare is None else bare
+            rxs = [*([rx] if rx else []), *bare, *_named_uses(node, names[1:])]
+            out |= _file_value_users(index, walk, node, f, names, rxs, root)
+    return out
+
+
+def _file_value_users(
+    index: Any,
+    walk: _TestWalk,
+    node: Record,
+    f: str,
+    names: tuple[str, ...],
+    rxs: list[re.Pattern[str]],
+    root: Any,
+) -> set[str]:
+    """What in file `f` uses `node`, called one of `names` there, as `rxs` read it."""
+    out: set[str] = set()
+    path = str(node.get("path") or "").replace("\\", "/")
+    bound = _imported_names(root, f) if node.get("kind") == "function" else None
+    if bound is not None and f == path:
+        bound |= {names[0]}
+    line = _line_finder(rxs, names, f, bound)
+    for c in walk.by_path.get(f, ()) if walk.names_in(f, names) else ():
+        user = c.get("node_id")
+        if not user or user == node["id"] or (user in walk.visited and user[:5] != "file:"):
+            continue
+        if not any(x in str(c.get("text") or "") for x in names):
+            continue
+        # Without the chunk's `# calls: src/core/Button.tsx::...` header lines.
+        text = _code_of(str(c.get("text") or ""))
+        holder = index.store.node(user) or {}
+        if holder.get("kind") == "class":
+            out |= _class_value_users(index, walk, str(user), text, f, line)
+            continue
+        # A later window of a long function is all body: no signature in it.
+        first = (c.get("start_line") or 0) <= (holder.get("start_line") or 0)
+        called = str(holder.get("name") or "").rpartition(".")[2] if first else None
+        ln = _function_value_line(node, names, rxs, text, called, f, bound)
+        if ln is not None:
+            out.add((ln and _decorated(index, root, f, ln)) or str(user))
+            if f.endswith(".rs") and walk._is_class(str(user)):
+                # `#[serde(default = "work")]` runs where the type is read.
+                out |= walk.type_users(str(user), any_mention=True)
+    if not walk.main_words(f).isdisjoint(names):
+        walk.started.add(f)
+    # Module code using it: a small file has no chunk for that, and a module-level
+    # call (`FLAGS = load_flags()`) leaves no edge.
+    code = walk.module_code(root, f)
+    if not any(x in code for x in names):
+        return out
+    code = _without_declarations(code, f, names)
+    regexes = [*rxs, _call_re([*names], in_c=f.endswith(_C_EXTS))]
+    hits = (_value_line(r, code, names, f, bound) for r in regexes)
+    if (ln := next(filter(None, hits), None)) is not None:
+        out.add(f"file:{f}")
+        walk.holder_lines[f].add(ln)
+        kept = code
+        if f == path and f.endswith(_JS_SOURCE_EXTS):
+            kept = _without_own_export(code, names[0])
+        held = kept == code or any(_value_line(r, kept, names, f, bound) for r in regexes)
+        (walk.holds if held else walk.exports).add(f)
     return out
 
 
@@ -2940,10 +3355,55 @@ def _imports_module(root: Any, importer: str, path: str) -> bool:
     )
 
 
-def _call_re(names: list[str]) -> re.Pattern[str]:
-    """A call of any of `names`, bare or through a module: `load_flags()`, `app.cfg.load()`."""
+def _call_re(names: list[str], in_c: bool = False) -> re.Pattern[str]:
+    """A call of any of `names`, bare or through a module: `load_flags()`, `app.cfg.load()`;
+    in C, through anything: `reg.add(1)`, `Reg::get().add(1)`, `conv<int>(1)`."""
     alt = "|".join(map(re.escape, names))
+    if in_c:
+        return re.compile(rf"(?<![\w$])(?:{alt})(?:{_C_TEMPLATE})?[ \t]*\(")
     return re.compile(rf"(?<![\w$.])(?:[A-Za-z_$][\w$]*\.)*(?:{alt})[ \t]*\(")
+
+
+def _without_declarations(code: str, path: str, names: tuple[str, ...]) -> str:
+    """Module `code` without what declares one of `names` and reads as a call: a Go
+    interface, a C or C++ prototype. A literal argument makes it a call."""
+    if path.endswith(".go"):  # `type Shape interface{ Area() float64 }`
+        return re.sub(r"\binterface\s*\{[^{}]*\}", "interface{}", code)
+    alt = "|".join(map(re.escape, names))
+    rx = re.compile(rf"(?<![\w$])(?:{alt})(?=(?:{_C_TEMPLATE})?[ \t]*\((?![ \t]*[\d\"']))")
+    if not path.endswith(_C_EXTS) or not rx.search(code):
+        return code
+
+    def blank(m: re.Match[str]) -> str:
+        return re.sub(r"[^\n]", " ", m[0])
+
+    plain = re.sub(r"(?m)^[ \t]*#[^\n]*", blank, _C_NO_CODE_RE.sub(blank, code))
+    return rx.sub(lambda m: "" if _declared_at(plain, m.start()) else m[0], code)
+
+
+def _declared_at(code: str, at: int) -> bool:
+    """Whether the C or C++ statement holding the name at `at` declares it: before it stands
+    only a type (`[[nodiscard]] static int work(int x);`), or nothing, not even an indent."""
+    before = code[max(0, at - 400) : at]
+    cut = max(map(before.rfind, ";{}")) + 1
+    scope, head = before[:cut], before[cut:]
+    if scope.endswith("{") and not re.search(
+        r"\b(?:namespace|extern|class|struct|union)\b[^;{}()=]*\{\Z", scope
+    ):
+        return False  # `{base * work(n)}`
+    head = re.sub(r"(?:\w+::)+\Z", "", head)
+    depth = ""
+    while depth != head:
+        depth, head = head, re.sub(r"\([^()]*\)", "@", head)
+    # `__attribute__((unused)) int`, `API(1) int`: no expression has a word after a `)`.
+    head = re.sub(rf"\[\[[^\[\]]*\]\]|{_C_TEMPLATE}|@(?=\s+(?:\w|\Z))", " ", head)
+    if not head.strip():
+        return head.endswith("\n") or at == len(head)
+    return bool(
+        re.fullmatch(r"[\w\s:*&~]*", head)
+        and re.search(r"[\w~]", head)
+        and not re.match(r"\s*(?:return|else|throw|do|case|new|if|for|while|switch|co_\w+)\b", head)
+    )
 
 
 def _dependency_users(
@@ -2967,7 +3427,9 @@ def _dependency_users(
             if user and user not in walk.visited and name in text and rx.search(text):
                 out.add(str(user))
         code = _module_code(root, f)
-        if (ln := _value_line(rx, code, (name,)) or _value_line(call, code, (name,))) is not None:
+        if (
+            ln := _value_line(rx, code, (name,), f) or _value_line(call, code, (name,), f)
+        ) is not None:
             out.add(f"file:{f}")
             walk.holder_lines[f].add(ln)
     return out
@@ -3042,6 +3504,16 @@ def _class_level_code(text: str, path: str) -> tuple[str, tuple[tuple[str, str],
 def _code_of(chunk_text: str) -> str:
     """A chunk's code, without its `# calls: src/core/Button.tsx::...` header lines."""
     return _CHUNK_HEADER_RE.sub("", chunk_text)
+
+
+def _without_docstring(code: str) -> str:
+    """A Python function's `code` without the docstring it starts with, whose words are no code."""
+    m = _TRIPLE_QUOTED_RE.search(code)
+    return (
+        code
+        if m is None or code.count("\n", 0, m.start()) > 8
+        else code[: m.start()] + code[m.end() :]
+    )
 
 
 @lru_cache(maxsize=4096)
@@ -3536,6 +4008,12 @@ class _TestWalk:
         self.root: Any = index.repo_root  # the checkout `find_affected_tests` reads
         # Module-level lines holding a reached function's result (`CONFIG = load()`), by file.
         self.holder_lines: dict[str, set[str]] = defaultdict(set)
+        self._main_words: dict[str, frozenset[str]] = {}
+        self._file_words: dict[str, frozenset[str]] = {}
+        self.started: set[str] = (
+            set()
+        )  # Python files that, run as a program, use a reached function
+        self._instances: dict[str, tuple[tuple[str, ...], frozenset[str]]] = {}
         self.packages: list[tuple[list[str], set[str], str]] | None = None  # `_package_importers`
         # Files `_value_users` found holding a value, or only exporting it (CommonJS).
         self.holds: set[str] = set()
@@ -3597,7 +4075,14 @@ class _TestWalk:
         }
         self._test_paths: dict[str, bool] = {}
         self._load_built: dict[str, bool] = {}
+        self._type_users: dict[tuple[str, bool], set[str]] = {}
+        # Classes whose constructor or destructor was reached: declaring one runs it.
+        self.built: set[str] = set()
+        self._symbol_spans: dict[str, list[tuple[int, int, str]]] = {}
         self._mixed: dict[str, list[str]] = {}
+        self._included_by: dict[str, set[str]] = {}
+        self._includers_of: dict[str, set[str]] = {}
+        self._value_files: dict[str, tuple[set[str], list[str]]] = {}
         # (class, attribute) -> readers, and file -> its chunks.
         self.attr_readers: dict[tuple[str, str], set[str]] = {}
         self.by_path: dict[str, list[Record]] = defaultdict(list)
@@ -3636,6 +4121,14 @@ class _TestWalk:
                 str(c.get("text") or "") for c in self.by_path.get(path, ())
             )
         return any(map(text.__contains__, names))
+
+    def mentions(self, path: str, name: str) -> bool:
+        """Whether `path` says `name` at all: most files do not, and this costs one lookup."""
+        if (words := self._file_words.get(path)) is None:
+            self.names_in(path, ())
+            words = _words(self.root, path) | {*re.findall(r"\w+", self._file_texts[path])}
+            self._file_words[path] = words
+        return name in words if name.isidentifier() else self.names_in(path, (name,))
 
     def record_test_path(self, path: str) -> None:
         parent, _, base = path.rpartition("/")
@@ -3747,17 +4240,47 @@ class _TestWalk:
         return self._name(nid).startswith("test")
 
     def module_code(self, root: Any, path: str) -> str:
-        """`_module_code` without the JS/TS functions assigned at module level."""
+        """`_module_code` without the JS/TS functions assigned at module level. In the typed
+        languages, the lines outside every indexed type and function: a C++ or C# signature
+        over several lines, and the body below it, read as module code by their indentation."""
         if (code := self._module_codes.get(path)) is not None:
             return code  # asked for every (function, file) pair
+        if path.endswith(_SPAN_EXTS):
+            text = _source(root, path) or ""
+            if path.endswith(_C_EXTS):  # `macro_words` has those
+                text = _C_DEFINE_RE.sub(lambda m: "\n" * m[0].count("\n"), text)
+            whole = text.splitlines()
+            lines = [*whole]
+            # The outermost last: `struct {..} table[] = {work};` goes on after the type.
+            for start, last, nid in reversed(self._spans(path)):
+                kind = (self.index.store.node(nid) or {}).get("kind")
+                if start < 1 or -last > len(lines) or kind in ("namespace", "module"):
+                    continue
+                lines[start - 1 : -last] = [""] * (1 - last - start)
+                if kind in _CLASS_KINDS or kind in ("union", "enum"):
+                    lines[-last - 1] = whole[-last - 1].partition("}")[2]
+            code = self._module_codes[path] = "\n".join(ln for ln in lines if ln.strip())
+            return code
         functions = []
         if path.endswith(_JS_SOURCE_EXTS):
             for nid in self.symbols_by_path.get(path, ()):
                 n = self.index.store.node(nid) or {}
                 if n.get("kind") == "function" and n.get("start_line") and n.get("end_line"):
                     functions.append((int(n["start_line"]), int(n["end_line"]), str(n.get("name"))))
-        code = self._module_codes[path] = _module_code(root, path, tuple(sorted(functions)))
+        code = _module_code(root, path, tuple(sorted(functions)))
+        if path.endswith(".py") and not self._test_like(path):  # an import does not run it
+            code = _MAIN_GUARD_RE.sub("", code)
+        self._module_codes[path] = code
         return code
+
+    def main_words(self, path: str) -> frozenset[str]:
+        """The words of a Python file's `if __name__ == "__main__":`, which only running it runs."""
+        if (words := self._main_words.get(path)) is None:
+            runs = path.endswith(".py") and not self._test_like(path)
+            guard = _MAIN_GUARD_RE.search(_module_code(self.root, path)) if runs else None
+            words = frozenset(re.findall(r"\w+", guard[0])) if guard else frozenset()
+            self._main_words[path] = words
+        return words
 
     def _name(self, nid: str) -> str:
         n = self.index.store.node(nid) or {}
@@ -3841,21 +4364,30 @@ class _TestWalk:
             name = name if name != node.get("name") else None
         if not name:
             return
-        owner = constructor_class(nid, self.index.store.node)
-        if owner:
+        owner = constructor_class(nid, self.index.store.node) or nid.rpartition(".")[0]
+        if self._is_class(owner):
             owners = [owner]
         else:  # C++ out-of-line `Foo::Foo()`: the class is declared in a header
-            owners = [
-                str(n["id"])
-                for n in self.index.nodes.values()
-                if n.get("lang") == "cpp"
-                and n.get("name") == name
-                and n.get("kind") in _CLASS_KINDS
-            ]
+            owners = self._cpp_classes(self._path_of(nid), name)
+        self.built.update(owners)
         for cls in owners:
             if cls not in self.expanded:
                 self.note(cls)
                 frontier.append(self.next_frontier.pop())
+
+    def _cpp_classes(self, path: str, name: str) -> list[str]:
+        """The C++ classes called `name` that code in `path` can mean: its own file's, else
+        those of the headers it includes, directly or not, else any."""
+        found = [
+            n
+            for n in self.split_names.get(name, ())
+            if (node := self.index.store.node(n) or {}).get("lang") == "cpp"
+            and node.get("kind") in _CLASS_KINDS
+        ]
+        for near in ({path}, self._included(path) if len(found) > 1 else ()):
+            if here := [n for n in found if self._path_of(n) in near]:
+                return here
+        return found
 
     def _uncalled_owner(self, nid: str) -> str | None:
         """What holds a reached function nothing calls by name. A method's class: a
@@ -3884,6 +4416,217 @@ class _TestWalk:
         if hk in ("function", "method") or (kind == "method" and hk in _CLASS_KINDS):
             return holder
         return None
+
+    def _is_function(self, nid: str) -> bool:
+        return (self.index.store.node(nid) or {}).get("kind") in ("function", "method")
+
+    def _is_class(self, nid: str) -> bool:
+        return (self.index.store.node(nid) or {}).get("kind") in _CLASS_KINDS
+
+    def _operator_users(self, nid: str) -> set[str]:
+        """The code naming the class whose C++ operator `nid` is (`f[1]`, `int x = f`)."""
+        node = self.index.store.node(nid) or {}
+        owner = str(node.get("qualname") or "").rpartition(".")[0].rpartition(".")[2]
+        if node.get("lang") != "cpp" or not owner or not self._name(nid).startswith("operator"):
+            return set()
+        classes = self._cpp_classes(self._path_of(nid), owner)
+        return {u for cls in classes for u in self.type_users(cls, any_mention=True)}
+
+    def type_users(self, cls: str, any_mention: bool = False) -> set[str]:
+        """The symbols using type `cls` in a way that leaves no edge (`_TYPE_USE`), or naming it.
+        A matching line belongs to the innermost symbol around it; a global's (`static Foo g;`)
+        to the code of its file that reads the global."""
+        if (known := self._type_users.get((cls, any_mention))) is not None:
+            return known
+        out: set[str] = set()
+        self._type_users[cls, any_mention] = out
+        node = self.index.store.node(cls) or {}
+        # `class Table::Rep {`: code around it says `Rep`.
+        name = str(node.get("name") or "").rpartition("::")[2]
+        lang = str(node.get("lang") or "")
+        if node.get("kind") not in _CLASS_KINDS or not name:
+            return out
+        if lang not in _TYPE_USE and not any_mention:
+            return out
+        in_c, path = lang in ("c", "cpp"), self._path_of(cls)
+        ext = path.rpartition(".")[2]
+        files = self._includers(path) if in_c else {f for f in self.by_path if f.endswith(ext)}
+        names = {name} | (self._c_aliases.get(name, set()) if in_c else set())
+        any_name = "(?:" + "|".join(map(re.escape, sorted(names))) + ")"
+        foo = rf"\b{any_name}\b"
+        rx = re.compile(foo if any_mention else _TYPE_USE[lang].format(any_name))
+        for f in files:
+            # The index holds all the code of a language with none outside its types: no read.
+            if not (in_c or lang == "scala" or self.names_in(f, (name,))):
+                continue
+            if names.isdisjoint(_words(self.root, f)):
+                continue
+            src = _source(self.root, f) or ""
+            for user, line in self._line_users(f, src, rx):
+                holder = self.index.store.node(user) or {}
+                runs = holder.get("kind") in ("function", "method")
+                if lang == "csharp" and not _TARGET_TYPED_NEW_RE.search(
+                    _body(self.root, holder) if runs else line
+                ):
+                    continue  # a type or an attribute, `[Column]`: it builds nothing
+                if user and holder.get("kind") != "namespace":
+                    # In a C++ class, `Foo make();` and `void set(Foo f);` declare a method.
+                    declares = rf"\([^()]*{foo}|{foo}\s+\w+\s*\("
+                    if runs or not (in_c and re.search(declares, line)):
+                        out.add(user)
+                elif m := re.search(rf"{foo}[^;(){{}}=]{{0,200}}?\b(\w+)\s*[;({{=\[]", line):
+                    reads = re.compile(rf"\b{re.escape(m[1])}\b")
+                    out.update(u for u, _ in self._line_users(f, src, reads) if u)
+                elif lang == "scala":  # `import Foo._`: its implicits
+                    out.update(self.symbols_by_path.get(f, ()))
+        out.discard(cls)
+        return out
+
+    def _spans(self, path: str) -> list[tuple[int, int, str]]:
+        """(first line, -last line, id) of the symbols of `path`, each before what it holds."""
+        if (spans := self._symbol_spans.get(path)) is None:
+            nodes = [self.index.store.node(n) or {} for n in self.symbols_by_path.get(path, ())]
+            spans = self._symbol_spans[path] = sorted(
+                (int(n.get("start_line") or 0), -int(n.get("end_line") or 0), str(n["id"]))
+                for n in nodes
+                if n
+            )
+        return spans
+
+    def _line_users(self, path: str, src: str, rx: re.Pattern[str]) -> list[tuple[str, str]]:
+        """(innermost symbol or "", line) of every code line of `path` where `rx` matches."""
+        spans = self._spans(path)
+        out, number, counted, done = [], 1, 0, -1
+        for m in rx.finditer(src):
+            start = src.rfind("\n", 0, m.start()) + 1
+            if start == done:
+                continue
+            done = start
+            number += src.count("\n", counted, start)
+            counted = start
+            end = src.find("\n", start)
+            line = src[start : end if end >= 0 else len(src)]
+            if _COMMENT_LINE_RE.match(line):
+                continue
+            around = [n for a, b, n in spans if a <= number <= -b]
+            out.append((around[-1] if around else "", line))
+        return out
+
+    def declared_scope(self, path: str, name: str) -> set[str]:
+        """The files including a header of C or C++ file `path` that names `name`."""
+        if not path.endswith(_C_EXTS):
+            return set()
+        headers = [h for h in self._included(path) if self.names_in(h, (name,))]
+        return {f for h in headers for f in self._includers(h)}
+
+    def value_files(self, index: Any, path: str) -> tuple[set[str], list[str]]:
+        """`_value_scope` of `path`, and the code files to look in for a value use of its
+        functions. Not a CHANGELOG, which holds no value."""
+        if (known := self._value_files.get(path)) is None:
+            scope = _value_scope(index, self, self.by_path, path)
+            files = scope | _rust_crate_files(self.by_path, path)
+            known = scope, sorted(f for f in files if _is_code_file(index, f))
+            self._value_files[path] = known
+        return known
+
+    def instances(
+        self, cls: str, path: str, files: list[str]
+    ) -> tuple[tuple[str, ...], frozenset[str]]:
+        """What holds an object of class `cls` of `path` in one of `files` (`svc = Service()`,
+        `svc: Service`, a `userService`), and the files of its bases and subclasses."""
+        if (known := self._instances.get(cls)) is None:
+            family = _family(self, cls)
+            names = tuple(sorted({self._name(c) for c in family}))
+            alt = "|".join(map(re.escape, names))
+            found = {re.sub(r"(?<=[a-z\d])(?=[A-Z])", "_", n).lower() for n in names}
+            found |= {n[:1].lower() + n[1:] for n in names}
+            rx = re.compile(
+                r"([A-Za-z_$][\w$]*)\??[ \t]*(?::(?!:)|:?=(?![=>]))"
+                rf"[^\n,;]{{0,120}}?(?<![\w$])(?:{alt})(?![\w$])"
+            )
+            default = re.search(rf"{_JS_DEFAULT}(?:{alt})\(", _source(self.root, path) or "")
+            for f in files:
+                for ln in _lines_with(_source(self.root, f) or "", names):
+                    found.update(rx.findall(ln))
+                if default:
+                    found.update(_default_names(self.root, path, f))
+            of_family = frozenset(self._path_of(c) for c in family)
+            known = tuple(sorted(found - {*names})), of_family
+            self._instances[cls] = known
+        return known
+
+    def bare_uses(self, node: Record) -> list[re.Pattern[str]]:
+        """How a value use of C++ function `Foo::work` reads without the `Foo::`: in its own
+        class when it is `static` (`Schedule(work, this)`), or in its namespace."""
+        path, name = self._path_of(str(node.get("id") or "")), str(node.get("name") or "")
+        owner = str(node.get("qualname") or "").rpartition(".")[0].rpartition(".")[2]
+        if not owner or not name or not path.endswith(_C_EXTS):
+            return []
+        rx = re.compile(rf"\bstatic\b[^;{{}}()]{{0,200}}\b{re.escape(name)}\s*\(")
+        if self._cpp_classes(path, owner) and not any(
+            rx.search(_source(self.root, f) or "")
+            for f in (path, *self._included(path))
+            if self.names_in(f, (name,))
+        ):
+            return []
+        return _named_uses({**node, "kind": "function", "signature": ""}, (name,))
+
+    @cached_property
+    def _c_aliases(self) -> dict[str, set[str]]:
+        """C and C++ type name -> what `typedef Foo Bar;` and `using Bar = Foo;` also call it."""
+        found: dict[str, set[str]] = defaultdict(set)
+        for f in self.by_path:
+            for m in (
+                _C_ALIAS_RE.finditer(_source(self.root, f) or "") if f.endswith(_C_EXTS) else ()
+            ):
+                for word in re.findall(r"\w+", m[1] or m[4]):
+                    found[word].add(m[2] or m[3])
+        return found
+
+    @cached_property
+    def macro_words(self) -> set[str]:
+        """What the C and C++ macros name: a function one names is run where the macro is."""
+        found: set[str] = set()
+        for f in self.by_path:
+            if f.endswith(_C_EXTS):
+                for params, body in _C_DEFINE_RE.findall(_source(self.root, f) or ""):
+                    words = set(re.findall(r"\w+", _C_NO_CODE_RE.sub(" ", body)))
+                    found |= words.difference(re.findall(r"\w+", params))
+        return found
+
+    @cached_property
+    def _includes(self) -> dict[str, list[str]]:
+        found: dict[str, list[str]] = defaultdict(list)
+        for e in self.index.edges:
+            src, dst = str(e.get("src") or ""), str(e.get("dst") or "")
+            if e.get("type") == "IMPORTS" and src[:5] == dst[:5] == "file:":
+                found[src[5:].replace("\\", "/")].append(dst[5:].replace("\\", "/"))
+        return found
+
+    def _included(self, path: str) -> set[str]:
+        """The files `path` includes, directly or through other headers."""
+        if (files := self._included_by.get(path)) is None:
+            files = self._included_by[path] = set()
+            queue = [path]
+            while queue:
+                new = set(self._includes.get(queue.pop(), ())) - files
+                files |= new
+                queue += new
+        return files
+
+    def _includers(self, path: str) -> set[str]:
+        """`path` and the C or C++ files that include it, through other headers."""
+        if (files := self._includers_of.get(path)) is None:
+            files, queue = {path}, [path]
+            while queue:
+                for e in self.reverse_edges.get(f"file:{queue.pop()}", ()):
+                    src = str(e.get("src") or "").removeprefix("file:").replace("\\", "/")
+                    if e.get("type") == "IMPORTS" and src and src not in files:
+                        files.add(src)
+                        if src.endswith(_C_HEADER_EXTS):
+                            queue.append(src)
+            self._includers_of[path] = files
+        return files
 
     def _runs_implicitly(self, nid: str, cls: str) -> bool:
         """Whether something may run `nid` with no call naming it: an operator or protocol
@@ -4187,6 +4930,7 @@ class _TestWalk:
         """Walk up to `max_hops`; return the frontier still unexpanded at the limit."""
         self.visited |= start
         self.expanded |= start
+        self.built |= {n for n in start if self._is_class(n)}
         frontier = list(start)
         hop = 0
         while frontier and hop < max_hops:
@@ -4207,6 +4951,8 @@ class _TestWalk:
                     src = e.get("src")
                     if not src or not self.follows(e):
                         continue
+                    if e.get("type") == "INHERITS" and u in self.built:
+                        self.built.add(src)
                     if (
                         e.get("type") == "TESTS"
                         or src not in self.visited
@@ -4221,7 +4967,12 @@ class _TestWalk:
                     # `from . import views`): that code, and its tests, reach it.
                     self.registered.add(u)
                     self._walk_handler_module(self._path_of(u), self._handler_names(u))
-                for f in self.factories(u):
+                unlinked = self._operator_users(u)
+                if u in self.built or self._path_of(u).endswith(_NAMED_USE_EXTS):
+                    unlinked |= (users := self.type_users(u))
+                    # A member or a base class is built with the class around it.
+                    self.built |= {n for n in users if self._is_class(n)}
+                for f in (*self.factories(u), *sorted(unlinked)):
                     if f not in self.visited or f not in self.expanded:
                         self.note(f)
                 for base_m in self.overridden(u):
@@ -4306,6 +5057,267 @@ def _lua_reasons(spans: Any) -> list[str]:
     return [
         f"{len(lua)} Lua file(s) changed; a test that calls them from a block "
         "(`it('..', function() .. end)`) has no edge"
+    ]
+
+
+#: Code that starts another program, in any indexed language.
+_STARTS_PROGRAM_RE = re.compile(
+    r"\b(?:Command::new|cargo_bin|CARGO_BIN_EXE|trycmd|exec\.Command|testscript|ProcessBuilder"
+    r"|getRuntime\(|Process\.(?:Start|run|start)|ProcessStartInfo|subprocess|runpy|pexpect|child_process|execa"
+    r"|Open3|proc_open|shell_exec|passthru|create_subprocess_\w+|sys\.process"
+    r"|os\.(?:system|popen|exec\w+|posix_spawnp?|spawn\w+)|new Process\b|Process\(\)"
+    r"|spawn\w*\s*\(\s*[\"'\[])"
+    # Bare in C, PHP and Ruby; `re.exec(s)` and `platform.system()` are something else.
+    r"|(?<![\w.>$])(?:system|popen|exec[lv]?[pe]{0,2}|posix_spawnp?)\s*\("
+    r"|=\s*`"
+)
+_TEST_SUPPORT_RE = re.compile(r"test|spec|e2e", re.I)
+_SCRIPT_EXTS = (".sh", ".bash", ".bats", ".ps1", ".bat", ".cmd")
+#: What a CMake or Meson test runs, and the programs those build: (name, sources).
+_BUILD_ARGS = r"((?:[^()]|\([^()]*\))*)"
+_BUILD_TEST_RE = re.compile(rf"\b(?:add_test|test)\s*\({_BUILD_ARGS}\)", re.I)
+_BUILD_PROGRAM_RE = re.compile(
+    rf"\b(?:add_executable|target_sources)\s*\(\s*\"?([^\s\"()]+)(?![^\s\"()]){_BUILD_ARGS}\)"
+    rf"|\b(\w+)\s*=\s*executable\s*\({_BUILD_ARGS}\)",
+    re.I,
+)
+_BUILD_NAME_RE = re.compile(r"\bproject\s*\(\s*\"?([\w.+-]+)", re.I)
+_BUILD_SET_RE = re.compile(r"\bset\s*\(\s*(\w+)\s([^()]*)\)", re.I)
+#: A program or folder of the tests' own: `unit_tests`, `AppTest`; not `inspector`.
+_BUILD_SUPPORT_RE = re.compile(
+    r"(?<![A-Za-z])(?i:(?:unit|run)?(?:tests?|testing|specs?|e2e))(?![a-z])"
+    r"|(?<=[a-z])(?:Tests?|Specs?)(?![a-z])"
+)
+#: `check: app` then `./app < in | diff - out`, in a Makefile, and the programs that runs.
+_MAKE_TEST_RE = re.compile(r"(?m)^(?:test|check)[\w.-]*[ \t]*:[^\n]*((?:\n\t[^\n]*)*)")
+_MAKE_RUN_RE = re.compile(
+    r"(?<![\w.)}])(?:\./|\$[({]\w+[)}]/)([\w./-]+)|\n\t[@-]?\$[({](\w*(?:PROG|BIN|EXE|APP|TARGET)\w*)[)}]"
+)
+
+
+def _build_tests(root: Any, files: list[str], mains: set[str]) -> list[str]:
+    """The build files whose tests run a program with its `main` in one of `mains`, and the
+    scripts those tests run that start one."""
+    found: list[str] = []
+    texts: dict[str, str] = {}
+    for f in files:
+        base = f.rpartition("/")[2].lower()
+        if base in ("makefile", "gnumakefile") or base.endswith(".mk"):
+            for recipe in _MAKE_TEST_RE.findall(_source(root, f) or ""):
+                if any(
+                    not _TEST_SUPPORT_RE.search(a or b) for a, b in _MAKE_RUN_RE.findall(recipe)
+                ):
+                    found.append(f)
+        elif base in ("cmakelists.txt", "meson.build") or base.endswith(".cmake"):
+            texts[f] = re.sub(r"#[^\n]*", "", _source(root, f) or "")
+
+    def settings(*texts: str) -> dict[str, str]:
+        """The variables with one plain value in all of `texts`."""
+        found: dict[str, set[str]] = defaultdict(set)
+        for text in texts:
+            found["PROJECT_NAME"].update(_BUILD_NAME_RE.findall(text))
+            for var, value in _BUILD_SET_RE.findall(text):
+                found[var].add(re.sub(r"\s+(?:PARENT_SCOPE|CACHE\s.*)", "", value).strip('" \t\n'))
+        one = {var: min(v) for var, v in found.items() if len(v) == 1}
+        return {var: v for var, v in one.items() if re.fullmatch(r"[\w.+-]+", v)}
+
+    shared = settings(*texts.values())
+    programs: dict[str, list[str]] = defaultdict(list)  # name -> sources, not of the tests
+    names: set[str] = set()
+    for f, text in texts.items():
+        for var, value in {**shared, **settings(text)}.items():
+            text = text.replace(f"${{{var}}}", value)
+        texts[f] = text
+        for name, sources, meson, more in _BUILD_PROGRAM_RE.findall(text):
+            names.add(name or meson)
+            if not _BUILD_SUPPORT_RE.search(f"{f} {name}{meson}"):
+                programs[name or meson].append(sources + more)
+    tested: dict[str, str] = {}  # a word of a test's command -> its build file
+    # Who runs a program named by a variable, or one no build file here names.
+    hidden = unnamed = ""
+    for f, text in texts.items():
+        for command in _BUILD_TEST_RE.findall(text):
+            words = _build_command(command)
+            tested.update((w, f) for w in words)
+            if words and words[0] not in names:
+                unnamed = f
+                if any(w[0] == "$" and w not in names for w in words):
+                    hidden = f
+    for name, parts in programs.items():
+        by = tested.get(name) or hidden or (unnamed if "$" in name else "")
+        sources = " ".join(parts)
+        files_built = set(re.findall(r"[\w.+-]+\.(?:c|cc|cpp|cxx|m|mm)\b", sources))
+        if by and (files_built & mains or not files_built or "$" in sources):
+            found.append(by)
+    scripts = (f for f in files if f.rpartition("/")[2] in tested)
+    return found + [f for f in scripts if _starts_program(root, f)]
+
+
+def _build_command(arguments: str) -> list[str]:
+    """What an `add_test` or Meson `test` runs, the program first: `$<TARGET_FILE:app>` and
+    `${BIN}/app` as `app`. A folder or a found tool (`${Python3_EXECUTABLE}`) is no program."""
+    _, new_form, command = arguments.partition("COMMAND")
+    if new_form:
+        command = re.split(r"\b(?:WORKING_DIRECTORY|CONFIGURATIONS)\b", command)[0]
+    else:  # after the test's name
+        command = re.sub(r"\A\s*(?:'[^']*'|\"[^\"]*\"|\S+)", "", arguments)
+    command = re.sub(r"\$<TARGET_FILE\w*:([^<>]*)>", r" \1 ", command)
+    command = re.sub(r"\$\{(?:CMAKE_\w*|\w+_(?:DIR|EXECUTABLE))\}", "", command)
+    words = (w.rpartition("/")[2] for w in re.split(r"[\s\"',;()\[\]]+", command))
+    return [w for w in words if w and w[0] != "-"]
+
+
+def _starts_program(root: Any, path: str) -> bool:
+    return path.endswith(_SCRIPT_EXTS) or bool(_STARTS_PROGRAM_RE.search(_source(root, path) or ""))
+
+
+def _program_reasons(index: Any, walk: _TestWalk, reached: set[str], root: Any) -> list[str]:
+    """A test that starts the built program runs `main`, and no edge says so."""
+    scripts = "\n".join(_source(root, f) or "" for f in ("pyproject.toml", "setup.cfg", "setup.py"))
+    mains = []
+    for nid in sorted(reached):
+        name, path = str((index.store.node(nid) or {}).get("name") or ""), walk._path_of(nid)
+        module = Path(path).parent.name if path.endswith("/__init__.py") else Path(path).stem
+        if name.lower() == "main" or (
+            path.endswith(".py")
+            and re.search(rf"\b{re.escape(module)}\s*:\s*{re.escape(name)}\b", scripts)
+        ):
+            if not walk._test_like(path):
+                mains.append(nid)
+    mains += [f"file:{f}" for f in sorted(walk.started)]
+    if not mains:
+        return []
+    files = sorted({str(n.get("path") or "").replace("\\", "/") for n in index.nodes.values()})
+    main_files = {walk._path_of(n) or n.removeprefix("file:") for n in mains}
+
+    def evidence() -> Iterator[str]:
+        tests = {f for f in files if walk._test_like(f)}
+        yield from (
+            f
+            for f in files
+            if (f in tests or _TEST_SUPPORT_RE.search(f)) and _starts_program(root, f)
+        )
+        yield from _build_tests(root, files, {f.rpartition("/")[2] for f in main_files})
+        # A helper of the tests that the program itself does not use: `harness/run.go`.
+        uses: dict[str, set[str]] = defaultdict(set)
+        for e in index.edges:
+            if e.get("type") in (*_WALKED_EDGE_TYPES, "IMPORTS"):
+                uses[_file_of(e.get("src"))].add(_file_of(e.get("dst")))
+        helpers = _reachable(uses, tests) - _reachable(uses, main_files) - tests
+        yield from (f for f in sorted(helpers) if _starts_program(root, f))
+
+    if not (shown := list(dict.fromkeys(islice(evidence(), 5)))):
+        return []
+    return [
+        f"the change reaches a program's entry point ({', '.join(_format_sym(n) for n in mains[:5])}), "
+        f"and tests here start programs ({', '.join(shown)}); a test that runs the built program has "
+        "no edge to its code"
+    ]
+
+
+def _file_of(nid: Any) -> str:
+    return str(nid or "").partition(":")[2].partition("::")[0].replace("\\", "/")
+
+
+def _reachable(graph: dict[str, set[str]], start: set[str]) -> set[str]:
+    seen, queue = set(start), [*start]
+    while queue:
+        new = graph.get(queue.pop(), set()) - seen
+        seen |= new
+        queue += new
+    return seen
+
+
+def _named_by(index: Any, walk: _TestWalk, node: Record, words: tuple[str, ...]) -> str | None:
+    """The code outside the walk that names one of `words` (`node`, its class), if any does."""
+    from .parse import EXT_LANG
+
+    rx = re.compile(r"\b(?:" + "|".join(map(re.escape, words)) + r")\b")
+    nid, name = str(node["id"]), str(node["name"])
+    in_c = node.get("lang") in _C_LANGS
+    langs = _C_LANGS if in_c else (node.get("lang"),)
+    first, last = node.get("start_line") or 0, node.get("end_line") or 0
+    uses = [_call_re([name], in_c=in_c), _value_ref_re(node, local=True), *walk.bare_uses(node)]
+
+    def used_in(code: str) -> bool:
+        code = _without_declarations(code, walk._path_of(nid), (name,))
+        return any(_value_line(r, code, (name,), walk._path_of(nid)) for r in uses if r)
+
+    for f, chunks in walk.by_path.items():
+        if not walk.names_in(f, words):
+            continue
+        for c in chunks:
+            user = str(c.get("node_id") or "")
+            holder = index.store.node(user) or {}
+            if user[:4] != "sym:" or user in walk.visited or holder.get("lang") not in langs:
+                continue
+            if holder.get("kind") in ("namespace", "module"):
+                continue  # what is in it has its own chunk, or is module code
+            text = _code_of(str(c.get("text") or ""))
+            if f == walk._path_of(nid) and (
+                (holder.get("start_line") or 0) <= first <= last <= (holder.get("end_line") or 0)
+            ):  # its own class names it by defining it
+                if used_in(_class_level_code(_body(walk.root, holder) or text, f)[0]):
+                    return _format_sym(user)
+            elif rx.search(text):
+                return _format_sym(user)
+        if EXT_LANG.get(Path(f).suffix.lower()) in langs and used_in(
+            walk.module_code(walk.root, f)
+        ):
+            return f
+    return None
+
+
+def _unlinked_reasons(index: Any, walk: _TestWalk) -> list[str]:
+    """Where the walk ended at a function nothing links to, while other code names it or its
+    class: a macro, reflection, a form of use this module does not know. Only for the languages
+    whose selection was not compared with test coverage; it runs last, as it adds nothing to a
+    selection already marked incomplete."""
+    langs = {*_TYPE_USE, "rust", "objc"}
+
+    def linked(nid: str) -> bool:
+        return any(
+            e.get("type") in _WALKED_EDGE_TYPES and e.get("src") != nid
+            for e in walk.reverse_edges.get(nid, ())
+        )
+
+    found: list[str] = []
+    for nid in sorted(walk.visited):
+        node = index.store.node(nid) or {}
+        lang, name = str(node.get("lang") or ""), str(node.get("name") or "")
+        if (
+            len(found) == 5
+            or lang not in langs
+            or node.get("kind") not in ("function", "method")
+            or walk._test_like(walk._path_of(nid))
+        ):
+            continue
+        in_c, plain = lang in _C_LANGS, re.fullmatch(r"\w+", name) is not None
+        # Not a namespace: `leveldb.operator!=` is a free function.
+        owners = walk._definitions(nid.rpartition(".")[0], lang, 1)
+        cls = next(filter(walk._is_class, owners), "")
+        words = [name]
+        if in_c and name in walk.macro_words:
+            found.append(f"{_format_sym(nid)} in a #define")
+            continue
+        if linked(nid) or (
+            # A constructor, or an operator: followed through its class.
+            cls
+            and (cls in walk.built or not plain)
+            and (linked(cls) or walk.type_users(cls) - {nid})
+        ):
+            continue
+        if not plain and not cls:  # a free `operator==`
+            found.append(_format_sym(nid))
+            continue
+        if cls and (cls in walk.built or not (in_c or linked(cls))):
+            words.append(str((index.store.node(cls) or {}).get("name")))
+        if user := _named_by(index, walk, node, tuple(words)):
+            found.append(f"{_format_sym(nid)} in {user}")
+    if not found:
+        return []
+    return [
+        f"code the graph has no link to names function(s) reached or their class ({', '.join(found)})"
     ]
 
 
@@ -4587,8 +5599,9 @@ def _walk_held_values(
     held: set[str] = set()  # modules whose importers were walked
     others: set[str] = set()  # those some other reader holds a value in
     pending, looked = near, set(near)
+    deep: set[str] = set()  # reached functions with a caller, which may be held as well
     for _ in range(max_hops + 1):
-        raw = _value_users(index, walk, pending, root, looked)
+        raw = _value_users(index, walk, pending | deep, root, looked)
         other, attr_users = attr_users, set()
         other |= _load_time_members(index, pending, root)
         other |= _class_attr_readers(index, walk, pending, root, spans, modified)
@@ -4614,21 +5627,20 @@ def _walk_held_values(
                     walk.record_test_path(u_path)
             walk.impacted |= users
             frontier += walk.run(users, max_hops)
+        new = {
+            n
+            for n in walk.visited - looked
+            if n.startswith("sym:") and not walk._test_like(walk._path_of(n))
+        }
         # Where the walk stopped for want of a caller, the code is held as a value
         # (`callback=handle_help`, `formatter_class = HelpFormatter`): look again.
-        pending = {
-            n
-            for n in walk.visited
-            if n.startswith("sym:")
-            and n not in looked
-            and not walk._test_like(walk._path_of(n))
-            and not walk._has_code_caller(n)
-        }
-        if not pending:
+        pending = {n for n in new if not walk._has_code_caller(n)}
+        deep = {n for n in new - pending if walk._is_function(n)}
+        if not pending | deep:
             break
-        looked |= pending
+        looked |= pending | deep
     else:
-        frontier += sorted(pending)  # still finding holders: flag the walk as unfinished
+        frontier += sorted(pending | deep)  # still finding holders: flag the walk as unfinished
     # A module that only exports the function by its name holds nothing to warn about.
     shown = held - (walk.exports - walk.holds - others)
     if not shown:
@@ -4836,6 +5848,7 @@ def find_affected_tests(
     if conftests:
         reasons += walk.fixture_reasons(conftests)
     reasons += _uncalled_reasons(index, walk)
+    reasons += _program_reasons(index, walk, walk.impacted | set(modified_sym_ids), root)
     reasons += _ruby_reasons(spans, walk)
     reasons += _lua_reasons(spans)
     reasons += url_reasons
@@ -4854,6 +5867,7 @@ def find_affected_tests(
             "cannot see; run the full suite"
         )
 
+    reasons = reasons or _unlinked_reasons(index, walk)
     return {
         "modified_symbols": sorted({_format_sym(nid) for nid in modified_sym_ids}),
         "impacted_callers": sorted({_format_sym(nid) for nid in walk.impacted}),
