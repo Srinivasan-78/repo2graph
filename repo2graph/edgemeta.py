@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Any
 
 # --- Which repo-relative paths are test code.
@@ -23,6 +24,22 @@ _TEST_BASENAME_SUFFIXES = (
     ".spec.js",
     ".spec.tsx",
     ".spec.jsx",
+    ".test.mjs",
+    ".test.cjs",
+    ".test.mts",
+    ".spec.mjs",
+    ".spec.cjs",
+    ".spec.mts",
+    ".test.cts",
+    ".spec.cts",
+    # Cypress specs and Nest's `app.e2e-spec.ts`.
+    *(f"{kind}.{ext}" for kind in (".cy", ".e2e-spec") for ext in ("ts", "tsx", "js", "jsx")),
+    # Deno's `{*_,*.,}test.*` and Bun's `*_test.*` / `*_spec.*`.
+    *(
+        f"_{kind}.{ext}"
+        for kind in ("test", "spec")
+        for ext in ("ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs")
+    ),
 )
 # Matched against the basename as written. JVM convention is a capitalised
 # `FooTest.java`; lowercasing first would also claim `Latest.java` and
@@ -32,9 +49,17 @@ _TEST_BASENAME_SUFFIXES_CASED = (
     "Tests.java",
     "Test.kt",
     "Tests.kt",
+    "Test.php",
+    "Tests.php",
+    "Test.cs",
+    "Tests.cs",
+    "Tests.swift",
+    "Test.scala",
+    "Spec.scala",
 )
 
 
+@lru_cache(maxsize=1 << 16)  # asked of the same few thousand paths a million times a build
 def is_test_path(path: str) -> bool:
     """Whether a repo-relative path is test code, matched per path component.
 
@@ -49,7 +74,7 @@ def is_test_path(path: str) -> bool:
         return True
     base = parts[-1]
     return (
-        base in ("test.py", "conftest.py")
+        base in ("test.py", "tests.py", "conftest.py")  # `tests.py`: Django's app tests
         or base.startswith("test_")
         or base.endswith(_TEST_BASENAME_SUFFIXES)
         or raw[-1].endswith(_TEST_BASENAME_SUFFIXES_CASED)
@@ -68,6 +93,8 @@ SCOPED_CALL_KINDS = frozenset(
         "imported_symbol",
         # imports.py: the module member resolves to one target.
         "module_member",
+        # `Response.success()`, `Walker::new()`: the call names the type.
+        "static_type",
     }
 )
 
@@ -144,6 +171,33 @@ def evidence(path: str | None, line: int | None) -> dict[str, Any] | None:
     return {"path": path, "line": int(line)}
 
 
+_CONSTRUCTORS = frozenset({"__init__", "__new__", "__post_init__", "constructor", "initialize"})
+
+
+def constructor_class(node_id: str, node: Any) -> str | None:
+    """The class a constructor method builds: `Client()` is a call edge to `Client`, not `__init__`.
+
+    `node` looks a node up by id. Covers `__init__`-style names and Java/C# `Foo.Foo`.
+    """
+    cls, dot, name = node_id.rpartition(".")
+    name = name.partition("@")[0]  # an overload, `Foo.Foo@L10`
+    if not dot or "::" not in cls:
+        return None
+    if name not in _CONSTRUCTORS and name != cls.rpartition("::")[2].rpartition(".")[2]:
+        return None
+    rec = node(cls) or {}
+    return cls if rec.get("kind") in ("class", "struct", "object") else None
+
+
+def same_name_constructor(node: Any) -> str | None:
+    """The class name a Java, C# or C++ constructor (`Foo.Foo`) builds, else None.
+
+    No call edge targets one: `new Foo()` calls the class. The parser tells a
+    constructor from a method or function that only shares the name.
+    """
+    return str(node.get("name") or "") or None if node.get("ctor") else None
+
+
 def file_of(node_id: str) -> str | None:
     """Extract relative source file path from a graph node identifier.
 
@@ -211,10 +265,15 @@ def describe(edge: dict[str, Any]) -> str:
     method = str(edge.get("method") or "unknown")
     bits = []
     if isinstance(conf, (int, float)):
-        if conf >= 1.0:
+        n = edge.get("candidate_count")
+        if conf >= 1.0 and isinstance(n, int) and n > 1:
+            # Scope picked one of several same-named definitions: certain only
+            # as far as that scope rule is, so never call it unambiguous.
+            how = edge.get("resolution_kind") or "scope"
+            bits.append(f"confidence 1.0 (picked by {how} from {n} same-named definitions)")
+        elif conf >= 1.0:
             bits.append("confidence 1.0 (unambiguous)")
         else:
-            n = edge.get("candidate_count")
             bits.append(
                 f"confidence {conf} (1 of {n} candidate targets)"
                 if n

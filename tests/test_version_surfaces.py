@@ -139,8 +139,8 @@ MUST_SURVIVE = (
     # both lines would agree on the new value.
     ("CITATION.cff", "cff-version: 1.2.0"),
     ("docs/cli.md", "repo2graph>=1.4,<2"),
-    ("docs/cli.md", "actions/checkout@v4"),
-    ("README.md", "actions/checkout@v4"),
+    ("docs/cli.md", "actions/checkout@v7"),
+    ("README.md", "actions/checkout@v7"),
 )
 
 # Files that record which version produced an artifact. Not surfaces, and a
@@ -321,3 +321,24 @@ def test_sibling_dist_info_invalid_utf8_metadata_falls_back_to_dir_version(tmp_p
     dist.mkdir()
     (dist / "METADATA").write_bytes(b"\xff\xfe\x00")
     assert _sibling_dist_info_version(tmp_path) == "1.2.3"
+
+
+def test_bump_stamps_citation_date_released_and_keeps_the_rest(tmp_path, monkeypatch):
+    import datetime
+
+    import bump_version
+
+    cff = tmp_path / "CITATION.cff"
+    cff.write_text("cff-version: 1.2.0\nversion: 1.0.0\ndate-released: 2020-01-01\n", "utf8")
+
+    class Fixed(datetime.date):
+        @classmethod
+        def today(cls):
+            return cls(2030, 5, 6)
+
+    monkeypatch.setattr(bump_version, "ROOT", tmp_path)
+    monkeypatch.setattr(bump_version.datetime, "date", Fixed)
+    bump_version.bump_citation_date()
+    assert cff.read_text("utf8") == (
+        "cff-version: 1.2.0\nversion: 1.0.0\ndate-released: 2030-05-06\n"
+    )

@@ -41,6 +41,8 @@ export interface NeighboursPayload {
   neighbours: NeighbourRow[];
   cochange: CochangeRow[];
   truncated: boolean;
+  /** More co-changed files exist than `cochange` lists (absent from older servers). */
+  cochange_truncated?: boolean;
   next_cursor?: string | null;
 }
 
@@ -58,6 +60,7 @@ export interface Neighbourhood {
   sections: Section[];
   cochange: CochangeRow[];
   truncated: boolean;
+  cochangeTruncated: boolean;
   nextCursor: string | null;
   notes: string[];
   stale: boolean;
@@ -69,9 +72,22 @@ export interface ImpactRow {
   start_line: number | null;
   end_line: number | null;
   hop: number;
+  confidence?: number | null;
 }
 
-export interface Impact {
+/** Sections a reply carries only when they hold a row. */
+export const EXTRA_IMPACT = [
+  ["tests", "Tests"],
+  ["fixture_users", "Fixture users"],
+  ["injected_by", "Injected by"],
+  ["routes", "Routes"],
+  ["readers", "Readers"],
+  ["writers", "Writers"],
+  ["referenced_by", "Referenced by"],
+  ["models", "Related models"],
+] as const;
+
+export interface Impact extends Partial<Record<(typeof EXTRA_IMPACT)[number][0], ImpactRow[]>> {
   node_id: string;
   callers: ImpactRow[];
   subclasses: ImpactRow[];
@@ -168,10 +184,13 @@ function check(tool: string, result: ToolResult): string {
 export interface NavigatorOptions {
   /** Rows per `repo_neighbours` page (1-50). */
   limit?: number;
+  /** Changes when the index is rebuilt; a new value drops the cached neighbourhood. */
+  indexStamp?: () => number;
 }
 
 export class SymbolNavigator {
   private last: Neighbourhood | undefined;
+  private lastStamp: number | undefined;
 
   constructor(
     private readonly tools: ToolCaller,
@@ -219,22 +238,26 @@ export class SymbolNavigator {
    * encloses it (a file that was never indexed).
    */
   async at(path: string, line: number, force = false): Promise<Neighbourhood | undefined> {
+    // Read before asking, so a rebuild landing mid-request is refetched next time.
+    const stamp = this.options.indexStamp?.();
     const found = await this.enclosing(path, line);
     const target = found.nodes[0];
     if (!target) {
       return undefined;
     }
-    if (!force && this.last && this.last.node.node_id === target.node_id) {
+    if (!force && this.last && stamp === this.lastStamp && this.last.node.node_id === target.node_id) {
       return { ...this.last, enclosing: found.nodes, notes: found.notes, stale: found.notes.some(isStaleNote) };
     }
     const { payload, notes } = await this.neighbours(target.node_id);
     const allNotes = [...new Set([...found.notes, ...notes])];
+    this.lastStamp = stamp;
     this.last = {
       node: payload.node,
       enclosing: found.nodes,
       sections: groupSections(payload.neighbours),
       cochange: payload.cochange ?? [],
       truncated: payload.truncated,
+      cochangeTruncated: payload.cochange_truncated ?? false,
       nextCursor: payload.next_cursor ?? null,
       notes: allNotes,
       stale: allNotes.some(isStaleNote),
@@ -247,13 +270,16 @@ export class SymbolNavigator {
     if (!current.nextCursor) {
       return current;
     }
-    const { payload } = await this.neighbours(current.node.node_id, current.nextCursor);
+    const { payload, notes } = await this.neighbours(current.node.node_id, current.nextCursor);
     const rows = [...current.sections.flatMap((s) => s.rows), ...payload.neighbours];
+    const allNotes = [...new Set([...current.notes, ...notes])];
     const next: Neighbourhood = {
       ...current,
       sections: groupSections(rows),
       truncated: payload.truncated,
       nextCursor: payload.next_cursor ?? null,
+      notes: allNotes,
+      stale: current.stale || allNotes.some(isStaleNote),
     };
     if (this.last?.node.node_id === next.node.node_id) {
       this.last = next;

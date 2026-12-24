@@ -23,6 +23,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .events import shell_arg
+
 # Each fixture module keeps a module-level constant or docstring: below
 # chunks.py's 40-character `file_residual` floor a file gets no chunk, and so
 # can be neither a seed nor a retrievable neighbour.
@@ -485,11 +487,12 @@ def build_demo_index(repo: Path, outdir: Path) -> dict[str, Any]:
 
 
 def _brief(pack: dict[str, Any]) -> str:
-    """A citation table plus the head of the first cited block.
+    """A citation table plus the head of the best-scoring seed.
 
     Not the head of the pack's markdown, which is the same repo map for every
-    question. `split("\\n")`, not `splitlines()`: a U+2028 in verbatim source
-    is not a line break.
+    question, nor its first block, which need not be the best match.
+    `split("\\n")`, not `splitlines()`: a U+2028 in verbatim source is not a
+    line break.
     """
     chunks = pack.get("chunks") or []
     if not chunks:
@@ -502,7 +505,7 @@ def _brief(pack: dict[str, Any]) -> str:
         name = c.get("qualname") or c.get("name") or ""
         lines.append(f"        {where:<28} {name:<30} {c.get('why') or ''}")
 
-    first = chunks[0]
+    first = max(pack.get("seeds") or chunks, key=lambda c: c.get("score") or 0.0)
     body = (first.get("text") or "").split("\n")
     start, end = first.get("start_line") or 1, first.get("end_line") or 1
     lines.append("")
@@ -532,7 +535,11 @@ def _format_callers(callers: list[dict[str, Any]]) -> str:
         ev = e.get("evidence") or {}
         where = f"{ev.get('path')}:{ev.get('line')}" if isinstance(ev, dict) and ev else ""
         note = ""
-        if e.get("ambiguous"):
+        if e.get("untyped_receiver"):
+            # Priced at 0.2/n, not 1/n: the receiver's type is unknown and the
+            # name is also a builtin method's, so the edge is a guess.
+            note = "  (untyped receiver, name is also a builtin method: a guess)"
+        elif e.get("ambiguous"):
             note = f"  (name shared by {e.get('candidate_count') or 'several'} symbols)"
         src = str(e.get("src") or "").split("::", 1)[-1]
         lines.append(
@@ -643,14 +650,14 @@ def run_demo(
             emit("")
             emit(f"  --- {n}/5  {q.demo}")
             emit(f"      ({q.shows})")
-            emit(f'      $ repo2graph rag "{q.demo}" -o {index_dir}')
+            emit(f'      $ repo2graph rag "{q.demo}" -o {shell_arg(index_dir)}')
             emit("")
             emit(_brief(pack) if brief else pack["markdown"])
             if q.callers_of:
                 callers = _callers(index_dir, q.callers_of)
                 report["questions"][-1]["callers"] = [c["src"] for c in callers]
                 emit("")
-                emit(f"      $ repo2graph explain node '{q.callers_of}' -o {index_dir}")
+                emit(f"      $ repo2graph explain node '{q.callers_of}' -o {shell_arg(index_dir)}")
                 emit(_format_callers(callers))
 
         emit("")
@@ -659,12 +666,15 @@ def run_demo(
         run = "uvx repo2graph" if "archive-v0" in Path(sys.prefix).parts else "repo2graph"
         if keep or not ephemeral:
             emit(f"Demo repo kept at {root}. Try it yourself:")
-            emit(f"  {run} rag 'what calls charge?' -o {index_dir}")
+            emit(f"  {run} rag 'what calls charge?' -o {shell_arg(index_dir)}")
             emit(
-                f"  {run} explain node 'sym:app/service.py::OrderService.place_order' -o {index_dir}"
+                f"  {run} explain node 'sym:app/service.py::OrderService.place_order' -o {shell_arg(index_dir)}"
             )
             emit(f"  open {index_dir / 'human' / 'graph.html'}")
         else:
+            emit(
+                f"The demo repo is deleted now; `{run} demo --keep` keeps it for the commands above."
+            )
             emit("Now run it on your own code:")
             emit(f"  {run} build . -o .r2g")
             emit(f'  {run} rag "where is authentication enforced?" -o .r2g')

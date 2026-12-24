@@ -57,13 +57,31 @@ Each answer prints its citation table — `path:start-end`, the symbol, and
 followed by the head of the first cited block. The five questions themselves
 are listed in [the README](../README.md#five-questions-to-start-with).
 
+Expected output, abridged (the temp path differs):
+
+```
+1/3  Writing the bundled demo repository to /tmp/repo2graph-demo-lzycmr54
+     9 files: README.md, app/__init__.py, app/auth.py, ... tests/test_orders.py, web/client.js
+
+2/3  Building the graph (no network, no API key, no config file)
+     8 files parsed -> 64 nodes, 129 edges, 43 chunks
+
+3/3  Five questions you can copy onto your own repository
+
+  --- 1/5  Where is authentication enforced?
+      8 cited blocks, 4130 chars:
+        app/auth.py:27-37            require_token                  seed
+        app/routes.py:22-27          create_order                   CALLS in of require_token
+        ...
+```
+
 ## `setup` — connect your coding agents
 
 ```bash
 repo2graph setup [path] [--client claude|cursor|vscode]
 ```
 
-Indexes the project into `.r2g` (unless an index is already there) and adds repo2graph to the
+Indexes the project into `.r2g` and adds repo2graph to the
 agents' own config files, keeping whatever else is in them:
 
 | Client | File | Added by default |
@@ -73,9 +91,18 @@ agents' own config files, keeping whatever else is in them:
 | VS Code | `.vscode/mcp.json` | when the project has a `.vscode` folder |
 
 `--client` picks clients explicitly and can be repeated. Running it again changes nothing. A
-config file that is a symlink, or not plain JSON, is left alone and reported. The added entries
+config file that is a symlink, or not plain JSON, is left alone and reported (an empty one is
+filled); when that leaves no agent connected, `setup` exits 1. The added entries
 start the server with `uvx`, or `pipx` without it, or this Python when the `mcp` extra is installed
-(`pip install "repo2graph[mcp]"`). With none of them, `setup` stops and says what to install.
+(`pip install "repo2graph[mcp]"`). `uvx` and `pipx` are pinned to the running version
+(`repo2graph[mcp]==X.Y.Z`), so the server an agent starts is the one `setup` ran; an editable,
+local-directory or git install uses this Python instead, since PyPI's copy is different code.
+With none of them, `setup` stops and says what to install.
+
+An index already in `.r2g` is checked for freshness: one `setup` built is rebuilt when stale,
+and one you built by hand is left alone with the `build --incremental` command that refreshes it
+(only you know the flags it was built with). A new index gets a `.gitignore` of `*`, so
+`git add -A` never commits its full source text.
 
 ## `build` — make the map
 
@@ -86,18 +113,18 @@ repo2graph build /path/to/project -o .r2g --git-history 200
 | Flag | Default | What it does |
 | --- | --- | --- |
 | `-o`, `--out` | `.r2g` | Where the map is written. |
-| `--formats` | `jsonl,graphml,cypher,overview,html` | Which artifacts to write. Drop what you do not need to save time. |
+| `--formats` | `jsonl,overview,html` | Which artifacts to write. Add `graphml` (Gephi, yEd, NetworkX) or `cypher` (Neo4j, Memgraph) to export the graph; they are the largest files, often half of the index. Building into an existing index without `jsonl` is refused (it would delete `nodes.jsonl` and `edges.jsonl`) unless `--force`. |
 | `--include` | none | Glob(s) to keep, e.g. `'**/*.py'`. |
 | `--exclude` | none | Glob(s) to skip, e.g. `'**/test/**'`. Patterns are globs, not gitignore rules: a trailing slash is stripped and a pattern with no `/` left matches a *file name* at any depth, so `--exclude tests/` matches only a file literally named `tests` and still indexes the directory. Spell a directory as `dir/**` (or use `--exclude-dir NAME`). |
 | `--parse-policy` | `best-effort` | AST error handling policy: `best-effort` (log and continue), `warn` (emit stderr warnings), `strict` (fail build on syntax error). |
-| `--parse-timeout` | `10` | Wall-clock budget, in seconds, for one file's parse. A file over it keeps its file node but gets no symbols, is counted as `skipped_parse_timeout` in `stats.json`, and is named in a stderr warning (`--parse-policy strict` fails the build instead). Enforced by killing the parse worker, so it holds even though tree-sitter cannot be interrupted; Linux workers also have their address space capped, and a file that exhausts it or crashes the parser is counted as `skipped_parse_crash`. `0` turns the budget off, and with it a serial build's worker: every file then parses in-process. Deliberately not a `.repo2graph.toml` key: the repository being indexed must not be able to lift it. |
-| `--git-history` | `0` | Commits to read for `CO_CHANGE` arrows. Capped at 5000. |
+| `--parse-timeout` | `10` | CPU-time budget, in seconds, for one file's parse, so that a loaded machine drops no more files than an idle one; a parse stuck without using the CPU is stopped after 30 times the budget on the clock (at least 60 s). A file over it keeps its file node but gets no symbols, is counted as `skipped_parse_timeout` in `stats.json`, and is named in a stderr warning (`--parse-policy strict` fails the build instead). Enforced by killing the parse worker, so it holds even though tree-sitter cannot be interrupted; Linux workers also have their address space capped, and a file that exhausts it or crashes the parser is counted as `skipped_parse_crash`. `0` turns the budget off, and with it a serial build's worker: every file then parses in-process. Deliberately not a `.repo2graph.toml` key: the repository being indexed must not be able to lift it. |
+| `--git-history` | `0` | Commits to read for `CO_CHANGE` arrows. Capped at 5000. Not remembered between builds: rebuilding an index that had `CO_CHANGE` edges without it (`--incremental` included) drops them, and says so on stderr. Set `git-history` in the [config file](#config-file) to make it stick. The MCP server's auto-built index reads 200 commits unless the config file says otherwise. |
 | `--git-authors` | off | With `--git-history`, record on each file node who changed it in those commits: `authors: [{"name", "commits"}]`, at most five, most commits first. Display names after `.mailmap`, never email addresses. Off by default because the index is often committed or uploaded, and names are personal data. |
 | `--reference-edges` | off | Also record `READS`/`WRITES` of module-level variables and class fields and `REFERENCES` to types named in annotations, for Python and JS/TS. Module- and class-level assignments become `variable`/`constant`/`field` symbols. Precision limits: docs/architecture.md, *Reference edges*. Also `reference-edges = true` in `.repo2graph.toml`. |
-| `--framework-edges` | off | Also record `ROUTES_TO` from each decorator-declared HTTP route to its handler, `INJECTS` for FastAPI `Depends`/`Security`, and `MODELS` between ORM models, for Python and JS/TS, and `USES_FIXTURE` from a pytest test or fixture to the fixtures it receives. Adds a `route` node per endpoint, named `<METHOD> <path>` with the controller's mount prefix joined on. Decorator-declared routing only (FastAPI, Flask, Starlette, Sanic, NestJS) -- a route registered by a call, like Express `app.get("/x", handler)` or Django `urlpatterns`, gets no edge. Limits: docs/architecture.md, *Framework edges*. Also `framework-edges = true` in `.repo2graph.toml`. |
+| `--framework-edges` | off | Also record `ROUTES_TO` from each decorator-declared HTTP route and Django `urlpatterns` entry to its handler, `INJECTS` for FastAPI `Depends`/`Security`, and `MODELS` between ORM models, for Python and JS/TS, and `USES_FIXTURE` from a pytest test or fixture to the fixtures it receives. Adds a `route` node per endpoint, named `<METHOD> <path>` with the controller's mount prefix joined on. Read from decorators (FastAPI, Flask, Starlette, Sanic, NestJS) and from Django `urlpatterns` (method `ANY`); a route registered by a call, like Express `app.get("/x", handler)`, gets no edge. Limits: docs/architecture.md, *Framework edges*. Also `framework-edges = true` in `.repo2graph.toml`. |
 | `--scip` | unset | Path to a [SCIP](https://github.com/sourcegraph/scip) index (e.g. from `scip-python index` run at the repository root). For the files it covers, each call site and base class it names gets an exact `CALLS`/`INHERITS` edge (`method`/`resolution_kind` `scip`, confidence 1.0) or a `CALLS_EXTERNAL` edge; call sites it does not name, and files it does not cover, keep their name-resolved edges. `stats.json` then reports coverage (`scip_documents`, `scip_files_covered`, `scip_call_sites_resolved`, `scip_call_sites_heuristic`, `scip_calls_ambiguous`, ...). A missing, oversized (over 256 MiB) or malformed index is a warning plus a `scip_index_rejected` event on stderr and `scip_error` in `stats.json`, never a failed build. Never auto-detected: an `index.scip` shipped in a repository is ignored unless asked for. Also `scip = "index.scip"` in the config file (relative to, and confined to, the repository; `build` only — `rag <source-dir>` and the MCP auto-build never read an index). Regenerate the index when the code changes: a stale one only falls back to name resolution where a name no longer sits on the line it recorded. Details: docs/architecture.md, *Exact resolution from SCIP*. |
 | `--cochange-min` | `3` | Minimum co-edits across git history required to emit a `CO_CHANGE` edge. |
-| `--max-files` | `0` (all) | Stop after N files, for very large projects. |
+| `--max-files` | `0` (all) | Stop after N files, for very large projects. Source files are kept before docs and config, each in path order. |
 | `--max-bytes` | `0` (no limit) | Stop once discovered files exceed N bytes in total. Keeps a *prefix* of discovery order, so the selection is reproducible; a file that would cross the budget stops the build rather than being skipped over. |
 | `--max-total-bytes` | `0` (no limit) | Alias for `--max-bytes`: stop once discovered files exceed N bytes in total. |
 | `--max-edges` | `0` (no limit) | Keep at most N edges. Edges grow with how interconnected the code is, not with file count, so this is the bound that matters on a dense repository. |
@@ -108,7 +135,7 @@ repo2graph build /path/to/project -o .r2g --git-history 200
 | `--limit-policy` | `warn` | What a reached limit does. `warn` (default) says so on stderr once per limit; `truncate` cuts quietly; `fail` aborts immediately with `GraphLimitExceeded`. With no policy given, `--max-nodes` alone fails rather than warns. All record the cut under `limits_hit` in `stats.json` and mark the index as incomplete in `manifest.json`. |
 | `--jobs` | `0` (auto) | Parallel workers. Auto means one per core, up to 8. |
 | `--viz-nodes` | `300` | Node cap in `graph.html`'s detail view. `0` draws an empty graph; `all` draws every node, up to the page's 12 MB limit. Above the cap the page opens on a directory summary of every node (see `map`). |
-| `--no-chunks` | off | Skip the retrieval chunks entirely. |
+| `--no-chunks` | off | Graph only: write an empty chunk set, so `query` and `rag` find no code text. |
 | `--max-call-candidates` | `5` | When a call's name matches several symbols and none can be picked by scope, it fans out to at most this many `CALLS` edges, each at confidence 1/n (n = the edges kept); further candidates get no edge. Minimum 1. Recorded as `max_call_candidates` in `manifest.json`. |
 | `--max-file-mb` | `1.5` | Files larger than this are skipped (or chunked). Minimum is 0.1 MB. |
 | `--include-vendor` | off | Index files inside `vendor/` directories (skipped by default). |
@@ -124,9 +151,16 @@ repo2graph build /path/to/project -o .r2g --git-history 200
 | `--secret-keyword` | none | Custom substring keyword for secret file matching (repeatable). |
 | `--secret-dir` | none | Custom directory name for secret directory matching (repeatable). |
 | `--allow-symlink-out` | off | Allow `-o` to point through a symbolic link. Off by default to prevent accidental writes outside the repo tree. |
-| `--force` | off | Allow overwriting an existing directory that was not created by repo2graph. Without this flag, build refuses to write into any non-empty directory that does not contain a recognised index. |
+| `--force` | off | Allow replacing an existing directory that was not created by repo2graph, or an index built from a different source tree. The directory is replaced whole: every file in it is deleted, not only repo2graph's. Without this flag, build refuses to write into any non-empty directory that does not contain a recognised index, and refuses `-o` pointing at another project's index (its recorded source root still exists and is not this one). Your home directory, a parent of it, and a directory containing a `.git` are refused too. A `.git` directory, or anything inside one (a linked worktree's `.git/worktrees/<name>` too), is refused even with `--force`. |
 | `--lock-timeout` | `60` | Seconds to wait for the per-output-directory build lock before failing. Increase this when several CI jobs share the same network-mounted output path. A lock file that cannot be created at all fails immediately instead of waiting out the timeout — a read-only mount, a full disk or a missing parent directory does not clear by itself. The exception is Windows, where a permission error is also what a transient sharing violation raises while OneDrive, an antivirus scanner or the search indexer holds a new index's files open; there it keeps retrying for the full timeout and reports the permission error only once that is spent. |
 | `--debug` | off | Enable debug mode: re-raise unexpected internal errors instead of swallowing them (also controlled via `REPO2GRAPH_DEBUG=1`). |
+
+`build` prints its JSON report on stdout (the Action and scripts parse it); people get a one-line
+summary on stderr when it is a terminal. An empty result is a warning, not silence. The first
+build into a directory inside a git work tree that `.gitignore` does not cover says so once:
+`.r2g/.gitignore` keeps only machine-local files out, so `git add -A` would commit the rest.
+Add `/.r2g/` to `.gitignore` unless you mean to commit the index. A file git lists under a
+`build/` directory is still skipped as build output, with a note naming how many.
 
 **Examples:**
 ```bash
@@ -162,8 +196,11 @@ default `--limit-policy warn`, every cut is recorded in `stats.json`.
 Every build writes `agent/parse.cache.json`: each file's sha256 alongside the
 symbols and imports parsed out of it. With `--incremental`, the next build into
 the same `--out` re-reads every file but only *re-parses* the ones whose hash or
-language changed. When nothing changed at all, it keeps the index as it is and reports
-`"unchanged": true`.
+language changed. An incremental build with nothing changed, including the first one after a
+full build with the same flags, keeps the index as it is and reports `"unchanged": true`.
+Some builds are always redone, because their result can differ with nothing changed: those with
+`--git-history`, `--max-build-seconds`, `--max-memory-mb`, `--include-secrets`,
+`--parse-policy warn`, or a secret policy other than redacting or excluding.
 
 The result is byte-for-byte identical to a full rebuild, and that is a property
 of the design rather than a hope. A file's symbol table depends on its own bytes
@@ -276,7 +313,8 @@ repo2graph github psf/requests -o out/requests --git-history 200
 
 Downloads to a temp directory, builds the map, tidies up, and writes an extra
 `agent/index.json` recording exactly which project and which commit it read. `gh`
-is an alias, and full web URLs work. Takes every `build` flag, plus:
+is an alias, and full web URLs work. Takes every `build` flag except `--scip`,
+`--incremental`, `--watch*` and `--neo4j-*` (each fetch is a fresh checkout), plus:
 
 | Flag | Default | What it does |
 | --- | --- | --- |
@@ -301,7 +339,7 @@ functions around each answer come along too.
 | `--index` | unset | Search this index; repeat it to search several repositories at once (replaces `-o`). Results are merged by rank, held to one budget, and each names its repository: `billing:invoice.py`, `[cite: billing:invoice.py:1-2]`. A missing index is skipped with a warning. Not with `--vectors`. |
 | `-k` | `8` | Pieces the text search starts with. At the default, spare budget adds more; any other value is exact. |
 | `--hops` | `1` | Steps to walk along the arrows. |
-| `--budget` | `24000` | Character budget for the **chunk text only**. |
+| `--budget` | `24000` | Character budget for the **chunk text only**. `0` means no budget. The top match is always returned, even when it alone is larger; it then carries `"over_budget": true` in `--format json` and a note goes to stderr. With several `--index`, the merged set holds the budget strictly instead: a repository's best match that does not fit is left out, and a note on stderr names the repository. |
 | `--retrieve-budget-chars` | — | Alias of `--budget` whose name says what it caps: retrieved chunk text, in characters. |
 | `--min-conf`, `--min-confidence` | off | Drop `CALLS` arrows below this confidence. |
 | `--format` | `text` | `text` or `json`. `--json` is the old spelling of `--format json`. |
@@ -311,7 +349,7 @@ functions around each answer come along too.
 | `--conditional-expansion` | off | **Retired no-op.** Measured worse than the default on 40 held-out lexical and 40 held-out structural questions; still parses so existing commands do not break, and emits a `retired_flag_ignored` warning when set. See [benchmarks/real/README.md](../benchmarks/real/README.md). |
 | `--vectors` / `--no-vectors` | off | `--vectors` fuses the index's dense vectors into the ranking (an error if they are missing or the model does not match); `--no-vectors` forces word matching only. Same meaning as on `rag`. |
 | `--embed-model` | the `embed` default | Model used to embed the query for `--vectors`; must match the index. |
-| `--embed-backend` | `sentence-transformers` | Which embedder embeds your question for `--vectors`. Must match the backend the index was embedded with. `static` is a model2vec table — no transformer forward pass, no torch — and needs the `rag-static` extra. The recorded model id is prefixed per backend, so an index embedded with one backend is refused by the other rather than silently fused. |
+| `--embed-backend` | the index's backend | Which embedder embeds your question for `--vectors`. Left out, the one the index was embedded with; given, it must match it. `static` is a model2vec table — no transformer forward pass, no torch — and needs the `rag-static` extra. The recorded model id is prefixed per backend, so an index embedded with one backend is refused by the other rather than silently fused. |
 | `--rerank` / `--rerank-model` | off / `cross-encoder/ms-marco-MiniLM-L-6-v2` | Re-order the top 50 candidates with a local cross-encoder before they are picked. Same meaning as on `rag`. |
 | `--store` | automatic | How the index is read. By default `query` and `rag` use `<index>/graph.sqlite` when it is current, reading only what the question needs, and otherwise load the whole index. `build` and `github` save that cache for larger indexes (not in CI). `sqlite` always uses it, building it on first use; `memory` never does. All three give byte-identical output. The database is a local cache: never published with the index, rebuilt when the artifacts change, and safe to delete. |
 
@@ -325,7 +363,7 @@ Picks the best matching pieces, follows the arrows out to their neighbours, and
 stamps every block with an exact citation header:
 
 ```
-### [cite: repo2graph/cli.py:22-28] `parse_formats` (CALLS out of cmd_build)
+### [cite: repo2graph/cli_common.py:289-296] `parse_formats` (CALLS out of cmd_build)
 def parse_formats(spec: str) -> set[str]:
 ...
 ```
@@ -345,7 +383,7 @@ repo2graph rag psf/requests "how are redirects followed"    # download, index, a
 
 | Flag | Default | What it does |
 | --- | --- | --- |
-| `-o`, `--out` | `.r2g` | Index folder to read, or to write when a target has to be indexed first. |
+| `-o`, `--out` | `.r2g`; `<target>/.r2g` for a source-folder target | Index folder to read, or to write when a target has to be indexed first. A source-folder target reuses its index while it is current; when stale, one `rag` built is rebuilt and one built by hand is used with a warning naming the refresh command. An `-o` holding another repository's index is refused. With no target, `rag` (and `query`) still warns on stderr when the index is stale, since its line numbers may have moved. |
 | `--index` | unset | Search this index; repeat it to search several repositories at once (replaces `-o`). Results are merged by rank, held to one budget, and each names its repository: `billing:invoice.py`, `[cite: billing:invoice.py:1-2]`. A missing index is skipped with a warning. Not with `--vectors`. |
 | `-k` | `8` | Pieces the text search starts with. |
 | `--hops` | `1` | Steps to walk along the arrows. |
@@ -358,13 +396,13 @@ repo2graph rag psf/requests "how are redirects followed"    # download, index, a
 | `--min-conf`, `--min-confidence` | `1.0` | Drop `CALLS` arrows the parser was less than this sure about. |
 | `--vectors` / `--no-vectors` | off | `--vectors` adds meaning-based search on top of the word matching. An error if the index has no vectors, the `rag` extra is missing, or the model does not match. Off unless you ask: turning it on loads a model and downloads ~90 MB the first time. An index that happens to carry vectors is not permission to go and fetch one. |
 | `--embed-model` | the `embed` default | Which sentence-transformers model embeds your question for `--vectors`. Must match the one the index was built with. Not `--model`. |
-| `--embed-backend` | `sentence-transformers` | Which embedder embeds your question for `--vectors`. Must match the backend the index was embedded with. `static` is a model2vec table — no transformer forward pass, no torch — and needs the `rag-static` extra. The recorded model id is prefixed per backend, so an index embedded with one backend is refused by the other rather than silently fused. |
+| `--embed-backend` | the index's backend | Which embedder embeds your question for `--vectors`. Left out, the one the index was embedded with; given, it must match it. `static` is a model2vec table — no transformer forward pass, no torch — and needs the `rag-static` extra. The recorded model id is prefixed per backend, so an index embedded with one backend is refused by the other rather than silently fused. |
 | `--rerank` | off | Re-order the top 50 candidates with a cross-encoder that reads your question and each chunk together, before the budget is spent; it breaks the near-ties word matching leaves. Runs locally and needs the `rag` extra (the model, ~90 MB, downloads on first use). If it cannot load or fails, you get the answer you would have got without it, plus one `rag_rerank_disabled` line on stderr saying why. |
 | `--rerank-model` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | Which sentence-transformers CrossEncoder `--rerank` uses. Append `@<commit>` to pin the revision. |
 | `--store` | automatic | How the index is read. By default `query` and `rag` use `<index>/graph.sqlite` when it is current, reading only what the question needs, and otherwise load the whole index. `build` and `github` save that cache for larger indexes (not in CI). `sqlite` always uses it, building it on first use; `memory` never does. All three give byte-identical output. The database is a local cache: never published with the index, rebuilt when the artifacts change, and safe to delete. |
 | `--no-expand` | off | Text search only, no arrow walking. |
 | `--expansion` | `rag-default` | Which arrows to walk. `navigation`: calls and imports, both ways. `impact-analysis`: callers, importers, subclasses and co-changed files (co-change links files, so use `--hops 2` or more from a function). `strict`: only edges the resolver was certain of, never git history. `rag-default` is the behaviour with no flag. |
-| `--edge-type` | preset's | Walk only this edge type (`CALLS`, `IMPORTS`, `INHERITS`, `DEFINES`, `CO_CHANGE`, `TESTS`). Repeatable; overrides the preset's types. Each neighbour's `why` says which edge admitted it. |
+| `--edge-type` | preset's | Walk only this edge type: `CALLS`, `CALLS_EXTERNAL`, `CONTAINS`, `DEFINES`, `IMPORTS`, `INHERITS`, `CO_CHANGE`, `TESTS`, or, on an index built with them, `READS`, `WRITES`, `REFERENCES`, `ROUTES_TO`, `INJECTS`, `MODELS`, `USES_FIXTURE`. Repeatable; overrides the preset's types. Each neighbour's `why` says which edge admitted it. |
 | `--format` | `markdown` | `markdown` for the pack, `json` for the pack plus its parts. |
 | `--answer` | off | Send the pack to an LLM and stream the answer. [See the warning](#answer-sends-your-code-elsewhere). |
 | `--model` | provider default | Override the best-effort default model, only with `--answer`. |
@@ -381,8 +419,8 @@ repo2graph rag psf/requests "how are redirects followed"    # download, index, a
 | `--secret-dir` | none | Custom directory name for secret directory matching (repeatable). |
 
 `--format json` gives you `markdown` plus `chunks`, `seeds`, `neighbors`,
-`truncated`, `budget_chars`, `used_chars`, `tokens_budget`, `tokens_used` and
-`query`, so a program can see what got left out (a compressed neighbour is
+`truncated`, `budget_chars`, `used_chars`, `tokens_budget`, `tokens_used`,
+`budget_unit` and `query`, so a program can see what got left out (a compressed neighbour is
 described under the examples below):
 
 ```bash
@@ -439,10 +477,11 @@ Three things worth knowing:
 - **Re-running it is cheap.** A chunk's vector is reused unless the chunk's own
   text changed, so a rebuild after editing one file re-embeds one file's chunks.
   The report says how many: `{"vectors": 412, "reused": 408, "embedded": 4, ...}`.
-- **Reading the vectors needs nothing.** `vectors.npy` is a plain NumPy file, but
-  repo2graph reads it with the standard library alone. A machine that only
-  *queries* a shipped index does not need the `rag` extra — only the machine that
-  *creates* the vectors does.
+- **Reading the vectors needs the embedder that made them.** `vectors.npy` is
+  read with the standard library alone, but `--vectors` embeds your *question*
+  with the same model, so a machine that only queries a shipped index still needs
+  the extra that built it: `rag` for the default backend, `rag-static` for
+  `--embed-backend static`.
 - **A model mismatch is refused, not papered over.** The model name and vector
   width are stored beside the vectors. `--vectors` stops with an error naming both
   sides rather than fusing two models' geometry into a plausible-looking wrong
@@ -474,7 +513,7 @@ was cut for size. The page is still deterministic: the same graph writes the sam
 bytes.
 
 `stats` prints `agent/stats.json` verbatim by default — that has always been the
-default, and `--json` is just an explicit way to ask for it. Pass `--format text`
+default, and `--json` is just an explicit way to ask for it (same as `--format json`). Pass `--format text`
 for a formatted summary of the same counts, covering:
 - **Calls resolution breakdown**: `calls_scoped` (resolved within class/file/imports), `calls_unique_global`, `calls_ambiguous`, `calls_untyped_receiver` (the subset of ambiguous calls that are builtin method names on an untyped receiver), and `calls_external`.
 - **Inheritance metrics**: `unresolved_bases` counting base classes that could not be mapped to an indexed class node.
@@ -487,7 +526,9 @@ This surprises people, so it is worth saying plainly. Both commands take
 `--budget`, and each means what its own job needs:
 
 - **`query --budget`** bounds the code itself: the sum of the `text` of the pieces
-  it hands back. Headers and formatting are not charged.
+  it hands back. Headers and formatting are not charged. One exception: the top
+  match is always returned, so a budget smaller than it gets that one piece,
+  marked `"over_budget": true`, with a note on stderr.
 - **`rag --budget`** bounds the finished markdown: the map on top, the `---`
   separator, every `### [cite: ...]` header and the blank lines between blocks all
   come out of the same budget.
@@ -517,8 +558,10 @@ be inferred from flag names:
 | `rendered_context_chars` | Characters actually rendered (`len(markdown)`); larger, because headers and the map count. |
 | `tokens_used` | Tokens of the rendered markdown, by `token_count_method`. |
 | `token_count_method` | `heuristic` (4 characters per token) unless you passed your own `count_tokens`. An estimate: dense code and CJK run higher. |
-| `budget_exhausted` | Something was cut to fit. |
-| `omitted_chunk_count` | Candidate chunks left out entirely. |
+| `truncated` | A seed, a graph neighbour or a map you asked for was cut or compressed to fit. Lower-ranked filler left out does not set it. |
+| `budget_exhausted` | Something was cut to fit: `truncated`, or any candidate left out (`omitted_chunk_count > 0`). |
+| `omitted_chunk_count` | Candidate chunks left out entirely, filler included. With several `--index`, also what each repository left out on its own, and what a dropped chunk was showing for its repository. A candidate already shown, as a copy of packed code or inside a packed class, is not counted. |
+| `budget_unit` | `tokens` when a token budget governed the pack (`budget_tokens`; 0 is unlimited), otherwise `characters`. |
 
 ## Conventions
 
@@ -537,6 +580,10 @@ others do:
 - **Lists are repeatable flags** (`--secret-keyword a --secret-keyword b`), except
   `--formats`, which takes one comma-separated value.
 - **A renamed flag keeps its old name** as an alias, so scripts do not break.
+- **The index is found like `.git`.** A command that only reads an index (`query`, `rag`,
+  `embed`, `map`, `stats`, `index-status`, `explain`) run from a subdirectory uses the nearest
+  `.r2g` above it when `-o` is not given. `index-status`, `stats`, `map` and `embed` also take
+  the index as a positional: `repo2graph index-status .r2g`. `build` writes where it is told.
 
 ## Environment variables
 
@@ -548,10 +595,11 @@ is the whole configuration surface.
 | --- | --- | --- |
 | `REPO2GRAPH_DEBUG` | unset | `1` re-raises unexpected internal errors instead of swallowing them. Same as `--debug`. |
 | `REPO2GRAPH_CACHE_DIR` | alongside the index | Moves the SQLite query cache out of the index directory. Set it when the index lives on a read-only or network volume. The path must be a usable directory — a file standing where a directory must go is a hard error naming the variable, not a silent fallback. |
-| `REPO2GRAPH_NO_RUST` | unset | `1` ignores the optional native extension and uses the pure-Python paths. |
 | `NEO4J_USER` / `NEO4J_PASSWORD` | `neo4j` / unset | Credentials for `build --neo4j-uri`. |
 | `REPO2GRAPH_MCP_AUTH_TOKEN` | unset | Bearer token for the MCP SSE transport, equivalent to `--auth-token`. See [docs/mcp.md](mcp.md). |
-| `REPO2GRAPH_ALLOW_INSECURE_OLLAMA` | unset | **A security control, not a convenience.** `1` disables the SSRF guard on `OLLAMA_HOST`, allowing `rag --answer` to post your code pack to a loopback, link-local, private-range or otherwise blocked address. Set it only when such a host is genuinely your own Ollama server. Leaving it unset is what keeps a crafted `OLLAMA_HOST` from turning `--answer` into a request against your internal network. |
+| `REPO2GRAPH_ALLOW_INSECURE_OLLAMA` | unset | **A security control, not a convenience.** The guard on `OLLAMA_HOST` refuses cloud instance-metadata, link-local, multicast, unspecified and reserved addresses; loopback and private-range (LAN) hosts are allowed without it. `1` lifts the refusal, allowing `rag --answer` to post your code pack to one of those blocked addresses. Set it only when such a host is genuinely your own Ollama server. Leaving it unset is what keeps a crafted `OLLAMA_HOST` from turning `--answer` into a request against your internal network. |
+| `GITHUB_STEP_SUMMARY` | unset | File `diff --github-step-summary` appends its card to; set by GitHub Actions. |
+| `CI` | unset | When set, `build` and `github` do not save the `graph.sqlite` query cache. |
 | `OLLAMA_HOST` | unset | Where `rag --answer --provider ollama` sends the pack; it is that provider's required credential slot, so there is no default. Must be an `http(s)` URL or `host:port` (a schemeless `127.0.0.1:11434` is accepted and gets `http://`). Plain HTTP to a non-loopback host warns: the code and the answer cross the network unencrypted. |
 | `GITHUB_SERVER_URL` | `https://github.com` | The GitHub host `repo2graph github` and GitHub-spec targets clone from, for GitHub Enterprise. Also scopes which host the token header is attached to, so a token is not sent to github.com when you are pointed at an Enterprise server. |
 | `GITHUB_TOKEN` / `GH_TOKEN` | unset | Credentials for cloning a private repository. Passed to git through `GIT_CONFIG_*` for the configured server only, never written to disk. |
@@ -621,7 +669,9 @@ LLM provider over HTTPS, and streams the grounded answer back to stdout.
 - **Every request is bounded.** 30 s to connect, 300 s between bytes, 600 s and
   8 MiB for the whole stream, 200,000 characters of answer text. A bound that cuts
   an answer short says so on stderr and makes `rag` exit with status 3, so a
-  script cannot mistake a partial answer for a whole one. Provider error bodies
+  script cannot mistake a partial answer for a whole one. The same holds when the
+  provider stops at its own length limit or a filter, sends an error part-way,
+  or the stream ends without saying the answer is finished. Provider error bodies
   are echoed with the key and anything secret-shaped redacted.
 - **Zero SDKs.** All four providers are spoken to with the standard library's
   `urllib`. Nothing extra to install, and nothing extra with an opinion about your
@@ -712,7 +762,7 @@ Example JSON output:
 | `--base-commit COMMIT` | none | Git base commit or ref (e.g. `origin/main`, `HEAD~1`) to diff against |
 | `--pr-mode` | off | Enable PR blast-radius and affected-test analysis mode |
 | `--affected-tests` | off | Output the minimal covering set of test files for the diff |
-| `--affected-tests-max-hops N` | `4` | Reverse-call hops to walk. If the walk is still expanding at the limit the result is marked incomplete rather than returned as if it were whole |
+| `--affected-tests-max-hops N` | `100` | Reverse-call hops to walk. If the walk is still expanding at the limit the result is marked incomplete rather than returned as if it were whole |
 | `--affected-tests-min-confidence F` | `0.0` | Drop `CALLS` edges below this confidence. `0.0` keeps every edge, which is the safe default; raising it narrows the run but can miss a test reached only through an ambiguous call |
 | `--affected-tests-follow-shadowed-builtins` | off | Keep `CALLS` edges into a symbol that shadows a builtin. Off because the call almost always went to the builtin, and following them selects every test that calls e.g. `len()`; turn it on if your code really does define and call its own. Skipped edges are counted in `shadowed_builtin_skipped` and mark the result incomplete, so you can tell when this would have mattered |
 | `--github-step-summary` | off | Append an executive blast-radius card to `$GITHUB_STEP_SUMMARY` |
@@ -738,6 +788,60 @@ and `--affected-tests` warns on stderr while leaving stdout the bare file list
 you are parsing. Treat `truncated` as "run the full suite" — the subset is a
 speed-up, not a correctness boundary.
 
+Besides the hop limit, `truncated` is set (with a reason in `incomplete_reason`,
+reasons joined by `; `) in cases such as these (the list is not exhaustive; custom jest/vitest
+test patterns, module-level values holding an edited function, Rust in-source tests and
+deleted definitions carry their own reasons too):
+
+- **The index is older than the working tree** (`--base-commit`): changed lines are matched to
+  the index's symbols, so an added function lies outside every one of them. A warning on stderr
+  names the refresh command; build the index on the code under test first.
+- **No diff source was given** — no `--base-commit` and no `FROM`/`TO` pair. An
+  empty list then means "nothing was compared", not "no test is affected".
+- **A changed file is not indexed code** — a doc, data or config file (also one
+  under `tests/`), or one the build excluded. Nothing in the graph links it to
+  the tests that read it.
+  Files that are indexed but have no tests do not set it, nor do deleted files
+  (they carry their own reason).
+- **The index's own build was cut** — the manifest records `limits_hit` or
+  `incomplete` (for example `files_dropped_over_max_files` from `--max-files`),
+  or `stats.json` counts `skipped_parse_timeout` / `skipped_parse_crash`. Code the
+  build left out has no callers or tests to walk.
+- **Two indexes are compared and either lacks `index.state.json`.** With
+  `FROM`/`TO`, a body-only edit (`x + 1` to `x + 2`) changes no node or edge;
+  it is found by comparing the per-file sha256 each build records there.
+- **Runner config the graph cannot follow.** A `pytest_plugins` value that is not a literal,
+  a jest/vitest setup file that cannot be read, or a jest `modulePaths` / `moduleDirectories` /
+  `roots` or vite `resolve.alias` with an import left unresolved. Where the config says which
+  tests are affected they are selected: all tests in scope of a changed `pytest_plugins` / `-p`
+  module or setup file (never the setup file itself), and `--doctest-glob` documents importing
+  a changed module.
+  Any other repo file a runner config references (jest/vitest/vite, Playwright, Cypress, mocha,
+  karma, `angular.json` test options, `package.json` test scripts, PHPUnit `bootstrap`,
+  `DJANGO_SETTINGS_MODULE`, CRA `src/setupTests.*`, Angular `src/test.ts`) selects every test under
+  that config's folder when it changes or imports a change. PHPUnit `suffix`, mocha `spec` and
+  Playwright `testMatch` patterns are applied (flagged when one cannot be), and a unittest
+  `load_tests` that reaches the change is flagged.
+- **A build left files out.** With `FROM`/`TO`, neither index hashed a skipped file (binary,
+  vendor, secret, dotfile, over the size limit, or cut by `--include`/`--exclude`), so an edit
+  to one cannot be seen. In both modes, test files cut by those filters are reported.
+
+A change outside every symbol (a constant, an import) is a change to the whole
+module: every symbol in the file is treated as changed, and so is every symbol of
+the non-test files that import it (through re-exporting `__init__.py` / `index.js`
+files). JS/TS tests that load code with CommonJS `require('./x')` are linked to
+it like an `import`, and so is an import through a `paths` alias (`@/lib/x`) of the importing
+package's `tsconfig.json` or `jsconfig.json`, or the repository's root one, read through its
+`extends` and `references` chain and an Nx `tsconfig.base.json`. An alias still left unresolved is
+matched by path suffix, and the selection is flagged incomplete. An index of a subdirectory of the
+git repository reads the diff relative to that subdirectory. A reached `conftest.py` hook or helper (not a
+fixture) sets `truncated`: it can apply to every test under its directory.
+
+A call with more candidates than `--max-call-candidates` keeps edges to only
+some of them. When a changed method shares the name of such a capped call, the
+call's callers (and their tests) are selected too, rather than lost with the
+dropped edge.
+
 **The fixture-injection gap.** A pytest test that reaches your code only through
 *fixture injection* — it declares a `conftest.py` fixture as a parameter and
 never calls it by name — has no call edge to follow, because nothing in the
@@ -761,7 +865,7 @@ treat a non-empty `conftests_reached` with `truncated: true` as "run the full su
 ## `index-status` — is this index current, and what is in it?
 
 ```bash
-repo2graph index-status [-o DIR] [-r REPO] [--json] [--check]
+repo2graph index-status [INDEX | -o DIR] [-r REPO] [--json] [--check]
 ```
 
 Joins `manifest.json`, `stats.json` and the working tree into one report:
@@ -785,6 +889,25 @@ the index's size on disk, and whether the tree has moved since the build.
 Freshness is `current`, `stale`, or `unknown` — the last meaning nothing
 could be checked (no `index.state.json`, not a git checkout, or past the
 50,000-file scan bound), which is deliberately not reported as staleness.
+
+A file counts as modified when it changed after the build started reading
+sources (recorded in the index's `local.json`) and its sha256 no longer matches,
+so a later `map` or `embed` rewriting the manifest hides nothing. A HEAD that
+moved counts only when a changed path inside the indexed directory no longer
+matches what was indexed: committing edits the index already holds, or changing
+a sibling directory of a subdirectory index, is not staleness. A build capped by
+`--max-files` / `--max-bytes` records its caps, and the check applies them
+again, so the files it cut are not "added". The refresh hint is a template:
+re-run the original build command, every filter and limit flag kept, with
+`--incremental` added.
+
+A build that hit a limit (`--max-nodes`, `--max-edges`, `--max-files` and the
+like) is marked `[INCOMPLETE]` in the header, with the limits on a `complete`
+line; `--json` has them as `index.incomplete` and `index.limits_hit`. Files
+whose parse timed out or crashed keep their file node but no symbols; they are
+counted under Parsing (`parsing.files_parse_timeout`,
+`parsing.files_parse_crash`). Neither changes `--check`, which gates freshness
+only.
 
 Related: `stats` reports retrieval *quality* (call-resolution tiers,
 unresolved imports); `doctor` reports whether anything is *broken*. Full
@@ -819,8 +942,6 @@ can tell two entries apart without learning what they are.
 The commit sha *is* included: it makes a wrong edge reproducible against a
 public repo and reveals nothing a private repo's own history does not.
 
-Full contents and the reasoning: **[below](#bug-report--a-bundle-that-is-safe-to-paste-into-a-public-issue)**.
-
 ## `doctor` — diagnose the environment and artifacts
 
 ```bash
@@ -848,11 +969,7 @@ Inspects the runtime environment and, if one is present, the index's artifacts.
   failures only as "server failed to start" or an empty tool list, so this is the
   one place they are legible. A missing SDK is a warning, not a failure: the CLI
   and the Action never import it. It does **not** read your client's
-  configuration files; those belong to other tools and `doctor --json` is meant
-  to be safe to paste into a bug report.
-- **Rust Core**: reports whether the optional native PyO3 Rust extension
-  (`repo2graph._rust`) is active for parallel discovery, hashing, BM25 indexing,
-  and hidden-Unicode scanning, or whether the pure-Python fallback is in use.
+  configuration files; those belong to other tools.
 - **Permissions**: verifies the target directory can be created and written to,
   cleaning up anything it had to create to find out.
 
@@ -868,15 +985,18 @@ owns that answer, so the two cannot drift into disagreeing. See
 
 Pass `--json` for machine-readable output suitable for CI or automation.
 Exits `0` when every check passes or only warns, `1` when a check fails
-outright — so `repo2graph doctor . --json` is safe to attach to a bug report
-and safe to gate a pipeline on.
+outright, so it is safe to gate a pipeline on. Its output holds absolute
+paths (your user name among them): for a public issue, attach
+[`bug-report`](#bug-report--a-bundle-that-is-safe-to-paste-into-a-public-issue)
+instead, which strips them.
 
 ## `explain-path` — explain file inclusion or exclusion
 
 ```bash
 repo2graph explain-path <path> [-r REPO] [-o OUT] [--include GLOB] [--exclude GLOB]
-                         [--exclude-group NAME] [--include-vendor] [--include-secrets]
-                         [--json]
+                         [--exclude-group NAME] [--exclude-dir NAME] [--include-vendor]
+                         [--include-secrets] [--secret-keyword KEYWORD] [--secret-dir DIR]
+                         [--max-file-mb MB] [--chunk-large-files] [--json]
 ```
 
 Evaluates one path against the same rules `build`'s discovery uses, and reports
@@ -884,14 +1004,16 @@ the single rule that decided it — not a trace of every rule that was checked.
 `<path>` is relative to `-r`/`--repo` (default: the current directory) or
 absolute; `--include`/`--exclude` are each repeatable, one glob per occurrence.
 `-o`/`--out` (default `.r2g`, resolved exactly as `build`'s) names the output
-directory a build would write to: discovery never indexes it, nor any directory
-holding a repo2graph `agent/manifest.json` (an earlier build's index), and
+directory a build would write to: discovery never indexes it, nor the files a build
+writes into any directory holding a repo2graph `agent/manifest.json` next to its
+`nodes.jsonl` or `chunks.jsonl` (an earlier build's index; other files there are
+indexed), and
 `explain-path` reports those as `output_dir` / `index_dir` at step 2 — so
 `explain-path .r2g/agent/nodes.jsonl` says EXCLUDED, as the build behaves. It
-never opens the index. It also takes no size flags, so it cannot explain a build that used them: the size check
-below is evaluated against the 1.5 MB `--max-file-mb` default with
-`--chunk-large-files` off, whatever the build was actually run with, unless the
-repo's [config file](#config-file) sets them. A decision made by a config-file
+never opens the index, so it does not know the flags the build was run with:
+pass the same `--max-file-mb` and `--chunk-large-files` (default 1.5 MB, off)
+for the size check below to match that build, unless the repo's
+[config file](#config-file) sets them. A decision made by a config-file
 setting names that file in `reason` and in an extra `source` field.
 
 ```bash
@@ -915,6 +1037,13 @@ Reason:          Path component '.git' is in excluded dot-directory filter (DEFA
 `--json` returns the same facts as data: `path`, `relative_path`, `included`,
 `rule`, `reason`, `precedence_step`.
 
+A path that does not exist yet is still judged by every rule that reads only its
+name — skip directories, `.gitignore`, secrets, `--include`/`--exclude` — so
+"would `.env` be excluded?" has an answer: the rule that would exclude it, with
+`exists: false`, or `not_found` with `would_include: true` when none would. A
+directory is reported as `non_regular_file` with `directory: true` once no
+skip-directory or `.gitignore` rule excludes it; its files are judged one by one.
+
 ### Precedence order
 
 `explain_path` (`repo2graph/discovery.py`, still importable from
@@ -923,7 +1052,7 @@ Reason:          Path component '.git' is in excluded dot-directory filter (DEFA
 | Step | Rule | What it means |
 | --- | --- | --- |
 | 0 | `outside_root` | The path resolves outside `-r`/`--repo`. |
-| 1 | `not_found` | The path does not exist on disk. |
+| 1 | `not_found` | The path does not exist on disk, and no name-based rule below would exclude it. |
 | 1 | `undecodable_path` | The relative path is not encodable as UTF-8, so no JSONL, overview or HTML writer downstream can emit it. |
 | 1 | `unsafe_path` | The relative path holds a control, line-separator or hidden character, which would forge structure wherever the path is printed — a newline starts a fake `[cite: ...]` header in a pack. |
 | 2 | `skip_dir` | A path component is a dot-directory, or is in `DEFAULT_SKIP_DIRS` / `--exclude-dir` (`vendor/` only counts here when `--include-vendor` is off). |
@@ -945,7 +1074,13 @@ Two of the step-1 rules are the checks `discover` counts during a build:
 a path `explain-path` reports as `undecodable_path` is counted as
 `skipped_undecodable_path` in `stats.json`, and `unsafe_path` as
 `skipped_unsafe_path`. `not_found` has no counter — a path that does not exist
-is never walked in the first place.
+is never walked in the first place. A `non_regular_file` that discovery lists
+(a tracked symlink, or a submodule's entry) is counted as `skipped_not_regular`,
+and in a directory walk outside git each directory that cannot be listed is
+counted as `skipped_unreadable_dir`, and each vendor or build directory pruned by
+name (`node_modules`, `build`, `dist`, ...) as `skipped_vendor_dir` (directories,
+not the files inside them). A tracked file deleted from the working tree is not
+a candidate, so it is not counted as unreadable.
 
 
 ## `explain` — graph and retrieval inspection
@@ -964,8 +1099,12 @@ repo2graph explain retrieval "how does authentication work" -o .r2g -k 8 --hops 
 ```
 
 All explain subcommands support `--json` for machine-readable output. `explain
-retrieval` defaults to `-k 8`, the same as `rag` and `query`, so it traces the
-retrieval they actually run; `--min-conf` is accepted as an alias of
+node` and `explain edge` take an id, or a name as `query` prints it (`Runner.run`,
+`src/main.py::Runner.run`); a name that means several nodes lists them. `explain
+retrieval` defaults to `-k 8`, the same as `query`, and traces the retrieval
+`query` runs. `rag` re-ranks its seeds after that (tests and large containers
+are demoted, answerable blocks raised), so for a `rag` pack read the `seeds` list of
+`rag --format json` instead; `--min-conf` is accepted as an alias of
 `--min-confidence`. Like `rag` and `query`, `explain retrieval` leaves
 secret-looking paths (`.env`, keys, credentials) out of the trace -- they are
 neither listed as candidates, walked to, nor retrieved, and the text report
@@ -975,7 +1114,9 @@ counts how many were hidden. `--include-secrets` opts back in;
 
 ## `completion` — shell tab completion
 
-Prints shell completion configuration for `bash`, `zsh`, or `fish`.
+Prints shell completion configuration for `bash`, `zsh`, `fish` or `powershell`
+(PowerShell needs argcomplete 3.3 or newer). It warns on stderr when `argcomplete`
+is not installed, since the script then does nothing.
 Tab completion relies on `argcomplete`, available via the `completion` extra:
 
 ```bash
@@ -1001,13 +1142,18 @@ eval "$(repo2graph completion zsh)"
 repo2graph completion fish | source
 ```
 
+**PowerShell** (add the line to `$PROFILE` to keep it):
+```powershell
+repo2graph completion powershell | Out-String | Invoke-Expression
+```
+
 ## In CI: the GitHub Action
 
 repo2graph is published on the GitHub Marketplace, so it is one step in any
 workflow.
 
 ```yaml
-- uses: actions/checkout@v4
+- uses: actions/checkout@v7
   with: { fetch-depth: 0 }   # full history, so CO_CHANGE edges are meaningful
 - uses: Srinivasan-78/repo2graph@v5
   with:
@@ -1056,8 +1202,8 @@ the step.
 | `path` | `.` | Folder in the workspace to map, used when `repo` is blank. |
 | `ref` | `""` | Branch or tag to map, used with `repo`. Blank means the default branch. |
 | `out` | `.r2g` | Where the map is written. |
-| `formats` | `jsonl,graphml,cypher,overview,html` | Which files to write. Drop the ones you do not need to save time. |
-| `git-history` | `0` | Commits to read for `CO_CHANGE` arrows. `0` skips it. Needs `fetch-depth: 0`. |
+| `formats` | `jsonl,overview,html` | Which files to write. Add `graphml` or `cypher` to export the graph to Gephi or Neo4j. |
+| `git-history` | `""` | Commits to read for `CO_CHANGE` arrows. `0` skips it. Blank takes `git-history` from the [config file](#config-file), else `0`. Needs `fetch-depth: 0`. |
 | `include` | `""` | Space-separated globs to keep, e.g. `"src/**"`. |
 | `exclude` | `""` | Space-separated globs to skip, e.g. `"**/test/** vendor/**"`. |
 | `query` | `""` | Also pack a cited GraphRAG context for this question. Blank skips it. |
@@ -1077,10 +1223,10 @@ the step.
 | `token` | `""` | Token that can read `repo` when the target is private. Note: cross-repo indexing stores the target repository's graph and chunk excerpts in the caller's workflow artifacts. |
 | `version` | `""` | pip spec to install repo2graph from, e.g. `repo2graph==5.3.0`. Blank installs the action checkout you pinned with `uses:`, which is what every run did before. |
 | `include-secrets` | `false` | Set to `true` to index secret/credential files. By default, sensitive files (.env, keys, certs) are excluded. |
-| `secret-policy` | `redact-match` | Policy for inline content secrets: `redact-match`, `exclude-file`, `warn-only`, `off`. |
-| `incremental` | `false` | Set to `true` to enable incremental graph builds using the parse cache. |
+| `secret-policy` | `""` | Policy for inline content secrets: `redact-match`, `exclude-file`, `warn-only`, `off`. Blank means `redact-match`: a [config file](#config-file) cannot weaken it, only tighten it to `exclude-file`. With `repo`, blank is always `redact-match`. |
+| `incremental` | `false` | Set to `true` to enable incremental graph builds using the parse cache. Ignored, with a notice, when `repo` is set. |
 | `parse-policy` | `best-effort` | Policy for AST parse errors: `best-effort`, `warn`, `strict`. |
-| `max-call-candidates` | `5` | Maximum call edge candidates to retain per ambiguous call site. |
+| `max-call-candidates` | `""` | Maximum call edge candidates to retain per ambiguous call site. Blank takes `max-call-candidates` from the [config file](#config-file), else `5`. |
 | `max-chunks` | `""` | Maximum chunks to build (`0` or blank = no limit). |
 | `max-nodes` | `""` | Maximum graph nodes to retain (`0` or blank = no limit). |
 | `max-total-bytes` | `""` | Maximum total source bytes to index (`0` or blank = no limit). |
@@ -1090,6 +1236,11 @@ the step.
 | `secret-dirs` | `""` | Additional directory names to exclude as secret path (space- or newline-separated). |
 | `pr-summary` | `true` | On a `pull_request` run, add the changed symbols, their callers and the tests that reach them to the job summary. |
 | `smoke-check` | `true` | Fail build if discovery is not `git` or symbol count is 0 (`true` or `false`). |
+
+An input you set is passed to the CLI even when it is the default, so it beats the
+[config file](#config-file). A blank one leaves the config file, then the CLI default, in
+charge, except `secret-policy` (above). `limit-policy` and `parse-policy` have no config-file
+key and are always passed.
 
 ### Pinning the package instead of the checkout
 
@@ -1157,7 +1308,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: Srinivasan-78/repo2graph@v5
         with:
           commit-branch: graph  # DANGEROUS: untrusted code can trigger branch push
@@ -1176,7 +1327,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: Srinivasan-78/repo2graph@v5
         with:
           artifact-name: pr-graph
@@ -1242,7 +1393,7 @@ jobs:
   index:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - uses: Srinivasan-78/repo2graph@v5

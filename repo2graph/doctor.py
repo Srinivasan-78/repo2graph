@@ -11,15 +11,19 @@ from __future__ import annotations
 import hashlib
 import json
 import locale
+import os
 import platform
 import re
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from . import safeio
 
 
 @dataclass
@@ -352,12 +356,56 @@ def check_mcp_server() -> CheckResult:
             ),
         )
 
+    broken = _foreign_launcher_error(launcher) if launcher else None
+    if broken:
+        return CheckResult(
+            name,
+            "warn",
+            f"mcp {installed} is fine, but the `repo2graph-mcp` on PATH is another install "
+            f"that does not start: {broken}",
+            details=details,
+            remediation=(
+                f"Remove or upgrade the stale install at {launcher}, or put "
+                f"{sysconfig.get_path('scripts')} first on PATH."
+            ),
+        )
+
     return CheckResult(
         name,
         "ok",
         f"mcp {installed} satisfies {SDK_SPEC}",
         details=details,
     )
+
+
+def _foreign_launcher_error(launcher: str) -> str | None:
+    """Why a `repo2graph-mcp` from outside this install fails `--help`, or None.
+
+    One beside this interpreter is this install and is not run (its import
+    cost is seconds); another one may be a stale global install whose entry
+    point no longer imports.
+    """
+    here = {
+        os.path.normcase(str(Path(d).resolve()))
+        for d in (sysconfig.get_path("scripts"), Path(sys.executable).parent)
+    }
+    if os.path.normcase(str(Path(launcher).resolve().parent)) in here:
+        return None
+    try:
+        proc = subprocess.run(
+            [launcher, "--help"],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        return None  # slow is not broken
+    except OSError as exc:
+        return str(exc)
+    if proc.returncode == 0:
+        return None
+    lines = proc.stderr.decode("utf8", "replace").strip().splitlines()
+    return lines[-1] if lines else f"exit code {proc.returncode}"
 
 
 def check_permissions(path: Path | str) -> CheckResult:
@@ -434,25 +482,6 @@ def check_artifact_integrity(path: Path | str) -> CheckResult:
         )
 
 
-def check_rust_core() -> CheckResult:
-    """Check whether the optional native Rust core (`repo2graph._rust`) is active."""
-    from ._native import get_rust_core
-
-    rust = get_rust_core()
-    if rust is not None:
-        return CheckResult(
-            "Rust Core",
-            "ok",
-            "Native Rust core active (parallel discovery, hashing, BM25, unicode scan)",
-        )
-    return CheckResult(
-        "Rust Core",
-        "ok",
-        "Using pure-Python fallback (native Rust extension not built or disabled)",
-        details=["Build with: cargo build --manifest-path rust-scanner/Cargo.toml --release --lib"],
-    )
-
-
 def run_doctor(path: str | Path = ".") -> DoctorReport:
     """Execute diagnostic checks against the specified environment and path."""
     target_path = Path(path).resolve()
@@ -463,8 +492,17 @@ def run_doctor(path: str | Path = ".") -> DoctorReport:
     report.checks.append(check_git(target_path))
     report.checks.append(check_tree_sitter())
     report.checks.append(check_mcp_server())
-    report.checks.append(check_rust_core())
-    report.checks.append(check_permissions(target_path))
+    # check_permissions creates what is missing, so a typo'd path would pass it.
+    report.checks.append(
+        check_permissions(target_path)
+        if target_path.exists()
+        else CheckResult(
+            "Permissions",
+            "fail",
+            f"{target_path} does not exist",
+            remediation="Check the path passed to `repo2graph doctor`.",
+        )
+    )
     report.checks.append(check_artifact_integrity(target_path))
     return report
 
@@ -650,8 +688,8 @@ def _edge_quality(out: Path) -> dict[str, Any]:
                 if not line.strip():
                     continue
                 try:
-                    e = json.loads(line)
-                except (json.JSONDecodeError, RecursionError):
+                    e = safeio.loads(line)
+                except ValueError:
                     continue  # a damaged (or absurdly nested) record is not the report's end
                 if not isinstance(e, dict):
                     continue

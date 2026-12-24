@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from repo2graph import discovery
 from repo2graph.chunks import iter_chunks
 from repo2graph.cli import main
 from repo2graph.export import dump_all
@@ -113,8 +114,8 @@ def test_serial_and_parallel_builds_agree(sample_repo, tmp_path, monkeypatch):
     assert _digests(serial) == _digests(parallel), "parallel parsing reordered the artifacts"
 
 
-def _reversed_walk(top, *a, **kw):
-    """os.walk with every directory listing reversed.
+def _reversed_walk(top, unlisted):
+    """The discovery walk with every directory listing reversed.
 
     This stands in for "the same tree on a different filesystem". A
     same-machine A/B cannot see an enumeration-order bug at all: NTFS returns
@@ -122,12 +123,12 @@ def _reversed_walk(top, *a, **kw):
     to coincide, and every assertion passes while the bug is live. ext4 with
     dir_index returns hash order, which does not coincide.
     """
-    for dirpath, dirnames, filenames in _REAL_WALK(top, *a, **kw):
+    for dirpath, dirnames, filenames in _REAL_WALK(top, unlisted):
         dirnames.sort(reverse=True)
         yield dirpath, dirnames, sorted(filenames, reverse=True)
 
 
-_REAL_WALK = os.walk
+_REAL_WALK = discovery._walk
 
 
 def test_filesystem_enumeration_order_does_not_change_the_index(sample_repo, tmp_path, monkeypatch):
@@ -140,7 +141,7 @@ def test_filesystem_enumeration_order_does_not_change_the_index(sample_repo, tmp
     """
     digests = {}
     for label, walker in (("forward", _REAL_WALK), ("reversed", _reversed_walk)):
-        monkeypatch.setattr(os, "walk", walker)
+        monkeypatch.setattr(discovery, "_walk", walker)
         g = build(sample_repo, config=BuildConfig(), jobs=1)
         monkeypatch.undo()
         out = tmp_path / label
@@ -245,7 +246,7 @@ def test_manifest_is_identical_apart_from_the_two_provenance_fields(sample_repo,
 
 
 def test_max_files_truncation_is_deterministic(sample_repo, tmp_path, monkeypatch):
-    """`--max-files N` takes the first N in discovery order.
+    """`--max-files N` takes the first N source files in discovery order.
 
     Unsorted discovery made this actively dangerous rather than merely
     untidy: which files landed in a truncated index depended on the
@@ -275,7 +276,8 @@ def test_max_files_truncation_is_deterministic(sample_repo, tmp_path, monkeypatc
     )
     # Hand-derived from the fixture: sorted discovery order puts README.md
     # first, then app/alpha.py, then app/beta.py.
-    assert forward == ["README.md", "app/alpha.py", "app/beta.py"], forward
+    # Source files first, then path order: README.md is not code.
+    assert forward == ["app/alpha.py", "app/beta.py", "app/sub/zeta.py"], forward
 
 
 # --------------------------------------------------------------------------

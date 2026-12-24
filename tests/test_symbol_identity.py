@@ -427,13 +427,13 @@ def test_kotlin_functions_are_symbols_with_their_own_calls(tmp_path: Path):
     got = {s.qualname: (s.kind, s.calls) for s in pf.symbols}
     assert got == {
         "A": ("class", []),
-        "A.run": ("function", ["helper"]),
+        "A.run": ("method", ["helper"]),
         # the companion is transparent: `A.make()` is how Kotlin calls it
-        "A.make": ("function", ["A"]),
+        "A.make": ("method", ["A"]),
         "I": ("interface", []),
-        "I.x": ("function", []),
+        "I.x": ("method", []),
         "O": ("object", []),
-        "O.go": ("function", ["helper"]),
+        "O.go": ("method", ["helper"]),
         "String.ext": ("function", []),
         "helper": ("function", []),
     }

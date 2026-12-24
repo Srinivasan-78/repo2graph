@@ -21,7 +21,7 @@
         {
           "type": "named",
           "name": "--from",
-          "value": "repo2graph[mcp]",
+          "value": "repo2graph[mcp]==5.3.0",
           "description": "The MCP server lives behind the `mcp` extra: the CLI and the GitHub Action never import the SDK, so it is not a runtime dependency of the base package."
         },
         {

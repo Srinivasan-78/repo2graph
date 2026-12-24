@@ -12,7 +12,7 @@ the same artifacts.
 > **Note**: Stdio mode is the primary transport for local AI developer tooling.
 > Stdio mode has no listening socket.
 
-> **Note**: `repo2graph-mcp` needs the `mcp` SDK (`mcp>=2.0,<3.0`), which ships as
+> **Note**: `repo2graph-mcp` needs the `mcp` SDK (`mcp>=2.3.0,<3.0`), which ships as
 > an optional extra: `pip install "repo2graph[mcp]"`. The CLI, the Action and the
 > Python API never import it. **1.x is not supported** (#407): it hangs on the
 > server's first tool call. `repo2graph-mcp` checks the installed version at
@@ -55,12 +55,12 @@ built here, which only that user can read, and without it the next container ref
 same reason an index built outside Docker is refused inside it, and the reverse: delete `.r2g` when
 you switch.
 
-The extra pins `mcp>=2.0,<3.0`. `serve()` speaks only the 2.x `Server`
+The extra pins `mcp>=2.3.0,<3.0`. `serve()` speaks only the 2.x `Server`
 registration API (`on_list_tools=`/`on_call_tool=`) -- the earlier 1.x
 decorator API (`@server.list_tools()`/`@server.call_tool()`) is not supported:
 under mcp 1.30.0 the server hung on the very first `tools/call` (#407), and
 that path was never exercised by CI, which always resolved 2.x fresh from
-PyPI. If what is installed is not `mcp>=2.0,<3.0`, `repo2graph-mcp` names the
+PyPI. If what is installed is not `mcp>=2.3.0,<3.0`, `repo2graph-mcp` names the
 installed version and what to install instead at startup, rather than hanging
 or raising a bare traceback.
 
@@ -77,9 +77,12 @@ repo2graph-mcp /path/to/project      # no prior `repo2graph build` needed
 The build happens on that first call rather than at startup on purpose. A client
 spawns the server and waits for the `initialize` response, so blocking the
 handshake for the minute a large repo takes to parse makes the server look dead.
-Doing it on first call keeps the handshake instant, and the index is written to
-disk either way — so even if that one slow call times out in your client, the
-work is not lost and retrying is instant.
+Doing it on first call keeps the handshake from waiting on a build, and the index
+is written to disk either way — so even if that one slow call times out in your
+client, the work is not lost and retrying is fast. The handshake itself is not
+free: importing the `mcp` SDK takes about a second on its own (1.0-1.4 s
+measured on Windows with mcp 2.4, warm disk cache; a cold first start is slower),
+before the server can answer `initialize`.
 
 Build ahead of time if you would rather the first question be fast:
 
@@ -95,8 +98,9 @@ pip install "repo2graph[rag]"
 repo2graph embed -o /path/to/project/.r2g
 ```
 
-Auto-build writes only what the tools read — `chunks.jsonl`, `nodes.jsonl`,
-`edges.jsonl` and `overview.md`. It skips `graph.html`, `graph.graphml` and
+Auto-build writes only what the tools read — under `.r2g/agent/`, `chunks.jsonl`,
+`nodes.jsonl`, `edges.jsonl`, `overview.md`, `stats.json` and `manifest.json`
+(plus the BM25 index and build state beside them). It skips `graph.html`, `graph.graphml` and
 `graph.cypher`, which cost real time and which no tool reads. Run
 `repo2graph build` yourself if you want the picture too.
 
@@ -106,7 +110,7 @@ Auto-build writes only what the tools read — `chunks.jsonl`, `nodes.jsonl`,
 exist, and the server exits at startup naming the command that creates one.
 
 ```
-error: no repo2graph index found at '.r2g'. Build one first with: repo2graph build <path> -o .r2g
+error: no repo2graph index found at '/path/to/project/.r2g'. Build one first with: repo2graph build "/path/to/project" -o "/path/to/project/.r2g"
 ```
 
 ### Which directory gets indexed
@@ -161,6 +165,25 @@ On Windows use a forward-slash path: `"C:/path/to/project"`.
 
 Same block, in your workspace or global `.cursor/mcp.json`.
 
+### OpenAI Codex CLI
+
+Add this table to `~/.codex/config.toml` or, for one trusted project, to
+`.codex/config.toml` in that project. Replace `/path/to/project` with the
+absolute path to the repository you want to query. See the
+[Codex MCP guide](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
+for configuration scope and [stdio options](https://learn.chatgpt.com/docs/config-file/config-reference).
+
+```toml
+[mcp_servers.repo2graph]
+command = "uvx"
+args = ["--from", "repo2graph[mcp]", "repo2graph-mcp", "/path/to/project"]
+```
+
+Run `codex mcp get repo2graph` to check the command and path. Start a new
+Codex session and ask, for example, “Use repo2graph's `repo_search` to find
+where the CLI parses its arguments.” The [first tool call](#the-index-builds-itself)
+can take longer while the index builds.
+
 ### Generic MCP clients
 
 Any stdio client can reference it directly:
@@ -195,7 +218,8 @@ For cloud agents, remote devboxes, or centralized index servers, connect over HT
 
 ## Server options
 
-`repo2graph-mcp --help` is the full list. Grouped by what they change:
+`repo2graph-mcp --help` is the full list, and `repo2graph-mcp --version` prints
+the installed version. Grouped by what they change:
 
 **Index and cache**
 
@@ -205,18 +229,18 @@ For cloud agents, remote devboxes, or centralized index servers, connect over HT
 | `--no-auto-build` | off | Never build. Exit at startup unless the index already exists. |
 | `--allow-foreign-index` | off | Serve an index that was not built on this machine, such as a downloaded artifact. Refused otherwise: see [the index trust model](../.github/SECURITY.md#index-trust-model). |
 | `--async-build` | off | Build a missing index on a background thread and return a `task_id` immediately instead of blocking the first tool call. Poll it with `repo_build_status`. |
-| `--cache-size` | `256` | Cached tool results before the least recently used is evicted. `0` disables the cache. |
-| `--cache-ttl` | `60` | Seconds a cached result is served before it is recomputed. |
-| `--staleness-ttl` | `0` | Seconds the working-tree check behind the stale-index note is reused, instead of re-scanning the tree on every tool call (max 300). That scan costs tens of milliseconds per call on a mid-sized repository; an editor that calls on every cursor move (#400) sets this. `0` checks every call. A rebuilt index is checked afresh regardless. |
-| `--secret-keyword` | none | Extra keyword marking a file or path as secret, as `repo2graph build --secret-keyword` takes it. Applied to auto-builds and to every pack. Repeatable. |
-| `--secret-dir` | none | Extra directory name treated as secret. Repeatable. |
+| `--cache-size` | `256` | Cached tool results before the least recently used is evicted. `0` disables the cache; a negative number is refused. |
+| `--cache-ttl` | `60` | Seconds a cached result is served before it is recomputed. A negative number is refused. |
+| `--staleness-ttl` | `0` | Seconds the working-tree check behind the stale-index note is reused, instead of re-scanning the tree on every tool call (max 300). That scan costs tens of milliseconds per call on a mid-sized repository, and over 100 ms on one of ~1,000 files; an editor that calls on every cursor move (#400) sets this. `0` checks every call. A rebuilt index is checked afresh regardless. |
+| `--secret-keyword` | none | Extra keyword marking a file or path as secret, as `repo2graph build --secret-keyword` takes it. Applied to auto-builds and, at answer time, to every tool and the repo map, so an index built without it is filtered too. Repeatable. |
+| `--secret-dir` | none | Extra directory name treated as secret, applied the same way. Repeatable. |
 
 **Audit logging**
 
 | Flag | Default | What it does |
 | --- | --- | --- |
 | `--audit-log` | stderr only | Append audit records to this file as well as stderr. |
-| `--audit-log-level` | `errors` | `none`, `errors` or `all` — which tool calls produce a record. `all` also records every query's text. |
+| `--audit-log-level` | `errors` | `none`, `errors` or `all` — which tool calls produce a record. `errors` records every call that failed or was refused (an `isError` reply, such as a rejected path or an unknown node, as well as an exception), with its arguments. `all` also records every successful query's text. |
 | `--audit-log-fsync` | off | Sync each record to disk before returning. Slower; stderr already carries every record, so this only hardens the file copy against a crash. |
 
 **Transport and network**
@@ -224,8 +248,8 @@ For cloud agents, remote devboxes, or centralized index servers, connect over HT
 | Flag | Default | What it does |
 | --- | --- | --- |
 | `--transport` | `stdio` | Transport protocol: `stdio` (default) or `sse` (HTTP Server-Sent Events). |
-| `--host` | `127.0.0.1` | Host address to bind the SSE HTTP server to (e.g. `0.0.0.0` in containers). |
-| `--port` | `8080` | Port for the SSE HTTP server. |
+| `--host` | `127.0.0.1` | Host address to bind the SSE HTTP server to (e.g. `0.0.0.0` in containers). A non-loopback host is refused unless `--auth-token` is set. |
+| `--port` | `8080` | Port for the SSE HTTP server, 1-65535. |
 | `--auth-token` | none | Bearer token required to access SSE endpoints. Also read from `REPO2GRAPH_MCP_AUTH_TOKEN`. Requests without a valid bearer token are rejected with HTTP 401. Health probes `/healthz` and `/readyz` remain unauthenticated for container orchestrators. |
 
 ## Tools
@@ -233,14 +257,14 @@ For cloud agents, remote devboxes, or centralized index servers, connect over HT
 | Tool | Arguments | What comes back |
 |---|---|---|
 | `repo_map` | none | Languages, hub files and top entry points, prefixed with a staleness note (#383) if the working tree has changed since the index was built. Stable across calls, so it caches. |
-| `repo_search` | `query`, optional `k`, `hops`, `budget_tokens`, `cursor`, `repo_map`, `detail`, `path_prefix`, `lang` | Seed chunks plus their graph neighbours, each block headed `[cite: path:start-end]`. `detail: "outline"` instead lists up to 20 matches, best first, one `path:start-end name: first line` each: a few hundred tokens, for an agent that will read selectively. `path_prefix` (`src/auth/`) and `lang` (`python`) keep out code from elsewhere, linked code included. Pass `cursor` to page through further seeds ([Pagination](#pagination-389)). |
-| `repo_neighbours` | `node_id`, optional `hops`, `limit`, `min_confidence`, `cursor`, `format` | A node's callers, callees, base classes, imports, tests (`TESTS`) and definitions, with edge direction, the surest links first. `min_confidence` drops `CALLS`/`TESTS` edges below it; `1.0` keeps only unambiguous ones. Pass `cursor` to page past `limit` ([Pagination](#pagination-389)). `format: "json"` returns the same rows as JSON ([below](#repo_neighbours-json-output-400)). |
-| `repo_find_symbol` | `name`, or `path` and `line`; optional `kind`, `path_prefix`, `limit` | Name -> `node_id`(s), or the symbols enclosing a file position: JSON array of `{node_id, name, qualname, kind, path, start_line, end_line, lang}`. |
-| `repo_read` | `path`, optional `start_line`, `end_line`, `context` | A widened `[cite: path:start-end]` citation window, read from the index rather than the filesystem. |
+| `repo_search` | `query`, optional `k`, `hops`, `budget_tokens`, `cursor`, `repo_map`, `detail`, `path_prefix`, `lang` | Seed chunks plus their graph neighbours, each block headed `[cite: path:start-end]`. `detail: "outline"` instead lists up to 20 matches, best first, one `path:start-end name: first line` each: a few hundred tokens, for an agent that will read selectively. `path_prefix` (`src/auth/`) and `lang` (`python`) keep out code from elsewhere, linked code included. Pass `cursor` to page through further seeds ([Pagination](#pagination-389)). An unpaged reply cut to fit `budget_tokens` opens with `_note: results were cut to fit budget_tokens=N (max 12000); raise it or page with cursor="" to see the rest._` (at the maximum it names paging only). A page trimmed to fit opens with `_note: this page was cut to fit budget_tokens=N; ..._`. |
+| `repo_neighbours` | `node_id`, optional `hops`, `limit`, `min_confidence`, `cursor`, `format` | A node's callers, callees, base classes, imports, tests (`TESTS`) and definitions (and, where the index has them, reference and fixture edges), with edge direction, the surest links first. A neighbour has one row, under its surest link; when the two call each other it has both a `CALLS in` and a `CALLS out` row. `min_confidence` drops `CALLS`/`TESTS` edges below it; `1.0` keeps only unambiguous ones. Pass `cursor` to page past `limit` ([Pagination](#pagination-389)). `format: "json"` returns the same rows as JSON ([below](#repo_neighbours-json-output-400)). |
+| `repo_find_symbol` | `name`, or `path` and `line`; optional `kind`, `path_prefix`, `limit` | Name -> `node_id`(s), or the symbols enclosing a file position: JSON array of `{node_id, name, qualname, kind, path, start_line, end_line, lang}`. `name` may be qualified (`Index.pack_context`), a node id or a file path, as `repo_neighbours` takes it. |
+| `repo_read` | `path`, optional `start_line`, `end_line`, `context` | A widened `[cite: path:start-end]` citation window, read from the index rather than the filesystem. Any span another tool cites can be widened, a file's module-level lines (imports, constants) included, unless they total under 40 characters (one `import click`): those are not indexed, and the refusal says so. |
 | `repo_path_between` | `from_id`, `to_id`, optional `max_hops`, `edge_types`, `max_paths` | Bounded, bidirectional path(s) between two node_ids, with per-edge and minimum confidence. |
-| `repo_blast_radius` | `node_id`, optional `max_hops`, `include_cochange`, `limit` | Reverse reachability from a node_id: callers, subclasses, importers and co-changed files, by hop distance. |
+| `repo_blast_radius` | `node_id`, optional `max_hops`, `include_cochange`, `limit` | Reverse reachability from a node_id: callers, subclasses, importers, tests, fixture users, other dependents and co-changed files, by hop distance. |
 | `repo_cache_stats` | none | JSON object with cache metrics (hits, misses, size, etc.). |
-| `repo_build_status` | `task_id` | JSON object with build task status, progress, and error details. |
+| `repo_build_status` | `task_id` | JSON object with build task status, progress, and error details ([below](#repo_build_status)). |
 
 Wherever a `node_id` is asked for, a plain symbol name (`pack_context`,
 `Index.pack_context`) or file path works too. A name that fits several symbols, or none, is an
@@ -261,15 +285,30 @@ the one answer guaranteed to be out of date.
 
 ### Notes lead a reply, in every format
 
-Two kinds of `_note: ..._` paragraph can come before a reply's body: one for
-an argument the server coerced or defaulted ([Argument bounds](#argument-bounds)),
-and one warning that the index is stale relative to the working tree. The
+Four kinds of `_note: ..._` paragraph can come before a reply's body: one for
+an argument the server coerced, defaulted or ignored ([Argument bounds](#argument-bounds)),
+one saying a result was cut by a limit (unpaged `repo_search` cut to fit
+`budget_tokens`; `repo_find_symbol` stopping at `limit` with more matches left),
+one warning that the index is stale relative to the working tree (or that
+its directory was deleted under the running server, which then answers from
+the copy it loaded), and one warning that it is incomplete. The
 stale-index note is added to `repo_search`, `repo_neighbours`,
 `repo_find_symbol`, `repo_read`, `repo_path_between` and `repo_blast_radius`;
-`repo_map` carries its own.
+`repo_map` carries its own. Those tools and `repo_map` lead with
+`_note: this index is incomplete: ..._` when the build hit a node, edge or file
+limit or kept files without symbols because their parse timed out or crashed:
+an empty answer from such an index may be a gap rather than absence.
+
+Notes count against the reply's budget: `repo_search` and paged
+`repo_neighbours` hold back room for the incomplete-index and stale-index
+notes, so a reply carrying them still fits `budget_tokens` (or a page's
+ceiling). When the index is refreshed while the call runs, the call is run
+again with room for the note saying so. A budget too small for any result
+gets the "no content fit" message instead, which fits too: the minimum
+leaves room for it.
 
 They precede the body in the JSON formats exactly as they do in markdown, so a
-client that calls `JSON.parse` on a whole reply fails the first time either
+client that calls `JSON.parse` on a whole reply fails the first time any
 note appears. Parse the JSON that follows the last `_note:` paragraph instead.
 The bundled VS Code extension does this in `toolText.splitNotes`.
 
@@ -288,17 +327,18 @@ answered once, in `tools/list`, for the server's whole lifetime — there is no
 per-call variant. So they can only be as honest as *this server instance*
 allows:
 
-- **An already-built index or `--no-auto-build`.** No tool
-  call can write anything. Every tool is genuinely read-only, and the stdio
+- **An index you built, or `--no-auto-build`.** No tool
+  call builds anything. Every tool is read-only, and the stdio
   server (`get_tools(auto_build=False)`, the default) says so.
-- **stdio with a repo to build from, auto-build not disabled.** The first
-  call to any tool but `repo_build_status` may run `graph.build()` — parse
-  every file, run git, write `.r2g/**` to disk — before it answers
-  (`run_tool` routes every other tool through `open_index_or_task`, which
-  builds when nothing exists yet). `serve()` passes `auto_build=(repo is not
-  None)` to `get_tools()`, so a server started this way reports
-  `readOnlyHint: false` for those tools, not the same flat annotation an
-  already-indexed server sends.
+- **stdio with a repo to build from and no index yet.** The first
+  call to any tool but `repo_build_status` and `repo_cache_stats` runs
+  `graph.build()` — parse every file, run git, write `.r2g/**` to disk —
+  before it answers (`run_tool` routes those tools through
+  `open_index_or_task`, which builds when nothing exists yet). Until the index
+  exists, `tools/list` reports `readOnlyHint: false` for them. The same holds
+  while the index is one the server built itself: a source edit makes the next
+  call refresh it on disk in the background. An index built with
+  `repo2graph build` is never rewritten, so it is read-only.
 
 ### Argument bounds
 
@@ -310,12 +350,29 @@ non-finite) takes the default **and the reply starts with a one-line
 `_note: k='abc' is not an integer; used the default 8._`** so the substitution is
 visible. `budget_tokens` also treats zero or
 negative as "not a budget anyone means": it takes the **default** with a note.
+A positive budget below the floor is raised to it, also with a note. The floor is 256,
+or more when the reply carries notes of its own (such as the stale-index note): those
+are reserved on top, so e.g. `budget_tokens=100` on a stale index was raised to 323.
+The same kind of note names an argument the tool does not take (and so
+ignored), a string argument sent as another type, a value outside an `enum`
+(`detail: "bogus"`), and a `number`, `boolean` or `array` argument of the wrong
+type, each with the value that was used instead. A `query` over 4 000
+characters is cut, with a note. A `lang` no indexed file has gets a note listing
+the languages the index holds; common short names (`py`, `ts`, `js`, `rs`) and
+any capitalisation mean the indexed language.
+
+Token counts here are estimated at 4 characters a token, which under-counts
+code against real tokenizers (a 12 000-token pack measured about 12 600 with
+`cl100k`). So `repo_search` and paged `repo_neighbours` fill to a fifth below
+the budget (`MCP_TOKEN_MARGIN`): a 12 000-token reply measured 10 000-10 600
+`cl100k` tokens on this repository's own code. Text far denser than code (long
+runs of non-Latin script) can still exceed it.
 
 | Argument | Tool | Default | Minimum | Maximum |
 | --- | --- | ---: | ---: | ---: |
 | `k` | `repo_search` | 8 | 1 | 50 |
 | `hops` | `repo_search`, `repo_neighbours` | 1 | 0 | 4 |
-| `budget_tokens` | `repo_search` | 6 000 | 1 (≤ 0 → default) | 12 000 |
+| `budget_tokens` | `repo_search` | 6 000 | 256, higher when the reply carries notes (≤ 0 → default) | 12 000 |
 | `limit` | `repo_neighbours` | 20 | 1 | 50 |
 | `limit` | `repo_find_symbol` | 20 | 1 | 50 |
 | `line` | `repo_find_symbol` | — | 1 (below is an error) | — |
@@ -326,7 +383,7 @@ negative as "not a budget anyone means": it takes the **default** with a note.
 | `max_paths` | `repo_path_between` | 3 | 1 | 10 |
 | nodes visited | `repo_path_between` | — | — | 4 000 (both frontiers combined) |
 | `max_hops` | `repo_blast_radius` | 3 | 1 | 6 |
-| nodes visited | `repo_blast_radius` | — | — | 4 000 per section (callers/subclasses/importers) |
+| nodes visited | `repo_blast_radius` | — | — | 4 000 per section |
 | `query` (length) | `repo_search` | — | — | 4 000 chars |
 | `node_id` (length) | `repo_neighbours`, `repo_path_between`, `repo_blast_radius` | — | — | 2 000 chars |
 | `path` (length) | `repo_read` | — | — | 2 000 chars |
@@ -359,8 +416,10 @@ used to mean "error".
 ### Pagination (#389)
 
 `repo_search` and `repo_neighbours` take an optional string `cursor`. Paging is
-**opt-in**: a call without `cursor` (or with `cursor: null`) returns exactly
-what it always has, byte for byte, and never a continuation.
+**opt-in**: a call without `cursor` (or with `cursor: null`) returns the
+unpaged answer and never a continuation. An unpaged `repo_search` cut to fit
+its budget leads with a note saying so, and that note names paging as the way
+to see the rest.
 
 - **Start** with `cursor: ""`. That is the first page.
 - **Continue** while the reply's last line is `next_cursor: <token>` — a blank
@@ -375,7 +434,7 @@ What a page is:
 | Tool | One page | Free to change between pages |
 | --- | --- | --- |
 | `repo_neighbours` | The next `limit` rows (max 50) of one deterministic walk. Pages are disjoint and together list every neighbour, up to 1 000. The header says which rows it holds: `neighbours of X (rows 51-60):`. | `limit` |
-| `repo_search` | The next `k` seeds (max 50) of a fixed 600-candidate ranking, with their graph neighbours, cut at the first seed that does not fit the budget — that seed opens the next page rather than being dropped. When paging, the repo map is only on the first page; unpaged, it is added only when the code leaves room. A later page never repeats an earlier page's seeds. | `k`, `budget_tokens` |
+| `repo_search` | The next `k` seeds (max 50) of a fixed 600-candidate ranking, with their graph neighbours, cut at the first seed that does not fit the budget — that seed opens the next page rather than being dropped. A seed too large for a whole page's budget can never fit, so it is stepped over with a note saying to raise `budget_tokens`. When paging, the repo map is only on the first page; unpaged, it is added only when the code leaves room. A later page never repeats an earlier page's seeds. | `k`, `budget_tokens` |
 
 Every page is held to the same ceilings as an unpaged reply: `limit` ≤ 50
 rows, `k` ≤ 50, and at most `budget_tokens` (itself ≤ 12 000) tokens with the
@@ -412,9 +471,9 @@ before it can call `repo_neighbours`, `repo_read`, `repo_path_between` or
 
 | Parameter | Type | Meaning |
 |---|---|---|
-| `name` | string | Symbol or file name to look up (e.g. `"validate_token"`). Required unless `path` and `line` are given. |
-| `kind` | string (optional) | Exact node `kind` filter (e.g. `"function"`, `"class"`, `"method"`). |
-| `path_prefix` | string (optional) | Only node ids whose path starts with this prefix. |
+| `name` | string | Symbol or file name to look up (e.g. `"validate_token"`), a qualified name (`"Index.pack_context"`), a node id or a repo-relative file path. Required unless `path` and `line` are given. |
+| `kind` | string (optional) | Node `kind` filter (e.g. `"function"`, `"class"`, `"method"`), case-insensitive. Methods are `method` in every language but Lua; `"function"` also admits methods, and `"method"` also admits a `function` whose qualname is dotted (`User.login`). |
+| `path_prefix` | string (optional) | Only node ids whose path starts with this prefix (a leading `./` and `\` separators are normalised). |
 | `path` | string (optional) | Only nodes in exactly this repo-relative file (a leading `./` and `\` separators are normalised). |
 | `line` | integer (optional) | With `path`: only the nodes whose span contains this 1-based line. |
 | `limit` | integer (optional) | Maximum candidates returned (default 20, clamped 1-50). |
@@ -432,13 +491,18 @@ calls on every cursor move.
 **Matching order** (the same precedence `_boost_identifiers` uses for BM25
 identifier boosting): an exact name match first; if none, a case-insensitive
 match; if still none, a match on the last `::`/`.`-separated segment of a
-symbol's qualname. Whichever tier produces a hit is the tier returned -- an
+symbol's qualname; if still none, and the name holds a `.`, `/` or `::`, it is
+resolved as `repo_neighbours` resolves a `node_id` (a qualified name, a node id
+or a file path). Whichever tier produces a hit is the tier returned -- an
 ambiguous name returns *every* candidate in that tier, with its path, so the
 caller disambiguates rather than the server guessing. A name matching nothing
 returns `[]`, not an error, led by a `_note:` with the closest names when there are any.
 Secret-excluded paths never appear.
 
 **Output:** JSON array of `{node_id, name, qualname, kind, path, start_line, end_line, lang}`.
+When more matches exist than `limit` returned, the array is led by
+`_note: more matches exist than the N shown. Raise limit (max 50) or narrow with
+kind, path_prefix or path._`; the array itself keeps the same shape.
 
 ### `repo_neighbours` JSON output (#400)
 
@@ -450,8 +514,10 @@ jump to each neighbour rather than read about it:
 |---|---|
 | `node` | The node asked about: `{node_id, type, name, qualname, kind, path, start_line, end_line, lang}`. |
 | `neighbours` | One object per row: `edge` (`CALLS`, `DEFINES`, ...), `direction` (`in`/`out`), the neighbour's own fields as in `node`, `via` (the node the edge was followed from), `at` (where the edge is written, `path:line`, or `null`), `confidence`, `candidate_count` and `count` (each `null` when the edge has none). |
-| `cochange` | Files historically edited with the node's file, `{node_id, path, count}`, most frequent first, at most `limit`. A symbol has no `CO_CHANGE` edge of its own -- history is per file -- so this is how a symbol's caller gets it in the same call. |
-| `truncated` | `true` when there are more neighbours than rows. |
+| `cochange` | Files historically edited with the node's file, `{node_id, path, count}`, most frequent first, at most `limit`. A symbol has no `CO_CHANGE` edge of its own -- history is per file -- so this is how a symbol's caller gets it in the same call. Paged calls repeat the same list on every page. |
+| `cochange_truncated` | `true` when the node's file has more co-changed files than `cochange` lists (more than `limit`). Paging does not reach them; raise `limit` (max 50). |
+| `truncated` | Unpaged: `true` when there are more neighbours than rows. Paged: `true` on every page when the walk was cut at the 1 000-row paging ceiling, so a client knows from the first page that paging will not reach every neighbour. Rows on later pages are reached through `next_cursor`, not this flag. It never covers `cochange`, which has its own flag. |
+| `hops` | The hop count the walk used, after clamping: `hops=99` reports `4`. |
 | `counts` | Unpaged calls only: how many direct neighbours there are of each kind, e.g. `{"CALLS in": 146}`. |
 | `next_cursor` | Paged calls only: the token for the next page, or `null` on the last. It is a field rather than the trailing `next_cursor:` line, which would stop the reply parsing as JSON; `_meta.nextCursor` carries it too. |
 
@@ -480,24 +546,28 @@ cannot be read, the tool redacts rather than guessing.
 
 | Parameter | Type | Meaning |
 |---|---|---|
-| `path` | string (required) | Repo-relative path, exactly as it appears in a `[cite: path:start-end]` header. Absolute paths and any `..` segment are refused outright, not normalised. |
+| `path` | string (required) | Repo-relative path, as it appears in a `[cite: path:start-end]` header (a leading `./` and `\` separators are normalised). Absolute paths and any `..` segment are refused outright, not normalised. |
 | `start_line` | integer (optional) | First line to read (default 1). |
 | `end_line` | integer (optional) | Last line to read (default: `start_line`). |
 | `context` | integer (optional) | Extra lines of context on each side of `[start_line, end_line]` (default 0, clamped 0-500). |
 
 **Output:** a `### [cite: path:start-end]` header (matching the rest of the
-surface) plus the text, bounded to 20 000 characters and cut at a line
-boundary if it would exceed that.
+surface) plus the text, bounded to 20 000 characters, notes included, and cut
+at a line boundary if it would exceed that.
 
 A span only partly covered returns each covered stretch under its own citation, with a
-`_note:` saying the rest is missing. One not covered at all answers **"not indexed"** rather than falling
-back to disk -- this includes the `file_residual` under-40-character case
-([the invariants](../.github/CONTRIBUTING.md#architecture--os-compatibility-invariants)) and, more generally, any `file_residual` chunk at all: such a
-chunk concatenates the *non-contiguous* spans left over after every symbol was
-carved out of a file, so there is no reliable way to map a requested line
-range onto it without risking a wrong line. `repo_read` refuses that trade
-rather than making it silently; it works exactly against `symbol` chunks and
-whole, symbol-free `file` chunks, which are both contiguous by construction.
+`_note:` saying the rest is missing. One not covered at all is an error rather than
+a fall-back to disk: a path the index does not hold says so, and lines of an indexed
+file that hold no indexed source (blank lines, or the under-40-character residual
+case of [the invariants](../.github/CONTRIBUTING.md#architecture--os-compatibility-invariants))
+list the line ranges the file does have.
+
+`file_residual` chunks, a file's module-level lines (imports, constants) left
+after every symbol was carved out, are served too, so their citations can be
+widened like any other. Such a chunk concatenates *non-contiguous* lines, so
+each line is placed by the rule that built it: the residual's k-th line is the
+k-th line of its span that no symbol of the file covers. When the counts do not
+agree, that chunk's lines are not served at all rather than risk a wrong line.
 
 ### `repo_path_between`
 
@@ -515,7 +585,7 @@ on one.
 | `from_id` | string (required) | Starting graph node id. |
 | `to_id` | string (required) | Target graph node id. |
 | `max_hops` | integer (optional) | Maximum path length in hops (default 6, clamped 1-8). |
-| `edge_types` | array of string (optional) | Edge types to traverse (default `["CALLS", "DEFINES", "IMPORTS"]`). `CO_CHANGE` is a statistical correlation, not a call or definition path, and is only followed when named here explicitly. |
+| `edge_types` | array of string (optional) | Edge types to traverse (default `["CALLS", "DEFINES", "IMPORTS"]`). A single string is one type; a name that is not an edge type is dropped with a note. `CO_CHANGE` is a statistical correlation, not a call or definition path, and is only followed when named here explicitly. |
 | `max_paths` | integer (optional) | Maximum distinct paths returned (default 3, clamped 1-10). |
 
 **Output:** JSON with `from`, `to`, `max_hops`, `edge_types`, `truncated`, and
@@ -530,9 +600,15 @@ along each returned path, in the same order -- a chain resting on a
 Two ids that exist but share no path within `max_hops` return `paths: []` and
 a `message` explaining that, distinctly from an id that is not in the graph at
 all (an `isError` result naming which one). `truncated: true` means the
-bidirectional search gave up after visiting 4 000 nodes across both frontiers
-before finding a meeting point -- distinct from simply running out of hops,
-which is the ordinary "no path" case.
+answer is incomplete; the flag alone does not say why:
+
+- **`paths` is empty:** the bidirectional search gave up after visiting 4 000
+  nodes across both frontiers before finding a meeting point -- distinct from
+  simply running out of hops, which is the ordinary "no path" case.
+- **`paths` is not empty:** the paths returned are usable, but there may be
+  more of the same length. Either more existed than `max_paths` kept (raise it,
+  up to 10), or the 4 000-node limit was reached in the same step that found
+  them, so that step was only partly explored (raising `max_paths` won't help).
 
 ### `repo_blast_radius`
 
@@ -552,20 +628,31 @@ reverse *closure*, by hop distance.
 |---|---|---|
 | `node_id` | string (required) | Graph node id to analyze (e.g. from `repo_find_symbol` or a `repo_search` citation). |
 | `max_hops` | integer (optional) | Reverse-closure depth (default 3, clamped 1-6). |
-| `include_cochange` | boolean (optional) | Include historically co-edited files (default `true`). |
+| `include_cochange` | boolean (optional) | Include historically co-edited files (default `true`). The strings `"true"` and `"false"` (any case) are read as booleans; anything else uses the default and says so in a leading `_note:`. |
 | `limit` | integer (optional) | Maximum rows per section (default 40, clamped 1-50). |
 
 **Output fields:**
 
 | Field | Meaning |
 |---|---|
-| `callers` | Reverse `CALLS` closure -- callers, callers of callers, etc. -- each `{node_id, path, start_line, end_line, hop}`. |
+| `callers` | Reverse `CALLS` closure -- callers, callers of callers, etc. -- each `{node_id, path, start_line, end_line, hop, confidence}`. `confidence` is that of the weakest edge on the way: below 1.0 the row is a guess. |
 | `subclasses` | Reverse `INHERITS` closure: subclasses, and their subclasses. |
 | `importers` | Reverse `IMPORTS` closure on the node's *containing file*: files that import it, directly or transitively. |
+| `tests` | Tests with a `TESTS` edge to the node: they reach it through at most 2 calls. Reachability, not assertion. |
+| `fixture_users` | pytest tests and fixtures that receive or name the node (`USES_FIXTURE`, `--framework-edges`), or a fixture among its callers and subclasses; followed through fixtures that use fixtures. |
+| `injected_by` | Symbols that declare the node, or one of its callers or subclasses, as a dependency (`INJECTS`), transitively. |
+| `routes` | Routes served by the node or by one of its callers (`ROUTES_TO`). |
+| `readers`, `writers` | Symbols that read, or assign, the node itself (`READS`/`WRITES`, `--reference-edges`). Their own callers are not followed. |
+| `referenced_by` | Symbols naming the node in a type annotation (`REFERENCES`); direct only. |
+| `models` | Model classes with a relation to the node (`MODELS`); direct only. |
 | `cochange` | Files historically edited alongside this one, `{path, count}`, sorted by count. Omitted (`[]`) when `include_cochange` is `false`. Kept visually separate from the sections above because it is correlation the AST cannot see, never a call/definition/import edge. |
 | `summary` | `{files_affected, symbols_affected, max_hop_reached, truncated}`. |
 
-Each of `callers`/`subclasses`/`importers` is its own bounded reverse walk (up
+The sections from `tests` to `models` are present only when they hold a row, and
+each of their rows also has `via`, the node it depends through. `symbols_affected`
+and `files_affected` count every section.
+
+Every section is its own bounded reverse walk (up
 to 4 000 visited nodes and `limit` rows), so a hub symbol that would reach
 most of the graph reports `summary.truncated: true` rather than a partial set
 presented as complete. `exclude_secrets` is unconditional, as everywhere else.
@@ -623,8 +710,9 @@ Result:
 |---|---|---|
 | `task_id` | string | The requested task ID. |
 | `status` | string | Current state: `"building"`, `"ready"`, `"failed"`, or `"unknown"`. |
-| `progress_pct` | integer | Estimated completion percentage (1-100). |
-| `eta_s` | integer | Estimated seconds remaining. |
+| `progress_pct` | integer | Estimated completion percentage (1-100); held at 99 until the build finishes. |
+| `eta_s` | integer \| null | Estimated seconds remaining; `null` once the build has run past its estimate. |
+| `overrun_s` | integer \| null | Seconds the build has run past its estimate, or `null` while within it. A late build (the last phase writes the index and can take tens of seconds on a large repository) is still running, not stuck. |
 | `error` | string \| null | Human-readable failure message if status is `"failed"`. |
 | `progress_is_estimated` | boolean | Always `true`, indicating progress is an estimate based on file count. |
 
@@ -648,6 +736,7 @@ returns the same JSON shape (`status: "unknown"` and an `error` sentence) with
      "progress_pct": 45,
      "eta_s": 8,
      "error": null,
+     "overrun_s": null,
      "progress_is_estimated": true
    }
    ```
@@ -664,8 +753,10 @@ so a client can attach them once instead of paying for them in every tool result
 | `repo2graph://manifest` | `application/json` | `manifest.json`: schema version, build id, what each artifact holds |
 
 None of them carries source text. A resource read is written to the audit log
-like a tool call (`resources/read`). Reading before an auto-built index exists
-is an error that says so; a tool call starts the build.
+like a tool call (`resources/read`). All three are listed before an auto-built
+index exists; reading one then is an error that says so, and a tool call starts
+the build. An unknown URI, or a prompt that is unknown or missing an argument, is
+a JSON-RPC `-32602` (invalid params) error carrying the reason.
 
 **Prompts** name the tools for four common questions, for clients that offer
 prompts to the user: `explain-symbol` (`symbol`), `trace-flow` (`source`,
@@ -678,7 +769,9 @@ prompts to the user: `explain-symbol` (`symbol`), `trace-flow` (`source`,
   `rag` exclude them by default too, but `--include-secrets` turns that off; the
   MCP server has no such switch.
 - **Output is hard-bounded.** `repo_search` clamps whatever budget it is given to
-  at most 12 000 tokens and re-measures the rendered result before returning it,
+  at most 12 000 tokens and re-measures the rendered result before returning it
+  (counted at 4 characters a token and filled a fifth short of the budget, so a
+  real tokenizer's count stays under it on code; see [Argument bounds](#argument-bounds)),
   and `repo_neighbours` lists at most 50 rows however large a `limit` it is
   handed — appending `... (truncated at <limit> neighbours)` when it cuts. No
   single call can eat a context window.
@@ -713,22 +806,22 @@ changed.
 
 ## Per-client setup
 
-### Claude Code
+### Claude Code setup
 
 The first-supported client. Everything here is verified against Claude Code's
 `claude mcp` command and the stdio server in `repo2graph/mcp/`.
 
-- [Install](#install)
-- [Verify it worked](#verify-it-worked)
+- [Install](#install-in-claude-code)
+- [Verify it worked](#verify-it-worked-in-claude-code)
 - [The nine tools](#the-nine-tools)
 - [First questions worth asking](#first-questions-worth-asking)
 - [Telling the agent how to use it](#telling-the-agent-how-to-use-it)
-- [Troubleshooting](#troubleshooting)
+- [Troubleshooting](#troubleshooting-claude-code)
 - [What not to rely on](#what-not-to-rely-on)
 
 ---
 
-#### Install
+#### Install in Claude Code
 
 One command. `--` separates Claude Code's flags from the server's.
 
@@ -736,13 +829,14 @@ One command. `--` separates Claude Code's flags from the server's.
 claude mcp add repo2graph -- uvx --from "repo2graph[mcp]" repo2graph-mcp /absolute/path/to/project
 ```
 
-Three details account for most failed setups, and `repo2graph doctor` checks
-all three for you:
+Three details account for most failed setups. `repo2graph doctor` checks the SDK
+and launcher half (the `[mcp]` extra); it does not read your client's config, so the
+path and JSON are yours to check:
 
 | Detail | Why it matters |
 |---|---|
 | `--from "repo2graph[mcp]"` | Without the `[mcp]` extra the server has no SDK to start against. `uvx --from repo2graph repo2graph-mcp` installs and then exits telling the client to install an SDK, which the client reports only as "server failed to start". |
-| An **absolute** path | MCP clients launch servers from an unspecified working directory. A relative path resolves somewhere you did not mean. |
+| An **absolute** path | MCP clients launch servers from an unspecified working directory. A relative path resolves somewhere you did not mean (`repo2graph setup` nonetheless writes `.` for Claude Code, a project-scoped `.mcp.json`, and `${workspaceFolder}` for Cursor and VS Code). |
 | Valid JSON, if editing a config file by hand | A trailing comma also surfaces as "server failed to start", with no mention of JSON. |
 
 ### Scope
@@ -785,7 +879,7 @@ With `--async-build` the first call returns a task id; `repo_build_status`
 reports progress. Use `--no-auto-build` if you would rather the server refuse
 than build unasked.
 
-#### Verify it worked
+#### Verify it worked in Claude Code
 
 ```bash
 claude mcp list
@@ -802,10 +896,10 @@ off, one command tells you which of the three failure modes you hit:
 repo2graph doctor .
 ```
 
-Its **MCP Client Configuration** check reads Claude Code's own config, finds
-the repo2graph entry, and names the problem — command not on `PATH`, missing
-`[mcp]` extra, relative or non-existent path, or unparseable JSON. It never
-echoes an entry's `env` values.
+Its **MCP Server** check runs the same SDK preflight the server runs at startup
+and reports whether `repo2graph-mcp` is on `PATH`, so a missing `[mcp]` extra is
+legible. It does not read your client's config file: a relative path or invalid
+JSON there is not reported.
 
 #### The nine tools
 
@@ -828,7 +922,8 @@ human running the CLI can choose to see a `.env`, an agent tool returning one
 is a different class of problem.
 
 `repo_find_symbol`, `repo_read`, `repo_path_between` and `repo_blast_radius`
-were added after the original six to close round-trips the first set left an
+were added after the first five (`repo_map`, `repo_search`, `repo_neighbours`,
+`repo_cache_stats`, `repo_build_status`) to close round-trips the first set left an
 agent doing by hand: looking up a `node_id` by name instead of a `repo_search`
 detour, widening a citation without touching the filesystem, tracing a call
 chain between two known symbols, and reverse-closure "what breaks if I change
@@ -902,7 +997,7 @@ That last line matters more than it looks. Without it, an agent that trusts the
 graph completely will confidently report "nothing calls this" about a function
 reached through a plugin registry.
 
-#### Troubleshooting
+#### Troubleshooting Claude Code
 
 | Symptom | Likely cause | Check |
 |---|---|---|
@@ -920,7 +1015,7 @@ you pass `--include-paths`.
 
 #### What not to rely on
 
-- **Completeness of callers.** Call resolution is name-based. Across the thirteen
+- **Completeness of callers.** Call resolution is name-based. Across the fourteen
   gallery repositories in [`examples/`](../examples/README.md), 10%–25% of `CALLS`
   edges are ambiguous ([limitations](architecture.md)). No edge does not prove no call.
 - **Freshness.** The index is a snapshot and nothing watches the filesystem.
@@ -933,30 +1028,30 @@ you pass `--include-paths`.
 
 Full list: [architecture.md](architecture.md).
 
-#### See also
+#### See also (Claude Code)
 
-- [Cursor](#cursor) — the same server, different config file
+- [Cursor](#cursor-setup) — the same server, different config file
 - [docs/architecture.md](architecture.md) — what `confidence` and `evidence` mean
 
-### Cursor
+### Cursor setup
 
 The second-supported client. Same server, same nine tools, same output — the
 differences are the config file, the scope model, and how Cursor decides to call
 a tool.
 
-Read [Claude Code](#claude-code) first if you have not: the tool reference,
+Read [Claude Code](#claude-code-setup) first if you have not: the tool reference,
 the five starter questions and the "what not to rely on" list are there and are
 not repeated here.
 
-- [Install](#install)
-- [Verify it worked](#verify-it-worked)
+- [Install](#install-in-cursor)
+- [Verify it worked](#verify-it-worked-in-cursor)
 - [What differs from Claude Code](#what-differs-from-claude-code)
 - [Telling Cursor when to use it](#telling-cursor-when-to-use-it)
-- [Troubleshooting](#troubleshooting)
+- [Troubleshooting](#troubleshooting-cursor)
 
 ---
 
-#### Install
+#### Install in Cursor
 
 Cursor reads MCP servers from a JSON file. Project scope:
 
@@ -983,13 +1078,13 @@ because Cursor surfaces all of them as the same red dot:
 
 - `--from "repo2graph[mcp]"`, not `--from repo2graph` — without the extra the
   server exits asking for an SDK.
-- An **absolute** path. Cursor launches servers from an unspecified working
-  directory.
+- An **absolute** path, or `${workspaceFolder}`. Cursor launches servers from an
+  unspecified working directory, so a bare relative path is unreliable.
 - Valid JSON. A trailing comma in `.cursor/mcp.json` is the single most common
   cause of "server failed to start".
 
-`repo2graph doctor .` checks all three, and it reads `.cursor/mcp.json` at both
-project and user scope.
+`repo2graph doctor .` checks only the first (the SDK); it does not read
+`.cursor/mcp.json`.
 
 ### If you committed `.cursor/mcp.json`
 
@@ -1001,10 +1096,11 @@ and on a public repo it leaks your directory layout. Either:
 - commit it with a placeholder path and a line in `CONTRIBUTING.md` telling
   people to substitute theirs.
 
-There is no repo-relative form that works here; the server needs a real path at
-launch.
+Cursor and VS Code expand `${workspaceFolder}` to the opened folder, so the
+repo-relative form `"${workspaceFolder}"` is safe to commit; it is what
+`repo2graph setup --client cursor` writes.
 
-#### Verify it worked
+#### Verify it worked in Cursor
 
 Cursor Settings → MCP should list `repo2graph` with its tools. Then in the chat
 panel, with Agent mode on:
@@ -1012,8 +1108,8 @@ panel, with Agent mode on:
 > Use repo_map to summarise this repository.
 
 If the tool list is empty, the server did not start. If the tools are listed but
-calls return nothing, the path argument is the usual cause — `repo2graph doctor .`
-validates it.
+calls return nothing, the path argument is the usual cause — check it against the
+folder you opened; `repo2graph doctor .` does not validate it.
 
 #### What differs from Claude Code
 
@@ -1064,9 +1160,9 @@ rule as a split rather than a replacement gets it followed more often, and it is
 also the honest description — `repo_search` runs BM25 as its first step and does
 not claim to beat an embedding index at fuzzy recall.
 
-#### Troubleshooting
+#### Troubleshooting Cursor
 
-Everything in the [Claude Code troubleshooting table](#troubleshooting)
+Everything in the [Claude Code troubleshooting table](#troubleshooting-claude-code)
 applies. Cursor-specific:
 
 | Symptom | Cause | Fix |
@@ -1080,9 +1176,9 @@ Running the server by hand is the fastest diagnostic Cursor gives you, because
 it shows the stderr the UI hides. A healthy server starts and waits silently on
 stdin; press Ctrl-C.
 
-#### See also
+#### See also (Cursor)
 
-- [Claude Code](#claude-code) — the tool reference and the starter questions
+- [Claude Code](#claude-code-setup) — the tool reference and the starter questions
 - [docs/architecture.md](architecture.md) — what the citations and confidence values mean
 
 ## Remote container and Kubernetes deployment (SSE transport)
@@ -1110,4 +1206,3 @@ Otherwise a restarted container [refuses the index](../.github/SECURITY.md#conta
 - **`GET /sse`**: Establishes a Server-Sent Events stream for an MCP session.
 - **`POST /messages?session_id=<id>`**: Submits client JSON-RPC messages for the active session.
 - **`GET /healthz` and `GET /readyz`**: Standard Kubernetes liveness and readiness probes returning `200 OK`. These endpoints are exempt from Bearer authentication so orchestrator probes succeed without credential exposure.
-

@@ -13,6 +13,316 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ## [Unreleased]
 
+### Added
+
+- [OpenAI Codex CLI setup](docs/mcp.md#openai-codex-cli) for the MCP server.
+- `repo2graph-mcp --version`; `completion powershell` (needs `argcomplete>=3.3`).
+- `explain-path` answers for a path not on disk yet ("would be INCLUDED/EXCLUDED") and for a directory.
+- `rag`/MCP blocks for a route handler are tagged `[handles GET /path]` when the index has
+  `--framework-edges`, and a question naming the route ranks its handler first.
+- `repo_neighbours` JSON output, paged and unpaged, includes `hops` (the hop count used after
+  clamping, so `hops=99` reports `4`) and `cochange_truncated`.
+- `index-status` marks an index whose build hit a limit as `[INCOMPLETE]` (`index.incomplete` and
+  `index.limits_hit` in `--json`) and counts files kept without symbols after a parse timeout or
+  crash. MCP replies from such an index start with a note saying so.
+- A Terraform (HCL) example: terraform-aws-modules/terraform-aws-vpc (#612).
+
+### Changed
+
+- A `CALLS` edge at confidence 1.0 now means the target is certain. `x.m()` on a receiver nothing
+  types is 0.5 and `ambiguous: true`, even with one `m` in the repository; so is a type borrowed from
+  outside the caller's scope, and a `self.m()` only an external base can supply. `rag` (default
+  `--min-conf 1.0`) no longer expands through these; pass `--min-conf 0.5`. `diff --affected-tests`
+  still walks them.
+- Methods are `kind: "method"` in every language but Lua, and interface or trait member signatures
+  `method_signature`. Python, Swift and Kotlin methods used to be `function`.
+- The parse cache format is 39 and the search index format `bm25-2`, so an existing index re-parses
+  once.
+- Pack blocks are grouped by file in the order the files were first picked, so the best match leads
+  instead of `CHANGELOG.md` or a module header.
+- The MCP auto-build reads the last 200 commits of local git history for `CO_CHANGE` edges.
+- MCP `repo_search` fills to the budget / 1.2, so a reply counted with cl100k stays under its
+  ceiling; the docs say the count is a chars/4 estimate.
+- `setup` pins the MCP launcher to the installed version (`repo2graph[mcp]==X.Y.Z`) and uses the
+  current interpreter for an editable install; `server.json` and the npm launcher are pinned too.
+- The Docker image installs from `uv.lock` with hashes.
+- `rag --help` hides retired, deprecated and alias flags; they still parse.
+- `build`, `github` and the GitHub Action write `jsonl,overview,html` by default. `graphml` and
+  `cypher` are now opt-in: they were about half of every index (repo2graph's own went from 128 MB to
+  60 MB). To keep them, pass `--formats jsonl,graphml,cypher,overview,html` (Action input
+  `formats`). `--neo4j-uri` adds `cypher` itself.
+
+### Fixed
+
+#### Affected tests
+
+- A call through a Go interface or a C++ base class reaches every implementation, not only the one in
+  the caller's file, whose tests alone used to be selected. A Lua change always marks the selection
+  incomplete: tests written as blocks have no edge.
+- A change that reaches a program's `main` or a Python console script marks the selection incomplete
+  when tests start programs (`Command::new`, `exec.Command`, `subprocess`, a CMake, Meson or Makefile
+  test), because no edge links them.
+- Affected tests follow code that runs without a visible call: C++ objects built by a declaration, a
+  member or a conversion, C++ operators, `&Class::method`, `typedef` names, Java `Foo::new` and
+  `Class.forName`, C# `new()`, Kotlin infix and extension references, PHP callable arrays and Scala
+  implicits. Compared with the real test coverage of leveldb (744 functions), 85 edits used to miss a
+  needed test without a warning; none do now. A macro, a free operator or other code the graph
+  cannot link marks the selection incomplete.
+- A function used as a value is followed wherever it stands, in every language: `x ? work : other`,
+  `x or work`, a Go `pkg.Work`, `(Fn)work`, PHP `array_map('work', $xs)`, Ruby `method(:work)`, a line
+  of a list, and however many calls lie between it and the edit. When the function also had a direct
+  caller, the tests of whoever held it used to be missed without a warning.
+- A method held through an object (`map(service.work, xs)`, `router.get("/", ctrl.list)`), `cls.work`,
+  `Self::work`, `self.work` in a subclass, a renamed default export and a Rust `serde` default are
+  followed too. A local, a field or an import that only shares the function's name selects nothing.
+- The code under `if __name__ == "__main__":` counts as run only when tests start programs.
+- Reading a small file no longer sets aside 32 MB, which cost 4 ms a file on Windows; `diff` reads
+  hundreds.
+- C++ `struct LIB_EXPORT Foo {` is indexed as a struct, not as a function.
+- A CommonJS export of a function under its own name (`module.exports = {a}`, `exports.a = a`) no
+  longer marks the selection incomplete, and `diff` is faster on large repositories.
+- `diff --affected-tests` marks the selection incomplete when it reaches a Rust trait method that has
+  no certain caller (`Display::fmt`, a visitor's `expecting`), instead of silently selecting nothing.
+- `diff --affected-tests` no longer silently misses tests for a package `__init__.py` whose submodule a
+  test imports, a method only the language or a framework calls (`JSONEncoder.default`, `write`, Ruby
+  `to_s`), a mixin method, a two-letter function or a Kotlin or Scala `object` used as a value, a C++
+  destructor, Ruby `Money.new` and JavaScript `await import()`.
+- PHP `$this->m()` in a class whose base comes from a package keeps its guessed link to a
+  repository method, so editing a trait that package uses still selects those tests.
+- `diff --affected-tests` selects test files it missed: AVA and Mocha default names, Deno, Bun,
+  Vitest in-source tests, Jest `__tests__`, snapshots and manual mocks, pytest's `python_files`,
+  `python_functions`, doctests and per-package configs, pytest-relaxed, Django's `tests.py`, Maven
+  Surefire, Jasmine, Cypress, Gradle and KMP source sets, XCTest, gtest, cargo and Rust test
+  modules, PHPUnit, .NET test projects, bats and Ruby specs that load code through a spec helper.
+- Runner settings are followed: test commands in `package.json`, Makefiles, workflow steps, shell
+  scripts, noxfile, `tox.ini`, `composer.json` and `.rspec`; runner configs' test patterns; and the
+  files they load (setup files, Django settings, pytest plugins). What cannot be applied, including
+  an unknown option or a pattern that could take exponential time, marks the selection incomplete.
+- Code reached other than by a plain call is followed: values passed or stored (callbacks,
+  registries, class attributes, decorator arguments, `Depends`), re-exports and barrels,
+  `require()`, `await import()`, `importlib`, constructors, overrides, framework routes and URL or
+  route names (Django, Spring, Laravel, axum), React JSX, Rust macros, Go interfaces and `init()`,
+  C# static members, and test files that name the changed class.
+- TypeScript path aliases are read from each package's `tsconfig.json` or `jsconfig.json` and the
+  root one, through `extends`, `references` and an Nx `tsconfig.base.json`; an alias left
+  unresolved is matched by path suffix and flagged. A package's own name, `exports`, `main` and
+  `imports` resolve too.
+- It walks callers until nothing new is found (`--affected-tests-max-hops` now defaults to 100, was
+  4).
+- It says the selection is incomplete instead of returning a short or empty list as complete: no
+  diff source, a changed doc, data or config file, files the build left out or a limit cut, an index
+  older than the working tree, a reached `conftest.py` or framework handler no test names, a Rust
+  doc test, a deleted function, C/C++ file-scope changes, and definitions no call reaches (type
+  aliases, macros). A mistyped index directory or base ref is an error that says why.
+- Changed lines are read more exactly: build tags, shebangs and pragmas count as code, blank lines
+  and comments alone do not, a change inside one symbol seeds only it, and a change outside every
+  symbol walks the module and its importers (listed in `module_level_changes`).
+- Fewer needless selections: a method edit no longer selects every reader of its class, a call on a
+  library-typed variable no longer binds a repository method, guesses at common container methods
+  are skipped and counted, helper modules under test folders are walked through rather than listed,
+  and a source method named like a test no longer flags the selection.
+- On an index of a subdirectory the diff's paths are mapped to it. A Python package under `lib/` or
+  another top-level folder is an import root.
+- Much faster on large repositories (a sqlalchemy diff: 148 s to 16 s; zod over 5 commits: 1032 s
+  to 9 s).
+- `diff FROM TO` compares file hashes, so a body-only edit selects its tests, pairs renames only when
+  unambiguous and reports a removed edge under its old ids.
+- The step summary and warnings escape control characters and Markdown in file names, and
+  `--github-step-summary` without `$GITHUB_STEP_SUMMARY` writes the card to stderr.
+
+#### Secret redaction
+
+- Secrets are redacted when a call's arguments are wrapped over lines, when a statement wraps after
+  `or \`, `?:` or `.unwrap_or(`, and in more getter shapes (Kotlin, C#, Swift, Objective-C, assigned
+  JavaScript and Lua functions). `smtp_pass`, `dbPass` and similar names count as secrets in code and
+  Spring XML. Shell profile files, `.ksh` scripts and unquoted bash arrays follow the shell rules.
+  Also covered: a wrapped `else`, the end of a Rust method chain, Rust and Ruby getters, associative
+  bash arrays, and a value joined to a shell variable. Command flags in a token array stay visible.
+- The literal a Rust `unwrap_or_else` block returns is redacted when the block logs or comments first.
+- A CRLF file with a long method chain after a secret-named assignment, or a run of spaces after
+  PowerShell `ConvertTo-SecureString`, no longer stalls the secret scan.
+- Many more secrets are redacted: in config, data and document files, read by their format (keys
+  anywhere on a line, YAML blocks and lists, XML and plist elements, tables, SQL, Terraform,
+  Kubernetes, CI files, notebooks); on command lines (`curl -u`, `mysql -p`, `docker login`,
+  password and key flags, secret-manager commands, web-server directives); in source literals beside
+  a secret name, including defaults, fallbacks, comparisons, setters, headers and the arguments of
+  auth, JWT, HMAC, database and SDK calls; in URLs and cookies; and many vendor tokens by their
+  prefix.
+- Files that hold only secrets are not indexed (vault password, API key, token, `shadow`, `.yarnrc`
+  and names holding a token prefix).
+- Redaction no longer hides what only looks like a secret: types and references, placeholders
+  (`$VAR`, `${{ ... }}`, `op://`), slices, header, key and tokenizer names, numeric limits, version
+  pins, validation patterns and prose.
+- A found secret is also removed from comments, chunk text, the graph and `parse.cache.json`, without
+  renaming symbols spelled like it. `repo_read` no longer redacts its own cite header, and the
+  redaction tag's fingerprint is salted per process (a weak password was recoverable from it).
+- Redaction is much faster, and linear on long lines and repeated keys.
+- A long run of capital letters in a secret-named value no longer hangs the redaction scan.
+- In shell and batch scripts an unquoted secret is no longer cut at `;`, `&` or a parenthesis, and
+  `setx` and fish `set` lines, quoted digit passwords and a value on the line after `\` are redacted.
+- npm `_auth`, `rootpw`, `bindpw`, `authtok`, a password in backticks after the word "password" and a
+  short random value in a `token` or `key` table column are redacted. `npmrc.example` and similar names
+  are read as config files, a `sasl_passwd` file is skipped, and a quoted CSV cell holding newlines no
+  longer ends the table.
+- A secret inside an exported JS or TS body no longer stays in `parse.cache.json`. The value a
+  secret-named getter returns is redacted below a docstring or earlier statements, and a password
+  argument or fallback is when the expression wraps onto more lines.
+- Also redacted: HubSpot and Figma tokens by their prefix, the secret passed to `cookieParser`,
+  `twilio` and `Net::SMTP.start`, passwords after a `b`, `r`, `u` or `@` string prefix, R `<-` and
+  Elixir `@name` assignments, and quoted secrets shaped like `$Name` or a dotted path.
+- A chunk an earlier build found clean is scanned again when the same text turns up under another file
+  extension, whose rules may differ.
+- `query` redacts both halves of a private key split across two chunks.
+
+#### Call graph and symbols
+
+- A Rust path call such as `store::open()` or `std::fs::read()` is no longer linked to a method or
+  same-file function of that name, and names from `use std::{..}` count as outside the repository.
+- A Go call `pkg.Name()` in a file with a method `Name` also links the imported package's function.
+- Lua `self:m()` and `x:m()` are linked to `function T:m()`; they had no edge. A C++ virtual call
+  through a base pointer is no longer a certain call of one override. A header whose only C++ sign is
+  `struct T : Base` or a virtual member is parsed as C++, not C.
+- Java, Kotlin and Scala imports no longer bring a same-named nested type into reach, and `this.m()`
+  next to `m()` links the base's `m`, not another class's. A Java method named like its class is
+  linked.
+- Swift `.x()` is no longer read as `self.x()`, and is a guess when it names an instance method;
+  `.init(..)` is a guess unless it is `self = .init(..)`.
+- A C++ member below a `friend class` line is no friend function, a Go call on the type that declares
+  the method stays certain, and a JavaScript function assigned twice under one name counts once.
+- A name binds only what the source can reach: no link to another class's method, another file's
+  private or unexported symbol, a test's local function, or a repository namesake of an external
+  import or runtime global (`JSON.parse`, `dataclasses.asdict`, `std::`). A call through a
+  parameter or local no longer links elsewhere, and no file imports itself.
+- Receivers are typed from declarations, fields (also inherited or declared in another file),
+  wrappers (`Arc`, `Option`, `unique_ptr`), return types of certain calls and pytest fixtures.
+  `unique_global_name` means exactly one definition, and guesses at common library method names are
+  low confidence.
+- Missing edges added across languages, among them re-exports and CommonJS forms, PHP traits and
+  aliases, Rust `use ... as` and trait defaults, Java static imports and records, `new X()` as one
+  edge to the class, Kotlin extensions, Ruby `super`, Lua modules, Go package imports (every file of
+  the package), Django `urlpatterns` routes and React components.
+- Missing symbols added (C/C++ methods, operators, macros and `typedef`s, C# members, Swift `init`,
+  Rust traits and aliases, TypeScript namespaces, wrapped or assigned JavaScript functions). No
+  symbol is named after a keyword or made from a forward declaration.
+- CRLF files resolve like LF ones, cp1252 files are decoded as such, and import resolution no longer
+  depends on Python's hash seed. `stats` hubs count only unambiguous calls, and tests and fixtures
+  are not entry points.
+- `--scip` matches a definition on the line of the name, so multi-line declarations resolve.
+- Java, C# and C++ constructors are told from methods and functions that only share the class or
+  namespace name, and more declared targets resolve: Ruby superclasses and block parameters, C#
+  receivers beside an external base, Lua nested functions, Rust inline-module re-exports.
+- JavaScript and TypeScript: calls resolve through wrapped default exports (`memo(B)`,
+  `connect(map)(B)`), CommonJS barrels, functions in an exported object, `import { type Foo }` and
+  chained names (`res.set = res.header = function`). A name made from the repository's own values
+  (`const { f } = api`) keeps a low-confidence link instead of being called external.
+- A call on a parameter or local named like an imported module (`path`, `console`) keeps its link. In
+  Ruby `K.s` never means another module's `K`, and in PHP and Ruby a class's own method hides the
+  inherited one.
+- An edit to an override selects the tests that reach it through the base class in C++, C# `partial`
+  classes, Swift extensions and Rust `impl` blocks, whose bases now serve every part.
+- A C or C++ file that does not parse is also read without its `#if` lines, so symbols after one keep
+  their names. C#, Kotlin and Java extension, companion and inherited-static calls that were dropped
+  are linked, and Go `s.Lock()` on a struct embedding `sync.Mutex` is a guess, no longer a certain
+  link to another type.
+- Signatures and docstrings from CRLF files hold no carriage returns.
+
+#### Build, index and discovery
+
+- A C or C++ file can no longer make `build` open any path (`/dev/zero`, a named pipe) through an
+  `#include` behind a comment, a BOM or a form feed: the `cpp` retry has no way to include a file.
+  A timeout ends `cc1` as well as `cpp`, and the preprocessor's memory cap applies on Linux too.
+- A small Swift file of unclosed nested comments no longer keeps a serial `build` busy for hours:
+  Swift files always go to a supervised parse worker.
+- A parse worker that died after its time budget is reported as a crash, not a timeout, and its freed
+  process id is no longer sent a kill signal.
+- Builds are linear on large, minified and deeply nested files, and spend less time resolving calls. `--parse-timeout` counts CPU time (a parse stuck
+  without using the CPU is stopped after 30 times the budget, at least 60 s), a parser that crashes
+  is counted and warned about, git calls no longer give up after 5 s on a busy machine, and a killed
+  build leaves no parse workers or staging folders.
+- `--incremental` is much faster (flask, one file changed: 5.6 s to 1.4 s), drops the cache when
+  reference or framework edges are turned off, and says when it drops `CO_CHANGE` edges.
+- `build --force` refuses the home directory, anything above it and any folder holding `.git`.
+  Without `--force`, a build refuses to delete `nodes.jsonl` (`--formats` without `jsonl`) or to
+  overwrite another source tree's index. Two builds into one `-o` re-check ownership under the lock.
+- Discovery indexes `env` folders (virtualenvs are found by `pyvenv.cfg`), does not follow Windows
+  junctions, adds up repeated `--include`/`--exclude`, keeps source first under `--max-files`, skips
+  PDF and similar files as binary, and counts what it cannot read.
+- `--git-history` is right on a subdirectory, a shallow clone and names holding quotes, and warns
+  when it finds no commits.
+- `index-status` verifies checksums (`[CORRUPT]`, exit 1) and no longer reads stale, or current,
+  when it is not.
+- A missing, damaged or wrong-shaped index or manifest, a directory or device where a file is
+  expected, an over-long path or a rejected output name gives a one-line error naming the fix.
+- JSON nested past 500 levels is refused in every file read. A 200 kB index manifest made `map` use
+  over 10 GB on Python 3.14.
+- An index capped by `--max-files` or `--max-bytes` no longer reads stale forever.
+
+#### Query, rag and MCP
+
+- `query` takes the index or repository first, as `rag` does, and both warn when the index is stale.
+  Commands that only read an index find `.r2g` from a subdirectory (an explicit `-o` is never
+  redirected). `index-status`, `stats`, `map` and `embed` take the index as a positional. `rag <source-dir>` builds into `<source-dir>/.r2g`,
+  refuses another repository's index and reuses a current one.
+- Packs find non-ASCII names and module constants, never hold a method and its class twice, cite only
+  the lines they show, and report what was left out (`omitted_chunk_count`, `budget_exhausted`,
+  `budget_unit`, `over_budget`), also with several `--index`. `--budget 0` means unlimited.
+- `rag --answer` exits 3 when the provider cuts the answer short, calls no model when the pack has no
+  code, and never prints or records credentials in `OLLAMA_HOST`, `GITHUB_SERVER_URL` or a Neo4j
+  URI.
+- MCP replies stay within `budget_tokens`, notes included, and say when results were cut.
+  `repo_neighbours` shows each neighbour under its surest link; `repo_blast_radius` also lists tests,
+  fixture users and other dependents, with confidence; `USES_FIXTURE` edges are listed and can be
+  walked; `--secret-dir` and `--secret-keyword` apply to every tool and resource.
+- The MCP server writes the `graph.sqlite` cache when it builds and reads it when it is current
+  (loading an index with 256 MB of edges: 17.9 s to 11 ms), and memoises redaction (a warm flask
+  pack: 691 ms to 9 ms).
+- The MCP server no longer answers "foreign index", "build was interrupted" or "the index directory is
+  gone" when a call lands while a build swaps the new index in.
+- A name with several definitions (`Calc.add`) is no longer answered for the first one without saying
+  so: `repo_find_symbol` lists them all, and the graph tools and `explain` name the others.
+- `repo_search` replies cut to the budget cite only the lines they show, `rag` no longer says a class
+  held back for its packed method did not fit, and `repo_find_symbol` hides a `--secret-dir`
+  directory's own node.
+- `embed` on a damaged index says so instead of printing a traceback.
+- A source line can no longer pose as a `### [cite: …]` header, `explain-path` no longer calls a
+  credential file indexable when its path holds `..`, and more hidden Unicode is detected.
+- `rag --index` honours `--edge-type` and `--expansion`, and `rag --vectors` on an index embedded
+  with `--embed-backend static` uses that backend.
+- MCP tools: `repo_find_symbol` takes qualified names and file paths, `repo_read` serves the
+  module-level lines other tools cite, `repo_path_between` reads a single `edge_types` string,
+  `repo_cache_stats` never builds, and rejected calls are audited as errors.
+
+#### CLI, GitHub Action and VS Code
+
+- Security: `setup` run from a source install wrote an MCP entry that let the server import, and run,
+  Python files of the opened project (`json.py`, `mcp/`). It now starts Python with `-P`. If you used
+  `setup` that way, run it again: it repairs the old entry.
+- One-line errors instead of tracebacks for bad refs, unreachable repositories, cut LLM or Neo4j
+  replies and models that cannot load; a closed pipe (`| head`) exits quietly.
+- `explain` takes names as `query` prints them. `doctor` warns when the `repo2graph-mcp` on `PATH`
+  does not start. `setup` fills an empty `.mcp.json` and exits 1 when no agent could be connected.
+- GitHub Action: a set input is passed to the CLI even at its default, so it beats the repository's
+  config file, and `limit-policy: fail` (the default) now fails on a truncated index. `git-history`,
+  `secret-policy` and `max-call-candidates` default to blank; a blank `secret-policy` still redacts
+  unless the config file asks for `exclude-file`. `incremental: true` with `repo:` is ignored with a
+  notice instead of failing.
+- VS Code: commands act on the folder the view shows; unsaved edits are noted; Index Status reports
+  an incomplete or damaged index; a removed folder's server is stopped; late replies, stale cached
+  results and dead rows for external modules are gone; and a `repo2graph` inside the workspace is
+  never run on Windows.
+
+#### Packaging and CI
+
+- Removed the optional Rust core (`rust-scanner/`, `repo2graph._native`). No wheel, image or
+  launcher shipped it; the pure-Python path, which every install already ran, is now the only one.
+  `REPO2GRAPH_NO_RUST`, `make build-rust`, the doctor "Rust Core" check and the `rust-core` CI job are
+  gone.
+- CI has one `CI gate` job for branch protection, and publishing pins `build` and `twine`.
+- Docs list every edge `resolution_kind` and say that each package's `tsconfig.json` is read.
+
+An index built before this release rebuilds once on its next `--incremental` build, because
+rediscovery now records the new counters.
+
 ## [5.3.0] — 2026-12-16
 
 ### Security

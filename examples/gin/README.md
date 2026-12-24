@@ -22,7 +22,7 @@ One of the most widely used Go web frameworks, and small enough to index whole w
 
 ## Why this scope
 
-The full repository at the pinned commit was indexed — no `--include`/`--exclude` narrowing.
+The full repository at the recorded commit was indexed — no `--include`/`--exclude` narrowing.
 
 ## Repository statistics
 

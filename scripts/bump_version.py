@@ -217,6 +217,18 @@ def bump_changelog(new_ver: str) -> None:
     path.write_text(bump_changelog_links(new_content, new_ver), encoding="utf8", newline="\n")
 
 
+def bump_citation_date() -> None:
+    """Stamp CITATION.cff's `date-released` with today, beside its `version`."""
+    path = ROOT / "CITATION.cff"
+    if not path.is_file():
+        return
+    content = path.read_text(encoding="utf8")
+    today = datetime.date.today().isoformat()
+    new = re.sub(r"^date-released:.*$", f"date-released: {today}", content, flags=re.MULTILINE)
+    if new != content:
+        path.write_text(new, encoding="utf8", newline="\n")
+
+
 # `## [X.Y.Z]` is a reference link: it needs a `[X.Y.Z]: <url>` definition at
 # the foot of the file, so the definition is written in the same step.
 _LINK_DEF_RE = re.compile(r"^\[(Unreleased|\d+\.\d+\.\d+)\]: \S+$", re.MULTILINE)
@@ -288,6 +300,7 @@ def main() -> int:
     changed = rewrite(new_ver)
     print(f"Rewrote {len(changed)} file(s): {', '.join(changed)}")
     bump_changelog(new_ver)
+    bump_citation_date()
     sync_lockfile()
 
     # Validate with check_version

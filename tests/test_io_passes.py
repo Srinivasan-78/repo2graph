@@ -5,20 +5,10 @@ from __future__ import annotations
 import builtins
 from pathlib import Path
 
-import pytest
-
 import repo2graph.chunks as chunks_mod
 import repo2graph.discovery as discovery
 from repo2graph.chunks import iter_chunks
 from repo2graph.graph import build
-
-pytestmark = pytest.mark.usefixtures("_no_rust")
-
-
-@pytest.fixture
-def _no_rust(monkeypatch):
-    # The Rust core batches its own reads; these pin the pure-Python passes.
-    monkeypatch.setenv("REPO2GRAPH_NO_RUST", "1")
 
 
 def _repo(root: Path) -> Path:

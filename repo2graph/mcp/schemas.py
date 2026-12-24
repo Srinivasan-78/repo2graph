@@ -21,6 +21,7 @@ from .common import (
     MCP_MAX_PATH_HOPS,
     MCP_MAX_PATHS,
     MCP_MAX_READ_CONTEXT,
+    MCP_MIN_BUDGET_TOKENS,
     MCP_NEIGHBOUR_LIMIT,
     MCP_PATH_HOPS,
     MCP_PATH_PATHS,
@@ -107,9 +108,9 @@ TOOL_DESCRIPTIONS = {
         "when asking how X gets to Y; for one hop use repo_neighbours, otherwise repo_search."
     ),
     "repo_blast_radius": (
-        "Everything that depends on a symbol, directly or not, as JSON: callers, subclasses, "
-        "importers, co-edited files. Read-only. Use when about to change it. repo_read shows "
-        "its code; repo_search finds it."
+        "What depends on a symbol, as JSON: callers, subclasses, importers, tests, fixture "
+        "users and more, plus co-edited files. Read-only. Use when about to change it. "
+        "repo_read shows its code; repo_search finds it."
     ),
     "repo_cache_stats": (
         "Result-cache counters, as JSON. Read-only. Use when debugging this server; to look "
@@ -121,7 +122,8 @@ TOOL_DESCRIPTIONS = {
     ),
 }
 
-BUILD_CAPABLE_TOOLS = frozenset(TOOL_DESCRIPTIONS) - {"repo_build_status"}
+# The two that never open an index (server._INDEX_FREE_TOOLS), so never build one.
+BUILD_CAPABLE_TOOLS = frozenset(TOOL_DESCRIPTIONS) - {"repo_build_status", "repo_cache_stats"}
 
 # Paging is opt-in (#389): omitting `cursor` returns exactly the unpaged answer.
 _CURSOR_DESCRIPTION = (
@@ -148,7 +150,7 @@ TOOL_SCHEMAS = {
             },
             "budget_tokens": {
                 "type": "integer",
-                "description": f"Size of the answer (default {MCP_BUDGET_TOKENS}, max {MCP_MAX_BUDGET_TOKENS}).",
+                "description": f"Size of the answer (default {MCP_BUDGET_TOKENS}, min {MCP_MIN_BUDGET_TOKENS}, max {MCP_MAX_BUDGET_TOKENS}).",
             },
             "cursor": {
                 "type": "string",

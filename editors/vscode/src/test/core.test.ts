@@ -2,12 +2,14 @@
 
 import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { spawnEnv } from "../core/cli";
 import { EDGE_TYPES, EXT_LANG, LANGUAGES, NODE_TYPES } from "../core/generated";
 import { groupSections, type NeighbourRow, SECTION_LABELS, SymbolNavigator } from "../core/neighbourhood";
-import { graphUrl, languageOf, repoRelative, resolveAgainst, revealPage, serverExecutable } from "../core/paths";
+import { graphUrl, indexStamp, languageOf, repoRelative, resolveAgainst, revealPage, serverExecutable } from "../core/paths";
 import { contentSecurityPolicy, escapeHtml, isPageCommand, makeNonce, renderBody, shellHtml } from "../core/render";
 import { buildArgs, formatAge, serverArgs, summarizeStatus, type IndexStatusReport } from "../core/status";
 import { isStaleNote, parseJsonReply, splitNotes } from "../core/toolText";
@@ -115,7 +117,72 @@ test("a navigator surfaces an isError reply as an error, not as data", async () 
   await assert.rejects(nav.neighbours("x"), /node not found/);
 });
 
+test("a later page's notes and the co-change cut reach the neighbourhood", async () => {
+  const node = { node_id: "sym:a.py::f", path: "a.py", start_line: 3 };
+  const page = (cursor: string) => ({
+    node,
+    neighbours: [row({ node_id: `sym:${cursor || "first"}` })],
+    cochange: [{ node_id: "file:b.py", path: "b.py", count: 2 }],
+    truncated: true,
+    cochange_truncated: true,
+    next_cursor: cursor ? null : "c1",
+  });
+  const nav = new SymbolNavigator({
+    callTool: async (name, args) => {
+      if (name === "repo_find_symbol") {
+        return { text: JSON.stringify([node]), isError: false };
+      }
+      const cursor = String(args.cursor);
+      const note = cursor ? "_note: page two says this._\n\n" : "";
+      return { text: note + JSON.stringify(page(cursor)), isError: false };
+    },
+  });
+  const first = await nav.at("a.py", 3);
+  assert.ok(first);
+  assert.equal(first.cochangeTruncated, true);
+  assert.deepEqual(first.notes, []);
+  const next = await nav.more(first);
+  assert.deepEqual(next.notes, ["page two says this."]);
+  assert.equal(next.nextCursor, null);
+  const { html } = renderBody({ kind: "neighbourhood", model: next });
+  assert.match(html, /Co-changed files \(1\+\)/);
+  assert.match(html, /More co-changed files exist/);
+  assert.match(html, /page two says this/);
+  assert.match(html, /Listing stops at the server/);
+});
+
 // -------------------------------------------------------------------- status
+
+test("a rebuild from outside drops the cached neighbourhood", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "r2g-stamp-"));
+  const manifest = path.join(dir, "agent", "manifest.json");
+  fs.mkdirSync(path.dirname(manifest));
+  fs.writeFileSync(manifest, "{}");
+  const node = { node_id: "sym:a.py::f", name: "f", path: "a.py" };
+  let fetched = 0;
+  const nav = new SymbolNavigator(
+    {
+      callTool: async (name: string) => {
+        if (name === "repo_find_symbol") {
+          return { isError: false, text: JSON.stringify([node]) };
+        }
+        fetched++;
+        return { isError: false, text: JSON.stringify({ node, neighbours: [], cochange: [], truncated: false }) };
+      },
+    },
+    { indexStamp: () => indexStamp(dir) },
+  );
+  try {
+    await nav.at("a.py", 1);
+    await nav.at("a.py", 1);
+    assert.equal(fetched, 1);
+    fs.utimesSync(manifest, new Date(), new Date(Date.now() + 5000));
+    await nav.at("a.py", 1);
+    assert.equal(fetched, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("ages match the CLI's buckets", () => {
   assert.equal(formatAge(null), "unknown");
@@ -221,6 +288,7 @@ test("graph-derived text is escaped wherever it is rendered", () => {
       sections: groupSections([evil]),
       cochange: [{ node_id: `file:${HOSTILE}`, path: HOSTILE, count: 3 }],
       truncated: false,
+      cochangeTruncated: false,
       nextCursor: null,
       notes: [HOSTILE],
       stale: true,
@@ -238,6 +306,42 @@ test("graph-derived text is escaped wherever it is rendered", () => {
     assert.ok(isPageCommand(cmd[1]), cmd[1]);
   }
   assert.equal(escapeHtml(`'"&`), "&#39;&quot;&amp;");
+});
+
+test("a row with no file is plain text, not a link", () => {
+  const external = row({ edge: "IMPORTS", direction: "out", node_id: "mod:os", name: "os", qualname: "os", path: "", start_line: null });
+  const impact = renderBody({
+    kind: "impact",
+    node: external,
+    impact: {
+      node_id: "mod:os",
+      summary: { symbols_affected: 1, files_affected: 0, max_hop_reached: 1, truncated: false },
+      notes: [],
+      callers: [{ ...external, hop: 1 }],
+      subclasses: [],
+      importers: [],
+      cochange: [],
+    },
+  });
+  const view = renderBody({
+    kind: "neighbourhood",
+    model: {
+      node: external,
+      sections: [{ label: "Imports", rows: [external] }],
+      cochange: [],
+      cochangeTruncated: false,
+      notes: [],
+      stale: false,
+      truncated: false,
+      nextCursor: null,
+    } as never,
+  });
+  for (const page of [impact, view]) {
+    assert.deepEqual(page.targets, []);
+    assert.doesNotMatch(page.html, /data-ref/);
+    assert.match(page.html, /<div class="row"[^>]*>os|<div class="row" title="mod:os">mod:os/);
+    assert.match(page.html, /external/);
+  }
 });
 
 test("the page shell allows only its own nonce'd script and style", () => {
@@ -259,4 +363,12 @@ test("no index renders an actionable prompt, not an empty panel", () => {
   const { html } = renderBody({ kind: "noIndex", indexDir: "/w/.r2g", building: false });
   assert.match(html, /No repo2graph index yet/);
   assert.match(html, /data-cmd="build"[^>]*>Build index</);
+});
+
+test("spawned commands are never looked up in the workspace before PATH", () => {
+  assert.equal(spawnEnv({ PATH: "x" }).NoDefaultCurrentDirectoryInExePath, "1");
+  assert.equal(spawnEnv({ PATH: "x" }).PATH, "x");
+  assert.equal(spawnEnv(undefined).NoDefaultCurrentDirectoryInExePath, "1");
+  // The lookup reads the extension host's own env, so loading cli.ts must set it there.
+  assert.equal(process.env.NoDefaultCurrentDirectoryInExePath, "1");
 });

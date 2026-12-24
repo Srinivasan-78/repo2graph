@@ -152,7 +152,9 @@ def test_find_symbol_limit_ceiling_actually_binds_under_flood(mini_index):
     mcp = mcp_module()
     idx = Index(mini_index)
     _flood_symbol_index(idx, mcp, 5000)
-    out = json.loads(mcp.tool_repo_find_symbol(idx, "dup", limit=10**9))
+    note, _, body = mcp.tool_repo_find_symbol(idx, "dup", limit=10**9).partition("\n\n")
+    assert "more matches exist" in note  # the cut is said, not silent
+    out = json.loads(body)
     assert len(out) <= mcp.MCP_MAX_FIND_LIMIT, len(out)
     assert len(out) < 5000
 
@@ -161,7 +163,9 @@ def test_find_symbol_default_limit_still_applies_under_flood(mini_index):
     mcp = mcp_module()
     idx = Index(mini_index)
     _flood_symbol_index(idx, mcp, 5000)
-    out = json.loads(mcp.tool_repo_find_symbol(idx, "dup"))
+    note, _, body = mcp.tool_repo_find_symbol(idx, "dup").partition("\n\n")
+    assert "more matches exist" in note
+    out = json.loads(body)
     assert len(out) <= mcp.MCP_FIND_LIMIT
     assert mcp.MCP_MAX_FIND_LIMIT > mcp.MCP_FIND_LIMIT
 
@@ -249,7 +253,8 @@ def test_read_a_span_not_covered_by_any_chunk_says_not_indexed(mini_index):
     idx = Index(mini_index)
     out = mcp.tool_repo_read(idx, "pkg/gateway.py", start_line=10000, end_line=10001)
     assert isinstance(out, mcp.ToolError)
-    assert "not indexed" in out
+    # The file is indexed, so the error names the lines it does hold (#26).
+    assert "hold no indexed source" in out and "It has lines 5-13." in out
 
 
 def test_read_unknown_path_says_not_indexed(mini_index):
@@ -466,6 +471,34 @@ def test_path_between_visited_ceiling_actually_binds_under_flood(mini_index):
     )
     assert out["paths"] == []
     assert out["truncated"] is True
+
+
+def test_path_between_flags_paths_dropped_by_max_paths(mini_index):
+    """Two equal shortest paths, one kept: the object says so, not only the count."""
+    mcp = mcp_module()
+    idx = Index(mini_index)
+    target = "sym:pkg/diamond.py::end"
+    for nid in (target, "sym:pkg/diamond.py::m0", "sym:pkg/diamond.py::m1"):
+        name = nid.rsplit("::", 1)[1]
+        idx.nodes[nid] = {
+            "id": nid,
+            "name": name,
+            "qualname": name,
+            "kind": "function",
+            "path": "pkg/diamond.py",
+            "lang": "python",
+            "start_line": 1,
+            "end_line": 2,
+        }
+    for mid in ("sym:pkg/diamond.py::m0", "sym:pkg/diamond.py::m1"):
+        for src, dst in ((SYM_ROUTE, mid), (mid, target)):
+            edge = {"src": src, "dst": dst, "type": "CALLS", "confidence": 1.0}
+            idx.adj[src].append((dst, "CALLS", "out", edge))
+            idx.adj[dst].append((src, "CALLS", "in", edge))
+    one = json.loads(mcp.tool_repo_path_between(idx, SYM_ROUTE, target, max_paths=1))
+    assert len(one["paths"]) == 1 and one["truncated"] is True
+    both = json.loads(mcp.tool_repo_path_between(idx, SYM_ROUTE, target, max_paths=2))
+    assert len(both["paths"]) == 2 and both["truncated"] is False
 
 
 def test_path_between_reachable_via_dispatch(mini_index):
@@ -773,6 +806,36 @@ def test_retired_retrieval_parameters_are_neither_advertised_nor_forwarded(mini_
     finally:
         mcp_mod.tool_repo_search = orig
 
-    assert out == "ok"
+    # Ignored, and since #45 said so in a note rather than silently.
+    assert out.endswith("ok") and "ignored unknown argument(s) neighbours, max_neighbours" in out
     assert "neighbours" not in seen, seen
     assert "max_neighbours" not in seen, seen
+
+
+def test_neighbours_keeps_a_sure_call_over_a_guess_the_other_way(tmp_path):
+    """httpx `Client.send` calls `_send_handling_auth` (1.0); a 0.2 guess that the latter's
+    `auth_flow.send(...)` calls `send` turned the row into "CALLS in" with the wrong cite."""
+    from repo2graph.cli import main
+    from repo2graph.mcp.retrieval import tool_repo_neighbours
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "client.py").write_text(
+        "class Client:\n    def send(self, request):\n        auth = self.auth\n"
+        "        return self._handle_auth(request, auth)\n\n"
+        "    def _handle_auth(self, request, auth):\n        flow = auth.flow(request)\n"
+        "        response = None\n        while True:\n            request = flow.send(response)\n"
+        "            if request is None:\n                return response\n",
+        encoding="utf-8",
+    )
+    (repo / "other.py").write_text(
+        "class Pipe:\n    def send(self, data):\n        return data\n", encoding="utf-8"
+    )
+    out = tmp_path / "idx"
+    main(["build", str(repo), "-o", str(out)])
+    text = tool_repo_neighbours(Index(out), "sym:client.py::Client.send")
+    rows = [line for line in text.splitlines() if "_handle_auth" in line]
+    sure = [r for r in rows if r.startswith("- CALLS out:")]
+    assert sure and "client.py:4" in sure[0] and "AMBIGUOUS" not in sure[0], text
+    # The guess the other way has its own row, marked as one.
+    assert all("AMBIGUOUS" in r for r in rows if r.startswith("- CALLS in:")), text
