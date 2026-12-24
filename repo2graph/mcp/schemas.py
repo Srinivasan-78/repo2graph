@@ -176,8 +176,6 @@ TOOL_SCHEMAS = {
                 "type": "string",
                 "description": "Only return code in this language (e.g. 'python', 'typescript').",
             },
-            # `neighbours` / `max_neighbours` are not advertised: citation mode measured
-            # worse than the default, and an agent picks its arguments from here.
         },
         "required": ["query"],
     },

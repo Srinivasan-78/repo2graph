@@ -65,7 +65,6 @@ def rel_path(value: Any, max_chars: int = 2000) -> str:
 
 MCP_NEIGHBOUR_LIMIT = 20
 MCP_MAX_NEIGHBOURS = 50
-MCP_MAX_SEARCH_NEIGHBOURS = 50
 # Paging walks every edge of a hop rather than sampling, so it needs its own bound (#389).
 MCP_MAX_PAGED_NEIGHBOURS = 1000
 

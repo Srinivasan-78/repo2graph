@@ -555,33 +555,6 @@ class _BoundedLines:
             yield buf
 
 
-def _note_truncated(name: str, limit: int) -> None:
-    """Say on stderr (stdout is the pipeable answer) that the byte ceiling cut it off."""
-    from .events import write_safe
-
-    write_safe(
-        sys.stderr,
-        f"repo2graph: answer truncated -- {name} sent more than {limit} bytes; "
-        f"the rest was discarded and the answer above is incomplete",
-    )
-    _flush(sys.stderr)
-
-
-def _note_timed_out(name: str, seconds: float) -> None:
-    """Say on stderr that the stream ran past its wall-clock budget.
-
-    Worded apart from `_note_truncated`: "too slow" and "too much" differ in cause.
-    """
-    from .events import write_safe
-
-    write_safe(
-        sys.stderr,
-        f"repo2graph: answer cut off -- {name} was still streaming after "
-        f"{seconds:g}s; the answer above is incomplete",
-    )
-    _flush(sys.stderr)
-
-
 def _writer(out: Any = None) -> Callable[[str], None]:
     """A write callable that cannot raise UnicodeEncodeError.
 
@@ -692,9 +665,7 @@ def _empty_answer(spec: dict[str, str], raw_tail: list[bytes]) -> str:
     )
 
 
-def _disclose(
-    name: str, env: str, url: str, n_chars: int, what: str = "repository context"
-) -> None:
+def _disclose(name: str, env: str, url: str, n_chars: int) -> None:
     """Tell the user, on stderr, where their repository content is going.
 
     Takes scalars rather than the provider `spec`, which holds the API key: a
@@ -707,7 +678,6 @@ def _disclose(
             *name*, never its value.
         url: Endpoint URL; only its hostname is printed.
         n_chars: How many characters are being sent.
-        what: What those characters are.
     """
     host = urllib.parse.urlsplit(url).hostname or url
     # write_safe, not print: a non-ASCII hostname must not crash the disclosure.
@@ -715,7 +685,7 @@ def _disclose(
 
     write_safe(
         sys.stderr,
-        f"repo2graph: sending {n_chars} chars of {what} to "
+        f"repo2graph: sending {n_chars} chars of repository context to "
         f"provider {name} at {host} (selected by {env})",
     )
     _flush(sys.stderr)
@@ -879,9 +849,16 @@ def stream_answer(
         raise SystemExit(130) from None  # the shell's "interrupted" status
     # Before the empty-answer check: a cut-off stream with no text is two facts.
     if lines is not None and lines.truncated:
-        _note_truncated(str(spec["name"]), MAX_ANSWER_BYTES)
+        _note_incomplete(
+            f"answer truncated -- {spec['name']} sent more than {MAX_ANSWER_BYTES} bytes; "
+            "the rest was discarded and the answer above is incomplete"
+        )
     if lines is not None and lines.timed_out:
-        _note_timed_out(str(spec["name"]), MAX_ANSWER_SECONDS)
+        # Worded apart from the byte ceiling: "too slow" and "too much" differ in cause.
+        _note_incomplete(
+            f"answer cut off -- {spec['name']} was still streaming after "
+            f"{MAX_ANSWER_SECONDS:g}s; the answer above is incomplete"
+        )
     if too_long:
         _note_incomplete(
             f"answer cut off -- {spec['name']} sent more than {MAX_ANSWER_CHARS:,} "
@@ -915,102 +892,8 @@ class AnswerText(str):
     complete: bool = True
 
 
-def _complete_prompt(
-    system: str,
-    user: str,
-    *,
-    model: str | None = None,
-    env: dict[str, str] | os._Environ[str] | Any | None = None,
-    provider: str | None = None,
-    what: str = "repository context",
-) -> str:
-    """Run a bounded single-turn completion via the configured provider; "" if it fails or is cut short."""
-    spec = pick_provider(env, provider=provider)
-    if spec is None:
-        return ""
-    url, headers, payload = _request(spec, model, system, user)
-    req = urllib.request.Request(
-        url, data=json.dumps(payload).encode("utf8"), headers=headers, method="POST"
-    )
-    _disclose(str(spec["name"]), str(spec["env"]), url, len(user), what)
-    parts: list[str] = []
-    n_chars = 0
-    ending = _Ending(spec["name"])
-
-    def give_up(why: str) -> str:
-        diagnostic(f"warning: {spec['name']} {why}; the reply was not used")
-        return ""
-
-    try:
-        with _OPENER.open(req, timeout=HTTP_TIMEOUT) as resp:
-            lines = _BoundedLines(resp, MAX_ANSWER_BYTES, MAX_ANSWER_SECONDS)
-            for raw in lines:
-                ending.feed(raw)
-                piece = _delta(spec["name"], raw)
-                if piece:
-                    if n_chars + len(piece) > MAX_ANSWER_CHARS:
-                        return give_up("sent too long a reply")
-                    n_chars += len(piece)
-                    parts.append(piece)
-    except urllib.error.HTTPError as exc:
-        with exc:
-            return give_up(f"request failed: HTTP {exc.code}")
-    except _REQUEST_ERRORS as exc:
-        return give_up(f"request failed: {_failure(spec, exc)}")
-    if lines.truncated or lines.timed_out:
-        return give_up("reply ran past its size or time limit")
-    if problem := ending.problem():
-        return give_up(_safe_detail(spec, problem))
-    return "".join(parts).strip()
-
-
-def hyde_query(
-    question: str,
-    *,
-    model: str | None = None,
-    env: dict[str, str] | os._Environ[str] | Any | None = None,
-    provider: str | None = None,
-) -> str:
-    """Generate a concise hypothetical code snippet/answer for HyDE dense search."""
-    if not (question or "").strip():
-        return question
-    system = (
-        "You are a code search assistant. Given a developer question, write a short, "
-        "plausible code snippet or technical explanation (under 150 words) that would "
-        "appear in the codebase to answer it. Output only the snippet/explanation."
-    )
-    hypo = _complete_prompt(
-        system, question, model=model, env=env, provider=provider, what="your question"
-    )
-    return hypo or question
-
-
-def verify_grounding(
-    answer_text: str,
-    pack: dict[str, Any] | None,
-    *,
-    model: str | None = None,
-    env: dict[str, str] | os._Environ[str] | Any | None = None,
-    provider: str | None = None,
-) -> str:
-    """Check whether every claim in `answer_text` is supported by `pack`."""
-    if not answer_text.strip() or not pack:
-        return ""
-    nonce = secrets.token_hex(12)
-    tag = f"{FENCE_LABEL}-{nonce}"
-    markdown = str(pack.get("markdown") or "")
-    system = (
-        "You are a strict citation auditor. Check whether every technical claim in the "
-        "draft answer is directly supported by the repository chunks inside the fence. "
-        + _FENCE_RULES.format(label=FENCE_LABEL, nonce=nonce)
-        + " Reply with 'Grounding check: PASS' if every claim is supported, or "
-        "'Grounding check: WARN' followed by a brief bullet list of unsupported claims."
-    )
-    user = f"BEGIN {tag}\n{markdown}\nEND {tag}\n\nDraft answer to audit:\n{answer_text}"
-    return _complete_prompt(system, user, model=model, env=env, provider=provider)
-
-
 def _note_incomplete(message: str) -> None:
+    """Say on stderr (stdout is the pipeable answer) why the answer is not whole."""
     from .events import write_safe
 
     write_safe(sys.stderr, f"repo2graph: {message}")

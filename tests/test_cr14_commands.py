@@ -175,9 +175,6 @@ def test_a_stream_the_provider_did_not_finish_is_incomplete(monkeypatch, capsys,
 
     assert str(text) == "part" and text.complete is False
     assert "the answer above is incomplete" in capsys.readouterr().err
-    serve(monkeypatch, body)
-    assert answer.hyde_query("where", provider=provider) == "where"
-    assert "the reply was not used" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("provider", sorted(WHOLE))
@@ -185,8 +182,6 @@ def test_a_finished_stream_is_complete(monkeypatch, provider):
     use(monkeypatch, provider)
     serve(monkeypatch, WHOLE[provider])
     assert answer.stream_answer(PACK, out=io.StringIO()).complete is True
-    serve(monkeypatch, WHOLE[provider])
-    assert answer.hyde_query("where", provider=provider) == "part"
 
 
 class Broken(io.BytesIO):
@@ -225,7 +220,6 @@ def test_a_garbled_http_reply_is_a_message(monkeypatch, capsys, tmp_path, exc):
     monkeypatch.setattr(answer, "_OPENER", Opener(b"", exc))
     with pytest.raises(SystemExit, match=f"ollama request failed: {type(exc).__name__}"):
         answer.stream_answer(PACK, out=io.StringIO())
-    assert answer.hyde_query("where") == "where"
 
     monkeypatch.setattr(answer, "_OPENER", Opener(ndjson(OLLAMA), exc))
     text = answer.stream_answer(PACK, out=io.StringIO())

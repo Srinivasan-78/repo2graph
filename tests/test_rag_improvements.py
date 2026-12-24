@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from unittest.mock import Mock
 
-from repo2graph import answer, embed
+from repo2graph import embed
 from repo2graph.chunks import _markdown_sections
 from repo2graph.mcp.retrieval import tool_repo_search
 from repo2graph.query import Index, rrf_weights_for
@@ -225,12 +225,3 @@ def test_query_embedding_lru_cache(tmp_path: Path) -> None:
     idx.score_rrf("f", vectors={0: [1.0, 0.0]}, embedder=emb)
     idx.score_rrf("f", vectors={0: [1.0, 0.0]}, embedder=emb)
     assert emb.encode.call_count == 1
-
-
-def test_hyde_and_grounding_fallback(monkeypatch) -> None:
-    monkeypatch.setattr(answer, "_complete_prompt", lambda *a, **kw: "def verify(): return True")
-    assert answer.hyde_query("how does verify work") == "def verify(): return True"
-
-    monkeypatch.setattr(answer, "_complete_prompt", lambda *a, **kw: "Grounding check: PASS")
-    res = answer.verify_grounding("Claim [a.py:1-2]", {"markdown": "### [cite: a.py:1-2]\ncode"})
-    assert res == "Grounding check: PASS"

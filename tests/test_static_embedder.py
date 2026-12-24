@@ -157,51 +157,6 @@ def test_the_recorded_metadata_names_the_backend(static_index):
     assert meta["dim"] == 256
 
 
-# ------------------------------------------------------- the verify report
-
-
-def test_verify_rag_reports_the_backend_honestly(static_index, capsys, monkeypatch):
-    """`rag_extra_installed` must mean what its name says.
-
-    It used to be overwritten to True whenever *any* embedder loaded, so a
-    `static` run reported the sentence-transformers extra as installed when it
-    was not. `backend_available` is the field that answers "can dense
-    retrieval run here".
-    """
-    import repo2graph.cli_query as mod
-    import repo2graph.embed as embed_mod
-
-    # `verify_rag` does `from .embed import make_embedder` inside the function,
-    # so the patch has to land on the source module, not on `cli_embed`.
-    monkeypatch.setattr(
-        embed_mod,
-        "make_embedder",
-        lambda *_a, **_k: FakeEmbedder(f"{STATIC_ID_PREFIX}{DEFAULT_STATIC_MODEL}"),
-    )
-    monkeypatch.setattr(mod, "_rag_extra_installed", lambda: False)
-    rc = main(["embed", "-o", str(static_index), "--verify-rag", "--embed-backend", "static"])
-    report = json.loads(capsys.readouterr().out)
-    assert rc in (0, None)
-    assert report["embed_backend"] == "static"
-    assert report["backend_available"] is True
-    assert report["rag_extra_installed"] is False
-    assert report["ok"] is True
-
-
-def test_verify_rag_reports_the_backend_the_index_recorded(static_index, capsys, monkeypatch):
-    import repo2graph.embed as embed_mod
-
-    monkeypatch.setattr(
-        embed_mod,
-        "make_embedder",
-        lambda *_a, **_k: FakeEmbedder(f"{STATIC_ID_PREFIX}{DEFAULT_STATIC_MODEL}"),
-    )
-    main(["embed", "-o", str(static_index), "--verify-rag"])
-    report = json.loads(capsys.readouterr().out)
-    # No --embed-backend: the query side follows the index, which is static.
-    assert report["embed_backend"] == "static"
-
-
 # --------------------------------------------------------- the real adapter
 
 

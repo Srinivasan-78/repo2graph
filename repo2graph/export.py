@@ -1071,7 +1071,7 @@ HOW_TO_READ = [
     "Start with overview.md: it names the languages, the hub files and the most called symbols.",
     "To trace a flow, start at a node with entrypoint: true — nothing in the repo calls it — and follow CALLS edges forward; nodes.jsonl also carries `reach`, the number of symbols an entry point can reach, for the busiest 200 of them.",
     "To answer a question about code, score chunks.jsonl lexically or by embedding, then walk one hop out over CALLS/DEFINES/IMPORTS to pull in the neighbours. repo2graph.query.Index does both.",
-    "Chunk `callees` holds in-repo targets as path::qualname; `callees_external` holds bare stdlib and third-party names that were never resolved.",
+    "A symbol chunk's header names in-repo targets as path::qualname on its `# calls:` line; `# calls (outside the repo):` holds bare stdlib and third-party names that were never resolved.",
     "CALLS resolution is name-based, not type-based: an overloaded or shadowed name emits up to {n} candidate edges, each with confidence 1/n. Filter on confidence == 1.0 when a wrong edge would be costly.",
     "GraphRAG retrieval protocol: score chunks.jsonl for the question, then expand one hop from each seed over CALLS out (callees), CALLS in (callers), DEFINES in (the defining file) and INHERITS out (base classes), keeping only CALLS edges whose confidence >= 1.0; pack the seeds first and the neighbours after, under a character budget, and cite every chunk as path:start-end from its start_line/end_line.",
     'repo2graph.query.Index.pack_context implements that protocol and returns the packed markdown; `repo2graph rag "<question>" -o <outdir>` is the same thing from the command line (--min-conf sets the confidence filter, --no-expand turns the graph hop off).',
@@ -1093,9 +1093,9 @@ TOOL_DECISION_TREE = {
     ),
     "node_id_format": (
         "sym:pkg/relative/path.py::function_name -- read the 'id' field off "
-        "nodes.jsonl or a chunk's node_id directly; or take a chunk's "
-        "caller_edges/callee_edges/base_edges target (which is a bare "
-        "path::qualname) and prefix 'sym:' to construct one."
+        "nodes.jsonl or a chunk's node_id directly; or take a path::qualname "
+        "from a chunk's '# calls:', '# called by:' or '# inherits:' header line "
+        "(without any '(confidence N)') and prefix 'sym:' to construct one."
     ),
 }
 
@@ -1245,15 +1245,9 @@ def write_manifest(
             "start_line",
             "end_line",
             "entrypoint",
-            "callers",
-            "callees",
-            "callees_external",
-            "caller_edges",
-            "callee_edges",
-            "base_edges",
             "text",
         ],
-        "chunk_optional_fields": ["split"],
+        "chunk_optional_fields": ["split", "cut_line"],
         "counts": dict(g.stats),
         "quality_metrics": {
             "files_discovered": g.stats.get("files", 0),

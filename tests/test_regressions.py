@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 import yaml
-from conftest import MINI_QUERY, REPO_ROOT, assert_linear
+from conftest import REPO_ROOT, assert_linear
 
 from repo2graph import answer, fetch, graphdiff, integrity
 from repo2graph import export as neo4j
@@ -103,14 +103,14 @@ def test_rag_github_target_refuses_a_foreign_out_dir_before_cloning(tmp_path, mo
 
 def test_rag_source_target_validates_out_before_building(tmp_path, monkeypatch):
     """An unusable `-o` is refused before the (possibly long) auto-build, not after it."""
-    from repo2graph import cli
+    from repo2graph import cli_build
 
     repo = _repo(tmp_path / "repo")
 
     def no_build(*_a, **_k):
         raise AssertionError("built before validating -o")
 
-    monkeypatch.setattr(cli, "build", no_build)
+    monkeypatch.setattr(cli_build, "build", no_build)
     with pytest.raises(SystemExit) as exc:
         main(["rag", str(repo), "anything", "-o", str(repo)])
     assert "repository root" in str(exc.value)
@@ -194,15 +194,6 @@ def test_index_status_reports_a_non_object_manifest_cleanly(built):
     with pytest.raises(SystemExit) as exc:
         main(["index-status", "-o", str(out)])
     assert "could not read the index" in str(exc.value)
-
-
-def test_verify_rag_reports_a_missing_graph_file_cleanly(built):
-    """`embed --verify-rag` checked only chunks.jsonl, then tracebacked on the others."""
-    _repo_dir, out = built
-    (out / "agent" / "nodes.jsonl").unlink()
-    with pytest.raises(SystemExit) as exc:
-        main(["embed", "-o", str(out), "--verify-rag"])
-    assert "corrupt index" in str(exc.value)
 
 
 def test_query_does_not_mistake_a_stray_nested_jsonl_for_a_partial_index(tmp_path):
@@ -808,23 +799,6 @@ def test_http_error_body_read_is_bounded():
     assert msg.startswith("ollama returned HTTP 500: ")
     assert body.sizes and all(s is not None and 0 < s <= 1 << 16 for s in body.sizes)
     assert len(msg) <= len("ollama returned HTTP 500: ") + answer.ERROR_SNIPPET
-
-
-@pytest.mark.parametrize("precision_first", [False, True])
-def test_max_neighbours_zero_admits_no_neighbour(mini_index, precision_first):
-    """`max_neighbours=0` means none, in both expansion modes.
-
-    The shared-walk mode checked the cap only after appending, so 0 admitted one
-    neighbour while precision-first admitted none.
-    """
-    idx = Index(mini_index)
-    unbounded = idx.pack_context(MINI_QUERY, k=1, budget_chars=0, precision_first=precision_first)
-    assert unbounded["neighbors"], "the fixture must have neighbours for this to bind"
-    pack = idx.pack_context(
-        MINI_QUERY, k=1, budget_chars=0, max_neighbours=0, precision_first=precision_first
-    )
-    assert pack["neighbors"] == []
-    assert pack["seeds"] == unbounded["seeds"]
 
 
 # ---------- secure ----------

@@ -211,9 +211,7 @@ def test_no_cursor_is_byte_identical_to_the_unpaged_answer(fan_index):
     assert dispatch(index, "repo_neighbours", {"node_id": HUB, "limit": 50, "cursor": None}) == out
 
     search = dispatch(index, "repo_search", {"query": FAN_QUERY})
-    pack = index.pack_context(
-        FAN_QUERY, k=8, hops=1, budget_tokens=6000, exclude_secrets=True, max_neighbours=None
-    )
+    pack = index.pack_context(FAN_QUERY, k=8, hops=1, budget_tokens=6000, exclude_secrets=True)
     assert search == pack["markdown"]
     assert type(search) is str and NEXT_CURSOR_PREFIX not in search
 

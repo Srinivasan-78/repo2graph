@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from repo2graph import cli
+from repo2graph import cli_build, cli_common
 from repo2graph.cli import main
 from repo2graph.config import ConfigError, load
 
@@ -160,7 +160,7 @@ def test_bad_config_stops_the_build_with_a_clear_error(tmp_path):
 
 def _captured_args(monkeypatch, argv):
     seen = {}
-    monkeypatch.setattr(cli, "cmd_build", lambda args: seen.setdefault("args", args) and 0)
+    monkeypatch.setattr(cli_build, "cmd_build", lambda args: seen.setdefault("args", args) and 0)
     main(argv)
     return seen["args"]
 
@@ -171,14 +171,14 @@ def test_a_flag_typed_at_its_default_still_beats_the_file(tmp_path, monkeypatch)
     _pyproject(repo, 'git-history = 50\nsecret-keywords = ["acme"]\nmax-file-mb = 3.0\n')
 
     args = _captured_args(monkeypatch, ["build", str(repo), "--git-history", "0"])
-    merged, applied = cli._with_repo_config(args, repo)
+    merged, applied = cli_common._with_repo_config(args, repo)
     assert merged.git_history == 0
     assert merged.max_file_mb == 3.0
     assert merged.extra_secret_keywords == ["acme"]
     assert "git_history" not in applied.values
 
     args = _captured_args(monkeypatch, ["build", str(repo), "--secret-keyword", "other"])
-    merged, _ = cli._with_repo_config(args, repo)
+    merged, _ = cli_common._with_repo_config(args, repo)
     assert merged.git_history == 50
     assert merged.extra_secret_keywords == ["other"]
 
@@ -194,7 +194,7 @@ def test_explicit_flag_detection_restores_parser_defaults(tmp_path, monkeypatch)
 def test_hand_built_namespace_keeps_every_value_it_carries(tmp_path):
     repo = _repo(tmp_path)
     _pyproject(repo, "git-history = 50\ninclude-vendor = true\n")
-    merged, applied = cli._with_repo_config(argparse.Namespace(git_history=0), repo)
+    merged, applied = cli_common._with_repo_config(argparse.Namespace(git_history=0), repo)
     assert merged.git_history == 0
     assert merged.include_vendor is True
     assert set(applied.values) == {"include_vendor"}
@@ -311,3 +311,18 @@ def test_the_removed_scip_option_and_key_fail_like_any_unknown_one(tmp_path, cap
     _pyproject(repo, 'scip = "index.scip"\n')
     with pytest.raises(ConfigError, match="unknown key 'scip'"):
         load(repo)
+
+
+@pytest.mark.parametrize("command", ["build", "github"])
+def test_a_limit_flag_limits_build_and_github(command, tmp_path, monkeypatch):
+    from repo2graph import fetch
+
+    repo = _repo(tmp_path / "repo")
+    monkeypatch.setattr(fetch, "clone", lambda *a, **k: repo)
+    target = str(repo) if command == "build" else "owner/repo"
+    out = tmp_path / "idx"
+    main([command, target, "-o", str(out), "--formats", "jsonl", "--max-edges", "1"])
+    edges = (out / "agent" / "edges.jsonl").read_text(encoding="utf8").splitlines()
+    assert len(edges) == 1
+    manifest = json.loads((out / "agent" / "manifest.json").read_text(encoding="utf8"))
+    assert manifest["limits_hit"]

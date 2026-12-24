@@ -1384,7 +1384,7 @@ def test_low_confidence_calls_do_not_count_for_hotspots_or_entrypoints(tmp_path:
 
 
 def test_untyped_receiver_count_in_stats_text_and_manifest(tmp_path: Path):
-    from repo2graph.cli import format_stats_summary
+    from repo2graph.cli_query import format_stats_summary
 
     assert "Untyped Receiver:      7" in format_stats_summary({"calls_untyped_receiver": 7})
     _write(

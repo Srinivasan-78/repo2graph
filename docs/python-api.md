@@ -185,7 +185,7 @@ It is a prototype: the chunks and the BM25 index still load into memory, and the
 `score(query, texts) -> list[float]` method. It re-orders the top 50 first-stage
 candidates before any budget is spent, and in `pack_context` it replaces the built-in
 answerability heuristic. The score values stay on the first-stage scale, so the budget
-and `is_lexical_weak` behave exactly as without it. A reranker that raises, or returns
+behaves exactly as without it. A reranker that raises, or returns
 the wrong number of scores or a non-finite one, leaves the order unchanged and emits
 one `rag_rerank_disabled` line on stderr.
 
