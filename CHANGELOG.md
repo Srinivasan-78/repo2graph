@@ -59,24 +59,24 @@ makes keeping it current a release-blocking step rather than a good intention.
   language server.
 - The Python names ServerWrapper, ToolCallFailed and server in repo2graph.mcp: an unused tool
   registry. MCP tools and their replies are unchanged.
-- The C preprocessor (`cpp`) retry for C and C++ files that do not parse, which changed no node or edge, with its
-  `cpp_fallback_files` stat and the `cpp fallback` line of `index-status`. Nothing replaces it.
-- `parse.discover`, `parse.explain_path` and the other names `repo2graph.parse` re-exported from discovery. Import
-  them from `repo2graph.discovery`.
-- `query --index` and `rag --index` (one question over several indexes) are gone. Ask each index on
+- The C preprocessor retry for C and C++ files that do not parse, which changed no node or edge,
+  with its cpp_fallback_files stat and its line in `index-status`. Nothing replaces it.
+- `parse.discover`, `parse.explain_path` and the other names `repo2graph.parse` re-exported from
+  discovery. Import them from `repo2graph.discovery`.
+- The --index option of `query` and `rag` (one question over several indexes) is gone. Ask each index on
   its own with `-o`, or run one MCP server per repository.
-- `rag --hyde` and `rag --verify-answer` are gone: `rag --answer` now sends one request. To check an
+- The `rag` options --hyde and --verify-answer are gone: `rag --answer` now sends one request. To check an
   answer, open the lines it cites (`rag --format json` lists them).
-- `embed --verify-rag` is gone: `rag --vectors` and `query --vectors` refuse an index whose vectors
+- The `embed` option --verify-rag is gone: `rag --vectors` and `query --vectors` refuse an index whose vectors
   are missing or do not match, and say why.
 - Python API: `Index.retrieve` and `Index.pack_context` no longer take `neighbours`,
   `max_neighbours`, `precision_first` or `conditional_expansion`, and `repo2graph.query` has no
   `is_lexical_weak`. The default call is unchanged. All of them measured worse than the default.
-- `query` and `rag` no longer accept `--exclude-secrets` (exclusion is the default: drop the flag),
-  `--neighbours`/`--neighbors`, `--conditional-expansion` or `--precision-first` (they did nothing:
-  drop them).
-- The long budget spellings are gone: use `--budget` for `--retrieve-budget-chars` and
-  `--context-budget-chars`, and `--budget-tokens` for `--context-budget-tokens`.
+- `query` and `rag` no longer accept --exclude-secrets (exclusion is the default: drop the flag),
+  --neighbours/--neighbors, --conditional-expansion or --precision-first (they did nothing: drop
+  them).
+- The long budget spellings are gone: use `--budget` for --retrieve-budget-chars and
+  --context-budget-chars, and `--budget-tokens` for --context-budget-tokens.
 - Chunks no longer carry the `callers`, `callees`, `callees_external`, `caller_edges`,
   `callee_edges` and `base_edges` lists, in `chunks.jsonl`, `query` and `rag` JSON and the
   manifest. Read the header lines at the top of a chunk's `text`, or `edges.jsonl`. Older indexes
