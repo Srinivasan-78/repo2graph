@@ -3744,6 +3744,7 @@ class ChunkedParsedFile(ParsedFile):
 # names in code, and arrays and profile files of a shell.
 # Also in 39: a wrapped `else` value, a method chain before `.unwrap_or`, more getter shapes and
 # shell array elements are redacted.
+# Also in 39: a Rust block closure that logs or comments before its literal is redacted.
 # Also in 39: values holding the other quote, cmd `set "K=v"` and `curl -u` passwords are redacted
 # in literals; what redacting a whole file finds leaves every parsed string, and `has_secrets`
 # marks a file whose chunks are scrubbed; HCL block names take no strings from a block's body.
