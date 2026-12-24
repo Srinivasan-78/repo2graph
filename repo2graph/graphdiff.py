@@ -29,6 +29,7 @@ import subprocess
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from functools import cached_property, lru_cache, partial
+from itertools import islice
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -4309,6 +4310,50 @@ def _lua_reasons(spans: Any) -> list[str]:
     ]
 
 
+#: Code that starts another program, in any indexed language.
+_STARTS_PROGRAM_RE = re.compile(
+    r"\b(?:Command::new|cargo_bin|CARGO_BIN_EXE|trycmd|exec\.Command|testscript|ProcessBuilder"
+    r"|getRuntime\(|Process\.(?:Start|run|start)|ProcessStartInfo|subprocess|pexpect|child_process|execa"
+    r"|Open3|proc_open|shell_exec|create_subprocess_\w+|sys\.process"
+    r"|(?:system|popen|exec[lv]?[pe]{0,2}|posix_spawnp?|spawn\w*|Process)\s*\()"
+    r"|=\s*`"
+)
+_TEST_SUPPORT_RE = re.compile(r"test|spec|e2e", re.I)
+
+
+def _program_reasons(index: Any, walk: _TestWalk, reached: set[str], root: Any) -> list[str]:
+    """A test that starts the built program runs `main`, and no edge says so."""
+    scripts = "\n".join(_source(root, f) or "" for f in ("pyproject.toml", "setup.cfg", "setup.py"))
+    mains = []
+    for nid in sorted(reached):
+        name, path = str((index.store.node(nid) or {}).get("name") or ""), walk._path_of(nid)
+        if name.lower() == "main" or (
+            path.endswith(".py")
+            and re.search(rf"\b{re.escape(Path(path).stem)}\s*:\s*{re.escape(name)}\b", scripts)
+        ):
+            if not walk._test_like(path):
+                mains.append(nid)
+    if not mains:
+        return []
+    files = sorted({str(n.get("path") or "").replace("\\", "/") for n in index.nodes.values()})
+    starters = (
+        f
+        for f in files
+        if (walk._test_like(f) or _TEST_SUPPORT_RE.search(f))
+        and (
+            f.endswith((".sh", ".bash", ".bats"))
+            or _STARTS_PROGRAM_RE.search(_source(root, f) or "")
+        )
+    )
+    if not (shown := list(islice(starters, 5))):
+        return []
+    return [
+        f"the change reaches a program's entry point ({', '.join(_format_sym(n) for n in mains[:5])}), "
+        f"and tests here start programs ({', '.join(shown)}); a test that runs the built program has "
+        "no edge to its code"
+    ]
+
+
 def _uncalled_reasons(index: Any, walk: _TestWalk) -> list[str]:
     """Notes for reached code nothing in the graph calls: framework entry points and Go
     function values (whose same-package tests are selected by name)."""
@@ -4836,6 +4881,7 @@ def find_affected_tests(
     if conftests:
         reasons += walk.fixture_reasons(conftests)
     reasons += _uncalled_reasons(index, walk)
+    reasons += _program_reasons(index, walk, walk.impacted | set(modified_sym_ids), root)
     reasons += _ruby_reasons(spans, walk)
     reasons += _lua_reasons(spans)
     reasons += url_reasons

@@ -59,6 +59,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 - A call through a Go interface or a C++ base class reaches every implementation, not only the one in
   the caller's file, whose tests alone used to be selected. A Lua change always marks the selection
   incomplete: tests written as blocks have no edge.
+- A change that reaches a program's `main` or a Python console script marks the selection incomplete
+  when tests start programs (`Command::new`, `exec.Command`, `subprocess`), because no edge links them.
 - A CommonJS export of a function under its own name (`module.exports = {a}`, `exports.a = a`) no
   longer marks the selection incomplete, and `diff` is faster on large repositories.
 - `diff --affected-tests` marks the selection incomplete when it reaches a Rust trait method that has
