@@ -72,6 +72,10 @@ makes keeping it current a release-blocking step rather than a good intention.
   `x or work`, a Go `pkg.Work`, `(Fn)work`, PHP `array_map('work', $xs)`, Ruby `method(:work)`, a line
   of a list, and however many calls lie between it and the edit. When the function also had a direct
   caller, the tests of whoever held it used to be missed without a warning.
+- A method held through an object (`map(service.work, xs)`, `router.get("/", ctrl.list)`), `cls.work`,
+  `Self::work`, `self.work` in a subclass, a renamed default export and a Rust `serde` default are
+  followed too. A local, a field or an import that only shares the function's name selects nothing.
+- The code under `if __name__ == "__main__":` counts as run only when tests start programs.
 - Reading a small file no longer sets aside 32 MB, which cost 4 ms a file on Windows; `diff` reads
   hundreds.
 - C++ `struct LIB_EXPORT Foo {` is indexed as a struct, not as a function.

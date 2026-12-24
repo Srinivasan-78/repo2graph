@@ -8,7 +8,7 @@ import pytest
 from conftest import assert_linear
 from test_cr7_tw import _affected
 
-from repo2graph.graphdiff import _value_line, _value_ref_re
+from repo2graph.graphdiff import _function_value_line, _value_line, _value_ref_re
 
 #: extension -> lines that use function `work` as a value.
 USES = {
@@ -120,7 +120,8 @@ def _uses(line: str, ext: str, owner: str = "") -> bool:
             "qualname": f"{owner}work",
             "path": f"src/foo.{ext}",
             "kind": "method" if owner else "function",
-        }
+        },
+        through=("", "foo") if ext == "go" else (),
     )
     return rx is not None and _value_line(rx, line, ("work",)) is not None
 
@@ -200,3 +201,239 @@ def test_php_and_ruby_code_that_no_line_ties_to_the_file_is_searched(tmp_path):
     }
     result = _affected(tmp_path, php, "lib/foo.php", "OLD", "NEW")
     assert result["affected_tests"] == ["tests/RunTest.php"]
+
+
+def _held(ext: str, code: str, owner: str = "", bound: tuple[str, ...] | None = None) -> bool:
+    """Whether the function `run`, or `Run`, with this `code` holds `work` as a value."""
+    node = {
+        "name": "work",
+        "qualname": f"{owner}work",
+        "path": f"src/foo.{ext}",
+        "kind": "method" if owner else "function",
+    }
+    rx = _value_ref_re(node, local=bool(owner), through=("foo",) if ext == "go" else ())
+    assert rx
+    names = frozenset(bound) if bound is not None else None
+    holder = "Run" if ext in ("go", "cs") else "run"
+    return (
+        _function_value_line(node, ("work",), [rx], code, holder, f"src/run.{ext}", names)
+        is not None
+    )
+
+
+@pytest.mark.parametrize(
+    ("ext", "owner", "code"),
+    [
+        # A `) {` further down is no end of the parameters.
+        (
+            "go",
+            "",
+            "func Run(x int) int {\n\tf := foo.work\n\tif ready() {\n\t\treturn f(x)\n\t}\n}",
+        ),
+        ("go", "", "func Run(x int) int {\n\tn := apply(foo.work, x)\n\tdone := func() {\n\t}\n}"),
+        ("ts", "", "const run = (x) => {\n  const g = work;\n  if (x) {\n    g(x);\n  }\n};"),
+        ("ts", "", "const run = useMemo(() => pick(work, x), [x]);"),
+        (
+            "cc",
+            "",
+            "int S::run(int x) noexcept {\n  Fn f = work;\n  if (ok(x)) {\n    f(x);\n  }\n}",
+        ),
+        (
+            "java",
+            "Foo.",
+            "int run(int x) throws E {\n  Op f = Foo::work;\n  if (ready()) {\n  }\n}",
+        ),
+        ("py", "", "    def run(self, xs):\n        return list(map(work, xs))"),
+        # A keyword argument on its own line assigns nothing.
+        ("py", "", "def run(x):\n    return call(\n        work=work,\n    )"),
+        ("py", "", "def run(x):\n    return call(\n        work=other,\n        cb=work,\n    )"),
+        ("tsx", "", "function run(x) {\n  return (\n    <List\n      work={work}\n    />\n  );\n}"),
+        ("kt", "", "fun run(x: Int): Int {\n    return apply1(\n        work = ::work,\n    )\n}"),
+        # A default in the signature.
+        ("py", "", "def run(x, fns=(work,)):\n    return fns[0](x)"),
+        ("py", "", "def run(\n    x,\n    fns=[spare, work],\n):\n    return fns[1](x)"),
+        ("kt", "", "fun run(x: Int, f: (Int) -> Int = ::work): Int = f(x)"),
+        # Not a comment, an import or a string.
+        ("rs", "", "struct Cfg {\n    #[arg(value_parser = work)]\n    port: i32,\n}"),
+        ("rs", "", 'struct Cfg {\n    #[serde(default = "work")]\n    port: i32,\n}'),
+        ("rs", "", 'fn run() {\n    let f: (&\'static str, F) = ("a", work);\n}'),
+        ("c", "", "void run(Fn *out) {\n  *out = work;\n}"),
+        ("cs", "Foo.", "int Run(int x) {\n  using var t = new Timer(Foo.work);\n}"),
+        ("cs", "Foo.", "int Run(int x) {\n  using (var t = new Timer(Foo.work)) {\n  }\n}"),
+        ("js", "", "function run(x) {\n  ;[work, spare].forEach((g) => g(x))\n}"),
+        ("js", "", "function run(xs) {\n  return (\n  from(xs).pipe(map(work))\n  )\n}"),
+        ("py", "", 'def run(xs):\n    return f"{list(map(work, xs))}"'),
+        # Through the class, however it is written.
+        ("rs", "Foo.", "fn run(xs: V) -> V {\n    xs.map(Self::work)\n}"),
+        ("py", "Foo.", "def run(cls, xs):\n    return map(cls.work, xs)"),
+        ("php", "Foo.", "function run($xs) {\n    return array_map('self::work', $xs);\n}"),
+        ("php", "Foo.", "function run($xs) {\n    return array_map('\\\\A\\\\Foo::work', $xs);\n}"),
+        # A local hides the bare name only.
+        ("java", "Foo.", "int run(int x) {\n  int work = 1;\n  return go(Foo::work);\n}"),
+    ],
+)
+def test_a_function_held_in_ordinary_code_is_seen(ext, owner, code):
+    assert _held(ext, code, owner)
+
+
+@pytest.mark.parametrize(
+    ("ext", "code", "bound"),
+    [
+        ("py", "def run(work):\n    return [work]", None),
+        ("py", "def run(rows):\n    for title, work in rows:\n        x = title or work", None),
+        ("py", "def run(p):\n    with open(p) as work:\n        return list(work)", None),
+        ("py", "def run(rows):\n    a, work = rows\n    return [work]", None),
+        ("py", "def run(rows):\n    x = 1  # fetch and work\n    return x", None),
+        # The file imports no `work`, so neither a bare name nor a field is the function.
+        ("py", "def run(rows):\n    return [row.work, work]", ("foo",)),
+        ("ts", "function run(row) {\n  return row.work;\n}", ("spare",)),
+        ("go", "func Run(u U) string {\n\treturn (u.work)\n}", None),
+        ("go", "func (work T) Run() string {\n\treturn show(foo.x, work)\n}", None),
+        (
+            "cc",
+            "int run(int x) {\n  std::vector<int> work = pick(x);\n  return sum(work);\n}",
+            None,
+        ),
+        ("cc", "int run(const T& work) {\n  return sum(work);\n}", None),
+    ],
+)
+def test_a_local_or_a_field_of_the_same_name_is_no_value(ext, code, bound):
+    assert not _held(ext, code, bound=bound)
+
+
+WORK_PY = _python("def run(x):\n    return x\n")
+
+
+@pytest.mark.parametrize(
+    ("foo", "other", "run"),
+    [
+        (
+            "class Service:\n    def work(self, x):\n        return x  # OLD\n\n\nservice = Service()\n",
+            "from app.foo import Service\n\n\ndef other():\n    return Service().work(3)\n",
+            "from app.foo import service\n\n\ndef run(x):\n    return list(map(service.work, [x]))[0]\n",
+        ),
+        (
+            "class Base:\n    def work(self, x):\n        return x  # OLD\n",
+            "from app.foo import Base\n\n\ndef other():\n    return Base().work(3)\n",
+            "from app.foo import Base\n\n\nclass Child(Base):\n    def go(self, xs):\n"
+            "        return list(map(self.work, xs))\n\n\ndef run(x):\n    return Child().go([x])[0]\n",
+        ),
+        (
+            "def work(x):\n    return x  # OLD\n",
+            "from app.foo import work\n\n\ndef other():\n    return work(3)\n",
+            "from app import do_work\n\n\ndef run(x):\n    return list(map(do_work, [x]))[0]\n",
+        ),
+    ],
+    ids=["instance", "subclass", "renamed-by-the-package"],
+)
+def test_a_python_method_or_alias_held_as_a_value_selects_its_test(tmp_path, foo, other, run):
+    files = {**WORK_PY, "app/foo.py": foo, "app/other.py": other, "app/run.py": run}
+    del files["app/chain.py"]
+    if "do_work" in run:
+        files["app/__init__.py"] = "from app.foo import work as do_work\n"
+    result = _affected(tmp_path, files, "app/foo.py", "OLD", "NEW")
+    assert result["affected_tests"] == ["tests/test_other.py", "tests/test_run.py"]
+
+
+@pytest.mark.parametrize(
+    ("foo", "other", "run"),
+    [
+        (
+            "export class Ctrl {\n  work(x) {\n    return x; // OLD\n  }\n}\n\nexport default new Ctrl();\n",
+            "import { Ctrl } from './foo';\n\nexport function other() {\n  return new Ctrl().work(2);\n}\n",
+            "import routes from './foo';\n\nexport function run(x) {\n  return [x].map(routes.work)[0];\n}\n",
+        ),
+        (
+            "export default function work(x) {\n  return x; // OLD\n}\n",
+            "import work from './foo';\n\nexport function other() {\n  return work(2);\n}\n",
+            "import handler from './foo';\n\nexport function run(x) {\n  return [x].map(handler)[0];\n}\n",
+        ),
+    ],
+    ids=["instance", "default-export"],
+)
+def test_a_js_method_or_default_export_held_as_a_value_selects_its_test(tmp_path, foo, other, run):
+    test = "import {{ {0} }} from '../src/{0}';\n\ntest('{0}', () => {{\n  {0}(1);\n}});\n"
+    files = {
+        "package.json": '{"name": "a", "devDependencies": {"vitest": "1"}}',
+        "src/foo.ts": foo,
+        "src/other.ts": other,
+        "src/run.ts": run,
+        "test/other.test.ts": test.format("other"),
+        "test/run.test.ts": test.format("run"),
+    }
+    result = _affected(tmp_path, files, "src/foo.ts", "OLD", "NEW")
+    assert result["affected_tests"] == ["test/other.test.ts", "test/run.test.ts"]
+
+
+@pytest.mark.parametrize(
+    "imports",
+    [
+        "from app.foo import spare, work\n",
+        "from app.foo import (\n    spare,\n    work,\n)\n",
+        "from .foo import spare, work\n",
+    ],
+)
+def test_an_import_is_no_use_of_the_function(tmp_path, imports):
+    run = "from app.util import unrelated\n\n\ndef run(x):\n    return unrelated(x)\n"
+    util = "\n\ndef uses(x):\n    return work(x)\n\n\ndef unrelated(x):\n    return spare(x)\n"
+    files = {**_python(run), "app/util.py": imports + util}
+    result = _affected(tmp_path, files, "app/foo.py", "OLD", "NEW")
+    assert result["affected_tests"] == ["tests/test_other.py"]
+    assert not result["truncated"], result["incomplete_reason"]
+
+
+@pytest.mark.parametrize("starts", [False, True])
+def test_a_main_guard_runs_only_when_a_test_starts_the_program(tmp_path, starts):
+    """Importing `app.tool` does not run its `if __name__ == "__main__":`."""
+    run = "from app.tool import helper\n\n\ndef run(x):\n    return helper(x)\n"
+    tool = (
+        "from app.foo import work\n\n\ndef helper(x):\n    return x\n\n\n"
+        'if __name__ == "__main__":\n    print(work(1))\n'
+    )
+    files = {**_python(run), "app/tool.py": tool}
+    if starts:
+        files["tests/test_cli.py"] = (
+            "import subprocess\nimport sys\n\n\ndef test_cli():\n"
+            '    subprocess.run([sys.executable, "-m", "app.tool"], check=True)\n'
+        )
+    result = _affected(tmp_path, files, "app/foo.py", "OLD", "NEW")
+    assert "tests/test_run.py" not in result["affected_tests"]
+    assert result["truncated"] is starts, result["incomplete_reason"]
+
+
+def test_a_go_field_of_the_same_name_selects_nothing(tmp_path):
+    files = {
+        "go.mod": "module a\n",
+        "p/foo.go": 'package p\n\nfunc Name() string {\n\treturn "x" // OLD\n}\n\n'
+        "func Direct() string {\n\treturn Name()\n}\n",
+        "p/user.go": "package p\n\ntype U struct {\n\tName string\n}\n\n"
+        "func User(u U) string {\n\treturn (u.Name)\n}\n",
+        "p/direct_test.go": 'package p\n\nimport "testing"\n\n'
+        "func TestDirect(t *testing.T) {\n\tDirect()\n}\n",
+        "p/user_test.go": 'package p\n\nimport "testing"\n\n'
+        "func TestUser(t *testing.T) {\n\tUser(U{})\n}\n",
+    }
+    result = _affected(tmp_path, files, "p/foo.go", "OLD", "NEW")
+    assert result["affected_tests"] == ["p/direct_test.go"]
+
+
+def test_a_rust_serde_default_selects_the_tests_that_read_the_type(tmp_path):
+    files = {
+        "Cargo.toml": '[package]\nname = "a"\nversion = "0.1.0"\n',
+        "src/lib.rs": "pub mod foo;\npub mod other;\npub mod run;\n",
+        "src/foo.rs": "pub fn work() -> i32 {\n    1 // OLD\n}\n",
+        "src/other.rs": "use crate::foo::work;\n\npub fn other() -> i32 {\n    work()\n}\n",
+        "src/run.rs": "use crate::foo::work;\n\n#[derive(serde::Deserialize)]\npub struct Cfg {\n"
+        '    #[serde(default = "work")]\n    pub port: i32,\n}\n\npub fn run() -> i32 {\n'
+        '    serde_json::from_str::<Cfg>("{}").unwrap().port\n}\n',
+        "tests/other.rs": "#[test]\nfn others() {\n    assert_eq!(a::other::other(), 1);\n}\n",
+        "tests/run.rs": "#[test]\nfn runs() {\n    assert_eq!(a::run::run(), 1);\n}\n",
+    }
+    result = _affected(tmp_path, files, "src/foo.rs", "OLD", "NEW")
+    assert result["affected_tests"] == ["tests/other.rs", "tests/run.rs"]
+
+
+@pytest.mark.parametrize("unit", ["run(", "run ", "work, ", "a = ", "(x: work, ", "work=", "'work"])
+@pytest.mark.parametrize("ext", ["py", "ts", "go", "cc", "cs", "rs"])
+def test_reading_a_function_for_a_value_stays_linear(ext, unit):
+    assert_linear(lambda n: _held(ext, f"def run({unit * n}work"), 20_000)
