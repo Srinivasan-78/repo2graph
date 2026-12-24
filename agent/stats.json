@@ -3,149 +3,144 @@
   "skipped_gitignore": 4,
   "skipped_dotfile": 2,
   "skipped_binary": 7,
-  "files": 426,
-  "edge:CONTAINS": 512,
-  "parsed": 277,
+  "files": 543,
+  "edge:CONTAINS": 629,
+  "parsed": 393,
   "parse_errors": 0,
-  "symbol:function": 4796,
-  "edge:DEFINES": 5190,
-  "edge:IMPORTS": 2403,
-  "imports_unresolved": 1564,
-  "imports_resolved": 1978,
-  "symbol:class": 273,
-  "symbol:method": 80,
+  "symbol:function": 6372,
+  "edge:DEFINES": 7717,
+  "edge:IMPORTS": 3061,
+  "imports_unresolved": 1814,
+  "imports_resolved": 3101,
+  "symbol:class": 296,
+  "symbol:method": 1018,
   "symbol:interface": 25,
+  "symbol:method_signature": 2,
   "symbol:type": 4,
-  "redacted_secret_metadata": 6,
-  "symbol:struct": 4,
-  "symbol:module": 4,
-  "symbol:impl": 2,
-  "symbol:enum": 2,
-  "edge:CALLS_EXTERNAL": 12478,
-  "calls_external": 12478,
-  "edge:CALLS": 12136,
-  "calls_ambiguous": 1996,
-  "ambiguous_calls": 1996,
-  "calls_untyped_receiver": 1780,
-  "calls_scoped": 7243,
-  "edge:INHERITS": 22,
+  "redacted_secret_metadata": 5,
+  "edge:CALLS_EXTERNAL": 20368,
+  "calls_external": 20368,
+  "edge:CALLS": 17977,
+  "calls_ambiguous": 1911,
+  "ambiguous_calls": 1911,
+  "calls_untyped_receiver": 1493,
+  "calls_scoped": 11274,
+  "edge:INHERITS": 24,
   "unresolved_bases": 81,
-  "calls_unique_global": 185,
-  "calls_shadowed_builtin": 1,
+  "calls_unique_global": 26,
   "cochange_requested_commits": 500,
   "cochange_sampled_commits": 500,
   "cochange_min_pairs": 3,
-  "cochange_commits_skipped": 19,
-  "edge:CO_CHANGE": 862,
-  "edge:TESTS": 22258,
-  "testable_symbols": 1650,
-  "tested_symbols": 848,
-  "entrypoints": 2873,
-  "nodes": 6932,
-  "edges": 55861,
+  "cochange_commits_skipped": 11,
+  "edge:CO_CHANGE": 676,
+  "edge:TESTS": 35521,
+  "testable_symbols": 2534,
+  "tested_symbols": 1117,
+  "entrypoints": 288,
+  "nodes": 9355,
+  "edges": 85973,
   "parse_errors_summary": "Files with parse errors: 0  (0 C/C++ files used cpp fallback)",
-  "redacted_secret_chunks": 250,
-  "hidden_unicode_chars": 16,
-  "total_symbols": 5190,
+  "redacted_secret_chunks": 490,
+  "hidden_unicode_chars": 6,
+  "total_symbols": 7717,
   "top_hub_nodes": [
-    {
-      "node_id": "sym:repo2graph/answer.py::_writer.write_text",
-      "label": "_writer.write_text",
-      "in_degree": 540
-    },
-    {
-      "node_id": "sym:repo2graph/query.py::SqliteByNode.get",
-      "label": "SqliteByNode.get",
-      "in_degree": 459
-    },
-    {
-      "node_id": "sym:repo2graph/scip.py::_Strings.get",
-      "label": "_Strings.get",
-      "in_degree": 371
-    },
-    {
-      "node_id": "sym:repo2graph/chunks.py::_Sources.get",
-      "label": "_Sources.get",
-      "in_degree": 370
-    },
-    {
-      "node_id": "sym:repo2graph/cache.py::ResultCache.get",
-      "label": "ResultCache.get",
-      "in_degree": 355
-    },
-    {
-      "node_id": "sym:repo2graph/tasks.py::TaskManager.get",
-      "label": "TaskManager.get",
-      "in_degree": 354
-    },
     {
       "node_id": "sym:repo2graph/cli.py::main",
       "label": "main",
-      "in_degree": 343
+      "in_degree": 476
     },
     {
       "node_id": "sym:repo2graph/query.py::Index",
       "label": "Index",
-      "in_degree": 296
+      "in_degree": 422
     },
     {
       "node_id": "sym:repo2graph/graph.py::build",
       "label": "build",
-      "in_degree": 207
+      "in_degree": 277
+    },
+    {
+      "node_id": "sym:repo2graph/security.py::redact_content",
+      "label": "redact_content",
+      "in_degree": 233
     },
     {
       "node_id": "sym:repo2graph/export.py::path",
       "label": "path",
-      "in_degree": 138
+      "in_degree": 150
+    },
+    {
+      "node_id": "file:repo2graph/cli.py",
+      "label": "repo2graph/cli.py",
+      "in_degree": 108
+    },
+    {
+      "node_id": "file:repo2graph/query.py",
+      "label": "repo2graph/query.py",
+      "in_degree": 102
+    },
+    {
+      "node_id": "file:repo2graph/graph.py",
+      "label": "repo2graph/graph.py",
+      "in_degree": 100
+    },
+    {
+      "node_id": "sym:repo2graph/query.py::Index.pack_context",
+      "label": "Index.pack_context",
+      "in_degree": 89
+    },
+    {
+      "node_id": "sym:repo2graph/graphdiff.py::find_affected_tests",
+      "label": "find_affected_tests",
+      "in_degree": 86
     }
   ],
   "languages": {
-    "python": 239,
-    "md": 49,
+    "python": 357,
+    "md": 53,
     "json": 47,
+    "typescript": 27,
     "yml": 25,
-    "typescript": 25,
     "tsx": 8,
-    "toml": 4,
-    "rust": 4,
     "yaml": 3,
     "txt": 3,
-    "lock": 2,
+    "toml": 3,
     "cff": 1,
     "html": 1,
     "javascript": 1,
-    "typed": 1
+    "typed": 1,
+    "lock": 1
   },
   "has_vectors": false,
   "index_schema_version": "2",
   "limits_hit": {},
-  "tested_symbol_fraction": 0.514,
-  "built_at_commit": "2cd9612",
+  "tested_symbol_fraction": 0.441,
+  "built_at_commit": "4260946",
   "co_change_hotspots": [
     {
       "file_a": "CHANGELOG.md",
-      "file_b": "README.md",
-      "weight": 33
-    },
-    {
-      "file_a": "README.md",
-      "file_b": "docs/cli.md",
-      "weight": 29
-    },
-    {
-      "file_a": "pyproject.toml",
-      "file_b": "uv.lock",
-      "weight": 29
+      "file_b": "repo2graph/graph.py",
+      "weight": 62
     },
     {
       "file_a": "CHANGELOG.md",
-      "file_b": "docs/cli.md",
-      "weight": 28
+      "file_b": "docs/architecture.md",
+      "weight": 48
     },
     {
       "file_a": "CHANGELOG.md",
-      "file_b": "pyproject.toml",
-      "weight": 28
+      "file_b": "repo2graph/graphdiff.py",
+      "weight": 45
+    },
+    {
+      "file_a": "CHANGELOG.md",
+      "file_b": "repo2graph/parse.py",
+      "weight": 43
+    },
+    {
+      "file_a": "repo2graph/graph.py",
+      "file_b": "repo2graph/parse.py",
+      "weight": 41
     }
   ]
 }

@@ -1,12 +1,12 @@
 {
   "format": "repo2graph/1",
-  "build_id": "1fb1294d-d204-4c74-ac95-31b2b7ad3c0e",
+  "build_id": "059ab786-ecb0-445f-b461-e3bb4e7ebd9f",
   "tool_version": "5.3.0",
   "schema_version": 1,
-  "created_at": "2026-12-21T11:31:52.238041+00:00",
+  "created_at": "2026-12-24T14:39:00.325224+00:00",
   "source_revision": {
-    "commit": "2cd96126e253bb6ce1f7f7d970c545462f17fdd6",
-    "short_commit": "2cd9612",
+    "commit": "4260946fd39afc2162a375df0b467cc358202add",
+    "short_commit": "4260946",
     "branch": "main",
     "submodules_checked": false,
     "dirty": false,
@@ -17,19 +17,17 @@
   "incomplete": false,
   "limits_hit": {},
   "checksums": {
-    "agent/nodes.jsonl": "sha256:2b333cb3e670afa8313e2703dbd0c4743ef12588c8d4080dfb4567eb823fe5fe",
-    "agent/edges.jsonl": "sha256:524d672cbe48f68f85230f3340e217247316dc0dd32d5dd0fea09b43fe9e80aa",
-    "agent/chunks.jsonl": "sha256:895caf59373089faf3c089d5c5dc4e03b4a1f014d44a7f605e486ae0fbdb3354",
-    "agent/bm25.jsonl": "sha256:87b3aaa2d9930c2aafd0f6981aeb0584816b1d2edc511cc240e0088cd9c4f92a",
-    "agent/bm25.meta.json": "sha256:b80f2c992b6d3513e4f97fd43123970abd204e2a01a1a6181b945dfb47dd05af",
-    "human/graph.graphml": "sha256:3754d119159ffef0f52788b9ad53b8ad1d2d78041a77caf8b89c2e55d8758042",
-    "agent/graph.cypher": "sha256:e463ba522b9c7a573655972c1cf144e29a3b197351eb5758faa3b6b4e3cd16a7",
-    "human/overview.md": "sha256:a4e62357e569ddb41fabd0379ab2a24c3aeb3f832fda5cb9dee319299089a29e",
-    "agent/overview.md": "sha256:5cebddd6f35d41bc0460690396d97b0acd9fb639de98de98fe5f01544f80c833",
-    "human/graph.html": "sha256:89c8f667dec39d718ee92a3387e1a6286805347ec152e28be073904001f27709",
-    "agent/stats.json": "sha256:961a8c47acc761e2a673cd4a6635f2f71817e009888e3c0bfa6f40a5032fbf03",
-    "agent/index.state.json": "sha256:f2beff7d3ee47d1d3ab357d81800d0e0dd60b0b96ed936b49eba18c4293a6f82",
-    "agent/parse.cache.json": "sha256:4c12bbc351fe3c05b30e029b1c2c08518611825e94be9803890d6fe80cfb91d4",
+    "agent/nodes.jsonl": "sha256:a9e18f4dd13b04855ec6ca5a60e4b55e0dcc6613c0d52c635bc822fd9fd22ad3",
+    "agent/edges.jsonl": "sha256:15f2da67d88d3a9139c5eee01b74114cc48094cf79d8a81b32505101c7ab6035",
+    "agent/chunks.jsonl": "sha256:8005cf5e4108165645dda66b02027d139dd1e384efc01afec28b82a7a9103c62",
+    "agent/bm25.jsonl": "sha256:c7fcb11ecc83ecbf2e992c7245e142add5b39c666d892126cd9b5385cd8a4af8",
+    "agent/bm25.meta.json": "sha256:4b1caee1e91c9d7ab2ead3c6049c55647280112c7a88e7b6b7751ad88dbac76b",
+    "human/overview.md": "sha256:942e9fb5638c48d96c629b6844101f6d50c16d536a66612dfb2e31acdf2f8065",
+    "agent/overview.md": "sha256:aa548ea1e8c064f34fef5f3a4f2812f5f2eedfd43aaa0ee8ced9f4dc4901c6ca",
+    "human/graph.html": "sha256:bb220e9fee0a812278337bd4dd9cc712233fb3aa97c63bc658cccbbdfa757ce0",
+    "agent/stats.json": "sha256:8abd918b0c5e42455a7e43318e4ac78ca9a85123819401aeb9e6ea773c192efb",
+    "agent/index.state.json": "sha256:6c3ece75a41cbf9bb63b4104dd4167a46d34aca48c996a34ef8fc0ed8129e636",
+    "agent/parse.cache.json": "sha256:e599df9b288f7fba0c22a6badcd1859653b2ff1ee75578c1ee4664d39558e99e",
     "human/CHANGELOG.md": "sha256:0ea237c8224b394c140f404e2329a1ab05feb80b677dbcac467756f220c39dbc"
   },
   "repo": "repo2graph",
@@ -40,8 +38,6 @@
     "agent/chunks.jsonl",
     "agent/bm25.jsonl",
     "agent/bm25.meta.json",
-    "human/graph.graphml",
-    "agent/graph.cypher",
     "human/overview.md",
     "agent/overview.md",
     "human/graph.html",
@@ -61,8 +57,6 @@
     "bm25.meta.json": "BM25 index metadata: build_id, avgdl, chunk lengths",
     "chunks.jsonl": "retrieval chunks, written whenever chunks are built regardless of --formats (split at ~4000 chars) plus residual and whole-file chunks; `text` opens with a header naming the chunk's neighbours",
     "edges.jsonl": "one JSON object per edge: src, dst, type, plus edge attributes",
-    "graph.cypher": "idempotent MERGE script for Neo4j / Memgraph",
-    "graph.graphml": "the graph with a layout and yFiles node graphics, for yEd, Gephi, NetworkX or igraph",
     "graph.html": "the interactive map, for a person in a browser",
     "index.state.json": "per-file sha256 of the bytes that were indexed, for change detection between builds",
     "manifest.json": "this file",
@@ -138,62 +132,58 @@
     "skipped_gitignore": 4,
     "skipped_dotfile": 2,
     "skipped_binary": 7,
-    "files": 426,
-    "edge:CONTAINS": 512,
-    "parsed": 277,
+    "files": 543,
+    "edge:CONTAINS": 629,
+    "parsed": 393,
     "parse_errors": 0,
-    "symbol:function": 4796,
-    "edge:DEFINES": 5190,
-    "edge:IMPORTS": 2403,
-    "imports_unresolved": 1564,
-    "imports_resolved": 1978,
-    "symbol:class": 273,
-    "symbol:method": 80,
+    "symbol:function": 6372,
+    "edge:DEFINES": 7717,
+    "edge:IMPORTS": 3061,
+    "imports_unresolved": 1814,
+    "imports_resolved": 3101,
+    "symbol:class": 296,
+    "symbol:method": 1018,
     "symbol:interface": 25,
+    "symbol:method_signature": 2,
     "symbol:type": 4,
-    "redacted_secret_metadata": 6,
-    "symbol:struct": 4,
-    "symbol:module": 4,
-    "symbol:impl": 2,
-    "symbol:enum": 2,
-    "edge:CALLS_EXTERNAL": 12478,
-    "calls_external": 12478,
-    "edge:CALLS": 12136,
-    "calls_ambiguous": 1996,
-    "ambiguous_calls": 1996,
-    "calls_untyped_receiver": 1780,
-    "calls_scoped": 7243,
-    "edge:INHERITS": 22,
+    "redacted_secret_metadata": 5,
+    "edge:CALLS_EXTERNAL": 20368,
+    "calls_external": 20368,
+    "edge:CALLS": 17977,
+    "calls_ambiguous": 1911,
+    "ambiguous_calls": 1911,
+    "calls_untyped_receiver": 1493,
+    "calls_scoped": 11274,
+    "edge:INHERITS": 24,
     "unresolved_bases": 81,
-    "calls_unique_global": 185,
-    "calls_shadowed_builtin": 1,
+    "calls_unique_global": 26,
     "cochange_requested_commits": 500,
     "cochange_sampled_commits": 500,
     "cochange_min_pairs": 3,
-    "cochange_commits_skipped": 19,
-    "edge:CO_CHANGE": 862,
-    "edge:TESTS": 22258,
-    "testable_symbols": 1650,
-    "tested_symbols": 848,
-    "entrypoints": 2873,
-    "nodes": 6932,
-    "edges": 55861,
+    "cochange_commits_skipped": 11,
+    "edge:CO_CHANGE": 676,
+    "edge:TESTS": 35521,
+    "testable_symbols": 2534,
+    "tested_symbols": 1117,
+    "entrypoints": 288,
+    "nodes": 9355,
+    "edges": 85973,
     "parse_errors_summary": "Files with parse errors: 0  (0 C/C++ files used cpp fallback)",
-    "redacted_secret_chunks": 250,
-    "hidden_unicode_chars": 16
+    "redacted_secret_chunks": 490,
+    "hidden_unicode_chars": 6
   },
   "quality_metrics": {
-    "files_discovered": 426,
-    "files_parsed": 277,
+    "files_discovered": 543,
+    "files_parsed": 393,
     "parse_errors": 0,
     "files_with_parse_errors": 0,
-    "imports_resolved": 1978,
-    "imports_unresolved": 1564,
-    "calls_scoped": 7243,
-    "calls_unique_global": 185,
-    "calls_ambiguous": 1996,
-    "calls_external": 12478,
-    "calls_untyped_receiver": 1780
+    "imports_resolved": 3101,
+    "imports_unresolved": 1814,
+    "calls_scoped": 11274,
+    "calls_unique_global": 26,
+    "calls_ambiguous": 1911,
+    "calls_external": 20368,
+    "calls_untyped_receiver": 1493
   },
   "entrypoints": [
     {
@@ -201,178 +191,178 @@
       "path": "repo2graph/cli_query.py",
       "qualname": "cmd_rag",
       "kind": "function",
-      "reach": 919
+      "reach": 1350
+    },
+    {
+      "id": "sym:repo2graph/cli_query.py::cmd_demo",
+      "path": "repo2graph/cli_query.py",
+      "qualname": "cmd_demo",
+      "kind": "function",
+      "reach": 1204
+    },
+    {
+      "id": "sym:scripts/benchmark_runner.py::main",
+      "path": "scripts/benchmark_runner.py",
+      "qualname": "main",
+      "kind": "function",
+      "reach": 1191
     },
     {
       "id": "sym:repo2graph/cli_build.py::cmd_github",
       "path": "repo2graph/cli_build.py",
       "qualname": "cmd_github",
       "kind": "function",
-      "reach": 855
+      "reach": 1157
     },
     {
-      "id": "sym:rust-scanner/src/core.rs::tests.scans_files_with_sha256_and_sorted_paths",
-      "path": "rust-scanner/src/core.rs",
-      "qualname": "tests.scans_files_with_sha256_and_sorted_paths",
+      "id": "sym:scripts/generate_examples.py::main",
+      "path": "scripts/generate_examples.py",
+      "qualname": "main",
       "kind": "function",
-      "reach": 720
+      "reach": 1151
     },
     {
-      "id": "sym:repo2graph/cli_query.py::cmd_query",
-      "path": "repo2graph/cli_query.py",
-      "qualname": "cmd_query",
+      "id": "sym:repo2graph/cli_build.py::cmd_setup",
+      "path": "repo2graph/cli_build.py",
+      "qualname": "cmd_setup",
       "kind": "function",
-      "reach": 433
+      "reach": 1148
     },
     {
-      "id": "sym:repo2graph/cli_query.py::cmd_explain_path",
-      "path": "repo2graph/cli_query.py",
-      "qualname": "cmd_explain_path",
+      "id": "sym:repo2graph/tasks.py::_default_builder",
+      "path": "repo2graph/tasks.py",
+      "qualname": "_default_builder",
       "kind": "function",
-      "reach": 429
+      "reach": 1129
     },
     {
       "id": "sym:repo2graph/cli_query.py::cmd_diff",
       "path": "repo2graph/cli_query.py",
       "qualname": "cmd_diff",
       "kind": "function",
-      "reach": 412
+      "reach": 776
+    },
+    {
+      "id": "sym:repo2graph/cli_query.py::cmd_bug_report",
+      "path": "repo2graph/cli_query.py",
+      "qualname": "cmd_bug_report",
+      "kind": "function",
+      "reach": 515
+    },
+    {
+      "id": "sym:repo2graph/mcp/retrieval.py::tool_repo_map",
+      "path": "repo2graph/mcp/retrieval.py",
+      "qualname": "tool_repo_map",
+      "kind": "function",
+      "reach": 473
+    },
+    {
+      "id": "sym:repo2graph/cli_query.py::cmd_explain_path",
+      "path": "repo2graph/cli_query.py",
+      "qualname": "cmd_explain_path",
+      "kind": "function",
+      "reach": 449
+    },
+    {
+      "id": "sym:repo2graph/tasks.py::_default_estimator",
+      "path": "repo2graph/tasks.py",
+      "qualname": "_default_estimator",
+      "kind": "function",
+      "reach": 439
+    },
+    {
+      "id": "sym:repo2graph/cli_query.py::cmd_doctor",
+      "path": "repo2graph/cli_query.py",
+      "qualname": "cmd_doctor",
+      "kind": "function",
+      "reach": 434
     },
     {
       "id": "sym:scripts/agent_eval.py::main",
       "path": "scripts/agent_eval.py",
       "qualname": "main",
       "kind": "function",
-      "reach": 412
+      "reach": 434
     },
     {
-      "id": "sym:repo2graph/cli_query.py::cmd_embed",
+      "id": "sym:repo2graph/cli_query.py::cmd_query",
       "path": "repo2graph/cli_query.py",
-      "qualname": "cmd_embed",
+      "qualname": "cmd_query",
       "kind": "function",
-      "reach": 401
+      "reach": 426
     },
     {
-      "id": "sym:editors/vscode/src/extension.ts::activate",
-      "path": "editors/vscode/src/extension.ts",
-      "qualname": "activate",
-      "kind": "function",
-      "reach": 395
+      "id": "sym:editors/vscode/src/core/mcpClient.ts::McpClient.constructor",
+      "path": "editors/vscode/src/core/mcpClient.ts",
+      "qualname": "McpClient.constructor",
+      "kind": "method",
+      "reach": 400
     },
     {
-      "id": "sym:repo2graph/cli_query.py::cmd_map",
-      "path": "repo2graph/cli_query.py",
-      "qualname": "cmd_map",
-      "kind": "function",
-      "reach": 388
-    },
-    {
-      "id": "sym:rust-scanner/src/core.rs::tests.inspecting_headers_does_not_hash",
-      "path": "rust-scanner/src/core.rs",
-      "qualname": "tests.inspecting_headers_does_not_hash",
-      "kind": "function",
-      "reach": 383
+      "id": "sym:repo2graph/imports.py::ReceiverResolver._find_export",
+      "path": "repo2graph/imports.py",
+      "qualname": "ReceiverResolver._find_export",
+      "kind": "method",
+      "reach": 397
     },
     {
       "id": "sym:repo2graph/cli_query.py::cmd_explain",
       "path": "repo2graph/cli_query.py",
       "qualname": "cmd_explain",
       "kind": "function",
-      "reach": 382
-    },
-    {
-      "id": "sym:scripts/bump_version.py::main",
-      "path": "scripts/bump_version.py",
-      "qualname": "main",
-      "kind": "function",
       "reach": 380
     },
     {
-      "id": "sym:npm/bin/repo2graph-mcp.js::main",
-      "path": "npm/bin/repo2graph-mcp.js",
+      "id": "sym:scripts/generate_language_scorecard.py::main",
+      "path": "scripts/generate_language_scorecard.py",
       "qualname": "main",
       "kind": "function",
-      "reach": 371
+      "reach": 344
     },
     {
-      "id": "sym:repo2graph/bindings.py::_py_ref",
-      "path": "repo2graph/bindings.py",
-      "qualname": "_py_ref",
+      "id": "sym:repo2graph/cli_query.py::cmd_embed",
+      "path": "repo2graph/cli_query.py",
+      "qualname": "cmd_embed",
       "kind": "function",
-      "reach": 371
+      "reach": 326
     },
     {
-      "id": "sym:repo2graph/graph.py::_CallResolver.__init__",
-      "path": "repo2graph/graph.py",
-      "qualname": "_CallResolver.__init__",
-      "kind": "function",
-      "reach": 368
-    },
-    {
-      "id": "sym:rust-scanner/src/core.rs::tests.walk_ignores_ignore_files",
-      "path": "rust-scanner/src/core.rs",
-      "qualname": "tests.walk_ignores_ignore_files",
-      "kind": "function",
-      "reach": 367
-    },
-    {
-      "id": "sym:scripts/check_workflow_summaries.py::main",
-      "path": "scripts/check_workflow_summaries.py",
-      "qualname": "main",
-      "kind": "function",
-      "reach": 367
-    },
-    {
-      "id": "sym:repo2graph/mcp/server.py::create_sse_app.AuthMiddleware.__call__",
-      "path": "repo2graph/mcp/server.py",
-      "qualname": "create_sse_app.AuthMiddleware.__call__",
-      "kind": "function",
-      "reach": 366
-    },
-    {
-      "id": "sym:repo2graph/imports.py::ReceiverResolver._find_export",
-      "path": "repo2graph/imports.py",
-      "qualname": "ReceiverResolver._find_export",
-      "kind": "function",
-      "reach": 101
-    },
-    {
-      "id": "sym:repo2graph/query.py::Index.__init__",
-      "path": "repo2graph/query.py",
-      "qualname": "Index.__init__",
-      "kind": "function",
-      "reach": 63
-    },
-    {
-      "id": "sym:repo2graph/bindings.py::_py_assignment",
-      "path": "repo2graph/bindings.py",
-      "qualname": "_py_assignment",
-      "kind": "function",
-      "reach": 11
+      "id": "sym:editors/vscode/src/extension.ts::Controller.resolveWebviewView",
+      "path": "editors/vscode/src/extension.ts",
+      "qualname": "Controller.resolveWebviewView",
+      "kind": "method",
+      "reach": 311
     },
     {
       "id": "sym:.github/scripts/summary.py::main",
       "path": ".github/scripts/summary.py",
       "qualname": "main",
       "kind": "function",
-      "reach": null
+      "reach": 310
     },
     {
-      "id": "sym:benchmarks/corpus/dynamic_patterns/dynamic_repo/factory.py::DynamicFactory.load_and_instantiate",
-      "path": "benchmarks/corpus/dynamic_patterns/dynamic_repo/factory.py",
-      "qualname": "DynamicFactory.load_and_instantiate",
+      "id": "sym:repo2graph/cli_query.py::cmd_map",
+      "path": "repo2graph/cli_query.py",
+      "qualname": "cmd_map",
       "kind": "function",
-      "reach": null
+      "reach": 309
     },
     {
-      "id": "sym:benchmarks/corpus/dynamic_patterns/dynamic_repo/handlers/base_handler.py::BaseHandler.handle_request",
-      "path": "benchmarks/corpus/dynamic_patterns/dynamic_repo/handlers/base_handler.py",
-      "qualname": "BaseHandler.handle_request",
+      "id": "sym:repo2graph/graph.py::_CallResolver.__init__",
+      "path": "repo2graph/graph.py",
+      "qualname": "_CallResolver.__init__",
+      "kind": "method",
+      "reach": 305
+    },
+    {
+      "id": "sym:repo2graph/cli_query.py::cmd_stats",
+      "path": "repo2graph/cli_query.py",
+      "qualname": "cmd_stats",
       "kind": "function",
-      "reach": null
+      "reach": 290
     }
   ],
-  "entrypoint_rule": "a function or method that no CALLS edge points at and that is not nested inside another function",
+  "entrypoint_rule": "a function or method that no CALLS edge points at and that is not nested inside another function, and that is not test code",
   "max_call_candidates": 5,
   "how_to_read": [
     "Start with overview.md: it names the languages, the hub files and the most called symbols.",
@@ -421,8 +411,14 @@
       "Git LFS pointer files",
       "case-colliding files",
       "unreadable files",
+      "directories that could not be listed",
+      "vendor/build folders the walk pruned",
+      "symlinks and submodule entries",
+      "files reached through a link out of the repo",
       "non-UTF-8 filenames",
       "filenames with control or hidden characters",
+      "files kept without symbols: parse timed out",
+      "files kept without symbols: parse crashed",
       "dynamic dispatch -- code that decides at runtime which function to call"
     ],
     "dynamic_calls_note": "No CALLS edge does not prove no call happens at runtime. Dynamic dispatch, reflection and generated code are invisible to a parser -- hedge answers about them accordingly."
