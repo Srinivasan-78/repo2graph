@@ -264,9 +264,9 @@ def _dispatch_tool(
         stale = max(_ceil_tokens(stale_note), _ceil_tokens(REFRESHING_NOTE)) if stale_note else 0
         reserve = _ceil_tokens(_incomplete_note(index)) + stale
     text = dispatch(index, name, args, cache=cache, tasks=tasks, reserve_tokens=reserve)
-    # repo_map already leads with this note; every tool citing lines or edges
-    # is as wrong on a stale index, so it carries the same warning, a failure
-    # included: a symbol the old index cannot find may be one the tree just gained.
+    # Every tool citing lines or edges is wrong on a stale index, so each carries the
+    # warning, a failure included: a symbol the old index cannot find may be one the
+    # tree just gained.
     if index is None or name not in _STALENESS_NOTED_TOOLS or not isinstance(text, str):
         return text
     there = _has_index(Path(index_dir))
@@ -294,12 +294,6 @@ def _dispatch_tool(
     if isinstance(text, ToolError):
         # A symbol a stale or replaced index cannot find may be one the tree just gained.
         return ToolError(note + text) if note else text
-    if name == "repo_map":
-        # It leads with the stale note it was built with, possibly from the cache:
-        # swap in the current one (or none), never stack them.
-        head, sep, rest = text.partition("._\n\n")
-        text = note + (rest if sep and head.startswith("_note: index may be stale") else text)
-        note = ""
     note = _incomplete_note(index) + note
     return prepend_note(note, text) if note else text
 

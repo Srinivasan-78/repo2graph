@@ -112,7 +112,7 @@ def read_resource(index: Any, uri: str) -> tuple[str, str]:
         raise ValueError(f"unknown resource {uri!r}; this server serves {known}")
     artifact, mime, _desc = RESOURCES[name]
     if artifact is None:
-        return str(dispatch(index, "repo_map", {})), mime
+        return _staleness_note(index) + str(dispatch(index, "repo_map", {})), mime
     path = artifact_path(index.dir, artifact)
 
     def corrupt(why: str) -> ValueError:

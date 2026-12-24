@@ -117,8 +117,7 @@ def test_repo_map_is_silent_when_the_tree_is_unchanged(mini_repo, mini_index):
     """#383: an index whose tree has not moved reports no staleness note --
     the check must not become a false positive on every call."""
     mcp = mcp_module()
-    idx = mcp.open_index(mini_index, repo=mini_repo)
-    assert "index may be stale" not in mcp.tool_repo_map(idx)
+    assert "index may be stale" not in mcp.run_tool(mini_index, mini_repo, "repo_map", {})
 
 
 def test_repo_map_warns_when_the_working_tree_moved(mini_repo, mini_index):
@@ -126,12 +125,11 @@ def test_repo_map_warns_when_the_working_tree_moved(mini_repo, mini_index):
     against itself at an earlier moment -- neither ever looks at the source
     tree, so a long-running server answered from a stale graph indefinitely
     and every `[cite: path:start-end]` anchor was then confidently wrong.
-    `tool_repo_map` must surface the mismatch using the per-file sha256
+    A `repo_map` call must surface the mismatch using the per-file sha256
     `index.state.json` already records (`status.compute_freshness`), not stay
     silent forever.
 
-    Detector: reverting `tool_repo_map` to `index.map_prepend()` (its
-    pre-#383 body) makes this fail while
+    Detector: dropping the server's staleness note makes this fail while
     test_repo_map_is_silent_when_the_tree_is_unchanged keeps passing.
     """
     import os
@@ -148,11 +146,34 @@ def test_repo_map_warns_when_the_working_tree_moved(mini_repo, mini_index):
     future = time.time() + 5
     os.utime(gateway, (future, future))
 
-    stale_map = mcp.tool_repo_map(idx)
+    stale_map = mcp.run_tool(mini_index, mini_repo, "repo_map", {})
     assert "index may be stale" in stale_map
     assert "repo2graph build" in stale_map
     # The map itself is still appended verbatim after the note.
     assert idx.map_prepend() in stale_map
+
+
+def test_a_call_checks_freshness_once_and_notes_it_once(mini_repo, mini_index, monkeypatch):
+    """`repo_map` scanned the tree twice, and with an unknown argument carried two stale notes."""
+    from repo2graph import status
+    from repo2graph.mcp.server import run_resource_read
+
+    mcp = mcp_module()
+    (mini_repo / "pkg" / "added.py").write_text("def added():\n    return 1\n", encoding="utf8")
+    scans = []
+    real = status.compute_freshness
+    monkeypatch.setattr(status, "compute_freshness", lambda *a: scans.append(a) or real(*a))
+    calls = [
+        lambda: mcp.run_tool(mini_index, mini_repo, "repo_map", {}),
+        lambda: mcp.run_tool(mini_index, mini_repo, "repo_map", {"x": 1}),
+        lambda: mcp.run_tool(mini_index, mini_repo, "repo_search", {"query": "request"}),
+        lambda: run_resource_read(mini_index, "repo2graph://map")[0],
+    ]
+    for call in calls:
+        scans.clear()
+        reply = call()
+        assert len(scans) == 1
+        assert reply.count("index may be stale") == 1
 
 
 # ==========================================================================

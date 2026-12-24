@@ -67,7 +67,6 @@ from .common import (
     _label,
     _node_fields,
     _path_secret,
-    _staleness_note,
     _str,
     args_digest,
     decode_cursor,
@@ -136,8 +135,8 @@ SEARCH_PAGE_CUT = (
 
 
 def tool_repo_map(index: Index) -> str:
-    """The repo map, plus a staleness note when the working tree has moved."""
-    return _staleness_note(index) + index.map_prepend(secret_path)
+    """The repo map. The server and the map resource add the staleness note."""
+    return index.map_prepend(secret_path)
 
 
 def _say_when_empty(text: str, pack: dict[str, Any], paged: bool, budget: int) -> str:
