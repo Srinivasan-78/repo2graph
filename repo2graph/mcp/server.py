@@ -37,15 +37,6 @@ from .tools import (
     open_index,
     open_index_or_task,
     tool_annotations,
-    tool_build_status,
-    tool_cache_stats,
-    tool_repo_blast_radius,
-    tool_repo_find_symbol,
-    tool_repo_map,
-    tool_repo_neighbours,
-    tool_repo_path_between,
-    tool_repo_read,
-    tool_repo_search,
 )
 
 MISSING_SDK = 'the MCP server needs the optional `mcp` extra: pip install "repo2graph[mcp]"'
@@ -155,34 +146,6 @@ def get_tools(types_module: Any = None, auto_build: bool = False) -> list[Any]:
                 kwargs["annotations"] = ann
         tools.append(tool_cls(**kwargs))
     return tools
-
-
-class ServerWrapper:
-    """Lightweight tool registry wrapper for MCP."""
-
-    def __init__(self, name: str, version: str | None = None):
-        self.name = name
-        self.version = version
-        self.tools: dict[str, dict[str, Any]] = {}
-
-    def add_tool(self, name: str, handler: Any, schema: Any = None) -> None:
-        self.tools[name] = {"handler": handler, "schema": schema}
-
-
-server = ServerWrapper("repo2graph", version=__version__)
-server.add_tool("repo_map", tool_repo_map, TOOL_SCHEMAS["repo_map"])
-server.add_tool("repo_search", tool_repo_search, TOOL_SCHEMAS["repo_search"])
-server.add_tool("repo_neighbours", tool_repo_neighbours, TOOL_SCHEMAS["repo_neighbours"])
-server.add_tool("repo_find_symbol", tool_repo_find_symbol, TOOL_SCHEMAS["repo_find_symbol"])
-server.add_tool("repo_read", tool_repo_read, TOOL_SCHEMAS["repo_read"])
-server.add_tool("repo_path_between", tool_repo_path_between, TOOL_SCHEMAS["repo_path_between"])
-server.add_tool("repo_blast_radius", tool_repo_blast_radius, TOOL_SCHEMAS["repo_blast_radius"])
-server.add_tool("repo_cache_stats", tool_cache_stats, TOOL_SCHEMAS["repo_cache_stats"])
-server.add_tool("repo_build_status", tool_build_status, TOOL_SCHEMAS["repo_build_status"])
-
-
-class ToolCallFailed(Exception):
-    """Carries a ToolError message to the transport layer."""
 
 
 def run_tool(
@@ -580,12 +543,12 @@ def build_mcp_server(
         attempts.append(dict(handlers))
     for kwargs in attempts:
         try:
-            mcp_server = server_cls(server.name, version=server.version, **kwargs)
+            mcp_server = server_cls("repo2graph", version=__version__, **kwargs)
             break
         except TypeError:
             continue
     else:
-        mcp_server = server_cls(server.name, version=server.version)
+        mcp_server = server_cls("repo2graph", version=__version__)
     return mcp_server
 
 

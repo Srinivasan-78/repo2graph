@@ -1966,13 +1966,6 @@ def test_repo_build_status_problems_are_tool_errors(mini_index):
         assert json.loads(out)["error"]
 
 
-def test_tool_call_failed_exception():
-    mcp = mcp_module()
-    err = mcp.ToolCallFailed("something went wrong")
-    assert isinstance(err, Exception)
-    assert str(err) == "something went wrong"
-
-
 # --------------------------------------------------------------------------
 # Audit logging reaches the tool-call path
 # --------------------------------------------------------------------------

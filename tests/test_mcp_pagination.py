@@ -131,7 +131,6 @@ def test_cursor_is_in_the_text_and_on_the_result(fan_index):
 
 
 def test_a_stale_index_note_keeps_the_cursor_on_the_result(fan_index, monkeypatch):
-    # `repo2graph.mcp.server` the attribute is a ServerWrapper; patch the module.
     server = importlib.import_module("repo2graph.mcp.server")
     monkeypatch.setattr(server, "_staleness_note", lambda index: "_note: stale._\n\n")
     page = run_tool(fan_index, None, "repo_neighbours", {"node_id": HUB, "cursor": ""})

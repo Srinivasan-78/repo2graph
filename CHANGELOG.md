@@ -57,6 +57,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 - SCIP import (the build option --scip and the config key scip). Delete both from scripts and
   config files: calls and base classes are resolved by name. For compiler-exact references use a
   language server.
+- The Python names ServerWrapper, ToolCallFailed and server in repo2graph.mcp: an unused tool
+  registry. MCP tools and their replies are unchanged.
 
 ### Fixed
 
