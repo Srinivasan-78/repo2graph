@@ -1529,7 +1529,18 @@ def _inherited_configs(files: list[str], root: Any) -> Iterator[tuple[str, list[
 
 # --- other runners' declared tests
 
-_SRC_DIR_RE = re.compile(r"\bsrcDirs?\b(.*)")
+_SRC_DIR_RE = re.compile(r"\b(?:srcDirs?|setSrcDirs)\b")
+# A string (brackets in one count for nothing), a bracket, a line end or `;`, a word.
+_GRADLE_PART_RE = re.compile(
+    r"""(?<!\\)(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|[()\[\]{};\n]|[^\s"'()\[\]{};]+|["']"""
+)
+_LEADING_DOT_RE = re.compile(r"\s*\.")
+# What may stand around the literal folders of a source-dir declaration.
+_SRC_DIR_WRAPPER_RE = re.compile(
+    r"(?<![\w.])(?:(?:project\.)?files?|(?:list|set|array|arrayList|mutableList|mutableSet)Of)(?![\w.])|\.add(?:All)?(?=\()|\+=|[\s=+,()\[\]]"
+)
+# `src/main/`, `src/commonMain/`: a production set's folder, whichever set declares it.
+_PRODUCTION_DIR_RE = re.compile(r"\bmain\b|[a-z0-9]Main\b")
 _BLOCK_RE = re.compile(
     r"""(?:(?:create|named|register|getByName|maybeCreate)\s*\(\s*["'](\w+)["']\s*\)"""
     r"""|\b(\w+)\s+by\s+(?:getting|creating|registering)(?:\s*\([^)]*\))?|\b(\w+))\s*\{"""
@@ -1550,11 +1561,32 @@ def _suite_names(text: str) -> set[str]:
     return names
 
 
+def _statement(text: str, start: int) -> str:
+    """The rest of the Gradle statement from `start`: over the line ends inside brackets,
+    after a trailing `,`, `=` or `+`, and before a leading `.`."""
+    depth, last = 0, ""
+    for m in _GRADLE_PART_RE.finditer(text, start):
+        part = m[0]
+        if part in ("(", "[", "{"):
+            depth += 1
+        elif part in (")", "]", "}"):
+            if not depth:
+                return text[start : m.start()]
+            depth -= 1
+        elif not depth:
+            ends = part == "\n" and last not in (",", "=", "+")
+            if part == ";" or (ends and not _LEADING_DOT_RE.match(text, m.end())):
+                return text[start : m.start()]
+        if part != "\n":
+            last = part[-1]
+    return text[start:]
+
+
 def _gradle_patterns(rel: str, root: Any, files: list[str]) -> tuple[set[str], bool]:
     """The files under source directories a build declares for a test set (named `*test*`
     or a declared suite; `commonMain`, `debug` are not), and whether some directory is not
     a literal."""
-    text = re.sub(r"(?m)^\s*//.*$", "", _source(root, rel) or "")
+    text = _js_uncomment(_source(root, rel) or "")  # Gradle's comments are JavaScript's
     found, unsure = _class_patterns(
         [s[1] for m in _GRADLE_INCLUDE_RE.finditer(text) for s in _STRING_RE.findall(m[1])],
         posixpath.dirname(rel),
@@ -1564,19 +1596,27 @@ def _gradle_patterns(rel: str, root: Any, files: list[str]) -> tuple[set[str], b
         return found, unsure
     suites = _suite_names(text)
     for m in _SRC_DIR_RE.finditer(text):
-        start = text.rfind("\n", 0, m.start()) + 1
-        line, prefix = text[start : m.end()], text[start : m.start()]
+        prefix = text[text.rfind("\n", 0, m.start()) + 1 : m.start()]
         names = [a or b or c for a, b, c in _BLOCK_RE.findall(text[: m.start()])]
         owner = next((n for n in reversed(names) if n not in _NOT_SET_NAMES), "")
-        if re.search(r"\bmain\b|\bresources\b", line):
+        if re.search(r"\bmain\b|\bresources\b", prefix):
             continue
         if not (owner in suites or "test" in f"{owner} {prefix}".lower()):
             continue
-        dirs = [s[1] for s in _STRING_RE.findall(m[1])]
+        value = _statement(text, m.end())
+        dirs = [s[1] for s in _STRING_RE.findall(value)]
         unsure |= not dirs or any("$" in d for d in dirs)
+        unsure |= bool(_SRC_DIR_WRAPPER_RE.sub("", _STRING_RE.sub("", value)))
         for d in dirs:
+            if re.search(r"\bresources\b", d):
+                continue
             base = _JsConfig.join(posixpath.dirname(rel), d)
-            found |= {f for f in files if f.startswith(f"{base}/")}
+            inside = {f for f in files if f.startswith(f"{base}/")}
+            if _PRODUCTION_DIR_RE.search(d):  # a test set may compile it: take only its tests
+                inside = {
+                    f for f in inside if _JUNIT_RE.search(_js_uncomment(_source(root, f) or ""))
+                }
+            found |= inside
     return found, unsure
 
 

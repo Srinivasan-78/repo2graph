@@ -54,6 +54,9 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- `diff --affected-tests` reads a Gradle `srcDirs` declaration up to its closing bracket. One written
+  over several lines marked every JVM edit of that build incomplete. A main source folder a test set
+  also compiles adds its `@Test` files only, not its production code.
 - The MCP audit log and event log no longer keep a password that is only part of a value, such as a
   command line or an `Authorization` header in a question. Old logs may hold some.
 - The build lock file no longer holds the command line: `github --token` left the token in plain text
