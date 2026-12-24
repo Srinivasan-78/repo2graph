@@ -444,6 +444,10 @@ RUST_TEST = (
 RUST_MAIN = (
     'fn helper(x: i32) -> i32 {\n    x + 1\n}\n\nfn main() {\n    println!("{}", helper(1));\n}\n'
 )
+C_MAIN = (
+    "int helper(int x) {\n  return x + 1;\n}\n\n"
+    "int main(int argc, char** argv) {\n  return helper(argc);\n}\n"
+)
 PY_CLI = "def helper(x):\n    return x + 1\n\n\ndef start():\n    print(helper(1))\n"
 PY_TEST = "import subprocess\n\n\ndef test_prints():\n    subprocess.run(['app'], check=True)\n"
 JAVA_MAIN = (
@@ -463,15 +467,30 @@ JAVA_TEST = (
     [
         ({"src/main.rs": RUST_MAIN, "tests/cli.rs": RUST_TEST}, "src/main.rs"),
         ({"main.go": GO_MAIN, "e2e/cli_test.go": "package e2e\n\n" + GO_RUN}, "main.go"),
-        # The test calls a helper outside any test folder, which starts the program.
+        # The test calls a helper, which starts the program.
         ({"main.go": GO_MAIN, "internal/testutil/run.go": "package testutil\n\n" + GO_RUN}, "main.go"),
         ({"main.go": GO_MAIN, "test/cli_test.sh": "#!/bin/sh\n./app | grep 2\n"}, "main.go"),
         ({"src/main/java/app/App.java": JAVA_MAIN, "src/test/java/e2e/CliTest.java": JAVA_TEST},
          "src/main/java/app/App.java"),
         ({"pyproject.toml": '[project.scripts]\napp = "app.cli:start"\n', "app/__init__.py": "",
           "app/cli.py": PY_CLI, "tests/test_cli.py": PY_TEST}, "app/cli.py"),
+        ({"pyproject.toml": '[project.scripts]\napp = "app:start"\n', "app/__init__.py": PY_CLI,
+          "tests/test_cli.py": PY_TEST}, "app/__init__.py"),
+        # No folder or file name says that the helper is for tests.
+        ({"go.mod": "module a\n", "main.go": GO_MAIN,
+          "internal/harness/run.go": "package harness\n\n" + GO_RUN,
+          "cli_test.go": 'package main\n\nimport (\n\t"testing"\n\n\t"a/internal/harness"\n)\n\n'
+          "func TestPrints(t *testing.T) {\n\tif harness.RunApp() != nil {\n\t\tt.Fatal()\n\t}\n}\n"},
+         "main.go"),
+        ({"src/main.c": C_MAIN, "CMakeLists.txt": "add_executable(app src/main.c)\n"
+          "add_test(NAME cli COMMAND $<TARGET_FILE:app> 1)\n"}, "src/main.c"),
+        ({"src/main.c": C_MAIN, "meson.build": "exe = executable('app', 'src/main.c')\n"
+          "test('cli', exe, args: ['1'])\n"}, "src/main.c"),
+        ({"src/main.c": C_MAIN, "Makefile": "app: src/main.c\n\tcc -o app src/main.c\n\n"
+          "check: app\n\t./app 1 | diff - expected\n"}, "src/main.c"),
     ],
-    ids=["rust", "go", "go-helper", "shell", "java", "python-script"],
+    ids=["rust", "go", "go-testutil", "shell", "java", "python-script", "python-package-script",
+         "go-harness", "cmake", "meson", "make"],
 )  # fmt: skip
 def test_code_a_test_runs_by_starting_the_program_is_flagged(tmp_path, files, edited):
     result = _affected(tmp_path, files, edited, "x + 1", "x + 2")
@@ -490,8 +509,15 @@ def test_code_a_test_runs_by_starting_the_program_is_flagged(tmp_path, files, ed
         {"main.go": GO_MAIN.replace("func main()", "func Show()"), "main_test.go": "package main\n\n"
          'import (\n\t"os/exec"\n\t"testing"\n)\n\nfunc TestHelper(t *testing.T) {\n'
          '\t_ = exec.Command("git")\n\tif helper(1) != 2 {\n\t\tt.Fatal()\n\t}\n\tShow()\n}\n'},
+        # The program itself starts another one, and the only program CMake tests is a test.
+        {"go.mod": "module a\n", "main.go": GO_MAIN.replace('import "fmt"', 'import (\n\t"fmt"\n\n\t"a/vcs"\n)')
+         .replace("func main() {\n", "func main() {\n\tvcs.RunApp()\n"),
+         "vcs/run.go": "package vcs\n\n" + GO_RUN,
+         "CMakeLists.txt": "add_executable(unit_test t.c)\nadd_test(NAME unit COMMAND unit_test)\n",
+         "main_test.go": 'package main\n\nimport (\n\t"testing"\n\n\t"a/vcs"\n)\n\n'
+         "func TestHelper(t *testing.T) {\n\tvcs.RunApp()\n\tif helper(1) != 2 {\n\t\tt.Fatal()\n\t}\n}\n"},
     ],
-    ids=["no-process", "no-main"],
+    ids=["no-process", "no-main", "own-process"],
 )  # fmt: skip
 def test_starting_a_program_alone_or_main_alone_does_not_flag(tmp_path, files):
     result = _affected(tmp_path, files, "main.go", "x + 1", "x + 2")

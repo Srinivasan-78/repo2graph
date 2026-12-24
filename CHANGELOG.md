@@ -60,7 +60,8 @@ makes keeping it current a release-blocking step rather than a good intention.
   the caller's file, whose tests alone used to be selected. A Lua change always marks the selection
   incomplete: tests written as blocks have no edge.
 - A change that reaches a program's `main` or a Python console script marks the selection incomplete
-  when tests start programs (`Command::new`, `exec.Command`, `subprocess`), because no edge links them.
+  when tests start programs (`Command::new`, `exec.Command`, `subprocess`, a CMake, Meson or Makefile
+  test), because no edge links them.
 - Affected tests follow code that runs without a visible call: C++ objects built by a declaration, a
   member or a conversion, C++ operators, `&Class::method`, `typedef` names, Java `Foo::new` and
   `Class.forName`, C# `new()`, Kotlin infix and extension references, PHP callable arrays and Scala

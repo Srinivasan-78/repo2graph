@@ -8,6 +8,7 @@ import re
 import signal
 import subprocess
 import sys
+from bisect import bisect_left
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
 from functools import cache, lru_cache
@@ -2747,19 +2748,42 @@ def _damage(tree: Tree) -> int:
     return count
 
 
-#: `struct LIB_EXPORT Options {`: read as a function returning `struct LIB_EXPORT`, with no
-#: parse error to show for it.
 _C_TYPE_MACRO_RE = re.compile(
-    rb"\b((?:class|struct|union)[ \t]+)([A-Z][A-Z0-9_]+)"
-    rb"(?=[ \t]+(?!final\b)[A-Za-z_]\w*[ \t\r\n]*(?:\{[ \t]*(?:\r?\n|/|\})|(?<!::):(?!:)))"
+    rb"\b(?:class|struct|union|enum)[ \t]+([A-Z][A-Z0-9_]+)(?=[ \t]+[A-Za-z_])"
 )
+
+
+def _without_type_macros(tree: Tree, source: bytes) -> bytes:
+    """`source` with the macro of `struct LIB_EXPORT Options {` blanked: that is read as a
+    function called `Options` with no parameter list, often without a parse error. A variable,
+    `struct timeval tv{..}`, is read as one."""
+    at = [m.start(1) for m in _C_TYPE_MACRO_RE.finditer(source)]
+    out, stack = bytearray(source), [tree.root_node] if at else []
+    while stack:
+        n = stack.pop()
+        kind, name = n.child_by_field_name("type"), n.child_by_field_name("declarator")
+        if (
+            n.type == "function_definition"
+            and name is not None
+            and name.type == "identifier"
+            and kind is not None
+            and (macro := kind.child_by_field_name("name")) is not None
+            and _C_TYPE_MACRO_RE.match(source, kind.start_byte)
+        ):
+            out[macro.start_byte : macro.end_byte] = _blank(
+                source[macro.start_byte : macro.end_byte]
+            )
+        stack += (
+            c for c in n.children if bisect_left(at, c.start_byte) < bisect_left(at, c.end_byte)
+        )
+    return bytes(out)
 
 
 def _parse_tree(parser: Parser, source: bytes, lang: str) -> Tree:
     """The tree of `source`, or of a preprocessor-blanked rewrite that parses better."""
-    if lang in ("c", "cpp"):
-        source = _C_TYPE_MACRO_RE.sub(lambda m: m[1] + _blank(m[2]), source)
     tree = parser.parse(source)
+    if lang in ("c", "cpp") and (plain := _without_type_macros(tree, source)) != source:
+        source, tree = plain, parser.parse(plain)
     if not tree.root_node.has_error:
         return tree
     best = _damage(tree)

@@ -833,7 +833,7 @@ def test_code_run_in_a_way_the_graph_cannot_follow_is_flagged(
 
 
 def test_a_type_only_named_does_not_select_its_users_tests(tmp_path):
-    """`Foo*` and `Foo make();` build no `Foo`, and a prototype is no module-level value."""
+    """`Foo*` and `Foo make();` build no `Foo`, and a signature over several lines is no module code."""
     use = (
         '#include "run.h"\n#include "foo.h"\n\nclass Box {\n public:\n  Foo Make();\n  Foo* foo_;\n};\n\n'
         "int Other(\n    int a,\n    int b) {\n  return a + b;\n}\n\n"
@@ -847,6 +847,147 @@ def test_a_type_only_named_does_not_select_its_users_tests(tmp_path):
     )
     result = _affected(tmp_path, files, "src/foo.cc", "// OLD", "// NEW")
     assert result["affected_tests"] == ["tests/own_test.cc"]
+    assert not result["truncated"], result["incomplete_reason"]
+
+
+WORK = {
+    "src/foo.h": "#pragma once\nint Work(int x);\n",
+    "src/foo.cc": '#include "foo.h"\n\nint Work(int x) {\n  return x; // OLD\n}\n',
+    # Another caller with its own test, so that `Work` is no dead end.
+    "src/other.cc": '#include "foo.h"\n\nint Other() {\n  return Work(2);\n}\n',
+    "src/other.h": "#pragma once\nint Other();\n",
+    "tests/other_test.cc": '#include <gtest/gtest.h>\n#include "other.h"\n\n'
+    "TEST(Other, Works) {\n  EXPECT_EQ(Other(), 2);\n}\n",
+}
+
+
+def _work(use: str) -> dict[str, str]:
+    using, _, test, source, extra = LAYOUT["cpp"]
+    return {**extra, **WORK, using: '#include "run.h"\n#include "foo.h"\n\n' + use, test: source}
+
+
+def _in_namespace(files: dict[str, str]) -> dict[str, str]:
+    """The same code, all of it but the tests in `namespace app`."""
+    out = {}
+    for path, text in files.items():
+        head, sep, code = text.rpartition('.h"\n' if ".cc" in path else "once\n")
+        inside = f"{head}{sep}\nnamespace app {{\n{code}\n}}  // namespace app\n"
+        calls = text.replace("Run()", "app::Run()").replace("Other()", "app::Other()")
+        out[path] = inside if path[:4] == "src/" else calls
+    return out
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        'struct E {\n  const char* n;\n  int v;\n};\nstatic const E kTable[] = {\n    {"a", Work(1)},\n};\n',
+        "static const int kValue =\n    Work(1);\n",
+        "static Box g(Work(1));\n",
+        "static Box g{Work(1)};\n",
+        'static const struct Cmd {\n  const char* n;\n  int (*f)(int);\n} kCmds[] = {{"a", Work}};\n',
+    ],
+    ids=["table", "next-line", "parentheses", "braces", "after-type"],
+)
+def test_a_c_value_built_at_load_time_is_followed(tmp_path, use):
+    files = _work(use + "\nint Run() {\n  return 1;\n}\n")
+    result = _affected(tmp_path, files, "src/foo.cc", "// OLD", "// NEW")
+    assert "module-level value (src/run.cc)" in result["incomplete_reason"]
+
+
+def test_a_c_prototype_is_no_use(tmp_path):
+    files = _work("int Run() {\n  return Work(1);\n}\n")
+    result = _affected(tmp_path, files, "src/foo.cc", "// OLD", "// NEW")
+    assert result["affected_tests"] == ["tests/other_test.cc", "tests/run_test.cc"]
+    assert not result["truncated"], result["incomplete_reason"]
+
+
+@pytest.mark.parametrize("argument", ["Work", "&Work", "app::Work"])
+def test_a_function_of_a_cpp_namespace_is_followed_as_a_value(tmp_path, argument):
+    use = f"int Apply(int (*f)(int));\n\nint Run() {{\n  return Apply({argument});\n}}\n"
+    files = _in_namespace(_work(use))
+    result = _affected(tmp_path, files, "src/foo.cc", "// OLD", "// NEW")
+    assert result["affected_tests"] == ["tests/other_test.cc", "tests/run_test.cc"]
+
+
+def test_a_static_method_named_bare_in_its_class_is_followed(tmp_path):
+    header = FOO_DTOR.replace("  void Tick();\n", "  static int Start();\n")
+    definition = (
+        '#include "foo.h"\n\nvoid Schedule(void (*f)(void*), void* p);\n\n'
+        "void Foo::Work(void* p) {\n  *(int*)p = 1; // OLD\n}\n\n"
+        "int Foo::Start() {\n  int x = 0;\n  Schedule(Work, &x);\n  return x;\n}\n"
+    )
+    use = '#include "run.h"\n#include "foo.h"\n\nint Run() {\n  return Foo::Start();\n}\n'
+    result = _affected(tmp_path, _cpp(use, header, definition), "src/foo.cc", "// OLD", "// NEW")
+    assert result["affected_tests"] == ["tests/run_test.cc"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "  struct TIMEVAL tv{\n      Work(1),\n      0,\n  };\n  return tv.s;\n",
+        "  int n = 0;\n  for (struct DIRENT e : kList) {\n    n += Work(1);\n  }\n  return n;\n",
+    ],
+    ids=["brace-init", "range-for"],
+)
+def test_a_variable_of_an_all_caps_struct_is_not_read_as_a_type(tmp_path, body):
+    files = _work("int Run() {\n" + body + "}\n")
+    result = _affected(tmp_path, files, "src/foo.cc", "// OLD", "// NEW")
+    assert result["affected_tests"] == ["tests/other_test.cc", "tests/run_test.cc"]
+
+
+def test_a_class_included_through_another_header_is_found_beside_its_namesake(tmp_path):
+    using, defining, test, source, extra = LAYOUT["cpp"]
+    files = {
+        **extra,
+        "src/real.h": FOO_H,
+        "src/all.h": '#pragma once\n#include "real.h"\n',
+        "src/legacy.h": "#pragma once\nnamespace legacy {\nclass Foo {\n public:\n  int w;\n};\n}\n",
+        "src/old.cc": '#include "legacy.h"\n\nint Old() {\n  legacy::Foo f;\n  return f.w;\n}\n',
+        defining: '#include "legacy.h"\n' + FOO_CTOR.replace("foo.h", "all.h"),
+        using: '#include "run.h"\n#include "real.h"\n\nint Run() {\n  Foo f;\n  return f.v;\n}\n',
+        test: source,
+    }
+    result = _affected(tmp_path, files, defining, "// OLD", "// NEW")
+    assert result["affected_tests"] == [test]
+
+
+def test_a_function_held_in_an_inline_rust_module_is_followed(tmp_path):
+    call = "#[test]\nfn works() {{\n    assert_eq!(a::{0}(), 2);\n}}\n"
+    files = {
+        "Cargo.toml": '[package]\nname = "a"\nversion = "0.1.0"\nedition = "2021"\n',
+        "src/util.rs": "pub fn double(x: i32) -> i32 {\n    x * 2 // OLD\n}\n",
+        "src/lib.rs": "pub mod util;\n\npub mod table {\n    use crate::util::double;\n\n"
+        "    pub static HANDLERS: &[fn(i32) -> i32] = &[double];\n}\n\n"
+        "pub fn run() -> i32 {\n    (table::HANDLERS[0])(1)\n}\n\n"
+        "pub fn other() -> i32 {\n    util::double(1)\n}\n",
+        "tests/run.rs": call.format("run"),
+        "tests/other.rs": call.format("other"),
+    }
+    result = _affected(tmp_path, files, "src/util.rs", "// OLD", "// NEW")
+    assert result["affected_tests"] == ["tests/other.rs", "tests/run.rs"]
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "#define SUM(Work) ((Work) + 1)\n",
+        '#define USAGE "usage: Work a file"\n',
+        "#define N 3  // Work more later\n",
+    ],
+    ids=["parameter", "string", "comment"],
+)
+def test_a_word_of_a_macro_that_is_no_code_does_not_flag(tmp_path, header):
+    files = _work("int Run() {\n  return Work(1);\n}\n")
+    files["src/macros.h"] = "#pragma once\n" + header
+    result = _affected(tmp_path, files, "src/foo.cc", "// OLD", "// NEW")
+    assert not result["truncated"], result["incomplete_reason"]
+
+
+def test_an_uncalled_function_is_not_flagged_for_its_own_namespace(tmp_path):
+    files = _work("int Run() {\n  return Work(1);\n}\n")
+    files["src/entry.cc"] = '#include "foo.h"\n\nint Entry() {\n  return Work(3);\n}\n'
+    result = _affected(tmp_path, _in_namespace(files), "src/foo.cc", "// OLD", "// NEW")
+    assert result["affected_tests"] == ["tests/other_test.cc", "tests/run_test.cc"]
     assert not result["truncated"], result["incomplete_reason"]
 
 
@@ -909,7 +1050,7 @@ def test_lines_with_finds_what_splitting_every_line_finds():
     ["typedef a ", "using A = b ", "typedef " + "x" * 40, "#define A \\\n", "= f.", "= a", "  "],
 )
 def test_the_c_patterns_stay_linear(unit):
-    call = graphdiff._call_re(["work"], assigned=True)
+    call = graphdiff._call_re(["work"], in_c=True)
     for rx in (graphdiff._C_ALIAS_RE, graphdiff._C_DEFINE_RE, call, graphdiff._STARTS_PROGRAM_RE):
         assert_linear(lambda n, rx=rx: rx.findall(unit * n), 20_000)
 
@@ -917,3 +1058,7 @@ def test_the_c_patterns_stay_linear(unit):
 @pytest.mark.parametrize("unit", ["class A", "struct AB x ", "class  ", "A_"])
 def test_the_type_macro_pattern_stays_linear(unit):
     assert_linear(lambda n: parse._C_TYPE_MACRO_RE.sub(b"", b"class " + unit.encode() * n), 100_000)
+
+
+def test_finding_lines_stays_linear_when_a_name_is_absent():
+    assert_linear(lambda n: list(graphdiff._lines_with("fmt(x)\n" * n, ("fmt", "absent"))), 100_000)
