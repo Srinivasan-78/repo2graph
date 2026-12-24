@@ -10,15 +10,15 @@ from unittest.mock import patch
 import pytest
 
 from repo2graph.cli import main
-from repo2graph.discovery import explain_path
-from repo2graph.integrity import get_source_provenance
-from repo2graph.parse import (
+from repo2graph.discovery import (
     _is_index_dir,
     _walk_files,
     discover,
+    explain_path,
     is_binary,
     is_lfs_pointer,
 )
+from repo2graph.integrity import get_source_provenance
 from repo2graph.status import index_status
 
 
@@ -128,6 +128,11 @@ def test_w16_lfs_pointer_skipped(tmp_path):
     verdict = explain_path(src, "model.py")
     assert (verdict["included"], verdict["rule"]) == (False, "lfs_pointer")
 
+    # A longer text that starts the same way is indexed, and explained so.
+    lfs_file.write_text(lfs_content + "# about LFS\n" * 60, encoding="utf8")
+    assert len(list(discover(src))) == 1
+    assert explain_path(src, "model.py")["included"]
+
 
 def test_w20_planted_manifest_does_not_drop_directory(tmp_path):
     """W20: A directory containing manifest.json without nodes.jsonl is not treated as an index directory."""
@@ -142,7 +147,7 @@ def test_w22_git_status_failure_handles_dirty_cleanly(tmp_path):
     with patch("repo2graph.integrity.run_git") as mock_run_git:
 
         def fake_run_git(root, args, **kwargs):
-            if args == ["rev-parse", "HEAD"]:
+            if args == ["rev-parse", "HEAD", "--short", "HEAD"]:
                 return "abcdef123456"
             if args == ["status", "--porcelain"]:
                 return None
@@ -187,7 +192,7 @@ def test_w23_committed_index_reports_current(tmp_path):
     assert "only to commit index artifacts" in notes
 
 
-def test_w24_min_confidence_validation_in_explain_retrieval(tmp_path):
+def test_w24_min_confidence_validation_in_explain_retrieval(tmp_path, capsys):
     """W24: explain retrieval rejects out-of-range --min-confidence / --min-conf values."""
     src = tmp_path / "repo"
     src.mkdir()
@@ -195,24 +200,11 @@ def test_w24_min_confidence_validation_in_explain_retrieval(tmp_path):
     out = tmp_path / "idx"
     assert main(["build", str(src), "-o", str(out)]) == 0
 
-    with pytest.raises(SystemExit) as excinfo:
-        main(["explain", "retrieval", "--index", str(out), "--query", "run", "--min-conf", "1.5"])
-    assert excinfo.value.code != 0
-
-    with pytest.raises(SystemExit) as excinfo2:
-        main(
-            [
-                "explain",
-                "retrieval",
-                "--index",
-                str(out),
-                "--query",
-                "run",
-                "--min-confidence",
-                "-0.1",
-            ]
-        )
-    assert excinfo2.value.code != 0
+    for value in ("1.5", "-0.1"):
+        capsys.readouterr()
+        with pytest.raises(SystemExit) as excinfo:
+            main(["explain", "retrieval", "run", "-o", str(out), f"--min-confidence={value}"])
+        assert excinfo.value.code == 2 and value in capsys.readouterr().err
 
 
 def test_total_symbols_in_stats_json(tmp_path):

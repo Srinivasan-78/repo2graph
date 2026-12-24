@@ -320,7 +320,7 @@ def test_only_a_bare_require_is_an_import():
     from repo2graph.parse import parse_source
 
     src = b"const a = require('./m');\nconst b = registry.require('./x');\n"
-    assert parse_source(src, "javascript", "a.js").imports == ["require('./m')"]
+    assert parse_source(src, "javascript").imports == ["require('./m')"]
 
 
 # --- review of the sweep's own fixes

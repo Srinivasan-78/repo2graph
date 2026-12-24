@@ -107,11 +107,6 @@ def _add_store_flag(parser: argparse.ArgumentParser) -> None:
 _EMBED_BACKEND_HELP = "which embedder to use: sentence-transformers (default, needs the `rag` extra and torch) or static, a model2vec table with no transformer forward pass and no torch (needs the `rag-static` extra, ~91 MB all in). The two write different vectors under different recorded model ids, so an index embedded with one is refused by the other rather than silently fused"
 
 
-#: Retired no-ops, deprecated flags and spelling aliases: still parsed so old command
-#: lines run, kept out of --help so it lists what a new user should type (docs/cli.md has them).
-_HIDDEN = argparse.SUPPRESS
-
-
 def _add_embed_backend_flag(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--embed-backend",
@@ -189,19 +184,6 @@ def _add_index_positional(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("out_pos", nargs="?", metavar="INDEX", help="same as -o")
 
 
-def _add_index_flag(parser: argparse.ArgumentParser) -> None:
-    """`--index DIR`, repeatable: federated search for `query` and `rag`."""
-    parser.add_argument(
-        "--index",
-        action="append",
-        default=[],
-        dest="indexes",
-        metavar="DIR",
-        help="search this index too; repeat to search several at once, each result naming "
-        "its repository (replaces -o)",
-    )
-
-
 def _add_min_conf_flags(parser: argparse.ArgumentParser, default: float | None) -> None:
     parser.add_argument(
         "--min-conf",
@@ -214,16 +196,7 @@ def _add_min_conf_flags(parser: argparse.ArgumentParser, default: float | None) 
         dest="min_conf",
         type=_unit_float,
         default=argparse.SUPPRESS,
-        help=_HIDDEN,
-    )
-
-
-def _add_exclude_secrets_flag(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        "--exclude-secrets",
-        action="store_true",
-        default=False,
-        help=_HIDDEN,
+        help=argparse.SUPPRESS,  # an old spelling: parses, stays out of --help
     )
 
 
@@ -257,21 +230,6 @@ def _add_secret_policy_flag(parser: argparse.ArgumentParser) -> None:
         default="redact-match",
         help="content-aware secret scanning policy for chunks (default: redact-match)",
     )
-
-
-def _add_retired_flags(parser: argparse.ArgumentParser, *, precision_first: bool) -> None:
-    """The flags in `_RETIRED_RETRIEVAL_FLAGS`, parsed so old commands still run."""
-    parser.add_argument(
-        "--neighbours",
-        "--neighbors",
-        dest="neighbours",
-        choices=("full", "cite"),
-        default="full",
-        help=_HIDDEN,
-    )
-    parser.add_argument("--conditional-expansion", action="store_true", default=False, help=_HIDDEN)
-    if precision_first:
-        parser.add_argument("--precision-first", action="store_true", default=False, help=_HIDDEN)
 
 
 def _add_no_chunks_and_candidates_flags(parser: argparse.ArgumentParser) -> None:

@@ -225,28 +225,17 @@ def test_stats_summary_counts_redacted_chunks():
     assert "7 redacted" in text
 
 
-# ---------- #37: rag --help hides no-op flags but still parses them ----------
+# ---------- #37: rag --help hides alias flags but still parses them ----------
 
 
-def test_rag_help_hides_retired_and_alias_flags(tmp_path, capsys):
+def test_rag_help_hides_alias_flags(tmp_path, capsys):
     with pytest.raises(SystemExit):
         main(["rag", "--help"])
-    help_text = capsys.readouterr().out
-    for hidden in (
-        "--precision-first",
-        "--conditional-expansion",
-        "--neighbours",
-        "--exclude-secrets",
-        "--context-budget-chars",
-        "--context-budget-tokens",
-        "--min-confidence",
-    ):
-        assert hidden not in help_text, hidden
+    assert "--min-confidence" not in capsys.readouterr().out
     root = _project(tmp_path)
     out = tmp_path / "out"
     assert main(["build", str(root), "-o", str(out)]) == 0
-    argv = ["rag", "alpha", "-o", str(out), "--precision-first", "--context-budget-chars", "9000"]
-    assert main([*argv, "--min-confidence", "0.5", "--neighbors", "cite"]) == 0
+    assert main(["rag", "alpha", "-o", str(out), "--min-confidence", "0.5"]) == 0
 
 
 # ---------- #39: explain-path for a path that does not exist yet, or a directory ----------

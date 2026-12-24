@@ -1,7 +1,7 @@
 """MCP tool dispatch, plus the cache and build-status tools.
 
-`schemas` declares the tool surface, `indexes` opens the index, `retrieval` and
-`traversal` implement the handlers, and `dispatch` routes a call to one of them.
+`schemas` declares the tool surface, `common` opens the index, `retrieval`
+implements the handlers, and `dispatch` routes a call to one of them.
 The public names are re-exported here as the single import point.
 """
 
@@ -112,7 +112,7 @@ def read_resource(index: Any, uri: str) -> tuple[str, str]:
         raise ValueError(f"unknown resource {uri!r}; this server serves {known}")
     artifact, mime, _desc = RESOURCES[name]
     if artifact is None:
-        return str(dispatch(index, "repo_map", {})), mime
+        return _staleness_note(index) + str(dispatch(index, "repo_map", {})), mime
     path = artifact_path(index.dir, artifact)
 
     def corrupt(why: str) -> ValueError:
@@ -262,41 +262,28 @@ def tool_build_status(tasks: Any, task_id: str) -> str:
     task_id = _str(task_id, MCP_MAX_TASK_ID_CHARS)
     # Echoed back in full only when short: a long id is the caller's own text.
     shown = task_id if len(task_id) <= 64 else task_id[:61] + "..."
+
+    def unknown(echo: str, error: str) -> str:
+        return ToolError(dumps({"task_id": echo, "status": "unknown", "error": error}))
+
     if tasks is None:
-        return ToolError(
-            dumps(
-                {
-                    "task_id": shown,
-                    "status": "unknown",
-                    "error": "this server builds synchronously; there are no build "
-                    "tasks to report. Start it with --async-build to use "
-                    "repo_build_status.",
-                }
-            )
+        return unknown(
+            shown,
+            "this server builds synchronously; there are no build tasks to report. "
+            "Start it with --async-build to use repo_build_status.",
         )
     if not task_id.strip():
-        return ToolError(
-            dumps(
-                {
-                    "task_id": "",
-                    "status": "unknown",
-                    "error": "repo_build_status needs a `task_id`: the id a tool call "
-                    "returned when it started a background build.",
-                }
-            )
+        return unknown(
+            "",
+            "repo_build_status needs a `task_id`: the id a tool call returned when it "
+            "started a background build.",
         )
     task = tasks.get(task_id)
     if task is None:
-        return ToolError(
-            dumps(
-                {
-                    "task_id": shown,
-                    "status": "unknown",
-                    "error": "no build task with that id. Ids are issued by the "
-                    "tool call that starts a build and do not survive a "
-                    "server restart.",
-                }
-            )
+        return unknown(
+            shown,
+            "no build task with that id. Ids are issued by the tool call that starts a "
+            "build and do not survive a server restart.",
         )
     return dumps(build_snapshot(task))
 
@@ -433,8 +420,6 @@ def _dispatch(
             # stale index), so a patched handler is called as before otherwise.
             **({"reserve_tokens": reserve_tokens} if reserve_tokens else {}),
             **{k: args[k] for k in ("repo_map", "detail", "path_prefix", "lang") if k in args},
-            # `neighbours` / `max_neighbours` are deliberately not forwarded nor
-            # advertised: citation mode measured worse than the default.
         )
     elif name == "repo_neighbours":
         # `format` (#400) is passed only when sent, like `cursor`.

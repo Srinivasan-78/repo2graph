@@ -122,7 +122,6 @@ repo2graph build /path/to/project -o .r2g --git-history 200
 | `--git-authors` | off | With `--git-history`, record on each file node who changed it in those commits: `authors: [{"name", "commits"}]`, at most five, most commits first. Display names after `.mailmap`, never email addresses. Off by default because the index is often committed or uploaded, and names are personal data. |
 | `--reference-edges` | off | Also record `READS`/`WRITES` of module-level variables and class fields and `REFERENCES` to types named in annotations, for Python and JS/TS. Module- and class-level assignments become `variable`/`constant`/`field` symbols. Precision limits: docs/architecture.md, *Reference edges*. Also `reference-edges = true` in `.repo2graph.toml`. |
 | `--framework-edges` | off | Also record `ROUTES_TO` from each decorator-declared HTTP route and Django `urlpatterns` entry to its handler, `INJECTS` for FastAPI `Depends`/`Security`, and `MODELS` between ORM models, for Python and JS/TS, and `USES_FIXTURE` from a pytest test or fixture to the fixtures it receives. Adds a `route` node per endpoint, named `<METHOD> <path>` with the controller's mount prefix joined on. Read from decorators (FastAPI, Flask, Starlette, Sanic, NestJS) and from Django `urlpatterns` (method `ANY`); a route registered by a call, like Express `app.get("/x", handler)`, gets no edge. Limits: docs/architecture.md, *Framework edges*. Also `framework-edges = true` in `.repo2graph.toml`. |
-| `--scip` | unset | Path to a [SCIP](https://github.com/sourcegraph/scip) index (e.g. from `scip-python index` run at the repository root). For the files it covers, each call site and base class it names gets an exact `CALLS`/`INHERITS` edge (`method`/`resolution_kind` `scip`, confidence 1.0) or a `CALLS_EXTERNAL` edge; call sites it does not name, and files it does not cover, keep their name-resolved edges. `stats.json` then reports coverage (`scip_documents`, `scip_files_covered`, `scip_call_sites_resolved`, `scip_call_sites_heuristic`, `scip_calls_ambiguous`, ...). A missing, oversized (over 256 MiB) or malformed index is a warning plus a `scip_index_rejected` event on stderr and `scip_error` in `stats.json`, never a failed build. Never auto-detected: an `index.scip` shipped in a repository is ignored unless asked for. Also `scip = "index.scip"` in the config file (relative to, and confined to, the repository; `build` only — `rag <source-dir>` and the MCP auto-build never read an index). Regenerate the index when the code changes: a stale one only falls back to name resolution where a name no longer sits on the line it recorded. Details: docs/architecture.md, *Exact resolution from SCIP*. |
 | `--cochange-min` | `3` | Minimum co-edits across git history required to emit a `CO_CHANGE` edge. |
 | `--max-files` | `0` (all) | Stop after N files, for very large projects. Source files are kept before docs and config, each in path order. |
 | `--max-bytes` | `0` (no limit) | Stop once discovered files exceed N bytes in total. Keeps a *prefix* of discovery order, so the selection is reproducible; a file that would cross the budget stops the build rather than being skipped over. |
@@ -281,8 +280,7 @@ Keys are spelled like the flags they stand in for: `include`, `exclude`,
 `git-history` and `max-call-candidates` integers; `viz-nodes` an integer or
 `"all"`; `max-file-mb` a number; `secret-policy` one of the `--secret-policy`
 choices; `chunk-large-files`, `include-vendor`, `git-authors`, `reference-edges` and
-`framework-edges` `true`/`false`;
-`scip` a path relative to the repository root that must stay inside it (read by `build` only). A list given
+`framework-edges` `true`/`false`. A list given
 on the command line replaces the file's list rather than adding to it, and a
 flag typed at its default value (`--git-history 0`) still beats the file. An
 unknown key or a mistyped value stops the build with an error naming the file
@@ -313,7 +311,7 @@ repo2graph github psf/requests -o out/requests --git-history 200
 
 Downloads to a temp directory, builds the map, tidies up, and writes an extra
 `agent/index.json` recording exactly which project and which commit it read. `gh`
-is an alias, and full web URLs work. Takes every `build` flag except `--scip`,
+is an alias, and full web URLs work. Takes every `build` flag except
 `--incremental`, `--watch*` and `--neo4j-*` (each fetch is a fresh checkout), plus:
 
 | Flag | Default | What it does |
@@ -336,17 +334,12 @@ functions around each answer come along too.
 | Flag | Default | What it does |
 | --- | --- | --- |
 | `-o`, `--out` | `.r2g` | Index folder to read. |
-| `--index` | unset | Search this index; repeat it to search several repositories at once (replaces `-o`). Results are merged by rank, held to one budget, and each names its repository: `billing:invoice.py`, `[cite: billing:invoice.py:1-2]`. A missing index is skipped with a warning. Not with `--vectors`. |
 | `-k` | `8` | Pieces the text search starts with. At the default, spare budget adds more; any other value is exact. |
 | `--hops` | `1` | Steps to walk along the arrows. |
-| `--budget` | `24000` | Character budget for the **chunk text only**. `0` means no budget. The top match is always returned, even when it alone is larger; it then carries `"over_budget": true` in `--format json` and a note goes to stderr. With several `--index`, the merged set holds the budget strictly instead: a repository's best match that does not fit is left out, and a note on stderr names the repository. |
-| `--retrieve-budget-chars` | — | Alias of `--budget` whose name says what it caps: retrieved chunk text, in characters. |
+| `--budget` | `24000` | Character budget for the **chunk text only**. `0` means no budget. The top match is always returned, even when it alone is larger; it then carries `"over_budget": true` in `--format json` and a note goes to stderr. |
 | `--min-conf`, `--min-confidence` | off | Drop `CALLS` arrows below this confidence. |
 | `--format` | `text` | `text` or `json`. `--json` is the old spelling of `--format json`. |
 | `--include-secrets` | off | Include secret-looking files (`.env`, keys, credentials) in the results. Off by default **even if the index was built with `--include-secrets`** — see [Secrets at query time](#secrets-at-query-time). |
-| `--exclude-secrets` | — | Deprecated no-op kept for old scripts; exclusion is the default. |
-| `--neighbours`, `--neighbors` | `full` | **Retired no-op.** Measured worse than the default on 40 held-out lexical and 40 held-out structural questions; still parses so existing commands do not break, and emits a `retired_flag_ignored` warning when set. See [benchmarks/real/README.md](../benchmarks/real/README.md). |
-| `--conditional-expansion` | off | **Retired no-op.** Measured worse than the default on 40 held-out lexical and 40 held-out structural questions; still parses so existing commands do not break, and emits a `retired_flag_ignored` warning when set. See [benchmarks/real/README.md](../benchmarks/real/README.md). |
 | `--vectors` / `--no-vectors` | off | `--vectors` fuses the index's dense vectors into the ranking (an error if they are missing or the model does not match); `--no-vectors` forces word matching only. Same meaning as on `rag`. |
 | `--embed-model` | the `embed` default | Model used to embed the query for `--vectors`; must match the index. |
 | `--embed-backend` | the index's backend | Which embedder embeds your question for `--vectors`. Left out, the one the index was embedded with; given, it must match it. `static` is a model2vec table — no transformer forward pass, no torch — and needs the `rag-static` extra. The recorded model id is prefixed per backend, so an index embedded with one backend is refused by the other rather than silently fused. |
@@ -384,15 +377,12 @@ repo2graph rag psf/requests "how are redirects followed"    # download, index, a
 | Flag | Default | What it does |
 | --- | --- | --- |
 | `-o`, `--out` | `.r2g`; `<target>/.r2g` for a source-folder target | Index folder to read, or to write when a target has to be indexed first. A source-folder target reuses its index while it is current; when stale, one `rag` built is rebuilt and one built by hand is used with a warning naming the refresh command. An `-o` holding another repository's index is refused. With no target, `rag` (and `query`) still warns on stderr when the index is stale, since its line numbers may have moved. |
-| `--index` | unset | Search this index; repeat it to search several repositories at once (replaces `-o`). Results are merged by rank, held to one budget, and each names its repository: `billing:invoice.py`, `[cite: billing:invoice.py:1-2]`. A missing index is skipped with a warning. Not with `--vectors`. |
 | `-k` | `8` | Pieces the text search starts with. |
 | `--hops` | `1` | Steps to walk along the arrows. |
 | `--budget` | `24000` | Character budget for the **whole** pack. `0` means no budget. |
 | `--budget-tokens` | unset | Token budget for the **whole** pack. When given it replaces `--budget` as the unit. |
 | `--tokenizer` | `heuristic` | How `--budget-tokens` counts: `heuristic` (4 characters per token), `conservative` (3 per token, over-counts most text) or `tiktoken[:ENCODING]` (exact for that BPE encoding, default `o200k_base`; needs `pip install tiktoken`, which downloads the encoding on first use). The pack's `token_count_method` names the one used. |
 | `--token-margin` | `0`, or `0.25` with `--answer` and the heuristic counter | Fill the pack to `--budget-tokens / (1 + FRACTION)`, headroom for a counter that under-counts a model's real tokenizer. Reported as `token_safety_margin`. |
-| `--context-budget-chars` | — | Alias of `--budget`: rendered context, in characters. |
-| `--context-budget-tokens` | — | Alias of `--budget-tokens`: rendered context, in estimated tokens. |
 | `--min-conf`, `--min-confidence` | `1.0` | Drop `CALLS` arrows the parser was less than this sure about. |
 | `--vectors` / `--no-vectors` | off | `--vectors` adds meaning-based search on top of the word matching. An error if the index has no vectors, the `rag` extra is missing, or the model does not match. Off unless you ask: turning it on loads a model and downloads ~90 MB the first time. An index that happens to carry vectors is not permission to go and fetch one. |
 | `--embed-model` | the `embed` default | Which sentence-transformers model embeds your question for `--vectors`. Must match the one the index was built with. Not `--model`. |
@@ -407,13 +397,7 @@ repo2graph rag psf/requests "how are redirects followed"    # download, index, a
 | `--answer` | off | Send the pack to an LLM and stream the answer. [See the warning](#answer-sends-your-code-elsewhere). |
 | `--model` | provider default | Override the best-effort default model, only with `--answer`. |
 | `--provider` | auto | `gemini`, `openai`, `anthropic` or `ollama`, only with `--answer`. |
-| `--hyde` | off | With `--answer` and vectors, have the model write a hypothetical snippet first and use it for dense retrieval. One extra request, carrying your question only. |
-| `--verify-answer` | off | With `--answer`, have the model check its answer against the retrieved code. One extra request, carrying the question, the answer and the retrieved code. |
 | `--include-secrets` | off | Include secret-looking files in the pack (and, for a source-folder target, index them). See below. |
-| `--exclude-secrets` | — | Deprecated no-op kept for old scripts; exclusion is the default. |
-| `--neighbours`, `--neighbors` | `full` | **Retired no-op.** Measured worse than the default on 40 held-out lexical and 40 held-out structural questions; still parses so existing commands do not break, and emits a `retired_flag_ignored` warning when set. See [benchmarks/real/README.md](../benchmarks/real/README.md). |
-| `--conditional-expansion` | off | **Retired no-op.** Measured worse than the default on 40 held-out lexical and 40 held-out structural questions; still parses so existing commands do not break, and emits a `retired_flag_ignored` warning when set. See [benchmarks/real/README.md](../benchmarks/real/README.md). |
-| `--precision-first` | off | **Retired no-op.** Measured worse than the default on 40 held-out lexical and 40 held-out structural questions; still parses so existing commands do not break, and emits a `retired_flag_ignored` warning when set. See [benchmarks/real/README.md](../benchmarks/real/README.md). |
 | `--secret-policy` | `redact-match` | Inline content secret handling: `redact-match` (default, line-preserving), `exclude-file`, `warn-only`, `off`. |
 | `--secret-keyword` | none | Custom substring keyword for secret file matching (repeatable). |
 | `--secret-dir` | none | Custom directory name for secret directory matching (repeatable). |
@@ -443,8 +427,7 @@ keystores, credential stores — out of what they return unless you pass
 `--include-secrets` **on that command**. The build-time flag decides what goes
 *into* the index; it does not decide what every later reader gets back, so an
 index built with `build --include-secrets` still answers a plain `rag` or
-`query` without them. (Previously a plain `rag` only excluded them with
-`--answer`; `--exclude-secrets` is now a deprecated no-op that prints a warning.)
+`query` without them.
 
 ## `embed` — meaning-based search on top of the words
 
@@ -470,7 +453,6 @@ repo2graph rag "how is a request routed" -o .r2g --vectors
 | `--dim` | `0` | Truncate Matryoshka vectors to this width and L2-normalize (`0` = keep model width). |
 | `--batch` | `64` | Texts handed to the model per call. |
 | `--force` | off | Re-embed everything instead of reusing unchanged chunks' vectors. |
-| `--verify-rag` | off | Check the index's vectors, model, dimensions, and chunk coverage to verify that dense retrieval can engage. Reports failures and exits non-zero if the dense path is broken. `rag_extra_installed` is always `true`/`false`, even for an index with no vectors. |
 
 Three things worth knowing:
 
@@ -537,10 +519,6 @@ So the same number gives you less code from `rag` than from `query`. That is on
 purpose: `query`'s accounting is what it has always done and programs depend on
 it, while `rag` has to promise an LLM that the thing it is handed fits.
 
-The longer names say which stage and which unit each one caps:
-`query --retrieve-budget-chars`, `rag --context-budget-chars` and
-`rag --context-budget-tokens`. The short names keep working.
-
 ```
 retrieve ──► expand ──► pack ──────────────► clamp (MCP only)
    │                     │                       │
@@ -560,7 +538,7 @@ be inferred from flag names:
 | `token_count_method` | `heuristic` (4 characters per token) unless you passed your own `count_tokens`. An estimate: dense code and CJK run higher. |
 | `truncated` | A seed, a graph neighbour or a map you asked for was cut or compressed to fit. Lower-ranked filler left out does not set it. |
 | `budget_exhausted` | Something was cut to fit: `truncated`, or any candidate left out (`omitted_chunk_count > 0`). |
-| `omitted_chunk_count` | Candidate chunks left out entirely, filler included. With several `--index`, also what each repository left out on its own, and what a dropped chunk was showing for its repository. A candidate already shown, as a copy of packed code or inside a packed class, is not counted. |
+| `omitted_chunk_count` | Candidate chunks left out entirely, filler included. A candidate already shown, as a copy of packed code or inside a packed class, is not counted. |
 | `budget_unit` | `tokens` when a token budget governed the pack (`budget_tokens`; 0 is unlimited), otherwise `characters`. |
 
 ## Conventions
@@ -764,7 +742,7 @@ Example JSON output:
 | `--affected-tests` | off | Output the minimal covering set of test files for the diff |
 | `--affected-tests-max-hops N` | `100` | Reverse-call hops to walk. If the walk is still expanding at the limit the result is marked incomplete rather than returned as if it were whole |
 | `--affected-tests-min-confidence F` | `0.0` | Drop `CALLS` edges below this confidence. `0.0` keeps every edge, which is the safe default; raising it narrows the run but can miss a test reached only through an ambiguous call |
-| `--affected-tests-follow-shadowed-builtins` | off | Keep `CALLS` edges into a symbol that shadows a builtin. Off because the call almost always went to the builtin, and following them selects every test that calls e.g. `len()`; turn it on if your code really does define and call its own. Skipped edges are counted in `shadowed_builtin_skipped` and mark the result incomplete, so you can tell when this would have mattered |
+| `--affected-tests-follow-shadowed-builtins` | off | Keep `CALLS` edges into a symbol that shadows a builtin, in Python, JavaScript/TypeScript and Go (in other languages they are always followed). Off because the call almost always went to the builtin, and following them selects every test that calls e.g. `len()`; turn it on if your code really does define and call its own. Skipped edges are counted in `shadowed_builtin_skipped` and mark the result incomplete, so you can tell when this would have mattered |
 | `--github-step-summary` | off | Append an executive blast-radius card to `$GITHUB_STEP_SUMMARY` |
 | `--format` | `text` | `text` or `json` |
 | `--include-confidence` | off | Also list edges whose only change is confidence |

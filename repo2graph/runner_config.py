@@ -27,9 +27,12 @@ from .graphdiff import (
     _JUNIT_RE,
     _JVM_TEST_CLASS_RE,
     _JVM_TEST_SET_RE,
+    _TEST_SUPPORT_RE,
     _addopts_args,
+    _looks_like_code,
     _repo_files,
     _source,
+    _starts_program,
     _TestWalk,
     pytest_options,
 )
@@ -57,6 +60,7 @@ _DIR_KEYS = frozenset(
 # Not after a `\`: in `"\"\"\"..` with no closer, each quote rescanned the rest.
 _STRING_RE = re.compile(r"""(?<!\\)(['"`])((?:\\.|(?!\1)[^\\\n])*)\1""")
 _STR = r"""(?:'[^'\n]*'|"[^"\n]*")"""
+_QUOTED = r"""(?:'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`[^`\\\n]*`)"""
 #: Ways a config spells a path beside itself.
 _PATH_CALL_RE = re.compile(
     r"(?<![\w.])(?:path\.)?(?:resolve|join)\(\s*(?:__dirname|import\.meta\.dirname)\s*"
@@ -89,12 +93,66 @@ def config_reasons(index: Any, walk: _TestWalk, spans: Any, root: Any) -> list[s
     if any(p.endswith(".py") for p in reached):
         reasons += _pytest_plugins(index, walk, changed, reached, files, root)
     _doctest_globs(walk, changed, reached, files, root)
-    reasons += _referenced_files(index, walk, changed, reached, files, root)
+    limits = _setup_limits(files, root)
+    reasons += _referenced_files(index, walk, changed, reached, files, root, limits)
     reasons += _load_tests(index, changed, reached, files, root)
     reasons += _karma_globals(index, walk, changed, files, root)
     if any(p.endswith(_JS_SOURCE_EXTS) for p in reached):
-        reasons += _js_configs(index, walk, changed, reached, files, root)
+        reasons += _js_configs(index, walk, changed, reached, files, root, limits)
     return reasons
+
+
+#: Strings side by side, as `path.join(dir, 'fixtures', 'pm')` or pathlib take them.
+_PATH_RUN_RE = re.compile(rf"{_QUOTED}(?:\s*[,/+]\s*{_QUOTED})*")
+#: A folder only running knows, at the start of a path: `${dir}/x`, `{HERE}/x`, `$dir/x`.
+_VAR_DIR_RE = re.compile(r"^(?:\$?\{[^{}]*\}|\$\w+)/")
+
+
+def spawn_links(index: Any, walk: _TestWalk, root: Any) -> None:
+    """A test that starts `fixtures/pm` rests on it and on what it imports, with no import
+    edge to say so: add one for each script a process-starting test names by path."""
+    files = {str(n.get("path") or "").replace("\\", "/") for n in index.nodes.values()}
+    imports: dict[str, set[str]] = defaultdict(set)
+    for e in index.edges:
+        src, dst = str(e.get("src")), str(e.get("dst"))
+        if e.get("type") == "IMPORTS" and src[:5] == dst[:5] == "file:":
+            imports[src[5:]].add(dst[5:])
+    test_side = {
+        f
+        for f in files
+        if _looks_like_code(f) and (walk._test_like(f) or _TEST_SUPPORT_RE.search(f))
+    }
+    starting = {f for f in test_side if _starts_program(root, f)}
+    for test in sorted(test_side):
+        if not (
+            walk._test_like(test) and (test in starting or imports.get(test, set()) & starting)
+        ):
+            continue
+        folders = [posixpath.dirname(test)]  # where the script may be named from
+        while folders[-1]:
+            folders.append(posixpath.dirname(folders[-1]))
+        targets: set[str] = set()
+        for run in _PATH_RUN_RE.findall(_source(root, test) or ""):
+            parts = [s[1] for s in _STRING_RE.findall(run)]
+            for named in dict.fromkeys(("/".join(parts), *parts)):
+                named = _VAR_DIR_RE.sub("", named)
+                script = next((p for f in folders if (p := _JsConfig.join(f, named)) in files), "")
+                if not script or script == test or script in targets:
+                    continue
+                source = _source(root, script) or ""
+                bare = not posixpath.splitext(script)[1]
+                if not (_looks_like_code(script) or (bare and source.startswith("#!"))):
+                    continue
+                targets |= {script} | imports.get(script, set())
+                if bare:  # not parsed, so the graph holds none of its imports
+                    here = [posixpath.dirname(script)]
+                    found = (
+                        _resolve(v, here, files, True) for v in _LOCAL_IMPORT_RE.findall(source)
+                    )
+                    targets |= {f for f in found if f}
+        for dst in sorted(targets - {test}):
+            edge = {"type": "IMPORTS", "src": f"file:{test}", "dst": f"file:{dst}"}
+            walk.reverse_edges[edge["dst"]].append(edge)
 
 
 def _plain_paths(text: str) -> str:
@@ -418,13 +476,116 @@ def _js_configs(
     reached: set[str],
     files: list[str],
     root: Any,
+    limits: dict[str, dict[str, set[str]]],
 ) -> list[str]:
     named = dict.fromkeys(f for f in files if _is_js_config(f))
     named.update(dict.fromkeys(_followed_configs(files, root)))
     configs = [_JsConfig(f, root) for f in named]
     configs = [c for c in configs if c.data is not None or c.text]
-    reasons = _setup_files(index, walk, configs, changed, reached, set(files))
+    reasons = _setup_files(index, walk, configs, changed, reached, set(files), limits)
     return reasons + _bare_imports(index, walk, configs, reached, files, root)
+
+
+#: Beside a `setupFiles` and its `include`, what can widen or move what `include` names.
+_WIDENS_INCLUDE_RE = re.compile(r"(?<![\w$.])(?:projects|dir|root|includeSource)\b|\.\.\.")
+_CONFIG_STRING_RE = re.compile(rf"{_QUOTED}")
+
+
+def _closing(masked: str, at: int) -> int:
+    """The offset of the bracket closing the one at `at`, else the end of `masked`."""
+    depth = 0
+    for i in range(at, len(masked)):
+        depth += (masked[i] in "([{") - (masked[i] in ")]}")
+        if not depth:
+            return i
+    return len(masked)
+
+
+def _include_beside(text: str, masked: str, at: int) -> tuple[list[str], int] | None:
+    """The literal `include` of the object holding offset `at`, and where that object starts."""
+    depth, start = 0, -1
+    for i in range(at, -1, -1):
+        depth += (masked[i] == "}") - (masked[i] == "{")
+        if depth < 0:
+            start = i
+            break
+    if start < 0:
+        return None
+    end = _closing(masked, start)
+    own, level = [], 0  # the object without what its values hold
+    for i in range(start + 1, end):
+        level -= masked[i] in ")]}"
+        own.append(text[i] if not level else " ")
+        level += masked[i] in "([{"
+    keys = "".join(own)
+    m = re.search(r"(?<![\w$.])include\b['\"]?\s*:\s*", keys)
+    if m is None or _WIDENS_INCLUDE_RE.search(keys):
+        return None
+    begin = start + 1 + m.end()
+    if masked[begin : begin + 1] != "[":
+        return None
+    value = text[begin : _closing(masked, begin) + 1]
+    if re.sub(r"[\[\],\s]", "", _STRING_RE.sub("", value)):
+        return None
+    return [s[1] for s in _STRING_RE.findall(value)], start
+
+
+def _setup_limits(files: list[str], root: Any) -> dict[str, dict[str, set[str]]]:
+    """Per vitest config, the only tests each of its set-up files runs for: those the literal
+    `include` beside the key names. A file not listed may run for every test."""
+    listed = set(files)
+    sources = [f for f in files if f.endswith(_JS_SOURCE_EXTS)]
+    configs = {
+        f: _JsConfig(f, root)
+        for f in files
+        if _is_js_config(f) and posixpath.basename(f).startswith(("vite.", "vitest."))
+    }
+    others = "\n".join(_source(root, f) or "" for f in files if _is_js_config(f))
+    limits: dict[str, dict[str, set[str]]] = {}
+    for rel, c in configs.items():
+        masked = _CONFIG_STRING_RE.sub(lambda m: m[0][0] + "_" * (len(m[0]) - 2) + m[0][0], c.text)
+        # A config that another one imports or extends passes its own keys on.
+        stem = re.escape(posixpath.splitext(posixpath.basename(rel))[0])
+        shared = re.search(
+            r"""(?:\bfrom\s+|\brequire\(\s*|\bextends['"]?\s*:\s*)['"][^'"\n]*"""
+            rf"""{stem}(?:\.\w+)?['"]""",
+            others,
+        )
+        inside = [
+            (m.end() - 1, _closing(masked, m.end() - 1))
+            for m in re.finditer(r"\bprojects\b['\"]?\s*:\s*\[", masked)
+        ]
+        own: dict[str, set[str]] = defaultdict(set)
+        here = [posixpath.dirname(rel)]  # what the config imports runs for every test
+        unlimited = {_resolve(v, here, listed, True) for v in _LOCAL_IMPORT_RE.findall(c.text)}
+        for m in re.finditer(rf"\b(?:{'|'.join(_SETUP_KEYS)})\b['\"]?\s*:\s*", c.text):
+            if masked[m.end() : m.end() + 1] == "[":
+                value = c.text[m.end() : _closing(masked, m.end()) + 1]
+            else:
+                value = c.text[m.end() :].partition("\n")[0]
+            found = {
+                s
+                for _, entry in _STRING_RE.findall(value)
+                for base in (*c.bases, c.folder)
+                for s in _js_stem_cands(c.join(base, entry.replace("<rootDir>", ".")), "")
+                if s in listed
+            }
+            beside = _include_beside(c.text, masked, m.start())
+            if beside and shared and not any(a < beside[1] < b for a, b in inside):
+                beside = None
+            # Relative to the folder vitest runs from: the config's, or the root.
+            globbed = [
+                _apply_glob(folder, glob.removeprefix("./"), sources)
+                for glob in (beside[0] if beside else ())
+                for folder in {c.folder, ""}
+            ]
+            if beside is None or None in globbed:
+                unlimited |= found
+                continue
+            for f in found:
+                own[f].update(*(g for g in globbed if g))
+        limits[rel] = {f: tests for f, tests in own.items() if f not in unlimited}
+    return limits
 
 
 def _setup_files(
@@ -434,11 +595,13 @@ def _setup_files(
     changed: set[str],
     reached: set[str],
     files: set[str],
+    limits: dict[str, dict[str, set[str]]],
 ) -> list[str]:
     """A setup file runs before every test of its project and is itself no test."""
     imports = _imports(index)
     setups: set[str] = set()
     projects: set[str] = set()
+    scopes: list[tuple[str, set[str] | None]] = []  # (folder, the only tests in it)
     unsure: list[str] = []
     for c in configs:
         if c.unread_projects():
@@ -461,6 +624,7 @@ def _setup_files(
                     setups.add(found)
                     if _loads_change(found, imports, changed, reached):
                         projects.add(base)
+                        scopes.append((base, limits.get(c.rel, {}).get(found)))
                 if not matched and local:  # else a package: `jest-extended/all`
                     unsure.append(c.rel)
     selected = False
@@ -470,7 +634,7 @@ def _setup_files(
             n.get("type") == "file"
             and path.endswith(_JS_SOURCE_EXTS)
             and path not in setups
-            and any(_under(path, p) for p in projects)
+            and any(_under(path, p) and (only is None or path in only) for p, only in scopes)
             and walk._test_like(path)
         ):
             walk.record_test_path(path)
@@ -1126,6 +1290,7 @@ def _referenced_files(
     reached: set[str],
     files: list[str],
     root: Any,
+    limits: dict[str, dict[str, set[str]]],
 ) -> list[str]:
     """A file a runner config references runs for every test of that runner: when it runs
     the change, select every test under the config's folder, else say they are unknown."""
@@ -1166,6 +1331,9 @@ def _referenced_files(
             and _under(p, folder)
             and walk._test_like(p)
         }
+        only = limits.get(rel, {})
+        if loaded <= only.keys():
+            tests &= set().union(*(only[f] for f in loaded))
         for p in tests:
             walk.record_test_path(p)
         if not tests & walk.tests:
@@ -1529,7 +1697,18 @@ def _inherited_configs(files: list[str], root: Any) -> Iterator[tuple[str, list[
 
 # --- other runners' declared tests
 
-_SRC_DIR_RE = re.compile(r"\bsrcDirs?\b(.*)")
+_SRC_DIR_RE = re.compile(r"\b(?:srcDirs?|setSrcDirs)\b")
+# A string (brackets in one count for nothing), a bracket, a line end or `;`, a word.
+_GRADLE_PART_RE = re.compile(
+    r"""(?<!\\)(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|[()\[\]{};\n]|[^\s"'()\[\]{};]+|["']"""
+)
+_LEADING_DOT_RE = re.compile(r"\s*\.")
+# What may stand around the literal folders of a source-dir declaration.
+_SRC_DIR_WRAPPER_RE = re.compile(
+    r"(?<![\w.])(?:(?:project\.)?files?|(?:list|set|array|arrayList|mutableList|mutableSet)Of)(?![\w.])|\.add(?:All)?(?=\()|\+=|[\s=+,()\[\]]"
+)
+# `src/main/`, `src/commonMain/`: a production set's folder, whichever set declares it.
+_PRODUCTION_DIR_RE = re.compile(r"\bmain\b|[a-z0-9]Main\b")
 _BLOCK_RE = re.compile(
     r"""(?:(?:create|named|register|getByName|maybeCreate)\s*\(\s*["'](\w+)["']\s*\)"""
     r"""|\b(\w+)\s+by\s+(?:getting|creating|registering)(?:\s*\([^)]*\))?|\b(\w+))\s*\{"""
@@ -1550,11 +1729,32 @@ def _suite_names(text: str) -> set[str]:
     return names
 
 
+def _statement(text: str, start: int) -> str:
+    """The rest of the Gradle statement from `start`: over the line ends inside brackets,
+    after a trailing `,`, `=` or `+`, and before a leading `.`."""
+    depth, last = 0, ""
+    for m in _GRADLE_PART_RE.finditer(text, start):
+        part = m[0]
+        if part in ("(", "[", "{"):
+            depth += 1
+        elif part in (")", "]", "}"):
+            if not depth:
+                return text[start : m.start()]
+            depth -= 1
+        elif not depth:
+            ends = part == "\n" and last not in (",", "=", "+")
+            if part == ";" or (ends and not _LEADING_DOT_RE.match(text, m.end())):
+                return text[start : m.start()]
+        if part != "\n":
+            last = part[-1]
+    return text[start:]
+
+
 def _gradle_patterns(rel: str, root: Any, files: list[str]) -> tuple[set[str], bool]:
     """The files under source directories a build declares for a test set (named `*test*`
     or a declared suite; `commonMain`, `debug` are not), and whether some directory is not
     a literal."""
-    text = re.sub(r"(?m)^\s*//.*$", "", _source(root, rel) or "")
+    text = _js_uncomment(_source(root, rel) or "")  # Gradle's comments are JavaScript's
     found, unsure = _class_patterns(
         [s[1] for m in _GRADLE_INCLUDE_RE.finditer(text) for s in _STRING_RE.findall(m[1])],
         posixpath.dirname(rel),
@@ -1564,19 +1764,27 @@ def _gradle_patterns(rel: str, root: Any, files: list[str]) -> tuple[set[str], b
         return found, unsure
     suites = _suite_names(text)
     for m in _SRC_DIR_RE.finditer(text):
-        start = text.rfind("\n", 0, m.start()) + 1
-        line, prefix = text[start : m.end()], text[start : m.start()]
+        prefix = text[text.rfind("\n", 0, m.start()) + 1 : m.start()]
         names = [a or b or c for a, b, c in _BLOCK_RE.findall(text[: m.start()])]
         owner = next((n for n in reversed(names) if n not in _NOT_SET_NAMES), "")
-        if re.search(r"\bmain\b|\bresources\b", line):
+        if re.search(r"\bmain\b|\bresources\b", prefix):
             continue
         if not (owner in suites or "test" in f"{owner} {prefix}".lower()):
             continue
-        dirs = [s[1] for s in _STRING_RE.findall(m[1])]
+        value = _statement(text, m.end())
+        dirs = [s[1] for s in _STRING_RE.findall(value)]
         unsure |= not dirs or any("$" in d for d in dirs)
+        unsure |= bool(_SRC_DIR_WRAPPER_RE.sub("", _STRING_RE.sub("", value)))
         for d in dirs:
+            if re.search(r"\bresources\b", d):
+                continue
             base = _JsConfig.join(posixpath.dirname(rel), d)
-            found |= {f for f in files if f.startswith(f"{base}/")}
+            inside = {f for f in files if f.startswith(f"{base}/")}
+            if _PRODUCTION_DIR_RE.search(d):  # a test set may compile it: take only its tests
+                inside = {
+                    f for f in inside if _JUNIT_RE.search(_js_uncomment(_source(root, f) or ""))
+                }
+            found |= inside
     return found, unsure
 
 

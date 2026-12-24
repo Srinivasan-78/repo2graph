@@ -19,7 +19,14 @@ from ..audit import timer as audit_timer
 from ..cache import DEFAULT_MAX_SIZE, DEFAULT_TTL, ResultCache
 from ..events import diagnostic
 from ..indexcheck import DAMAGE_ERRORS
-from .common import INDEX_DIRNAME, _has_index, damaged_index, prepend_note, publishing
+from .common import (
+    INDEX_DIRNAME,
+    UNCHECKED_NOTE,
+    _has_index,
+    damaged_index,
+    prepend_note,
+    publishing,
+)
 from .tools import (
     SERVER_INSTRUCTIONS,
     TOOL_DESCRIPTIONS,
@@ -30,15 +37,6 @@ from .tools import (
     open_index,
     open_index_or_task,
     tool_annotations,
-    tool_build_status,
-    tool_cache_stats,
-    tool_repo_blast_radius,
-    tool_repo_find_symbol,
-    tool_repo_map,
-    tool_repo_neighbours,
-    tool_repo_path_between,
-    tool_repo_read,
-    tool_repo_search,
 )
 
 MISSING_SDK = 'the MCP server needs the optional `mcp` extra: pip install "repo2graph[mcp]"'
@@ -150,34 +148,6 @@ def get_tools(types_module: Any = None, auto_build: bool = False) -> list[Any]:
     return tools
 
 
-class ServerWrapper:
-    """Lightweight tool registry wrapper for MCP."""
-
-    def __init__(self, name: str, version: str | None = None):
-        self.name = name
-        self.version = version
-        self.tools: dict[str, dict[str, Any]] = {}
-
-    def add_tool(self, name: str, handler: Any, schema: Any = None) -> None:
-        self.tools[name] = {"handler": handler, "schema": schema}
-
-
-server = ServerWrapper("repo2graph", version=__version__)
-server.add_tool("repo_map", tool_repo_map, TOOL_SCHEMAS["repo_map"])
-server.add_tool("repo_search", tool_repo_search, TOOL_SCHEMAS["repo_search"])
-server.add_tool("repo_neighbours", tool_repo_neighbours, TOOL_SCHEMAS["repo_neighbours"])
-server.add_tool("repo_find_symbol", tool_repo_find_symbol, TOOL_SCHEMAS["repo_find_symbol"])
-server.add_tool("repo_read", tool_repo_read, TOOL_SCHEMAS["repo_read"])
-server.add_tool("repo_path_between", tool_repo_path_between, TOOL_SCHEMAS["repo_path_between"])
-server.add_tool("repo_blast_radius", tool_repo_blast_radius, TOOL_SCHEMAS["repo_blast_radius"])
-server.add_tool("repo_cache_stats", tool_cache_stats, TOOL_SCHEMAS["repo_cache_stats"])
-server.add_tool("repo_build_status", tool_build_status, TOOL_SCHEMAS["repo_build_status"])
-
-
-class ToolCallFailed(Exception):
-    """Carries a ToolError message to the transport layer."""
-
-
 def run_tool(
     index_dir: str | Path,
     repo: str | Path | None,
@@ -264,9 +234,9 @@ def _dispatch_tool(
         stale = max(_ceil_tokens(stale_note), _ceil_tokens(REFRESHING_NOTE)) if stale_note else 0
         reserve = _ceil_tokens(_incomplete_note(index)) + stale
     text = dispatch(index, name, args, cache=cache, tasks=tasks, reserve_tokens=reserve)
-    # repo_map already leads with this note; every tool citing lines or edges
-    # is as wrong on a stale index, so it carries the same warning, a failure
-    # included: a symbol the old index cannot find may be one the tree just gained.
+    # Every tool citing lines or edges is wrong on a stale index, so each carries the
+    # warning, a failure included: a symbol the old index cannot find may be one the
+    # tree just gained.
     if index is None or name not in _STALENESS_NOTED_TOOLS or not isinstance(text, str):
         return text
     there = _has_index(Path(index_dir))
@@ -282,7 +252,7 @@ def _dispatch_tool(
             )
     else:
         note = _staleness_note(index) if stale_note is None else stale_note
-        if note and repo is not None:
+        if note and note != UNCHECKED_NOTE and repo is not None:
             from ..tasks import refresh_in_background
 
             try:
@@ -294,12 +264,6 @@ def _dispatch_tool(
     if isinstance(text, ToolError):
         # A symbol a stale or replaced index cannot find may be one the tree just gained.
         return ToolError(note + text) if note else text
-    if name == "repo_map":
-        # It leads with the stale note it was built with, possibly from the cache:
-        # swap in the current one (or none), never stack them.
-        head, sep, rest = text.partition("._\n\n")
-        text = note + (rest if sep and head.startswith("_note: index may be stale") else text)
-        note = ""
     note = _incomplete_note(index) + note
     return prepend_note(note, text) if note else text
 
@@ -579,12 +543,12 @@ def build_mcp_server(
         attempts.append(dict(handlers))
     for kwargs in attempts:
         try:
-            mcp_server = server_cls(server.name, version=server.version, **kwargs)
+            mcp_server = server_cls("repo2graph", version=__version__, **kwargs)
             break
         except TypeError:
             continue
     else:
-        mcp_server = server_cls(server.name, version=server.version)
+        mcp_server = server_cls("repo2graph", version=__version__)
     return mcp_server
 
 

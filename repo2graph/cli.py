@@ -7,8 +7,7 @@ import os
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from types import ModuleType
-from typing import Any, TypeAlias
+from typing import TypeAlias
 
 from . import __version__
 from .cli_common import (
@@ -18,14 +17,11 @@ from .cli_common import (
     PARSE_TIMEOUT_S,
     DefaultIndex,
     _add_embed_backend_flag,
-    _add_exclude_secrets_flag,
-    _add_index_flag,
     _add_index_positional,
     _add_min_conf_flags,
     _add_no_chunks_and_candidates_flags,
     _add_out_flag,
     _add_rerank_flags,
-    _add_retired_flags,
     _add_secret_path_flags,
     _add_secret_policy_flag,
     _add_store_flag,
@@ -42,137 +38,13 @@ from .events import diagnostic
 
 _Subparsers: TypeAlias = "argparse._SubParsersAction[argparse.ArgumentParser]"
 
-# Where each name this module used to define or import lives now. A command's
-# module (and tree-sitter behind it) is imported only when that command runs.
-_HOMES: dict[str, tuple[str, ...]] = {
-    "cli_common": (
-        "EMBED_BACKENDS",
-        "FORMATS",
-        "RERANK_DEFAULT_MODEL",
-        "STORE_KINDS",
-        "_effective_exclude",
-        "_float",
-        "_int_at_least",
-        "_require_graph_index",
-        "_require_index",
-        "_with_repo_config",
-        "parse_formats",
-    ),
-    "cli_build": (
-        "_build_config",
-        "_build_lock",
-        "_build_performance",
-        "_counting_text",
-        "_limit_kwargs",
-        "_peak_rss_mb",
-        "_push_neo4j",
-        "_require_history_for_authors",
-        "_scip_index",
-        "_validate_auto_build_out",
-        "_validated_outdir",
-        "_watch_and_rebuild",
-        "cmd_build",
-        "cmd_github",
-        "cmd_setup",
-        # The library calls the build commands make, patched here by callers.
-        "BuildConfig",
-        "Graph",
-        "ParseError",
-        "build",
-        "dump_all",
-        "iter_chunks",
-        "load_parse_cache_report",
-        "register_written",
-        "artifact_rel",
-    ),
-    "cli_query": (
-        "RAG_TARGET_HELP",
-        "_RETIRED_RETRIEVAL_FLAGS",
-        "_federated",
-        "_open_index",
-        "_rag_index_dir",
-        "_rag_output",
-        "_resolve_reranker",
-        "_resolve_vectors",
-        "_token_counter",
-        "_warn_exclude_secrets_deprecated",
-        "_warn_retired_retrieval_flags",
-        "artifact_path",
-        "cmd_query",
-        "cmd_rag",
-        "open_graph_store",
-        "cmd_embed",
-        "cmd_verify_rag",
-        "verify_rag",
-        "cmd_bug_report",
-        "cmd_completion",
-        "cmd_demo",
-        "cmd_diff",
-        "cmd_doctor",
-        "cmd_explain",
-        "cmd_explain_path",
-        "cmd_index_status",
-        "cmd_map",
-        "cmd_stats",
-        "format_stats_summary",
-    ),
-    "export": ("AGENT_DIR",),
-}
-_HOME_OF = {name: module for module, names in _HOMES.items() for name in names}
 
-
-def __getattr__(name: str) -> Any:
-    home = _HOME_OF.get(name)
-    if home is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    return getattr(importlib.import_module(f"{__package__}.{home}"), name)
-
-
-def __dir__() -> list[str]:
-    return sorted({*globals(), *_HOME_OF})
-
-
-class _CliModule(ModuleType):
-    """Carries an assignment on this module to every `cli_*` module using the name.
-
-    So `monkeypatch.setattr(cli, "build", fake)` still reaches `cmd_build`,
-    wherever either of them is defined. Deleting the name, which is how a patch
-    of a lazily resolved name is undone, puts the originals back.
-    """
-
-    def __setattr__(self, name: str, value: Any) -> None:
-        if name in _HOME_OF:
-            importlib.import_module(f"{__package__}.{_HOME_OF[name]}")
-        for module in _loaded_cli_modules():
-            if name in vars(module):
-                _PATCHED.setdefault((module.__name__, name), vars(module)[name])
-                setattr(module, name, value)
-        super().__setattr__(name, value)
-
-    def __delattr__(self, name: str) -> None:
-        super().__delattr__(name)
-        for module in _loaded_cli_modules():
-            if (module.__name__, name) in _PATCHED:
-                setattr(module, name, _PATCHED.pop((module.__name__, name)))
-
-
-#: {(module, name): the value a patch on this module replaced there}.
-_PATCHED: dict[tuple[str, str], Any] = {}
-
-
-def _loaded_cli_modules() -> list[ModuleType]:
-    names = (f"{__package__}.{m}" for m in _HOMES if m.startswith("cli_"))
-    return [sys.modules[n] for n in names if n in sys.modules]
-
-
-sys.modules[__name__].__class__ = _CliModule
-
-
-def _command(name: str) -> Callable[[argparse.Namespace], int | None]:
-    """The command `name`, looked up (and its module imported) only when it runs."""
+def _command(module: str, name: str) -> Callable[[argparse.Namespace], int | None]:
+    """The command `name` of `repo2graph.<module>`, imported and looked up only when it runs."""
 
     def run(args: argparse.Namespace) -> int | None:
-        command: Callable[[argparse.Namespace], int | None] = getattr(sys.modules[__name__], name)
+        mod = importlib.import_module(f".{module}", __package__)
+        command: Callable[[argparse.Namespace], int | None] = getattr(mod, name)
         return command(args)
 
     return run
@@ -522,13 +394,6 @@ def _add_build_commands(
         "costs one rebuild (default: 1)",
     )
     b.add_argument(
-        "--scip",
-        default=None,
-        metavar="INDEX",
-        help="read this SCIP index (e.g. from scip-python) for exact CALLS and INHERITS "
-        "targets in the files it covers; other files stay name-resolved (default: off)",
-    )
-    b.add_argument(
         "--incremental",
         action="store_true",
         help="reuse parse results for files whose content hash is "
@@ -537,7 +402,7 @@ def _add_build_commands(
         "renames; rerun without it after upgrading repo2graph "
         "or changing a language grammar",
     )
-    b.set_defaults(func=_command("cmd_build"))
+    b.set_defaults(func=_command("cli_build", "cmd_build"))
 
     gh = sub.add_parser(
         "github",
@@ -560,7 +425,7 @@ def _add_build_commands(
         help="GitHub token for private repos (else $GH_TOKEN/$GITHUB_TOKEN)",
     )
     _add_no_chunks_and_candidates_flags(gh)
-    gh.set_defaults(func=_command("cmd_github"))
+    gh.set_defaults(func=_command("cli_build", "cmd_github"))
     return b
 
 
@@ -571,7 +436,6 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
     )
     q.add_argument("query")
     _add_out_flag(q)
-    _add_index_flag(q)
     q.add_argument("-k", type=_nonneg, default=8)
     q.add_argument("--hops", type=_nonneg, default=1)
     q.add_argument(
@@ -580,13 +444,6 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
         default=24000,
         help="characters of chunk text to retrieve (0 = unlimited). Caps source "
         "text only, not rendered output",
-    )
-    q.add_argument(
-        "--retrieve-budget-chars",
-        dest="budget",
-        type=_nonneg,
-        default=argparse.SUPPRESS,
-        help=argparse.SUPPRESS,
     )
     _add_min_conf_flags(q, None)
     q.add_argument("--format", choices=("text", "json"), default="text")
@@ -598,12 +455,10 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
         help="include secret-looking files (.env, keys, credentials) in results "
         "(default: excluded, even if the index was built with --include-secrets)",
     )
-    _add_exclude_secrets_flag(q)
-    _add_retired_flags(q, precision_first=False)
     _add_vector_flags(q)
     _add_rerank_flags(q)
     _add_store_flag(q)
-    q.set_defaults(func=_command("cmd_query"))
+    q.set_defaults(func=_command("cli_query", "cmd_query"))
 
     r = sub.add_parser("rag", help="pack a cited, graph-expanded context for a question")
     r.add_argument(
@@ -621,13 +476,6 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
         type=_nonneg,
         default=24000,
         help="character budget for the whole pack, map and headers included (0 = unlimited)",
-    )
-    r.add_argument(
-        "--context-budget-chars",
-        dest="budget",
-        type=_nonneg,
-        default=argparse.SUPPRESS,
-        help=argparse.SUPPRESS,
     )
     r.add_argument(
         "--budget-tokens",
@@ -650,15 +498,7 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
         help="fill the pack to --budget-tokens / (1 + FRACTION), headroom for a counter "
         "that under-counts (default: 0, or 0.25 with --answer and the heuristic counter)",
     )
-    r.add_argument(
-        "--context-budget-tokens",
-        dest="budget_tokens",
-        type=_nonneg,
-        default=argparse.SUPPRESS,
-        help=argparse.SUPPRESS,
-    )
     _add_min_conf_flags(r, 1.0)
-    _add_index_flag(r)
     r.add_argument("--no-expand", action="store_true", help="lexical seeds only")
     r.add_argument(
         "--expansion",
@@ -692,18 +532,6 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
         help="force a specific LLM provider for --answer",
     )
     r.add_argument(
-        "--hyde",
-        action="store_true",
-        default=False,
-        help="with --answer and vectors, generate a hypothetical snippet for dense retrieval",
-    )
-    r.add_argument(
-        "--verify-answer",
-        action="store_true",
-        default=False,
-        help="with --answer, run a second pass to verify claims against retrieved chunks",
-    )
-    r.add_argument(
         "--include-secrets",
         action="store_true",
         default=False,
@@ -712,13 +540,11 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
         "with a source-directory target, also index them",
     )
     _add_secret_policy_flag(r)
-    _add_exclude_secrets_flag(r)
     _add_secret_path_flags(r)
-    _add_retired_flags(r, precision_first=True)
     _add_vector_flags(r)
     _add_rerank_flags(r)
     _add_store_flag(r)
-    r.set_defaults(func=_command("cmd_rag"))
+    r.set_defaults(func=_command("cli_query", "cmd_rag"))
     return r
 
 
@@ -760,16 +586,7 @@ def _add_index_commands(sub: _Subparsers) -> None:
         action="store_true",
         help="re-embed every chunk instead of reusing unchanged vectors",
     )
-    e.add_argument(
-        "--verify-rag",
-        action="store_true",
-        help="self-test this index's dense-retrieval path instead of "
-        "embedding: reports whether vectors are present, the "
-        "model and dimension they were built with, and whether "
-        "the active embedder matches. Exits 1 if the rag path "
-        "is broken or misconfigured (default: off)",
-    )
-    e.set_defaults(func=_command("cmd_embed"))
+    e.set_defaults(func=_command("cli_query", "cmd_embed"))
 
     m = sub.add_parser("map", help="redraw the HTML graph map from a built index")
     _add_out_flag(m)
@@ -783,7 +600,7 @@ def _add_index_commands(sub: _Subparsers) -> None:
         f"(default: {MAX_NODES}; 0 draws an empty graph; "
         f"'all' draws every node)",
     )
-    m.set_defaults(func=_command("cmd_map"))
+    m.set_defaults(func=_command("cli_query", "cmd_map"))
 
     s = sub.add_parser("stats", help="print index stats and quality summary")
     s.add_argument("-o", "--out", default=DEFAULT_INDEX)
@@ -795,7 +612,7 @@ def _add_index_commands(sub: _Subparsers) -> None:
         default="json",
         help="output format: json (default) or text (human-readable quality summary)",
     )
-    s.set_defaults(func=_command("cmd_stats"))
+    s.set_defaults(func=_command("cli_query", "cmd_stats"))
 
 
 def _add_diff_command(sub: _Subparsers) -> None:
@@ -875,7 +692,7 @@ def _add_diff_command(sub: _Subparsers) -> None:
         "-r", "--repo", default=".", help="repository root (default: current directory)"
     )
     df.add_argument("-o", "--out", default=None, help="index directory (default: <repo>/.r2g)")
-    df.set_defaults(func=_command("cmd_diff"))
+    df.set_defaults(func=_command("cli_query", "cmd_diff"))
 
 
 def _add_explain_path_command(
@@ -908,7 +725,7 @@ def _add_explain_path_command(
     )
     ep.add_argument("--include-secrets", action="store_true", default=False)
     ep.add_argument("--json", action="store_true", help="output explanation as JSON")
-    ep.set_defaults(func=_command("cmd_explain_path"))
+    ep.set_defaults(func=_command("cli_query", "cmd_explain_path"))
     return ep
 
 
@@ -934,7 +751,7 @@ def _add_diagnostic_commands(sub: _Subparsers) -> None:
     )
     br.add_argument("--json", action="store_true", help="emit the raw bundle as JSON")
     br.add_argument("--write", metavar="FILE", default=None, help="write to FILE instead of stdout")
-    br.set_defaults(func=_command("cmd_bug_report"))
+    br.set_defaults(func=_command("cli_query", "cmd_bug_report"))
 
     ist = sub.add_parser(
         "index-status",
@@ -955,7 +772,7 @@ def _add_diagnostic_commands(sub: _Subparsers) -> None:
         action="store_true",
         help="exit 1 when the index is not current, for use as a CI gate",
     )
-    ist.set_defaults(func=_command("cmd_index_status"))
+    ist.set_defaults(func=_command("cli_query", "cmd_index_status"))
 
     dm = sub.add_parser(
         "demo",
@@ -978,7 +795,7 @@ def _add_diagnostic_commands(sub: _Subparsers) -> None:
         action="store_true",
         help="print each answer in full instead of the first few lines",
     )
-    dm.set_defaults(func=_command("cmd_demo"))
+    dm.set_defaults(func=_command("cli_query", "cmd_demo"))
 
     st = sub.add_parser("setup", help="index a project and connect the coding agents used in it")
     st.add_argument(
@@ -991,7 +808,7 @@ def _add_diagnostic_commands(sub: _Subparsers) -> None:
         help="agent to connect; repeatable (default: Claude Code, plus Cursor and VS Code "
         "when the project has a .cursor or .vscode folder)",
     )
-    st.set_defaults(func=_command("cmd_setup"))
+    st.set_defaults(func=_command("cli_build", "cmd_setup"))
 
     d = sub.add_parser(
         "doctor",
@@ -1004,7 +821,7 @@ def _add_diagnostic_commands(sub: _Subparsers) -> None:
         help="repository or index path to diagnose (default: current directory)",
     )
     d.add_argument("--json", action="store_true", help="output report as JSON")
-    d.set_defaults(func=_command("cmd_doctor"))
+    d.set_defaults(func=_command("cli_query", "cmd_doctor"))
 
     comp = sub.add_parser(
         "completion",
@@ -1017,7 +834,7 @@ def _add_diagnostic_commands(sub: _Subparsers) -> None:
         choices=["bash", "zsh", "fish", "powershell"],
         help="target shell (default: bash)",
     )
-    comp.set_defaults(func=_command("cmd_completion"))
+    comp.set_defaults(func=_command("cli_query", "cmd_completion"))
 
 
 def _add_explain_commands(sub: _Subparsers) -> None:
@@ -1033,13 +850,13 @@ def _add_explain_commands(sub: _Subparsers) -> None:
     exp_edge.add_argument("dst", help="destination node ID")
     _add_out_flag(exp_edge, help=explain_out_help)
     exp_edge.add_argument("--json", action="store_true", help="output explanation as JSON")
-    exp_edge.set_defaults(func=_command("cmd_explain"))
+    exp_edge.set_defaults(func=_command("cli_query", "cmd_explain"))
 
     exp_node = explain_sp.add_parser("node", help="explain a node and its connections")
     exp_node.add_argument("node_id", help="node ID to inspect")
     _add_out_flag(exp_node, help=explain_out_help)
     exp_node.add_argument("--json", action="store_true", help="output explanation as JSON")
-    exp_node.set_defaults(func=_command("cmd_explain"))
+    exp_node.set_defaults(func=_command("cli_query", "cmd_explain"))
 
     exp_ret = explain_sp.add_parser(
         "retrieval",
@@ -1080,7 +897,7 @@ def _add_explain_commands(sub: _Subparsers) -> None:
         dir_help="additional directory name to treat as a secret path (repeatable)",
     )
     exp_ret.add_argument("--json", action="store_true", help="output explanation as JSON")
-    exp_ret.set_defaults(func=_command("cmd_explain"))
+    exp_ret.set_defaults(func=_command("cli_query", "cmd_explain"))
 
 
 def _build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.ArgumentParser]]:

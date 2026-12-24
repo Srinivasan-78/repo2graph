@@ -380,6 +380,17 @@ def test_git_metadata_reaches_the_report(built):
     subprocess.run(["git", "-C", str(src), "tag", base], capture_output=True, env=env, check=True)
     assert get_source_provenance(src)["commits_ahead_of_base"] == 1
 
+    # And `origin/HEAD` shortens to `remotes/origin/main` beside a tag `origin/main`.
+    remote = f"refs/remotes/origin/{base}"
+    for args in (
+        ["update-ref", remote, f"refs/heads/{base}"],
+        ["symbolic-ref", "refs/remotes/origin/HEAD", remote],
+        ["tag", f"origin/{base}", f"refs/heads/{base}"],
+    ):
+        subprocess.run(["git", "-C", str(src), *args], capture_output=True, env=env, check=True)
+    source = get_source_provenance(src)
+    assert (source["base_branch"], source["commits_ahead_of_base"]) == (base, 1)
+
 
 def test_repo2graphs_own_scratch_files_do_not_mark_the_tree_dirty(built):
     """A clean checkout must not record `dirty: true` because of repo2graph.

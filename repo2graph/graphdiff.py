@@ -44,7 +44,8 @@ from .edgemeta import (
 from .export import AGENT_DIR, atomic_write, make_path, md_name
 from .export import path as artifact_path
 from .graph import Graph
-from .parse import JS_REGEX_LITERAL
+from .imports import _js_uncomment
+from .parse import EXT_LANG, JS_REGEX_LITERAL
 from .query import read_jsonl
 from .security import MAX_QUALNAME_CHARS, clean_identifier
 
@@ -1198,8 +1199,6 @@ def _is_code_file(index: Any, path: str) -> bool:
 
 def _looks_like_code(path: str) -> bool:
     """Whether an unindexed path has a source extension the parser reads."""
-    from .parse import EXT_LANG
-
     return Path(path).suffix.lower() in EXT_LANG
 
 
@@ -1690,6 +1689,15 @@ _BUILTIN_METHOD_NAMES = frozenset(
     "pop clear get items keys values update append extend insert remove add discard copy "
     "setdefault popitem sort reverse index count join split strip format replace close read "
     "write push shift unshift splice slice has set delete forEach map filter".split()
+)
+
+
+#: The languages the builtin names above, and the graph's list of builtin functions, are from.
+_SCRIPT_LANGS = frozenset({"python", "javascript", "typescript", "tsx", "vue", "svelte", "ipynb"})
+#: The names of that list a bare Go call really means.
+_GO_BUILTINS = frozenset(
+    "append cap clear close complex copy delete imag len make max min new panic print println "
+    "real recover".split()
 )
 
 
@@ -4412,6 +4420,16 @@ class _TestWalk:
             and self._name(str(e.get("dst", ""))) in _BUILTIN_METHOD_NAMES
         )
 
+    def _ran_a_builtin(self, e: Record) -> bool:
+        """Whether `e` is most likely a call of the builtin its name has in the caller's
+        language. A Java `get` or a PHP `open` is nobody's builtin: the link is followed."""
+        if not (e.get("shadowed_builtin") or self._builtin_method_guess(e)):
+            return False
+        lang = (self.index.store.node(e.get("src")) or {}).get("lang")
+        if lang == "go":
+            return bool(e.get("shadowed_builtin")) and self._name(e["dst"]) in _GO_BUILTINS
+        return lang in _SCRIPT_LANGS
+
     def follows(self, e: Record) -> bool:
         """Whether the walk crosses `e`; counts what it declines to cross."""
         etype = e.get("type")
@@ -4422,9 +4440,7 @@ class _TestWalk:
         # Dropped unconditionally, unlike the confidence floor: an ambiguous edge
         # is a candidate call, a shadowed-builtin edge almost certainly went to
         # the builtin (an edit to a local `len` must not select every test).
-        if not self.follow_shadowed_builtins and (
-            e.get("shadowed_builtin") or self._builtin_method_guess(e)
-        ):
+        if not self.follow_shadowed_builtins and self._ran_a_builtin(e):
             self.shadowed_builtin_skipped += 1
             self.skipped_from.append(str(e.get("src") or ""))
             return False
@@ -4943,6 +4959,20 @@ class _TestWalk:
         return found
 
     @cached_property
+    def bound(self) -> Counter[tuple[str, str]]:
+        """(caller, name) -> the sites the graph binds to a symbol of that name, for certain."""
+        out: Counter[tuple[str, str]] = Counter()
+        for edges in self.reverse_edges.values():
+            for e in edges:
+                if e.get("type") in ("CALLS", "INHERITS") and not e.get("ambiguous"):
+                    if float(e.get("confidence", 1.0)) >= 1.0:
+                        src, name = str(e["src"]), self._name(e["dst"])
+                        # A class's own text holds what its members say.
+                        for user in (src, src.rpartition(".")[0]):
+                            out[user, name] += int(e.get("count", 1))
+        return out
+
+    @cached_property
     def split_names(self) -> dict[str, list[str]]:
         """Simple name -> symbols so called, in the languages that split a type over files."""
         found: dict[str, list[str]] = defaultdict(list)
@@ -5153,17 +5183,105 @@ def _lua_reasons(spans: Any) -> list[str]:
     ]
 
 
-#: Code that starts another program, in any indexed language.
-_STARTS_PROGRAM_RE = re.compile(
-    r"\b(?:Command::new|cargo_bin|CARGO_BIN_EXE|trycmd|exec\.Command|testscript|ProcessBuilder"
+#: Calls like `system("x")`, bare in C, PHP and Ruby; `re.exec(s)` and `platform.system()`
+#: are something else.
+_BARE_EXEC = r"(?<![\w.>$])(?:system|popen|exec[lv]?[pe]{0,2}|posix_spawnp?)\s*\("
+_BACKTICKS = r"=\s*`"  # a command in PHP and Ruby; a string or a name elsewhere
+
+
+def _starter_re(words: str, *extra: str) -> re.Pattern[str]:
+    """`words`, a `spawn("x"` with a literal program, and any of `extra`."""
+    return re.compile("|".join((rf"""\b(?:{words}|spawn\w*\s*\(\s*["'\[])""", *extra)))
+
+
+#: Code that starts another program. This one reads a file of a language not listed below.
+_STARTS_PROGRAM_RE = _starter_re(
+    r"Command::new|cargo_bin|CARGO_BIN_EXE|trycmd|exec\.Command|testscript|ProcessBuilder"
     r"|getRuntime\(|Process\.(?:Start|run|start)|ProcessStartInfo|subprocess|runpy|pexpect|child_process|execa"
     r"|Open3|proc_open|shell_exec|passthru|create_subprocess_\w+|sys\.process"
-    r"|os\.(?:system|popen|exec\w+|posix_spawnp?|spawn\w+)|new Process\b|Process\(\)"
-    r"|spawn\w*\s*\(\s*[\"'\[])"
-    # Bare in C, PHP and Ruby; `re.exec(s)` and `platform.system()` are something else.
-    r"|(?<![\w.>$])(?:system|popen|exec[lv]?[pe]{0,2}|posix_spawnp?)\s*\("
-    r"|=\s*`"
+    r"|os\.(?:system|popen|exec\w+|posix_spawnp?|spawn\w+)|new Process\b|Process\(\)",
+    _BARE_EXEC,
+    _BACKTICKS,
 )
+_JVM_STARTS = r"ProcessBuilder|getRuntime\(|new Process\b|sys\.process"
+_JS_STARTS = _starter_re(
+    r"""child_process|execa|cross-spawn|shelljs|tinyexec|nano-spawn|node-pty|zx(?=["'/])"""
+    r"|new Deno\.Command"
+)
+_C_STARTS = _starter_re(r"subprocess|CreateProcess\w*", _BARE_EXEC)
+_STARTS_BY_LANG = {
+    "python": _starter_re(
+        r"subprocess|runpy|pexpect|create_subprocess_\w+"
+        r"|os\.(?:system|popen|exec\w+|posix_spawnp?|spawn\w+)"
+    ),
+    **dict.fromkeys(("javascript", "typescript", "tsx", "vue", "svelte"), _JS_STARTS),
+    "go": _starter_re(r"exec\.Command|testscript|os\.StartProcess|syscall\.(?:Exec|ForkExec)"),
+    "rust": _starter_re(r"Command::new|cargo_bin|CARGO_BIN_EXE|trycmd"),
+    "java": _starter_re(_JVM_STARTS),
+    "scala": _starter_re(_JVM_STARTS),
+    "kotlin": _starter_re(_JVM_STARTS, _BARE_EXEC),
+    "csharp": _starter_re(r"Process\.(?:Start|run|start)|ProcessStartInfo|new Process\b"),
+    "swift": _starter_re(r"Process\(\)|Process\.(?:run|start)", _BARE_EXEC),
+    **dict.fromkeys(("c", "cpp", "objc"), _C_STARTS),
+    "php": _starter_re(r"proc_open|shell_exec|passthru|new Process\b", _BARE_EXEC, _BACKTICKS),
+    "ruby": _starter_re(
+        r"Open3|IO\.popen|Process\.(?:spawn|exec)", r"%x[\(\[{]", _BARE_EXEC, _BACKTICKS
+    ),
+    "lua": _starter_re(r"os\.(?:execute|exec\w+|system|popen)|io\.popen"),
+}
+
+#: Prose, data and expected output: nothing in them runs.
+_NOT_CODE_EXTS = frozenset(
+    ".md .mdx .rst .txt .adoc .json .yaml .yml .toml .ini .cfg .xml .csv .html .svg .lock "
+    ".log .diff .patch .snap .out .stdout .stderr".split()
+)
+
+# A string (group 1, kept) or a comment (dropped).
+_DOUBLE = r""""{3}[\s\S]*?(?:"{3}|\Z)|"(?:\\.|[^"\\\n])*"?|`[^`]*`?"""
+_SINGLE = r"""'{3}[\s\S]*?(?:'{3}|\Z)|'(?:\\.|[^'\\\n])*'?"""
+_CHAR = r"""'(?:\\[^'\n]{1,8}|[^'\\\n])'"""  # C-like: a lone `'a` is a Rust lifetime
+_SLASHES = r"//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)"
+_C_UNCOMMENT_RE = re.compile(rf"({_DOUBLE}|{_CHAR})|{_SLASHES}")
+_UNCOMMENT_RES = {
+    "php": re.compile(rf"({_DOUBLE}|{_SINGLE})|{_SLASHES}|#(?!\[)[^\n]*"),
+    "ruby": re.compile(
+        rf"({_DOUBLE}|{_SINGLE})|^=begin\b[\s\S]*?(?:^=end\b|\Z)|(?<![^\s;])#[^\n]*", re.M
+    ),
+    "lua": re.compile(rf"""({_DOUBLE}|{_SINGLE})|--\[\[[\s\S]*?(?:\]\]|\Z)|--[^\n]*"""),
+    **dict.fromkeys(
+        ("c", "cpp", "objc", "java", "kotlin", "scala", "swift", "csharp", "go", "rust"),
+        _C_UNCOMMENT_RE,
+    ),
+}
+_PY_PART_RE = re.compile(
+    rf"""(?P<long>[rRuUbBfF]{{0,2}}(?:"{{3}}[\s\S]*?(?:"{{3}}|\Z)|'{{3}}[\s\S]*?(?:'{{3}}|\Z)))"""
+    rf"""|(?P<comment>#[^\n]*)|{_DOUBLE}|{_SINGLE}|\n|[^\s#"']+"""
+)
+
+
+def _without_comments(lang: str, text: str) -> str:
+    """`text` without its comments, and in Python without its doc strings. A language not
+    known here keeps all of it."""
+    if lang in ("javascript", "typescript", "tsx", "vue", "svelte"):
+        return _js_uncomment(text)
+    if lang != "python":
+        rx = _UNCOMMENT_RES.get(lang)
+        return rx.sub(lambda m: m[1] or " ", text) if rx else text
+    out: list[str] = []
+    end, last, fresh = 0, ":", True  # the last character of code; whether a line just began
+    for m in _PY_PART_RE.finditer(text):
+        part = m[0]
+        # A doc string: a `"""` alone at the start of a file or of a `:` block.
+        if m["comment"] or (m["long"] and fresh and last == ":"):
+            out.append(text[end : m.start()])
+            end = m.end()
+        elif part == "\n":
+            fresh = True
+        else:
+            fresh, last = False, part[-1]
+    return "".join(out) + text[end:]
+
+
 _TEST_SUPPORT_RE = re.compile(r"test|spec|e2e", re.I)
 _SCRIPT_EXTS = (".sh", ".bash", ".bats", ".ps1", ".bat", ".cmd")
 #: What a CMake or Meson test runs, and the programs those build: (name, sources).
@@ -5278,7 +5396,17 @@ def _build_command(arguments: str, ours: set[str]) -> list[str]:
 
 
 def _starts_program(root: Any, path: str) -> bool:
-    return path.endswith(_SCRIPT_EXTS) or bool(_STARTS_PROGRAM_RE.search(_source(root, path) or ""))
+    """Whether `path` is a script, or code (not comments) that starts another program."""
+    if path.endswith(_SCRIPT_EXTS):
+        return True
+    suffix = Path(path).suffix.lower()
+    if suffix in _NOT_CODE_EXTS:
+        return False
+    lang = EXT_LANG.get(suffix, "")
+    rx = _STARTS_BY_LANG.get(lang, _STARTS_PROGRAM_RE)
+    text = _source(root, path) or ""
+    # Searched twice so that the many files with no such word cost one pass.
+    return bool(rx.search(text)) and bool(rx.search(_without_comments(lang, text)))
 
 
 def _program_reasons(index: Any, walk: _TestWalk, reached: set[str], root: Any) -> list[str]:
@@ -5339,10 +5467,41 @@ def _reachable(graph: dict[str, set[str]], start: set[str]) -> set[str]:
     return seen
 
 
+_DOUBLE_QUOTED_RE = re.compile(r'"(?:\\.|[^"\\\n])*"')
+_EITHER_QUOTED_RE = re.compile(r""""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'""")
+#: What stands before a name where it is declared and not used: `fun put`, `class Put`, and a
+#: typed `void put(K k) {`, `Status Put(const Slice& k);`, but not `return put(k);`.
+_DECLARATION = (
+    r"(?<![\w$])(?:fun|func|fn|def|function|class|struct|interface|trait|record|enum|object|protocol)"
+    r"[ \t]+(?:<[^<>\n]*>[ \t]*)?(?:[\w$]+(?:\.|::))*{0}(?![\w$])"
+    r"|(?<![\w$.>])(?!(?:return|new|else|throw|await|yield|case|delete|co_\w+|goto|do|in|try|assert)\b)"
+    r"[A-Za-z_][\w$]*(?:<[^<>;(){{}}]*(?:<[^<>;(){{}}]*>[^<>;(){{}}]*)*>|\[\])*"
+    r"(?:[ \t]+|[*&]+[ \t]+|[ \t]+[*&]+)(?:[\w$]+::)*{0}(?=[ \t]*\((?:[^()]|\([^()]*\))*\)\s*"
+    r"(?:(?:const|noexcept|override|final)\b\s*)*(?:throws\s+[\w.,\s]+)?(?:[{{;:]|=>))"
+)
+
+
+def _mentionable(lang: str, code: str) -> str:
+    """`code` without what says a name and cannot use it: comments, and strings of several
+    words. A string that is one word (`"put"`) may name code by reflection."""
+    strings = _EITHER_QUOTED_RE if lang == "php" else _DOUBLE_QUOTED_RE
+    return strings.sub(lambda m: '""' if " " in m[0] else m[0], _without_comments(lang, code))
+
+
+def _unbound(walk: _TestWalk, user: str, code: str, words: tuple[str, ...]) -> bool:
+    """Whether `user` says one of `words` more often than it declares it or the graph binds it
+    to a symbol: what is left is a use the resolver could not bind."""
+    for word in words:
+        if not (said := len(re.findall(rf"(?<![\w$]){re.escape(word)}(?![\w$])", code))):
+            continue
+        declared = len(re.findall(_DECLARATION.format(re.escape(word)), code))
+        if said > declared + walk.bound[user, word]:
+            return True
+    return False
+
+
 def _named_by(index: Any, walk: _TestWalk, node: Record, words: tuple[str, ...]) -> str | None:
     """The code outside the walk that names one of `words` (`node`, its class), if any does."""
-    from .parse import EXT_LANG
-
     rx = re.compile(r"\b(?:" + "|".join(map(re.escape, words)) + r")\b")
     nid, name = str(node["id"]), str(node["name"])
     in_c = node.get("lang") in _C_LANGS
@@ -5351,6 +5510,7 @@ def _named_by(index: Any, walk: _TestWalk, node: Record, words: tuple[str, ...])
     uses = [_call_re((name,), in_c=in_c), _value_ref_re(node, local=True), *walk.bare_uses(node)]
 
     def used_in(code: str) -> bool:
+        code = _mentionable(str(node.get("lang")), code)
         code = _without_declarations(code, walk._path_of(nid), (name,))
         return any(_value_line(r, code, (name,), walk._path_of(nid)) for r in uses if r)
 
@@ -5371,7 +5531,9 @@ def _named_by(index: Any, walk: _TestWalk, node: Record, words: tuple[str, ...])
                 if used_in(_class_level_code(_body(walk.root, holder) or text, f)[0]):
                     return _format_sym(user)
             elif rx.search(text):
-                return _format_sym(user)
+                code = _mentionable(str(holder.get("lang")), text)
+                if _unbound(walk, user, _without_declarations(code, f, words), words):
+                    return _format_sym(user)
         if EXT_LANG.get(Path(f).suffix.lower()) in langs and used_in(
             walk.module_code(walk.root, f)
         ):
@@ -5552,7 +5714,6 @@ def _repo_files(root: Any) -> list[str]:
 def _select_unindexed_tests(index: Any, walk: _TestWalk, spans: Any, root: Any) -> None:
     """A test file on disk that the index does not hold (secret-named, filtered out, too
     large) may exercise anything in its language: select it."""
-    from .parse import EXT_LANG
 
     def family(path: str) -> str:
         lang = EXT_LANG.get(Path(path).suffix.lower(), "")
@@ -5782,10 +5943,11 @@ def find_affected_tests(
     are `untyped_receiver` edges. A `min_confidence > 0` narrows the walk and is
     reported in `pruned_low_confidence`.
 
-    `shadowed_builtin` CALLS edges are dropped unconditionally (the builtin is
-    almost always what ran), counted in `shadowed_builtin_skipped`, and mark
-    the result `truncated`; `follow_shadowed_builtins=True` keeps them for code
-    that really defines its own `len`.
+    In Python, JavaScript/TypeScript and Go, a CALLS edge that almost certainly
+    ran the builtin of the same name is dropped, counted in
+    `shadowed_builtin_skipped`, and marks the result `truncated`;
+    `follow_shadowed_builtins=True` keeps them for code that really defines its
+    own `len`.
 
     A reached `conftest.py` is reported in `conftests_reached`, never in
     `affected_tests`, which stays a list a caller can pass to `pytest` (#513).
@@ -5801,7 +5963,7 @@ def find_affected_tests(
     `incomplete_reason` says why; a CI caller should then run the full suite.
     """
     from .query import Index
-    from .runner_config import config_reasons, custom_tests
+    from .runner_config import config_reasons, custom_tests, spawn_links
 
     for cached in _FILE_CACHES:  # the files may have changed since the last run
         cached.cache_clear()
@@ -5819,6 +5981,7 @@ def find_affected_tests(
     walk.pytest_relaxed = bool(
         pytest_python_files(repo_path or index.repo_root)
     ) and _uses_pytest_relaxed(repo_path or index.repo_root)
+    spawn_links(index, walk, walk.root)  # once what counts as a test is settled
     for rel_path in spans:
         rel_norm = rel_path.replace("\\", "/")
         # Data under `tests/` is no test to start: it falls to the untraceable files.

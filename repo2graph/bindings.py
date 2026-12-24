@@ -23,20 +23,14 @@ from __future__ import annotations
 import re
 from bisect import bisect_right
 from collections.abc import Callable, Iterator
-from functools import cached_property
+from functools import cache, cached_property
 from itertools import accumulate
 from typing import TYPE_CHECKING, Any
 
-from tree_sitter import Node
+from tree_sitter import Node, Parser, Tree
 
 if TYPE_CHECKING:
     from .parse import Symbol
-if TYPE_CHECKING:
-    from tree_sitter import Node
-
-    from .parse import Symbol
-if TYPE_CHECKING:
-    from tree_sitter import Node, Tree
 
 
 # --- Reference capture for `--reference-edges` (#397): reads, writes and type references per symbol (#315).
@@ -46,7 +40,72 @@ def _text(src: bytes, node: Node) -> str:
     return src[node.start_byte : node.end_byte].decode("utf8", "replace")
 
 
-REF_LANGS = frozenset({"python", "javascript", "typescript", "tsx"})
+# The languages with receiver typing, `--reference-edges` and `--framework-edges`.
+BINDING_LANGS = REF_LANGS = FRAMEWORK_LANGS = frozenset(
+    {"python", "javascript", "typescript", "tsx"}
+)
+
+# Loading a parser lives here, below `parse`, so this module imports nothing from it.
+# `Callable[..., Parser]`: language-pack 0.x types the argument as a Literal,
+# 1.x as `str`, and no narrower signature type-checks against both.
+_get_parser: Callable[..., Parser] | None
+try:
+    from tree_sitter_language_pack import get_parser as _get_parser
+except ImportError:  # pragma: no cover
+    _get_parser = None
+
+
+@cache
+def parser_for(lang: str) -> Parser | None:
+    """The parser for `lang`, or None if one cannot be obtained for any reason.
+
+    The except is deliberately broad: language-pack 1.x raises its own
+    download/load errors from a private base class, and every failure means
+    the same thing here. `parse_source` reports it as `grammar_unavailable`.
+    """
+    if _get_parser is None:
+        return None
+    try:
+        return _get_parser(lang)
+    except Exception:  # noqa: BLE001 - any failure means "no parser"; see docstring
+        return None
+
+
+_FUNCTION_VALUES = ("arrow_function", "function", "function_expression")
+_VALUE_WRAPPERS = (
+    "parenthesized_expression",
+    "as_expression",
+    "satisfies_expression",
+    "non_null_expression",
+)
+
+
+def _unwrap_function(node: Node | None, allow_call: bool = False, depth: int = 3) -> Node | None:
+    """The function value under `(f) as T`, `f!`, and (if `allow_call`) `memo(f)`; else None."""
+    while node is not None and depth > 0:
+        if node.type in _FUNCTION_VALUES:
+            return node
+        depth -= 1
+        if node.type in _VALUE_WRAPPERS:
+            node = node.named_children[0] if node.named_children else None
+        elif allow_call and node.type == "call_expression":
+            fn, args = node.child_by_field_name("function"), node.child_by_field_name("arguments")
+            if fn is None or args is None or not args.named_children:
+                return None
+            if fn.type != "identifier" and not (
+                fn.type == "member_expression"
+                and all(
+                    c.type in ("identifier", "property_identifier", "member_expression")
+                    for c in fn.named_children
+                )
+            ):
+                return None
+            node = args.named_children[0]
+        else:
+            return None
+    return None
+
+
 # Symbol kinds a READS / WRITES edge can point at.
 VALUE_KINDS = ("variable", "constant", "field")
 _PY_SELF = frozenset({"self", "cls"})
@@ -312,8 +371,6 @@ def _finish_refs(symbols: list[Symbol], st: _RefState) -> None:
         sym.refs = list(merged.values())
 
 
-BINDING_LANGS = frozenset({"python", "javascript", "typescript", "tsx"})
-
 # What a binding says besides a hint string.
 UNKNOWN = ""  # bound, type not known
 FREE = "-"  # an import or a file-level definition: look the name up
@@ -392,7 +449,7 @@ def annotation_type(text: str, ts: bool = False) -> str:
 
 _JS_MODULE_NAME_RE = re.compile(
     rb"\b(?:const|let|var|import)\s+([^\s=]+)\s*=\s*require\s*\("
-    rb"|\bimport\s*\*\s*as\s+([\w$\x80-\xff]+)"
+    rb"|\bimport\s*\*\s*as\s+([^\s,;/]+)"
 )
 _JS_REQUIRED_LATER_RE = re.compile(rb"(?m)^[ \t]*([^\s=]+)[ \t]*=[ \t]*require\(")
 
@@ -831,17 +888,10 @@ def _js_declarator(b: Bindings, node: Node, owner: Symbol | None) -> None:
         # `let x; x = require('./m')` declares what the next line imports.
         if b.src[name.start_byte : name.end_byte] in b.required_later:
             return
-    is_fn = value is not None and value.type in (
-        "arrow_function",
-        "function",
-        "function_expression",
-        "class",
-    )
+    is_fn = value is not None and value.type in (*_FUNCTION_VALUES, "class")
     # A module-level function value is the definition a call resolves to, typed
     # (`const render: Render = () => 1`) or not.
     if owner is None and not is_fn:
-        from .parse import _unwrap_function  # parse imports this module
-
         # `const a = debounce(..)`, `forwardRef(..)`: a definition too, as parse.py has it.
         is_fn = _unwrap_function(value, True) is not None
     # `const m = require('./m')` is an import: `m` is looked up, not a local value.
@@ -927,24 +977,6 @@ _JS_HANDLERS: dict[str, Handler] = {
 
 
 # --- Framework facts read off a decorated definition: routes, DI, ORM relations.
-
-#: Languages whose decorators this module can read (the same as `refcapture.REF_LANGS`).
-FRAMEWORK_LANGS: frozenset[str] = frozenset({"python", "javascript", "typescript", "tsx"})
-
-__all__ = [
-    "DI_MARKERS",
-    "FRAMEWORK_LANGS",
-    "HTTP_METHODS",
-    "MOUNT_DECORATORS",
-    "ORM_RELATION_FIELDS",
-    "extract_pytest_facts",
-    "extract_url_patterns",
-    "function_parameters",
-    "injected_dependencies",
-    "model_relations",
-    "mount_prefix",
-    "route_from_decorator",
-]
 
 #: Decorator names that declare a route, lowercased, mapped to the HTTP method.
 #: `route`/`all`/`api_route` carry no method in the name; the method comes from
@@ -1300,7 +1332,7 @@ def model_relations(src: bytes, node: Node, lang: str) -> list[dict[str, Any]]:
         return []
     out = []
     for stmt in body.named_children:
-        for assign in _assignments(stmt):
+        for assign in _assignments(src, stmt):
             field_name, call = assign
             relation = ORM_RELATION_FIELDS.get(_decorator_name(src, call).lower())
             if relation is None:
@@ -1331,7 +1363,7 @@ def model_relations(src: bytes, node: Node, lang: str) -> list[dict[str, Any]]:
     return out
 
 
-def _assignments(stmt: Node) -> list[tuple[str, Node]]:
+def _assignments(src: bytes, stmt: Node) -> list[tuple[str, Node]]:
     """`(assigned name, the call it is assigned)` pairs inside one statement."""
     out = []
     for cand in (stmt, *stmt.named_children):
@@ -1342,18 +1374,12 @@ def _assignments(stmt: Node) -> list[tuple[str, Node]]:
         for part in cand.named_children:
             if part.type in ("identifier", "property_identifier"):
                 if not name:
-                    name = _text_of(part)
+                    name = _text(src, part)
             elif part.type in _CALL_TYPES:
                 call = part
         if name and call is not None:
             out.append((name, call))
     return out
-
-
-def _text_of(node: Node) -> str:
-    if node.text is not None:
-        return node.text.decode("utf8", "replace")
-    return ""
 
 
 def function_parameters(src: bytes, node: Node) -> list[str]:
@@ -1478,9 +1504,6 @@ def _function_facts(
 
 
 def _python_tree(src: bytes) -> Tree | None:
-    # Imported late: `parse` imports this module.
-    from .parse import parser_for
-
     parser = parser_for("python")
     return parser.parse(src) if parser is not None else None
 

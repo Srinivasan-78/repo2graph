@@ -7,13 +7,15 @@ answer it. Rows (see benchmarks/real/README.md for what each isolates):
 
 * ``repo2graph``          -- ``Index.pack_context`` with the MCP defaults (k=8, hops=1).
 * ``repo2graph-bm25``     -- ``expand_graph=False``: what the graph adds.
-* ``repo2graph-cite``, ``-cond``, ``-cond-cite``
-                          -- the retired citation-mode and conditional-expansion knobs.
-* ``repo2graph-vec``, ``-vec-bm25``, ``-vec-cite``, ``-vec-cond``
+* ``repo2graph-vec``, ``-vec-bm25``
                           -- dense-vector fusion; requires ``--embed``.
 * ``repo2graph-rerank``   -- top 50 re-ordered by a cross-encoder; requires ``--rerank``.
 * ``ripgrep``             -- ``rg`` for the question's words, then +/-15 lines around
                              the best hits until the budget is spent.
+
+The ``-cite``, ``-cond`` and ``-cond-cite`` rows in the stored results measured
+citation-mode neighbours and confidence-gated expansion. Both modes are gone
+from the library since 6.0, so this script no longer measures them.
 
 A definition is *found* only when its first line and the next nine (or all of
 it, if shorter) are in the returned text. No model reads the output. Tokens are
@@ -247,14 +249,9 @@ def found(evidence: list[dict], lines: dict[str, set[int]]) -> list[bool]:
 
 METHODS = (
     "repo2graph",
-    "repo2graph-cite",
     "repo2graph-bm25",
-    "repo2graph-cond",
-    "repo2graph-cond-cite",
     "repo2graph-vec",
     "repo2graph-vec-bm25",
-    "repo2graph-vec-cite",
-    "repo2graph-vec-cond",
     "repo2graph-rerank",
     "ripgrep",
 )
@@ -428,35 +425,10 @@ def main(argv: list[str] | None = None) -> int:
                 # Relevance order, because MRR is read off the pack; recall ignores order.
                 pack = partial(idx.pack_context, order="relevance", include_timings=True)
                 full = pack(t["query"], budget_tokens=budget, exclude_secrets=True)
-                cite = pack(
-                    t["query"],
-                    budget_tokens=budget,
-                    exclude_secrets=True,
-                    k=10,
-                    neighbours="cite",
-                    max_neighbours=2,
-                    precision_first=True,
-                )
                 bm25 = pack(
                     t["query"], budget_tokens=budget, exclude_secrets=True, expand_graph=False
                 )
-                cond = pack(
-                    t["query"],
-                    budget_tokens=budget,
-                    exclude_secrets=True,
-                    conditional_expansion=True,
-                )
-                cond_cite = pack(
-                    t["query"],
-                    budget_tokens=budget,
-                    exclude_secrets=True,
-                    k=10,
-                    neighbours="cite",
-                    max_neighbours=2,
-                    precision_first=True,
-                    conditional_expansion=True,
-                )
-                vec = vec_bm25 = vec_cite = vec_cond = None
+                vec = vec_bm25 = None
                 if embedder is not None:
                     vec = pack(
                         t["query"],
@@ -473,28 +445,6 @@ def main(argv: list[str] | None = None) -> int:
                         vectors=idx.vectors,
                         expand_graph=False,
                     )
-                    # Both knobs were only ever measured without vectors, so neither
-                    # verdict transferred to the dense configuration. Removing a
-                    # public flag on evidence from one configuration would be a guess.
-                    vec_cite = pack(
-                        t["query"],
-                        budget_tokens=budget,
-                        exclude_secrets=True,
-                        embedder=embedder,
-                        vectors=idx.vectors,
-                        k=10,
-                        neighbours="cite",
-                        max_neighbours=2,
-                        precision_first=True,
-                    )
-                    vec_cond = pack(
-                        t["query"],
-                        budget_tokens=budget,
-                        exclude_secrets=True,
-                        embedder=embedder,
-                        vectors=idx.vectors,
-                        conditional_expansion=True,
-                    )
                 reranked = (
                     pack(t["query"], budget_tokens=budget, exclude_secrets=True, rerank=reranker)
                     if reranker is not None
@@ -503,15 +453,7 @@ def main(argv: list[str] | None = None) -> int:
                 rg_text, rg_lines = ripgrep(rg, root, t["query"], repo["language"], budget)
                 for method, lines, used, pack_obj in (
                     ("repo2graph", covered_lines_r2g(full, root), full["tokens_used"], full),
-                    ("repo2graph-cite", covered_lines_r2g(cite, root), cite["tokens_used"], cite),
                     ("repo2graph-bm25", covered_lines_r2g(bm25, root), bm25["tokens_used"], bm25),
-                    ("repo2graph-cond", covered_lines_r2g(cond, root), cond["tokens_used"], cond),
-                    (
-                        "repo2graph-cond-cite",
-                        covered_lines_r2g(cond_cite, root),
-                        cond_cite["tokens_used"],
-                        cond_cite,
-                    ),
                     *(
                         [
                             (
@@ -525,18 +467,6 @@ def main(argv: list[str] | None = None) -> int:
                                 covered_lines_r2g(vec_bm25, root),
                                 vec_bm25["tokens_used"],
                                 vec_bm25,
-                            ),
-                            (
-                                "repo2graph-vec-cite",
-                                covered_lines_r2g(vec_cite, root),
-                                vec_cite["tokens_used"],
-                                vec_cite,
-                            ),
-                            (
-                                "repo2graph-vec-cond",
-                                covered_lines_r2g(vec_cond, root),
-                                vec_cond["tokens_used"],
-                                vec_cond,
                             ),
                         ]
                         if vec is not None and vec_bm25 is not None
