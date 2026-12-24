@@ -18,7 +18,7 @@ from repo2graph.export import dump_all
 from repo2graph.graph import build
 from repo2graph.imports import import_targets
 from repo2graph.mcp.retrieval import tool_repo_neighbours
-from repo2graph.parse import component_script, parse_import_details
+from repo2graph.parse import _cjs_forwarding, component_script, parse_import_details
 from repo2graph.query import Index
 
 
@@ -238,18 +238,39 @@ def test_a_commonjs_barrel_links_every_module_it_loads(tmp_path, member, count):
 
 
 @pytest.mark.parametrize(
-    "body",
+    "text",
     [
-        "{ a: require('./a') }",
-        "{ b: 1, v1: { a: require('./a') } }",
-        "{ c: wrap(require('./a')) }",
-        "[process.env.X ? require('./a') : null]",
-        "wrap(require('./a').a)",
+        "module.exports = { a: require('./a') };",
+        "module.exports = { b: 1, v1: { a: require('./a') } };",
+        "module.exports = { c: wrap(require('./a')) };",
+        "module.exports = [process.env.X ? require('./a') : null];",
+        "module.exports = wrap(require('./a').a);",
+        "module.exports = app.use(require('./a'))" + ".use(b)" * 40 + ";",
+        "const k = { a: require('./a') };\nmodule.exports = k;",
+        "module.exports = { a: require('./a')! as A };",
     ],
 )
-def test_a_commonjs_barrel_hands_on_what_it_requires_at_any_depth(tmp_path, body):
-    (tmp_path / "a.js").write_text("exports.a = 1;\n", encoding="utf-8")
-    (tmp_path / "index.js").write_text(f"module.exports = {body};\n", encoding="utf-8")
-    (tmp_path / "own.js").write_text("const own = wrap(require('./a'));\n", encoding="utf-8")
+def test_a_commonjs_barrel_hands_on_what_it_requires_at_any_depth(tmp_path, text):
+    (tmp_path / "a.ts").write_text("export const a = 1;\n", encoding="utf-8")
+    (tmp_path / "index.ts").write_text(text + "\n", encoding="utf-8")
+    (tmp_path / "own.ts").write_text("const own = wrap(require('./a'));\n", encoding="utf-8")
     imports = {e["src"]: e.get("reexport") for e in build(tmp_path).edges if e["type"] == "IMPORTS"}
-    assert imports == {"file:index.js": True, "file:own.js": None}
+    assert imports == {"file:index.ts": True, "file:own.ts": None}
+
+
+def test_the_climb_from_a_require_to_its_export_is_bounded():
+    climbed = []
+
+    class Link:  # one call of an endless `.use(require(..)).use(..)` chain
+        type = "call_expression"
+
+        def child_by_field_name(self, _name):
+            return None
+
+        @property
+        def parent(self):
+            climbed.append(1)
+            assert len(climbed) < 100, "each level costs a walk from the root"
+            return self
+
+    assert _cjs_forwarding(b"", Link()) == "module.exports"

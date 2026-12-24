@@ -2838,8 +2838,12 @@ _CJS_EXPORT_TARGETS = ("exports", "module.exports")
 #: What may stand between a `require()` and the export it is part of: `{v1: {a: wrap(..)}}`.
 _CJS_HOLDERS = frozenset(
     "object pair spread_element array arguments call_expression ternary_expression "
-    "binary_expression member_expression parenthesized_expression".split()
+    "binary_expression member_expression parenthesized_expression as_expression "
+    "satisfies_expression non_null_expression".split()
 )
+#: Levels climbed to that export. Each `.parent` walks down from the root, so no limit
+#: would make a long `.use(require(..)).use(..)` chain cubic.
+_CJS_DEPTH = 32
 
 
 def _cjs_forwarding(src: bytes, call: Node) -> str | None:
@@ -2849,18 +2853,9 @@ def _cjs_forwarding(src: bytes, call: Node) -> str | None:
     `Object.assign(module.exports, require('./x'))`, and
     `const x = require('./x'); module.exports = {...x}`."""
     up = call.parent
-    while up is not None and up.type in ("member_expression", "parenthesized_expression"):
-        up = up.parent  # `require('./x').work`
-    if up is not None and up.type == "variable_declarator":
-        name = up.child_by_field_name("name")
-        if (
-            name is not None
-            and name.type == "identifier"
-            and _exported_later(src, _text(src, name))
-        ):
-            return "module.exports"
-        return None
-    while up is not None and up.type in _CJS_HOLDERS:
+    for _ in range(_CJS_DEPTH):
+        if up is None or up.type not in _CJS_HOLDERS:
+            break
         if up.type == "call_expression":
             fn, args = up.child_by_field_name("function"), up.child_by_field_name("arguments")
             first = args.named_children[0] if args is not None and args.named_children else None
@@ -2872,6 +2867,17 @@ def _cjs_forwarding(src: bytes, call: Node) -> str | None:
             ):
                 return "module.exports"
         up = up.parent
+    else:
+        return "module.exports"  # too deep to tell: a missed test is worse than an extra one
+    if up is not None and up.type == "variable_declarator":
+        name = up.child_by_field_name("name")
+        if (
+            name is not None
+            and name.type == "identifier"
+            and _exported_later(src, _text(src, name))
+        ):
+            return "module.exports"
+        return None
     if up is None or up.type != "assignment_expression":
         return None
     left = up.child_by_field_name("left")
