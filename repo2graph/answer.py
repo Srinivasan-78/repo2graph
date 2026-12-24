@@ -555,33 +555,6 @@ class _BoundedLines:
             yield buf
 
 
-def _note_truncated(name: str, limit: int) -> None:
-    """Say on stderr (stdout is the pipeable answer) that the byte ceiling cut it off."""
-    from .events import write_safe
-
-    write_safe(
-        sys.stderr,
-        f"repo2graph: answer truncated -- {name} sent more than {limit} bytes; "
-        f"the rest was discarded and the answer above is incomplete",
-    )
-    _flush(sys.stderr)
-
-
-def _note_timed_out(name: str, seconds: float) -> None:
-    """Say on stderr that the stream ran past its wall-clock budget.
-
-    Worded apart from `_note_truncated`: "too slow" and "too much" differ in cause.
-    """
-    from .events import write_safe
-
-    write_safe(
-        sys.stderr,
-        f"repo2graph: answer cut off -- {name} was still streaming after "
-        f"{seconds:g}s; the answer above is incomplete",
-    )
-    _flush(sys.stderr)
-
-
 def _writer(out: Any = None) -> Callable[[str], None]:
     """A write callable that cannot raise UnicodeEncodeError.
 
@@ -876,9 +849,16 @@ def stream_answer(
         raise SystemExit(130) from None  # the shell's "interrupted" status
     # Before the empty-answer check: a cut-off stream with no text is two facts.
     if lines is not None and lines.truncated:
-        _note_truncated(str(spec["name"]), MAX_ANSWER_BYTES)
+        _note_incomplete(
+            f"answer truncated -- {spec['name']} sent more than {MAX_ANSWER_BYTES} bytes; "
+            "the rest was discarded and the answer above is incomplete"
+        )
     if lines is not None and lines.timed_out:
-        _note_timed_out(str(spec["name"]), MAX_ANSWER_SECONDS)
+        # Worded apart from the byte ceiling: "too slow" and "too much" differ in cause.
+        _note_incomplete(
+            f"answer cut off -- {spec['name']} was still streaming after "
+            f"{MAX_ANSWER_SECONDS:g}s; the answer above is incomplete"
+        )
     if too_long:
         _note_incomplete(
             f"answer cut off -- {spec['name']} sent more than {MAX_ANSWER_CHARS:,} "
@@ -913,6 +893,7 @@ class AnswerText(str):
 
 
 def _note_incomplete(message: str) -> None:
+    """Say on stderr (stdout is the pipeable answer) why the answer is not whole."""
     from .events import write_safe
 
     write_safe(sys.stderr, f"repo2graph: {message}")
