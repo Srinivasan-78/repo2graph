@@ -8,15 +8,10 @@ import pytest
 
 from repo2graph import graph as graph_mod
 from repo2graph.cli import main
+from repo2graph.discovery import explain_path
 from repo2graph.export import load_parse_cache, make_paths
 from repo2graph.graph import PARALLEL_MIN_FILES, build
-from repo2graph.parse import (
-    BuildConfig,
-    ParseError,
-    explain_path,
-    parse_import_details,
-    parse_source,
-)
+from repo2graph.parse import BuildConfig, ParseError, parse_import_details, parse_source
 
 # ==============================================================================
 # Issue 11 (#270) & Issue 12 (#271): Scoped Call Resolution & Evidence Metadata

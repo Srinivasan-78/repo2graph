@@ -3,21 +3,17 @@
 from __future__ import annotations
 
 import json
-import os
 import re
-import signal
-import subprocess
-import sys
 from bisect import bisect_left
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
-from functools import cache, lru_cache
-from pathlib import Path
+from functools import lru_cache
 from typing import Any, TypedDict, cast
 
 from tree_sitter import Node, Parser, Tree
 
 from .bindings import (
+    _VALUE_WRAPPERS,
     BINDING_LANGS,
     FRAMEWORK_LANGS,
     REF_LANGS,
@@ -31,13 +27,14 @@ from .bindings import (
     _py_value_symbol,
     _RefState,
     _text,
+    _unwrap_function,
     annotation_type,
     injected_dependencies,
     model_relations,
     mount_prefix,
     route_from_decorator,
 )
-from .events import diagnostic
+from .bindings import parser_for as parser_for
 from .parsepool import PARSE_TIMEOUT_S
 from .security import (
     MAX_QUALNAME_CHARS,
@@ -584,7 +581,7 @@ MAX_BYTES = 1_500_000
 
 @dataclass
 class BuildConfig:
-    max_file_bytes: int = 1_500_000
+    max_file_bytes: int = MAX_BYTES
     extra_exclude_dirs: list[str] = field(default_factory=list)
     include_vendor: bool = False
     chunk_large_files: bool = False
@@ -616,15 +613,6 @@ INDEX_MARKER_FORMAT = "repo2graph/"
 
 #: `.<out>.staging.<pid>.<hex8>` and `.<out>.backup.<pid>`, from export.dump_all.
 _SWAP_DIR_RE = re.compile(r"^\..+\.(?:staging\.\d+\.[0-9a-f]{8}|backup\.\d+)$")
-
-
-# `Callable[..., Parser]`: language-pack 0.x types the argument as a Literal,
-# 1.x as `str`, and no narrower signature type-checks against both.
-_get_parser: Callable[..., Parser] | None
-try:
-    from tree_sitter_language_pack import get_parser as _get_parser
-except ImportError:  # pragma: no cover
-    _get_parser = None
 
 
 @lru_cache(maxsize=1)
@@ -676,22 +664,6 @@ def parse_cache_identity(config: BuildConfig | None) -> dict[str, str]:
         **({"reference_edges": "True"} if config.reference_edges else {}),
         **({"framework_edges": "True"} if config.framework_edges else {}),
     }
-
-
-@cache
-def parser_for(lang: str) -> Parser | None:
-    """The parser for `lang`, or None if one cannot be obtained for any reason.
-
-    The except is deliberately broad: language-pack 1.x raises its own
-    download/load errors from a private base class, and every failure means
-    the same thing here. `parse_source` reports it as `grammar_unavailable`.
-    """
-    if _get_parser is None:
-        return None
-    try:
-        return _get_parser(lang)
-    except Exception:  # noqa: BLE001 - any failure means "no parser"; see docstring
-        return None
 
 
 @dataclass
@@ -769,7 +741,6 @@ class ParsedFile:
     symbols: list[Symbol]
     imports: list[str]
     parse_errors: int = 0
-    used_cpp: bool = False
     is_chunked: bool = False
     # No grammar could be loaded, so the file was never parsed. Distinguishes
     # that from "parsed, declares nothing" for the build's stats.
@@ -782,6 +753,8 @@ class ParsedFile:
     parse_skipped: str = ""
     # Redaction found a secret in the file: its chunks are scrubbed of it too.
     has_secrets: bool = False
+    # Slices of a chunked file that were not UTF-8; the whole-file reader has none.
+    undecodable_slices: int = 0
 
 
 def _js_member_assignment(src: bytes, node: Node) -> tuple[str, str] | None:
@@ -1718,11 +1691,6 @@ def _signature(src: bytes, node: Node, redact: bool = False) -> str:
 # `export const getQueryParam = _getQueryParam as (...)` and
 # `export { Hono as HonoBase }` bind the public name consumers import.
 
-# `as` and `satisfies` keep the aliased expression as their first named child;
-# a parenthesised or non-null expression has only that child.
-_ALIAS_WRAPPERS = frozenset(
-    {"as_expression", "satisfies_expression", "parenthesized_expression", "non_null_expression"}
-)
 # A value that is only a *reference* renames something. Anything else -- a
 # literal, a call, a template -- is data or a computation, and `export const
 # LIMIT = 42` must stay out for the same reason `limit = 42` does.
@@ -1738,7 +1706,7 @@ def _alias_target(src: bytes, value: Node | None) -> str | None:
             return None
         if value.type in _ALIAS_REFERENCES:
             return _text(src, value).strip() or None
-        if value.type in _ALIAS_WRAPPERS:
+        if value.type in _VALUE_WRAPPERS:
             value = value.named_children[0] if value.named_children else None
             continue
         return None
@@ -1975,270 +1943,6 @@ def _bases_with_details(
             uniq.append(d)
     uniq = uniq[:8]
     return [d["name"] for d in uniq], uniq
-
-
-_cpp_available_cache: bool | None = None
-
-# Backslash-newline splices are joined before directives are recognised, so
-# "#\<newline>include" is still an include; drop them first. As cpp does it:
-# blanks may follow the backslash, and a lone CR ends a line.
-_CPP_SPLICE_RE = re.compile(rb"\\[ \t\f\v\0]*(?:\r\n?|\n)")
-# `#` or its `%:` digraph, then blanks or /* */ comments, then any directive
-# that makes cpp open another file. `#embed` is C23.
-_CPP_INCLUDE_RE = re.compile(
-    rb"^[ \t]*(?:#|%:)(?:[ \t]|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/)*(?:include|include_next|import|embed)\b[^\n]*",
-    re.MULTILINE,
-)
-# A comment, a BOM, a lone CR or a form feed before `#` gets a directive past the
-# pattern above. These are the directives that read a file: on any line that could
-# hold one, however it is spelled, the name is changed so cpp does not know it.
-_CPP_OPENER_RE = re.compile(rb"\b(?:include|include_next|import|embed)\b")
-
-
-CPP_TIMEOUT = 10
-_CPP_READ_BLOCK = 1 << 16
-
-#: Memory the `cpp` child may commit. Bounding the output we read is not
-#: enough: a macro bomb allocates (tens of GB, in `tests/test_cpp_parse.py`)
-#: before printing anything. 1 GB against a <100 MB worst case on the benchmarks.
-CPP_MEMORY_MB = 1024
-
-# Windows Job Object: the rlimit equivalent, and it also covers the `cc1` that
-# `cpp` spawns, which is the process that actually allocates.
-_JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x00000100
-_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
-_JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
-_PROCESS_SET_QUOTA = 0x0100
-_PROCESS_TERMINATE = 0x0001
-
-
-def _win_cap_child_memory(pid: int, cap_bytes: int) -> int | None:
-    """Put `pid` and its descendants under a job capping per-process memory.
-
-    Returns the job handle, which the caller must keep alive (closing it kills
-    the job's processes). Best effort: None on any failure, leaving only the
-    wall-clock bound in `_run_cpp`.
-    """
-    if sys.platform != "win32":  # pragma: no cover - platform-guarded
-        return None
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        class _IO_COUNTERS(ctypes.Structure):
-            _fields_ = [(n, ctypes.c_ulonglong) for n in ("r", "w", "o", "rt", "wt", "ot")]
-
-        class _BASIC(ctypes.Structure):
-            _fields_ = [
-                ("PerProcessUserTimeLimit", ctypes.c_int64),
-                ("PerJobUserTimeLimit", ctypes.c_int64),
-                ("LimitFlags", wintypes.DWORD),
-                ("MinimumWorkingSetSize", ctypes.c_size_t),
-                ("MaximumWorkingSetSize", ctypes.c_size_t),
-                ("ActiveProcessLimit", wintypes.DWORD),
-                ("Affinity", ctypes.c_void_p),
-                ("PriorityClass", wintypes.DWORD),
-                ("SchedulingClass", wintypes.DWORD),
-            ]
-
-        class _EXTENDED(ctypes.Structure):
-            _fields_ = [
-                ("BasicLimitInformation", _BASIC),
-                ("IoInfo", _IO_COUNTERS),
-                ("ProcessMemoryLimit", ctypes.c_size_t),
-                ("JobMemoryLimit", ctypes.c_size_t),
-                ("PeakProcessMemoryUsed", ctypes.c_size_t),
-                ("PeakJobMemoryUsed", ctypes.c_size_t),
-            ]
-
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        k32.CreateJobObjectW.restype = wintypes.HANDLE
-        k32.OpenProcess.restype = wintypes.HANDLE
-        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-
-        job = k32.CreateJobObjectW(None, None)
-        if not job:
-            return None
-        info = _EXTENDED()
-        info.BasicLimitInformation.LimitFlags = (
-            _JOB_OBJECT_LIMIT_PROCESS_MEMORY | _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        )
-        info.ProcessMemoryLimit = cap_bytes
-        if not k32.SetInformationJobObject(
-            wintypes.HANDLE(job),
-            _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
-            ctypes.byref(info),
-            ctypes.sizeof(info),
-        ):
-            k32.CloseHandle(wintypes.HANDLE(job))
-            return None
-        handle = k32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE, False, pid)
-        if not handle:
-            k32.CloseHandle(wintypes.HANDLE(job))
-            return None
-        try:
-            if not k32.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(handle)):
-                k32.CloseHandle(wintypes.HANDLE(job))
-                return None
-        finally:
-            k32.CloseHandle(wintypes.HANDLE(handle))
-        return int(job)  # HANDLE is typed Any under `mypy --platform win32`
-    except (OSError, AttributeError, ValueError):  # pragma: no cover - defensive
-        return None
-
-
-def _win_close_job(job: int | None) -> None:
-    if job is None or sys.platform != "win32":  # pragma: no cover - platform-guarded
-        return
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        ctypes.WinDLL("kernel32").CloseHandle(wintypes.HANDLE(job))
-    except (OSError, AttributeError, ValueError):  # pragma: no cover - defensive
-        pass
-
-
-def _kill_cpp(proc: subprocess.Popen[bytes], job: int | None) -> None:
-    """Kill `cpp` and the `cc1` it runs: the driver alone leaves `cc1` allocating
-    and holding the output pipe, so the read of it never ends."""
-    _win_close_job(job)
-    try:
-        if sys.platform != "win32":
-            os.killpg(proc.pid, signal.SIGKILL)  # its own group: start_new_session
-        else:
-            proc.kill()
-    except OSError:
-        pass
-
-
-def _run_cpp(source: bytes, limit: int, timeout: float = CPP_TIMEOUT) -> tuple[int, bytes | None]:
-    """Preprocess `source` on stdin; return (returncode, output or None if over `limit`).
-
-    Streamed, not `capture_output`: macros expand exponentially, so hostile
-    source can make cpp print gigabytes. The read stops one byte past `limit`
-    and cpp is killed. Bytes, never text=True (cp1252 decoding on Windows).
-    """
-    import threading
-
-    cmd = ["cpp", "-w", "-P", "-undef", "-"]
-    if sys.platform != "win32":
-        # The shell sets the limits before `cc1` exists. The CPU one ends a `cc1`
-        # whose build was killed; a limit the system refuses (macOS -v) is skipped.
-        limits = (
-            f"ulimit -v {CPP_MEMORY_MB * 1024} 2>/dev/null; "
-            f"ulimit -t {CPP_TIMEOUT * 3} 2>/dev/null; "
-        )
-        cmd = ["/bin/sh", "-c", limits + 'exec "$0" "$@"', *cmd]
-    proc = subprocess.Popen(
-        cmd,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,  # ignored on Windows, where the job holds the tree
-    )
-    # cpp allocates nothing worth capping before reading stdin, so capping it
-    # here rather than spawning it suspended is enough.
-    job = _win_cap_child_memory(proc.pid, CPP_MEMORY_MB * 1024 * 1024)
-    assert proc.stdin is not None and proc.stdout is not None
-    stdin, stdout = proc.stdin, proc.stdout
-
-    def _feed() -> None:
-        try:
-            stdin.write(source)
-        except OSError:
-            pass  # cpp exited early or was killed: nothing left to feed
-        finally:
-            try:
-                stdin.close()
-            except OSError:
-                pass
-
-    got: list[bytes] = []
-
-    def _drain() -> None:
-        buf = bytearray()
-        try:
-            while len(buf) <= limit:
-                block = stdout.read(min(_CPP_READ_BLOCK, limit + 1 - len(buf)))
-                if not block:
-                    break
-                buf.extend(block)
-        except (OSError, ValueError):
-            pass
-        got.append(bytes(buf))
-
-    writer = threading.Thread(target=_feed, daemon=True)
-    reader = threading.Thread(target=_drain, daemon=True)
-    writer.start()
-    reader.start()
-    try:
-        reader.join(timeout)
-    except BaseException:
-        _kill_cpp(proc, job)  # Ctrl-C does not reach another session
-        raise
-    timed_out = reader.is_alive()
-    over = bool(got) and len(got[0]) > limit
-    if timed_out or over:
-        _kill_cpp(proc, job)
-        job = None
-    reader.join(1)
-    writer.join(1)
-    try:
-        stdout.close()
-    except OSError:
-        pass
-    try:
-        rc = proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        rc = -1
-    # After the wait: closing the job kills what is left; earlier would race the kill.
-    _win_close_job(job)
-    if timed_out:
-        raise subprocess.TimeoutExpired(proc.args, timeout)
-    if over:
-        return 0, None
-    return rc, got[0] if got else b""
-
-
-def _strip_cpp_includes(source: bytes) -> bytes:
-    """`source` with no way left to open a file, for the cpp retry.
-
-    Security: following includes would let an untrusted file point cpp at
-    `/dev/zero`, a FIFO or any readable path. The retry only needs this file's
-    own macros, and its output is only scored, never adopted.
-    """
-    out = _CPP_INCLUDE_RE.sub(b"", _CPP_SPLICE_RE.sub(b"", source))
-    return b"".join(
-        _CPP_OPENER_RE.sub(rb"\g<0>_r2g", line)
-        if b"#" in line or b"%:" in line or b"*/" in line
-        else line
-        for line in out.splitlines(keepends=True)  # bytes: only \n and \r end a line
-    )
-
-
-def _cpp_available() -> bool:
-    """Is a usable `cpp` on PATH? Memoizes only a successful probe.
-
-    Not lru_cache: a transient failure must not disable the fallback for the
-    life of the process. stdin=DEVNULL so cpp never inherits the MCP server's
-    JSON-RPC stdin.
-    """
-    global _cpp_available_cache
-    if _cpp_available_cache:
-        return True
-    try:
-        subprocess.run(
-            ["cpp", "--version"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=5,
-            check=True,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    _cpp_available_cache = True
-    return True
 
 
 def _split_alias(item: str) -> tuple[str, str | None]:
@@ -2611,40 +2315,6 @@ def normalize_source_bytes(source: bytes) -> bytes:
             except (UnicodeDecodeError, LookupError):
                 continue
     return source
-
-
-def _count_errors(node: Node) -> int:
-    errs = 0
-    stack = [node]
-    while stack:
-        n = stack.pop()
-        if n.type == "ERROR":
-            errs += 1
-        stack.extend(n.children)
-    return errs
-
-
-def _cpp_retry_helps(parser: Parser, root: Node, source: bytes, filepath: Path | str) -> bool:
-    """Whether a macro-expanded (`cpp`) parse of an erroring C/C++ file has fewer ERRORs.
-
-    The expanded tree is only scored, never adopted: `-P` drops line markers,
-    so its rows cannot be mapped back to the file that chunks cite.
-    """
-    if Path(filepath).suffix.lower() not in (".c", ".cc", ".cpp", ".h", ".hpp"):
-        return False
-    errors = _count_errors(root)
-    if errors == 0 or not _cpp_available():
-        return False
-    try:
-        rc, cpp_bytes = _run_cpp(_strip_cpp_includes(source), 2 * len(source))
-    except (OSError, subprocess.SubprocessError):
-        return False
-    if rc != 0:
-        return False
-    if cpp_bytes is None:
-        diagnostic(f"repo2graph: warning: cpp output for {filepath} is too large, skipping")
-        return False
-    return _count_errors(parser.parse(cpp_bytes).root_node) < errors
 
 
 # Preprocessor constructs tree-sitter cannot place: a `#if` splitting a Swift type body, a
@@ -3158,41 +2828,6 @@ def _record_macro_calls(
             owner.call_details.append(detail)
 
 
-_FUNCTION_VALUES = ("arrow_function", "function", "function_expression")
-_VALUE_WRAPPERS = (
-    "parenthesized_expression",
-    "as_expression",
-    "satisfies_expression",
-    "non_null_expression",
-)
-
-
-def _unwrap_function(node: Node | None, allow_call: bool = False, depth: int = 3) -> Node | None:
-    """The function value under `(f) as T`, `f!`, and (if `allow_call`) `memo(f)`; else None."""
-    while node is not None and depth > 0:
-        if node.type in _FUNCTION_VALUES:
-            return node
-        depth -= 1
-        if node.type in _VALUE_WRAPPERS:
-            node = node.named_children[0] if node.named_children else None
-        elif allow_call and node.type == "call_expression":
-            fn, args = node.child_by_field_name("function"), node.child_by_field_name("arguments")
-            if fn is None or args is None or not args.named_children:
-                return None
-            if fn.type != "identifier" and not (
-                fn.type == "member_expression"
-                and all(
-                    c.type in ("identifier", "property_identifier", "member_expression")
-                    for c in fn.named_children
-                )
-            ):
-                return None
-            node = args.named_children[0]
-        else:
-            return None
-    return None
-
-
 #: Symbol kinds whose member functions are methods (Python, C++, Rust `impl`, Kotlin, ...).
 _METHOD_OWNERS = frozenset(
     {"class", "struct", "interface", "trait", "impl", "object", "protocol", "enum", "extension"}
@@ -3557,7 +3192,6 @@ def _cap_import(raw: str, lang: str) -> str:
 def parse_source(
     source: bytes,
     lang: str,
-    filepath: Path | str | None = None,
     refs: bool = False,
     frameworks: bool = False,
     redact: bool = False,
@@ -3580,11 +3214,6 @@ def parse_source(
         )
     source = normalize_source_bytes(source)
     tree = _parse_tree(parser, source, lang)
-    used_cpp = (
-        lang in ("c", "cpp")
-        and filepath is not None
-        and _cpp_retry_helps(parser, tree.root_node, source, filepath)
-    )
 
     kind_map, call_types, import_types = cfg["kind_map"], cfg["call_types"], cfg["import_types"]
     symbols: list[Symbol] = []
@@ -3704,53 +3333,12 @@ def parse_source(
         symbols=symbols,
         imports=imports,
         parse_errors=final_errors,
-        used_cpp=used_cpp,
         import_details=import_details,
     )
     return _scrub_parsed(parsed, source, redact)
 
 
-# `discover` and `explain_path` moved to discovery.py (#315). Kept importable
-# from here, lazily, because discovery builds on the definitions above.
-_MOVED_TO_DISCOVERY = frozenset(
-    {
-        "_count_gitignored",
-        "_git_files",
-        "_glob_re",
-        "_is_index_dir",
-        "_output_rel_prefix",
-        "_walk_files",
-        "discover",
-        "explain_path",
-        "is_binary",
-        "is_lfs_pointer",
-        "matches_any",
-    }
-)
-
-
-def __getattr__(name: str) -> object:
-    if name in _MOVED_TO_DISCOVERY:
-        from . import discovery
-
-        return getattr(discovery, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
 # --- The incremental parse cache: one file's parse result to JSON and back (#315).
-
-
-@dataclass
-class ChunkedParsedFile(ParsedFile):
-    """What `_chunk_and_parse` produces: a `ParsedFile` plus what it could not read.
-
-    `undecodable_slices` does not belong on `ParsedFile` itself -- it is
-    meaningless for the whole-file reader, which either decodes a file or does
-    not. Every reader of the field uses `getattr(pf, ..., 0)`, the same way
-    `build()` already reads `is_chunked` and `used_cpp`.
-    """
-
-    undecodable_slices: int = 0
 
 
 # Bump whenever extraction output or a cache entry's shape changes: an older
@@ -3771,6 +3359,7 @@ class ChunkedParsedFile(ParsedFile):
 # Also in 39: each `require` of a `module.exports = {..}` is an import of its own.
 # Also in 39: an `import * as` name with a `$` is one name, not the part before the `$`.
 # Also in 39: a symbol no longer records the line of its name.
+# Also in 39: no `used_cpp` key; the C preprocessor retry is gone, and an old key is ignored.
 PARSE_CACHE_FORMAT = 39  # 39: `struct LIB_EXPORT X {` is a struct, not a function; a header whose only C++ sign is a struct base or a virtual member is C++; a C/C++ file that does not parse is also tried without its `#if` lines; a chained `a.x = a.y = function` answers to both names; TypeScript `{ type Foo }` and `import type Foo from` bind `Foo`; a JS `var x = require(m).y` is an import of `y`; a JS import attribute (`with {..}`) names no module; also constructors are marked, no CR in signatures and docstrings, Ruby block parameters bind in their block, route paths keep their quotes, no call name that is source text, HCL docstrings no longer cross an earlier attribute, shadowed and function-local-import receivers, Ruby super, no names from exported bodies, a long JS/TS import keeps its `from`, Scala `new X()` is a call of `X`, Kotlin `import a.b as c` records its alias, PHP calls and JS `new` record a namespaced name as written, C# `a?.M()` records its receiver, Swift `.x()` is marked an implicit member (not after `self =`), a JS chain alias equal to its own name is dropped, line-based redaction rules for config, data and document files, `local` on a call of a declared local (compiled languages), Rust turbofish qualifiers inside macros, redaction of C array secrets, Jenkins parameter and Jinja defaults, SDK SecureString, wrapped kubernetes_secret maps, secrets passed by position (password fields, hash, HMAC and account calls), vendor-prefixed tokens, pairs, paren-less calls, decorated literals, comparisons, annotations, column defaults and getter bodies; 38: redaction of dotted and XML qualified keys, kubernetes_secret maps, camelCase flags, more secret-store commands, commented JWT calls; 37: redaction of qualified key names, #define, Terraform secret blocks, JWT calls, secret-manager commands, test Stripe keys, DSN passwords with @; 36: redaction of any secret-named flag, XML name/value attributes, Windows setters, pipes into secret stores, more escapes; 35: structural secret redaction (defaults, YAML subtrees, escaped tokens); 34: Kotlin `object : X by y() {}` reparse; 33: Rust lifetimes are no literal when redacting; 32: C++ `new X()` is a call of `X`; 31: C macro end_line; 30: string literals emptied in receiver heads, bases and other call facts; tokens inside names redacted; 29: preprocessor-blanked reparse (Swift/C# #if, C/C++ export macros), no keyword names; 28: default exports, TS ambient, PHP ?->, Ruby bare calls/DSL, @overload; 27: review round 3 (Swift extension kind; Rust generic impl names, type/union/macro_rules; C macros, `a::b` namespaces; Go/TS/Rust method signatures; Go func vars; Scala type/given); 26: route paths redacted, more secret rules; 25: review round 2 extraction (C/C++ operators, includes, typedefs; C# ctors, enums, members; PHP traits, enums, grouped use, include; Ruby mixins; Bash source; Swift init, protocols, modules; Java/Kotlin/Scala imports, annotations, Scala defs, Lua assigned functions); 24: 23's restriction undone (it dropped `got.extend` and zod's `inst._zod.parse`); 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
 
 
@@ -3800,10 +3389,8 @@ def cache_entry(
         else {
             "lang": pf.lang,
             "parse_errors": pf.parse_errors,
-            "used_cpp": pf.used_cpp,
-            "is_chunked": getattr(pf, "is_chunked", False),
-            # Only the chunked reader can lose a slice, and only it sets this.
-            "undecodable_slices": getattr(pf, "undecodable_slices", 0),
+            "is_chunked": pf.is_chunked,
+            "undecodable_slices": pf.undecodable_slices,
             "imports": list(pf.imports),
             # `refs` and `frameworks` only when there are some: a default
             # build's cache is byte-unchanged by either feature existing.
@@ -3824,9 +3411,9 @@ def cache_entry(
                 }
                 for s in pf.symbols
             ],
-            "import_details": [asdict(d) for d in getattr(pf, "import_details", [])],
+            "import_details": [asdict(d) for d in pf.import_details],
             # Index-aligned with "imports"; the IMPORTS edge's evidence.
-            "import_lines": list(getattr(pf, "import_lines", []) or []),
+            "import_lines": list(pf.import_lines),
             **({"has_secrets": True} if pf.has_secrets else {}),
         },
     }
@@ -3850,34 +3437,16 @@ def entry_read(entry: dict[str, Any]) -> tuple[int, int, ParsedFile | None, str]
         raw = entry.get("parsed")
         if raw is None:
             return size, lines, None, digest
-        symbols = [Symbol(**s) for s in raw["symbols"]]
-        import_details = [ImportDetail(**d) for d in raw.get("import_details", [])]
-        import_lines = [int(n) for n in raw.get("import_lines", [])]
-        pf: ParsedFile
-        # Same class as a fresh chunked read, so the two compare equal.
-        if raw.get("is_chunked"):
-            pf = ChunkedParsedFile(
-                lang=str(raw["lang"]),
-                symbols=symbols,
-                imports=[str(i) for i in raw["imports"]],
-                parse_errors=int(raw.get("parse_errors") or 0),
-                used_cpp=bool(raw.get("used_cpp") or False),
-                is_chunked=True,
-                undecodable_slices=int(raw.get("undecodable_slices") or 0),
-                import_details=import_details,
-                import_lines=import_lines,
-            )
-        else:
-            pf = ParsedFile(
-                lang=str(raw["lang"]),
-                symbols=symbols,
-                imports=[str(i) for i in raw["imports"]],
-                parse_errors=int(raw.get("parse_errors") or 0),
-                used_cpp=bool(raw.get("used_cpp") or False),
-                is_chunked=False,
-                import_details=import_details,
-                import_lines=import_lines,
-            )
+        pf = ParsedFile(
+            lang=str(raw["lang"]),
+            symbols=[Symbol(**s) for s in raw["symbols"]],
+            imports=[str(i) for i in raw["imports"]],
+            parse_errors=int(raw.get("parse_errors") or 0),
+            is_chunked=bool(raw.get("is_chunked")),
+            undecodable_slices=int(raw.get("undecodable_slices") or 0),
+            import_details=[ImportDetail(**d) for d in raw.get("import_details", [])],
+            import_lines=[int(n) for n in raw.get("import_lines", [])],
+        )
         pf.has_secrets = bool(raw.get("has_secrets"))
         return size, lines, pf, digest
     except (KeyError, TypeError, ValueError):

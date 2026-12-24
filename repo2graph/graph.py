@@ -71,7 +71,6 @@ from .parse import (  # noqa: F401
     PARSE_CACHE_FORMAT,
     SUPER_RECEIVERS,
     BuildConfig,
-    ChunkedParsedFile,
     ParsedFile,
     ParseError,
     Symbol,
@@ -1100,7 +1099,6 @@ def _chunk_and_parse(
     slice_symbols: list[list[Symbol]] = []
     all_imports = []
     total_parse_errors = 0
-    used_cpp = False
     has_secrets = False
     undecodable_slices = 0
     grammar_unavailable = False
@@ -1154,7 +1152,6 @@ def _chunk_and_parse(
                 parse_source(
                     buf,
                     lang,
-                    filepath=None,
                     refs=config.reference_edges,
                     frameworks=config.framework_edges,
                     redact=config.secret_policy in REDACTING_POLICIES,
@@ -1173,8 +1170,6 @@ def _chunk_and_parse(
 
             all_imports.extend(pf.imports)
             total_parse_errors += pf.parse_errors
-            if pf.used_cpp:
-                used_cpp = True
             has_secrets = has_secrets or pf.has_secrets
             # Carried out so `build`'s total-failure guard sees chunked files too.
             if pf.grammar_unavailable:
@@ -1212,12 +1207,11 @@ def _chunk_and_parse(
             deduped_symbols.append(sym)
 
     # `lang` is None for a large file no grammar claims; "" as in `_abandoned`.
-    pf = ChunkedParsedFile(
+    pf = ParsedFile(
         lang=lang or "",
         symbols=deduped_symbols,
         imports=sorted(set(all_imports)),
         parse_errors=total_parse_errors,
-        used_cpp=used_cpp,
         is_chunked=True,
         has_secrets=has_secrets,
         undecodable_slices=undecodable_slices,
@@ -1336,7 +1330,6 @@ def _read_and_parse(item: tuple[str, Path, str | None, BuildConfig | None]) -> R
             parse_source(
                 code,
                 lang,
-                filepath=abspath,
                 refs=config.reference_edges,
                 frameworks=config.framework_edges,
                 redact=config.secret_policy in REDACTING_POLICIES,
@@ -1985,8 +1978,6 @@ def _add_file(
     g.stats["parse_errors"] += pf.parse_errors
     if pf.parse_errors > 0:
         g.stats["files_with_parse_errors"] += 1
-    if getattr(pf, "used_cpp", False):
-        g.stats["cpp_fallback_files"] += 1
     # The only signal that a chunked file lost undecodable slices.
     undecodable = getattr(pf, "undecodable_slices", 0)
     if undecodable:
@@ -7019,9 +7010,6 @@ def build(
     g.stats["nodes"] = len(g.nodes)
     g.stats["edges"] = len(g.edges)
     # The one prose entry in a Counter of counts.
-    parse_errors_summary = (
-        f"Files with parse errors: {g.stats.get('files_with_parse_errors', 0)}  "
-        f"({g.stats.get('cpp_fallback_files', 0)} C/C++ files used cpp fallback)"
-    )
+    parse_errors_summary = f"Files with parse errors: {g.stats.get('files_with_parse_errors', 0)}"
     g.stats["parse_errors_summary"] = parse_errors_summary  # type: ignore[assignment]
     return g

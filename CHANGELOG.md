@@ -59,6 +59,10 @@ makes keeping it current a release-blocking step rather than a good intention.
   language server.
 - The Python names ServerWrapper, ToolCallFailed and server in repo2graph.mcp: an unused tool
   registry. MCP tools and their replies are unchanged.
+- The C preprocessor (`cpp`) retry for C and C++ files that do not parse, which changed no node or edge, with its
+  `cpp_fallback_files` stat and the `cpp fallback` line of `index-status`. Nothing replaces it.
+- `parse.discover`, `parse.explain_path` and the other names `repo2graph.parse` re-exported from discovery. Import
+  them from `repo2graph.discovery`.
 
 ### Fixed
 

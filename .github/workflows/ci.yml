@@ -227,8 +227,8 @@ jobs:
       #
       # a single `cc1` holding 32.6 GB while every Python process sat at ~120
       # MB. That is `tests/test_cpp_parse.py`'s macro bomb expanding inside the
-      # real preprocessor, which `_run_cpp` bounded for output and wall clock
-      # but not for memory; `parse.CPP_MEMORY_MB` now caps it. Profiling the
+      # real preprocessor, bounded for output and wall clock but not for memory
+      # (capped later; the preprocessor and that test are gone now). Profiling the
       # suite itself first was a detour worth recording: peak commit of any
       # single pytest process is 167 MB and the whole run moves system commit
       # by 356 MB, so the suite was never the consumer.

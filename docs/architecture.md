@@ -47,7 +47,7 @@ is a bug in the change, not a missing feature.
 
 The stages, in order:
 
-1. **Discover** (`discovery.discover`, re-exported as `parse.discover`) — enumerate candidate files from `git ls-files`, falling back to
+1. **Discover** (`discovery.discover`) — enumerate candidate files from `git ls-files`, falling back to
    a directory walk. Applies `DEFAULT_SKIP_DIRS`, the size ceiling, and the exclusion layers below.
 2. **Parse** (`parse.py`) — run the tree-sitter grammar for each file's language, extract symbol
    definitions and import statements.
@@ -468,8 +468,8 @@ language has been exercised against real code".
 | **csharp** | Tier 3 | **76 (B-)** | 90 (A-) | 90 (A-) | 65 (C+) | 90 (A-) | 90 (A-) | 0 (F) | 23 funcs |
 | **rust** | Tier 3 | **70 (B-)** | 90 (A-) | 75 (B-) | 55 (D) | 100 (A) | 56 (D) | 0 (F) | 48 funcs |
 | **ruby** | Tier 3 | **68 (C+)** | 90 (A-) | 45 (F) | 80 (B) | 80 (B) | 94 (A) | 0 (F) | 28 funcs |
-| **c** | Tier 3 | **60 (C)** | 75 (B-) | 60 (C) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 11 funcs |
-| **cpp** | Tier 3 | **60 (C)** | 75 (B-) | 60 (C) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 39 funcs |
+| **c** | Tier 3 | **60 (C)** | 75 (B-) | 60 (C) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 12 funcs |
+| **cpp** | Tier 3 | **60 (C)** | 75 (B-) | 60 (C) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 23 funcs |
 | **scala** | Tier 4 | **71 (B-)** | 90 (A-) | 75 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 5 funcs |
 | **swift** | Tier 4 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 17 funcs |
 | **objc** | Tier 4 | **67 (C+)** | 85 (B+) | 85 (B+) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 2 funcs |

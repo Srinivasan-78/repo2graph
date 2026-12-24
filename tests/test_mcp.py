@@ -1397,10 +1397,11 @@ def test_git_subprocesses_never_inherit_stdin(monkeypatch, tmp_path, call):
         raise OSError("not actually running git")
 
     if call == "ls_files":
-        from repo2graph import parse as mod
+        from repo2graph import discovery
+        from repo2graph import integrity as mod
 
         target, attr = mod, "run"
-        run = lambda: mod._git_files(tmp_path)
+        run = lambda: discovery._git_files(tmp_path)
     else:
         # Popen, not run: since log streaming add_cochange streams the log so the byte
         # cap can bind during the read. The stdin=DEVNULL requirement is the

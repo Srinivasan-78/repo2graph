@@ -11,6 +11,7 @@ import ctypes
 import json
 import multiprocessing.connection
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -21,7 +22,7 @@ import pytest
 from repo2graph import parsepool
 from repo2graph.cli import main
 from repo2graph.graph import PARALLEL_MIN_FILES, build, parse_all
-from repo2graph.parse import BuildConfig, ParseError
+from repo2graph.parse import BuildConfig, ParseError, entry_read
 from repo2graph.parsepool import CRASH, PARSE_TIMEOUT_S, TIMEOUT, supervised_map
 
 # ~5 s to parse unsupervised on a laptop core (quadratic), so a 1 s budget always
@@ -360,13 +361,45 @@ def test_windows_cap_memory_invoked_on_win32(monkeypatch):
         calls.append((pid, cap_bytes))
         return 1234
 
-    import repo2graph.parse as parse_mod
-
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(parse_mod, "_win_cap_child_memory", fake_win_cap)
+    monkeypatch.setattr(parsepool, "_win_cap_child_memory", fake_win_cap)
     parsepool._cap_memory(64)
     assert calls == [(os.getpid(), 64 * 1024 * 1024)]
     assert parsepool._worker_job == 1234
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="job objects are Windows; Linux uses RLIMIT_AS")
+def test_a_process_under_the_job_object_is_refused_memory_past_its_cap():
+    """The real job object, on a child that asks for 3 GB under a 256 MB cap."""
+    child = (
+        "blocks = []\n"
+        "try:\n"
+        "    for i in range(1, 49):\n"
+        "        blocks.append(bytearray(64 * 1024 * 1024))\n"
+        "        print(i * 64, flush=True)\n"
+        "except MemoryError:\n"
+        "    print('REFUSED', flush=True)\n"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", child], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+    )
+    try:
+        assert parsepool._win_cap_child_memory(proc.pid, 256 * 1024 * 1024), "no job object"
+        out, _ = proc.communicate(timeout=120)
+    finally:
+        proc.kill()
+    reached = [int(word) for word in out.split() if word.isdigit()]
+    assert b"REFUSED" in out, f"the child was never refused; it reached {reached[-1:]} MB"
+    # Generous: the cap counts the whole process, not just these buffers.
+    assert reached[-1] <= 320, f"the 256 MB cap did not bind: reached {reached[-1]} MB"
+
+
+def test_a_c_file_with_errors_is_only_parsed_and_an_old_cache_entry_still_loads(tmp_path):
+    (tmp_path / "m.c").write_text("#define M { error \nint main() M }\n", encoding="utf8")
+    assert build(tmp_path).stats["parse_errors_summary"] == "Files with parse errors: 1"
+    old = {"lang": "c", "symbols": [], "imports": [], "parse_errors": 1, "used_cpp": True}
+    entry = {"sha256": "x", "size": 1, "lines": 1, "parsed": old}
+    assert entry_read(entry)[2].parse_errors == 1
 
 
 def test_supervisor_rss_kill_stops_worker_exceeding_memory(monkeypatch):
