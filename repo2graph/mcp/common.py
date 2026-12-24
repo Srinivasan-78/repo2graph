@@ -366,13 +366,22 @@ def _staleness_note(index: Index) -> str:
     return note
 
 
+#: For an index served with `--allow-foreign-index`, whose tree is not compared.
+UNCHECKED_NOTE = (
+    "_note: freshness was not checked, because this index was not built on this machine; "
+    "[cite: path:start-end] line numbers may not match the source._\n\n"
+)
+
+
 def _compute_staleness_note(index: Index) -> str:
     try:
         index_dir = Path(getattr(index, "dir", ".") or ".")
         from ..integrity import is_foreign_index
 
         if is_foreign_index(index_dir):
-            return ""
+            # A publish in progress looks foreign too: its marker is written last.
+            served = _has_index(index_dir) and not publishing(index_dir)
+            return UNCHECKED_NOTE if served else ""
         repo_root = _impact_root(index)
         if not repo_root.is_dir():
             return ""

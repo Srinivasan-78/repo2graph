@@ -72,6 +72,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 - `explain-path` reports a Git LFS pointer as `lfs_pointer`, as the build skips it, not as included.
 - MCP `repo_map` checks the working tree once per call, not twice, and no longer repeats the
   stale note when it is sent an unknown argument.
+- An MCP server started with `--allow-foreign-index` says in its replies that freshness was not
+  checked, where it dropped the stale note without a word.
 - `doctor` warns about an index whose build hit a limit, or whose vectors are older than its text; it
   called both corrupt.
 - `index-status` compares with the base branch, not with a tag of the same name.

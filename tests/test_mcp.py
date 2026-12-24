@@ -176,6 +176,24 @@ def test_a_call_checks_freshness_once_and_notes_it_once(mini_repo, mini_index, m
         assert reply.count("index may be stale") == 1
 
 
+def test_an_allowed_foreign_index_says_freshness_was_not_checked(
+    mini_repo, mini_index, monkeypatch
+):
+    """`--allow-foreign-index` silently turned the stale note off."""
+    from repo2graph import tasks
+
+    mcp = mcp_module()
+    (mini_index / "local.json").unlink()
+    (mini_repo / "pkg" / "added.py").write_text("def added():\n    return 1\n", encoding="utf8")
+    refreshed = []
+    monkeypatch.setattr(tasks, "refresh_in_background", lambda *a: refreshed.append(a) or True)
+    for name, args in (("repo_map", {}), ("repo_search", {"query": "request"})):
+        reply = mcp.run_tool(mini_index, mini_repo, name, args, allow_foreign_index=True)
+        assert reply.startswith("_note: freshness was not checked")
+        assert "index may be stale" not in reply
+    assert not refreshed  # not ours to rebuild
+
+
 # ==========================================================================
 # repo_search and its hard budget ceiling
 # ==========================================================================

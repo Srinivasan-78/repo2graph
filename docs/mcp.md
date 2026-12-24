@@ -227,7 +227,7 @@ the installed version. Grouped by what they change:
 | --- | --- | --- |
 | `-o`, `--out` | `<repo>/.r2g` | Index directory to serve. |
 | `--no-auto-build` | off | Never build. Exit at startup unless the index already exists. |
-| `--allow-foreign-index` | off | Serve an index that was not built on this machine, such as a downloaded artifact. Refused otherwise: see [the index trust model](../.github/SECURITY.md#index-trust-model). |
+| `--allow-foreign-index` | off | Serve an index that was not built on this machine, such as a downloaded artifact. Refused otherwise: see [the index trust model](../.github/SECURITY.md#index-trust-model). Its freshness is not checked, and replies say so. |
 | `--async-build` | off | Build a missing index on a background thread and return a `task_id` immediately instead of blocking the first tool call. Poll it with `repo_build_status`. |
 | `--cache-size` | `256` | Cached tool results before the least recently used is evicted. `0` disables the cache; a negative number is refused. |
 | `--cache-ttl` | `60` | Seconds a cached result is served before it is recomputed. A negative number is refused. |
@@ -291,10 +291,11 @@ one saying a result was cut by a limit (unpaged `repo_search` cut to fit
 `budget_tokens`; `repo_find_symbol` stopping at `limit` with more matches left),
 one warning that the index is stale relative to the working tree (or that
 its directory was deleted under the running server, which then answers from
-the copy it loaded), and one warning that it is incomplete. The
-stale-index note is added to `repo_search`, `repo_neighbours`,
-`repo_find_symbol`, `repo_read`, `repo_path_between` and `repo_blast_radius`;
-`repo_map` carries its own. Those tools and `repo_map` lead with
+the copy it loaded, or that freshness was not checked because the index was not
+built on this machine), and one warning that it is incomplete. The
+stale-index note is added to `repo_map`, `repo_search`, `repo_neighbours`,
+`repo_find_symbol`, `repo_read`, `repo_path_between`, `repo_blast_radius` and
+the `repo2graph://map` resource. The seven tools lead with
 `_note: this index is incomplete: ..._` when the build hit a node, edge or file
 limit or kept files without symbols because their parse timed out or crashed:
 an empty answer from such an index may be a gap rather than absence.

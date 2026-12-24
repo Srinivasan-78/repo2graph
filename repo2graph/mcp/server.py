@@ -19,7 +19,14 @@ from ..audit import timer as audit_timer
 from ..cache import DEFAULT_MAX_SIZE, DEFAULT_TTL, ResultCache
 from ..events import diagnostic
 from ..indexcheck import DAMAGE_ERRORS
-from .common import INDEX_DIRNAME, _has_index, damaged_index, prepend_note, publishing
+from .common import (
+    INDEX_DIRNAME,
+    UNCHECKED_NOTE,
+    _has_index,
+    damaged_index,
+    prepend_note,
+    publishing,
+)
 from .tools import (
     SERVER_INSTRUCTIONS,
     TOOL_DESCRIPTIONS,
@@ -282,7 +289,7 @@ def _dispatch_tool(
             )
     else:
         note = _staleness_note(index) if stale_note is None else stale_note
-        if note and repo is not None:
+        if note and note != UNCHECKED_NOTE and repo is not None:
             from ..tasks import refresh_in_background
 
             try:
