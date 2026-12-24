@@ -314,13 +314,15 @@ class BuildLock:
                 pass
 
     def _write_metadata(self, fh: TextIO) -> None:
-        """Write current process info into lock file for diagnostics."""
+        """Write who holds the lock, for diagnostics.
+
+        Never the command line: it can hold a `--token`, and a killed build leaves this file.
+        """
         try:
             meta = {
                 "pid": os.getpid(),
                 "host": platform.node(),
                 "created_at": time.time(),
-                "command": sys.argv,
             }
             fh.seek(0)
             fh.truncate()
@@ -334,6 +336,7 @@ class BuildLock:
         try:
             parsed = safeio.loads(safeio.read_text(self.lock_file) or "null")
             if isinstance(parsed, dict):
+                parsed.pop("command", None)  # an older version's, printed by our caller
                 return parsed
         except ValueError:
             pass

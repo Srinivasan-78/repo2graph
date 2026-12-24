@@ -255,6 +255,12 @@ def test_build_lua_calls_edge(tmp_path):
 # ---------- import resolution ----------
 
 
+def test_import_targets_swift():
+    for kind in ("typealias", "struct", "class", "enum", "protocol", "let", "var", "func"):
+        assert import_targets(f"import {kind} Core.Thing", "swift") == ["Core.Thing"], kind
+    assert import_targets("import structure", "swift") == ["structure"]
+
+
 def test_import_targets_python():
     assert import_targets("from .util import helper", "python") == [".util.helper"]
     assert import_targets("from .routers import users, items", "python") == [

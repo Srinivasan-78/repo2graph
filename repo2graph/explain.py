@@ -361,7 +361,8 @@ def format_explain_retrieval(data: dict[str, Any]) -> str:
     lines = [
         f"Retrieval Explanation for query: {data['query']!r}",
         f"Tokens: {data['query_tokens']}",
-        f"Dense vectors: {'Enabled (' + str(data['vector_model']) + ')' if data['has_vectors'] else 'Disabled (lexical only)'}",
+        "Dense vectors: "
+        + (f"not used here (index has {data['vector_model']})" if data["has_vectors"] else "none"),
         "",
         f"Candidate seeds ({len(data['seeds'])} short-listed):",
     ]

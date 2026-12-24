@@ -583,8 +583,9 @@ def get_source_provenance(root: str | Path) -> dict[str, Any]:
                 break
     if base:
         provenance["base_branch"] = base
-        merge_base = _run_git(["merge-base", "HEAD", f"origin/{base}"]) or _run_git(
-            ["merge-base", "HEAD", base]
+        # Full names: a tag can share the branch's, and git prefers the tag.
+        merge_base = _run_git(["merge-base", "HEAD", f"refs/remotes/origin/{base}"]) or _run_git(
+            ["merge-base", "HEAD", f"refs/heads/{base}"]
         )
         if merge_base and merge_base != commit:
             provenance["merge_base"] = merge_base

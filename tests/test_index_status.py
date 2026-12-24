@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from repo2graph.cli import main
+from repo2graph.integrity import get_source_provenance
 from repo2graph.status import (
     compute_freshness,
     format_age,
@@ -373,6 +374,11 @@ def test_git_metadata_reaches_the_report(built):
     assert report["source"]["base_branch"] in ("main", "master")
     assert report["source"]["commits_ahead_of_base"] == 1
     assert report["source"]["dirty"] is False
+
+    # git reads a bare `main` as the tag before the branch.
+    base = report["source"]["base_branch"]
+    subprocess.run(["git", "-C", str(src), "tag", base], capture_output=True, env=env, check=True)
+    assert get_source_provenance(src)["commits_ahead_of_base"] == 1
 
 
 def test_repo2graphs_own_scratch_files_do_not_mark_the_tree_dirty(built):

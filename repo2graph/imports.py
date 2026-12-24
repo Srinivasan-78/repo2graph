@@ -57,7 +57,7 @@ _IMPORT_RE = {
     "php": re.compile(r"use\s+(?:function\s+|const\s+)?([\w\\]+)"),
     # Swift `import Foundation` / `import class UIKit.UIView`
     "swift": re.compile(
-        r"import\s+(?:typealias|struct|class|enum|protocol|let|var|func\s+)?([\w.]+)"
+        r"import\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?([\w.]+)"
     ),
     # Ruby `require "foo"` / `require_relative "bar"` / `load "baz.rb"`
     "ruby": RUBY_REQUIRE_RE,

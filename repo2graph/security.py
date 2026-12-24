@@ -6144,10 +6144,12 @@ def sanitize_value(
         if ("/" in text or "\\" in text) and _is_secret_path(text):
             return f"[redacted:secret_path fp={_fingerprint(text)}]"
 
+        # Scanned past the cut: half a secret is not recognised as one.
+        shown = redact_content(text[: MAX_VALUE_CHARS + 4096])[0]
         if len(text) > MAX_VALUE_CHARS:
-            return text[:MAX_VALUE_CHARS] + f"…[+{len(text) - MAX_VALUE_CHARS} chars]"
+            return shown[:MAX_VALUE_CHARS] + f"…[+{len(text) - MAX_VALUE_CHARS} chars]"
 
-        return text
+        return shown
     finally:
         if isinstance(value, (dict, list, tuple, set)):
             seen.discard(val_id)

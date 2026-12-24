@@ -977,7 +977,8 @@ Inspects the runtime environment and, if one is present, the index's artifacts.
 
 - **Artifact Integrity**: when an index is present, validates `manifest.json`
   and verifies the artifact checksums. Reports `corrupt` or incomplete
-  artifacts with the rebuild command.
+  artifacts with the rebuild command, and only warns about an intact index
+  whose build hit a limit or whose vectors are out of date.
 
 Freshness is deliberately not a `doctor` check — `repo2graph index-status`
 owns that answer, so the two cannot drift into disagreeing. See
@@ -1063,12 +1064,12 @@ skip-directory or `.gitignore` rule excludes it; its files are judged one by one
 | 7 | `secret_file` | Matches a secret/credential path pattern and `--include-secrets` is off. |
 | 8 | `not_included` | `--include` globs were given and the path matches none of them. |
 | 9 | `exclude_glob` | The path matches an `--exclude` glob. |
-| 10 | `binary` or `included` | A null byte in the first 4 KB marks it binary; otherwise every check passed. |
+| 10 | `lfs_pointer`, `binary` or `included` | A Git LFS pointer stands in for content that was not pulled; a null byte in the first 4 KB marks a binary; otherwise every check passed. |
 
 A step number can carry more than one rule: `rule` is what distinguishes them,
 `precedence_step` only says how far down the order the decision was reached.
 Step 1 holds the three checks that are properties of the path itself, and step
-10 covers both outcomes of the last check — `binary` vs. `included`.
+10 covers every outcome of the last check: `lfs_pointer`, `binary` or `included`.
 
 Two of the step-1 rules are the checks `discover` counts during a build:
 a path `explain-path` reports as `undecodable_path` is counted as

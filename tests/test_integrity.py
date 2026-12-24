@@ -195,6 +195,23 @@ class TestBuildLock:
         assert "host" in meta
         assert "created_at" in meta
 
+    def test_the_command_line_stays_out_of_the_lock_file(self, tmp_path, monkeypatch):
+        """`github --token X` put the token on disk, and a killed build left it there."""
+        from repo2graph.lock import BuildLock
+
+        fake = "Zq7" * 12
+        monkeypatch.setattr(sys, "argv", ["repo2graph", "github", "o/r", "--token", fake])
+        lock = BuildLock(tmp_path / "idx")
+        lock.acquire()
+        lock._fh.seek(0)
+        written = lock._fh.read()
+        lock.release()
+        assert str(os.getpid()) in written and fake not in written
+
+        # A lock an older version holds still has it: the timeout message must not repeat it.
+        lock.lock_file.write_text(json.dumps({"pid": 1, "command": ["--token", fake]}))
+        assert lock._read_holder_metadata() == {"pid": 1}
+
     def test_timeout_when_already_held(self, tmp_path):
         """A second lock acquire on the same outdir must time out cleanly."""
         from repo2graph.lock import BuildLock, LockTimeoutError
