@@ -233,7 +233,8 @@ or a released package, independent of anything the tool does at runtime:
   branch cannot be removed.
 - **Status checks gate every merge**, all of which must pass before the PR is mergeable:
   `Code Quality & Static Analysis` (ruff lint, formatting, mypy, and version surfaces),
-  `Test Suite` across `ubuntu-latest`, `windows-latest` and `macos-latest` (Python 3.11, 3.12, 3.13, 3.14),
+  `Test Suite` across `ubuntu-latest`, `windows-latest` and `macos-latest` (Python 3.11, 3.12, 3.13, 3.14;
+  a PR into `develop` runs 7 of the 12 combinations, a PR into `main` all of them),
   `Package Distribution & MCP Stdio Smoke Test`, `GitHub Action Composite Integration Test`,
   `Windows CP1252 Non-UTF8 Pipeline Compatibility`, and `Benchmark Regression Gate` (the synthetic regression suite in `benchmarks/corpus/`).
 
