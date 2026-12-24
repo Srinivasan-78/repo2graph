@@ -260,9 +260,9 @@ def evaluate_language(
     # benchmarks/real/ and counting parse failures. Do not quote a precise
     # percentage until that measurement exists.
     if lang in ("c", "cpp"):
-        parsing_score += 25  # Preprocessor fallback implemented
+        parsing_score += 25  # Preprocessor-blanked reparse implemented
         parsing_notes.append(
-            "Pre-processor cpp fallback enabled; macro expansion is a known source of ERROR nodes in large C/C++ repos (unmeasured here)"
+            "A failing parse is retried with macros and `#if` lines blanked; macro expansion is a known source of ERROR nodes in large C/C++ repos (unmeasured here)"
         )
     elif lang in ("python", "javascript", "typescript", "tsx", "go"):
         parsing_score += 45  # Grammar considered mature/low-risk; not independently measured

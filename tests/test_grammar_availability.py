@@ -153,7 +153,7 @@ def test_partial_grammar_loss_is_counted_without_failing(tmp_path, monkeypatch):
 # ... including through the chunked reader
 #
 # A file over `max_file_bytes` is read by `_chunk_and_parse`, which parses it in
-# slices and assembles a `ChunkedParsedFile`. It carried `used_cpp` and
+# slices and assembles a `ChunkedParsedFile`. It carried
 # `undecodable_slices` out of that loop but not `grammar_unavailable`, so the
 # result inherited the field's `False` default. Such a file was then counted in
 # `stats["parsed"]` with zero symbols, and the total-failure guard -- which fires

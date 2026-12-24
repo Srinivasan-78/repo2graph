@@ -685,7 +685,6 @@ def index_status(out: Path | str, repo: Path | str | None = None) -> dict[str, A
         "parsing": {
             "parse_errors": int(stats.get("parse_errors") or 0),
             "files_with_parse_errors": int(stats.get("files_with_parse_errors") or 0),
-            "cpp_fallback_files": int(stats.get("cpp_fallback_files") or 0),
             "files_parse_timeout": gaps["files_parse_timeout"],
             "files_parse_crash": gaps["files_parse_crash"],
         },
@@ -733,8 +732,6 @@ def _parsing_lines(par: dict[str, Any]) -> list[str]:
             f"  no symbols     {no_symbols} file(s) indexed bare: "
             f"{par['files_parse_timeout']} parse timeout(s), {par['files_parse_crash']} crash(es)"
         )
-    if par["cpp_fallback_files"]:
-        lines.append(f"  cpp fallback   {par['cpp_fallback_files']} file(s)")
     return lines
 
 

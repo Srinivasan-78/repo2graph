@@ -345,6 +345,11 @@ makes keeping it current a release-blocking step rather than a good intention.
 An index built before this release rebuilds once on its next `--incremental` build, because
 rediscovery now records the new counters.
 
+### Removed
+
+- The C preprocessor (`cpp`) retry for C and C++ files that do not parse, which changed no node or edge, with its
+  `cpp_fallback_files` stat and the `cpp fallback` line of `index-status`. Nothing replaces it.
+
 ## [5.3.0] — 2026-12-16
 
 ### Security

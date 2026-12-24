@@ -19,14 +19,14 @@ def test_line_hits_finds_what_finditer_finds():
 
 def test_ruby_statements_are_found_at_any_depth():
     source = "class A\ndef f\nif x\nhelper\nend\ny if helper\nend\ndef helper\nend\nend\n"
-    calls = {s.name: s.calls for s in parse_source(source.encode(), "ruby", "a.rb").symbols}
+    calls = {s.name: s.calls for s in parse_source(source.encode(), "ruby").symbols}
     assert calls["f"].count("helper") == 1
 
 
 def test_deeply_nested_ruby_parses_in_linear_time():
     def run(n):
         source = "def f\n" + "if x\n" * n + "helper\n" + "end\n" * n + "end\n"
-        parse_source(source.encode(), "ruby", "a.rb")
+        parse_source(source.encode(), "ruby")
 
     assert_linear(run, 6000)
 

@@ -792,32 +792,3 @@ def test_escape_hidden_unicode_round_trips_through_json(text):
     line = escape_hidden_unicode(json.dumps(text, ensure_ascii=False))
     assert not HIDDEN_UNICODE_RE.search(line)
     assert json.loads(line) == text
-
-
-_DIRECTIVE = st.sampled_from(["include", "include_next", "import", "embed"])
-_HASH = st.sampled_from(["#", "%:", "  #", "#/* x */", "#\\\n", "\t# "])
-
-
-@given(
-    lines=st.lists(
-        st.tuples(_HASH, _DIRECTIVE, st.sampled_from(['"/dev/zero"', "<x.h>"])), max_size=8
-    ),
-    filler=st.lists(st.sampled_from(["int x;", "#define A 1", "// include me", ""]), max_size=8),
-)
-def test_strip_cpp_includes_leaves_no_file_opening_directive(lines, filler):
-    """No spelling cpp accepts for a file-opening directive survives the strip,
-    and ordinary lines (including a comment that says "include") are kept."""
-    import re
-
-    from repo2graph.parse import _strip_cpp_includes
-
-    src = "\n".join([*(f"{h}{d} {t}" for h, d, t in lines), *filler]).encode()
-    out = _strip_cpp_includes(src).decode()
-    joined = out.replace("\\\n", "")
-    assert not re.search(
-        r"(?m)^[ \t]*(?:#|%:)(?:[ \t]|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/)*(?:include|include_next|import|embed)\b",
-        joined,
-    )
-    for f in filler:
-        if f:
-            assert f in out
