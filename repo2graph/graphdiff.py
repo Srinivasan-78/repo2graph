@@ -44,6 +44,7 @@ from .edgemeta import (
 from .export import AGENT_DIR, atomic_write, make_path, md_name
 from .export import path as artifact_path
 from .graph import Graph
+from .parse import JS_REGEX_LITERAL
 from .query import read_jsonl
 from .security import MAX_QUALNAME_CHARS, clean_identifier
 
@@ -2165,9 +2166,7 @@ _STRING = r"\"(?:\\.|[^\"\\])*(?:\"|$)"
 _NO_CODE_RES = {
     "#": re.compile(rf"{_STRING}|'(?:\\.|[^'\\])*'|(?:^|(?<=\s))#.*"),
     "//": re.compile(
-        # Not the division of `total! / [n].map(work)[0] / 100`.
-        r"(?:(?<=[(,=:\[&|?])|(?<=(?<![\w$)\]])!))[ \t]*/(?![/*])(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\\[])+/"
-        rf"|{_STRING}|'(?:\\.|[^'\\])*'|(?<![:\\])//.*|(?<!\\)/\*.*?(?:\*/|$)"
+        rf"{JS_REGEX_LITERAL}|{_STRING}|'(?:\\.|[^'\\])*'|(?<![:\\])//.*|(?<!\\)/\*.*?(?:\*/|$)"
     ),
     ".rs": re.compile(rf"{_STRING}|'(?:\\.[^']*|[^'\\])'|//.*|/\*.*?(?:\*/|$)"),
 }
@@ -2231,16 +2230,28 @@ def _js_specifier(path: str) -> str:
 
 @lru_cache(maxsize=16384)
 def _holds_module(root: Any, user: str, path: str) -> bool:
-    """Whether `user` binds the whole module `path`, which it may then pass around:
-    `apply(foo, x)`, and in `apply` a `mod.work`."""
+    """Whether `user` imports the whole module `path` and passes it on (`apply(foo, x)`,
+    `self.impl = foo`, `{...foo}`): any `mod.work` there may then be its `work`."""
+    src = _source(root, user) or ""
+    found: set[str] = set()
     if user.endswith(".py"):
-        return _imports_module(root, user, path)
-    module = _js_specifier(path)
-    held = (
-        rf"\bimport\s+(?:\*\s*as\s+)?[\w$]+\s*(?:,\s*(?:\{{[^{{}}]*\}}|\*\s*as\s+[\w$]+)\s*)?from\s*"
-        rf"{module}|(?<![\w$.])[\w$]+\s*=\s*(?:await\s+)?(?:require|import)\(\s*{module}"
-    )
-    return bool(re.search(held, _source(root, user) or ""))
+        file = path.removesuffix("/__init__.py") + ".py" if path.endswith("/__init__.py") else path
+        stem = file.rpartition("/")[2].removesuffix(".py")
+        if _imports_module(root, user, file):
+            found = {stem, *_import_aliases(root, user, stem)}
+    else:
+        module = _js_specifier(path)
+        held = (
+            rf"\bimport\s+(?:\*\s*as\s+)?([\w$]+)\s*(?:,\s*(?:\{{[^{{}}]*\}}|\*\s*as\s+([\w$]+))\s*)?"
+            rf"from\s*{module}|(?<![\w$.])([\w$]+)\s*=\s*(?:await\s+)?(?:require|import)\(\s*{module}"
+        )
+        found = {x for names in re.findall(held, src) for x in names if x}
+    if not found:
+        return False
+    alt = "|".join(map(re.escape, sorted(found)))
+    # Not `foo.work`, `foo = ..`, the `'./foo'` of its import or a `"foo"`.
+    passed = rf"(?<![\w$/\"'])(?:{alt})(?![\w$\"'])(?!\s*(?:\??\.(?!\.)|\(|=(?!=)))"
+    return bool(re.search(passed, _NO_USE_LINE_RE.sub("", _without_import_lists(src))))
 
 
 @lru_cache(maxsize=16384)
@@ -2821,7 +2832,7 @@ def _value_hits(
     """The code lines of `text` with a value use, and the use: not an import, a def, a
     comment or inside a string. Every match of `rx` holds one of `names`; in Python and
     JS/TS it starts at one of `bound`, the names the file imports, where these are known. A
-    "." in `bound` lets in every `x.work`: the file holds the module itself."""
+    "." in `bound` lets in every `x.work`: the file passes the module itself on."""
     if not any(map(text.__contains__, names)):
         return
     mark = path[path.rfind(".") :] if path.endswith(".rs") else "//"
@@ -2847,13 +2858,11 @@ def _value_hits(
                 bound is None
                 or first is None
                 or first[1] in bound
-                or ("." in bound and "." in first[0] and not _OWN_FIELD_RE.match(first[0]))
+                or ("." in bound and "." in first[0])
             ):
                 yield ln, m[0]
 
 
-#: `self.work`, `props.work`: a field, no function of a module the file holds.
-_OWN_FIELD_RE = re.compile(r"(?:self|cls|this|props)\??\.[\w$]+[^\w$.]*\Z")
 #: `foo` of the use `(foo.bar.work`.
 _FIRST_NAME_RE = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]*)(?:\??\.[A-Za-z_$][\w$]*)*[^\w$]*\Z")
 

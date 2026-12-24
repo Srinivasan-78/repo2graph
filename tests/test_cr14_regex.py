@@ -8,7 +8,7 @@ import time
 import pytest
 from conftest import assert_linear
 
-from repo2graph import graph, imports, parse, runner_config
+from repo2graph import graph, graphdiff, imports, parse, runner_config
 from repo2graph.parse import _C_MACRO_RES, parse_source
 
 
@@ -58,6 +58,11 @@ SLOW_PATTERNS = {
     "rust-literal": (parse._RUST_LITERAL_RE, "", '"\\'),
     "js-string": (parse._JS_STRING_OR_COMMENT_RE, "", '"\\'),
     "js-text": (graph._JS_TEXT_OR_COMMENT_RE, "", '"\\'),
+    "js-template": (imports._JS_CODE_OR_COMMENT_RE, "", "`\\"),
+    "js-regex": (imports._JS_CODE_OR_COMMENT_RE, "", "=/a"),
+    "js-regex-class": (imports._JS_CODE_OR_COMMENT_RE, "", "=/["),
+    "js-load": (imports._JS_LOAD_RE, "", "require( "),
+    "value-regex-class": (graphdiff._NO_CODE_RES["//"], "", "=/["),
     "jsonc-string": (imports._JSONC_RE, "", '"\\'),
     "jsonc-comment": (imports._JSONC_RE, "", "/* "),
     "js-comment": (parse._JS_COMMENT_RE, "", "/* "),

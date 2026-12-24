@@ -201,8 +201,27 @@ def test_an_apostrophe_in_a_comment_between_imported_names_opens_no_string(lang)
 
 
 @pytest.mark.parametrize(
-    "member", ["files: `${__dirname}/*.js`", "isUrl: (s) => /^https?:\\/\\//.test(s)"]
+    "member",
+    [
+        "files: `${__dirname}/*.js`,",
+        "isUrl: (s) => /^https?:\\/\\//.test(s),",
+        "quoted: (s) => !/[\"'/]/.test(s),",
+        "name: 'util', // don't remove\n",
+        "/** The user's limits. */",
+        "// old: require('./gone'),\n",
+    ],
 )
-def test_a_template_or_a_regex_in_module_exports_starts_no_comment(member):
-    raw = f"module.exports = {{ {member}, ...require('./util') }}"
-    assert import_targets(raw, "javascript") == ["./util"]
+def test_module_exports_loads_what_it_requires_and_nothing_else(member):
+    raw = f"module.exports = {{\n  work: require('./work').work, {member}  ...require('./util')\n}}"
+    assert import_targets(raw, "javascript") == ["./work", "./util"]
+
+
+@pytest.mark.parametrize("member", ["{0}: require('./{0}'),", "...require('./{0}'),"])
+def test_a_commonjs_barrel_links_every_module_it_loads(tmp_path, member):
+    names = [f"m{i}" for i in range(12)]
+    for name in names:
+        (tmp_path / f"{name}.js").write_text(f"exports.{name} = 1;\n", encoding="utf-8")
+    body = "\n  ".join(member.format(name) for name in names)
+    (tmp_path / "index.js").write_text(f"module.exports = {{\n  {body}\n}};\n", encoding="utf-8")
+    imports = {e["dst"] for e in build(tmp_path).edges if e["type"] == "IMPORTS"}
+    assert imports == {f"file:{name}.js" for name in names}

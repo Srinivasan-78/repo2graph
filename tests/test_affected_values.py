@@ -388,6 +388,10 @@ def test_a_js_method_or_default_export_held_as_a_value_selects_its_test(tmp_path
         '  return String(x).replace(/"/g, work);\n}\n',
         "import { work } from './foo';\n\nexport function run(x) {\n  const total = x;\n"
         "  return total! / [x].map(work)[0] / 100;\n}\n",
+        "import * as foo from './foo';\n\nclass Store {\n  run(x) {\n    return [x].map(this.work)[0];\n  }\n}\n\n"
+        "Object.assign(Store.prototype, foo);\n\nexport function run(x) {\n  return new Store().run(x);\n}\n",
+        "import * as actions from './foo';\n\nfunction Bar(props) {\n  return on(props.work);\n}\n\n"
+        "export function run(x) {\n  return Bar({ ...actions, x });\n}\n",
     ],
     ids=[
         "bare-arrow",
@@ -397,6 +401,8 @@ def test_a_js_method_or_default_export_held_as_a_value_selects_its_test(tmp_path
         "slash-regex",
         "quote-regex",
         "division",
+        "module-mixed-in",
+        "module-spread",
     ],
 )
 def test_a_ts_function_held_in_any_form_selects_its_test(tmp_path, run):
