@@ -74,7 +74,7 @@ makes keeping it current a release-blocking step rather than a good intention.
   stale note when it is sent an unknown argument.
 - An MCP server started with `--allow-foreign-index` says in its replies that freshness was not
   checked, where it dropped the stale note without a word.
-- `doctor` warns about an index whose build hit a limit, or whose vectors are older than its text; it
+- A build that times out waiting for a lock on Windows says the holder is unknown. It said the\n  holder was on another host.\n- `doctor` warns about an index whose build hit a limit, or whose vectors are older than its text; it
   called both corrupt.
 - `index-status` compares with the base branch, not with a tag of the same name.
 - `explain retrieval` no longer says vectors are enabled: its trace ranks by words only.

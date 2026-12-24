@@ -395,6 +395,37 @@ class TestBuildLock:
         finally:
             holder.release()
 
+    def test_an_unreadable_holder_is_unknown_not_on_another_host(self, tmp_path):
+        """Windows locks the byte a reader needs, so a held lock's details cannot be read."""
+        import time
+
+        from repo2graph.lock import BuildLock, LockTimeoutError
+
+        idx = tmp_path / "idx"
+        holder = BuildLock(idx)
+        holder.acquire()
+        try:
+            past = time.time() - 10_000.0
+            os.utime(holder.lock_file, (past, past))
+
+            def waited(**meta):
+                second = BuildLock(idx, stale_threshold=1.0, timeout=0.3)
+                if meta:
+                    second._read_holder_metadata = lambda: meta
+                with pytest.raises(LockTimeoutError) as exc:
+                    second.acquire()
+                return str(exc.value)
+
+            # What Windows gives while the lock is held; POSIX can read the holder.
+            unread = waited(file=str(holder.lock_file))
+            assert "held by: an unknown process" in unread and "holder is unknown" in unread
+            assert "another host" not in unread
+            assert "on another host" in waited(pid=os.getpid(), host="elsewhere.example")
+            if sys.platform == "win32":
+                assert "another host" not in waited()
+        finally:
+            holder.release()
+
     @pytest.mark.skipif(
         sys.platform == "win32",
         reason="Windows refuses to unlink an open file, which is why this race is POSIX-only",
