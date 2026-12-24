@@ -139,3 +139,37 @@ def test_program_reason_needs_a_real_call(tmp_path, body, flagged):
     res = _affected(tmp_path, files, "app.py", "return 1", "return 2")
     assert res["affected_tests"] == ["tests/test_app.py"]
     assert ("start programs" in res["incomplete_reason"]) is flagged
+
+
+# --- "calls were skipped as builtin names": only where the name is that language's builtin
+
+
+def _twelve_getters(tmp_path, ext, one, test):
+    """Twelve classes with a `get`, and a test calling `get` on a value nothing types."""
+    files = {f"src/S{i}.{ext}": one.format(i=i) for i in range(12)}
+    path = "tests/GetTest." + ext if ext == "php" else "tests/test_get." + ext
+    files[path] = test
+    res = _affected(tmp_path, files, f"src/S3.{ext}", "return 3", "return 99")
+    return path, res
+
+
+def test_php_get_is_no_builtin(tmp_path):
+    path, res = _twelve_getters(
+        tmp_path,
+        "php",
+        "<?php\nclass S{i} {{\n    public function get() {{\n        return {i};\n    }}\n}}\n",
+        "<?php\nclass GetTest {\n    public function testGet($x) {\n        $x->get();\n    }\n}\n",
+    )
+    assert res["affected_tests"] == [path]
+    assert "builtin" not in res["incomplete_reason"]
+
+
+def test_python_get_is_still_skipped_and_said_so(tmp_path):
+    _, res = _twelve_getters(
+        tmp_path,
+        "py",
+        "class S{i}:\n    def get(self):\n        return {i}\n",
+        "def test_get(x):\n    x.get()\n",
+    )
+    assert res["affected_tests"] == []
+    assert res["truncated"] and "builtin" in res["incomplete_reason"]

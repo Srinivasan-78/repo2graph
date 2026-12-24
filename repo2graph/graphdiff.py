@@ -1692,6 +1692,15 @@ _BUILTIN_METHOD_NAMES = frozenset(
 )
 
 
+#: The languages the builtin names above, and the graph's list of builtin functions, are from.
+_SCRIPT_LANGS = frozenset({"python", "javascript", "typescript", "tsx", "vue", "svelte", "ipynb"})
+#: The names of that list a bare Go call really means.
+_GO_BUILTINS = frozenset(
+    "append cap clear close complex copy delete imag len make max min new panic print println "
+    "real recover".split()
+)
+
+
 def _uses_pytest_relaxed(root: str | Path | None) -> bool:
     """Whether the project depends on pytest-relaxed, which collects spec-style names."""
     for name in (
@@ -4411,6 +4420,16 @@ class _TestWalk:
             and self._name(str(e.get("dst", ""))) in _BUILTIN_METHOD_NAMES
         )
 
+    def _ran_a_builtin(self, e: Record) -> bool:
+        """Whether `e` is most likely a call of the builtin its name has in the caller's
+        language. A Java `get` or a PHP `open` is nobody's builtin: the link is followed."""
+        if not (e.get("shadowed_builtin") or self._builtin_method_guess(e)):
+            return False
+        lang = (self.index.store.node(e.get("src")) or {}).get("lang")
+        if lang == "go":
+            return bool(e.get("shadowed_builtin")) and self._name(e["dst"]) in _GO_BUILTINS
+        return lang in _SCRIPT_LANGS
+
     def follows(self, e: Record) -> bool:
         """Whether the walk crosses `e`; counts what it declines to cross."""
         etype = e.get("type")
@@ -4421,9 +4440,7 @@ class _TestWalk:
         # Dropped unconditionally, unlike the confidence floor: an ambiguous edge
         # is a candidate call, a shadowed-builtin edge almost certainly went to
         # the builtin (an edit to a local `len` must not select every test).
-        if not self.follow_shadowed_builtins and (
-            e.get("shadowed_builtin") or self._builtin_method_guess(e)
-        ):
+        if not self.follow_shadowed_builtins and self._ran_a_builtin(e):
             self.shadowed_builtin_skipped += 1
             self.skipped_from.append(str(e.get("src") or ""))
             return False
@@ -5876,10 +5893,11 @@ def find_affected_tests(
     are `untyped_receiver` edges. A `min_confidence > 0` narrows the walk and is
     reported in `pruned_low_confidence`.
 
-    `shadowed_builtin` CALLS edges are dropped unconditionally (the builtin is
-    almost always what ran), counted in `shadowed_builtin_skipped`, and mark
-    the result `truncated`; `follow_shadowed_builtins=True` keeps them for code
-    that really defines its own `len`.
+    In Python, JavaScript/TypeScript and Go, a CALLS edge that almost certainly
+    ran the builtin of the same name is dropped, counted in
+    `shadowed_builtin_skipped`, and marks the result `truncated`;
+    `follow_shadowed_builtins=True` keeps them for code that really defines its
+    own `len`.
 
     A reached `conftest.py` is reported in `conftests_reached`, never in
     `affected_tests`, which stays a list a caller can pass to `pytest` (#513).
