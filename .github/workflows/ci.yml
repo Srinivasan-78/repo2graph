@@ -142,6 +142,17 @@ jobs:
         # shipping a 3.10-compatible release carrying its advisory fixes -- that
         # was a `requires-python` bump, a breaking change, not a matrix edit.
         python-version: ["3.11", "3.12", "3.13", "3.14"]
+        # A pull request into develop runs 7 of the 12: every version on Linux, the oldest
+        # and newest on Windows, one on macOS, where jobs wait longest for a machine. Any
+        # other trigger runs all 12, so nothing reaches main without them.
+        exclude: >-
+          ${{ fromJSON(github.base_ref == 'develop' && '[
+          {"os": "windows-latest", "python-version": "3.12"},
+          {"os": "windows-latest", "python-version": "3.13"},
+          {"os": "macos-latest", "python-version": "3.11"},
+          {"os": "macos-latest", "python-version": "3.12"},
+          {"os": "macos-latest", "python-version": "3.14"}
+          ]' || '[]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -197,7 +208,7 @@ jobs:
       #
       # Nothing is given up by doing this. Coverage is a property of the test
       # suite, not of the operating system, and the `fail_under = 80` floor is
-      # still enforced on the eight Linux and macOS cells; the one cell that
+      # still enforced on every Linux and macOS cell; the one cell that
       # reports coverage anywhere (the step summary below) is Ubuntu 3.13.
       # Together these took Windows from four red cells to one, and each cell
       # from 6-10 minutes to around 5m35s.

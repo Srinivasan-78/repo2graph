@@ -111,7 +111,7 @@ is at `%LOCALAPPDATA%\Programs\coderabbit\coderabbit.exe`; pass it as
 
 | Gate | Command |
 |---|---|
-| Tests, 12-cell matrix (3 OSes × 4 Python versions) | `pytest` |
+| Tests: 7 jobs for a PR into `develop`, all 12 (3 OSes × 4 Python versions) for one into `main` | `pytest` |
 | Lint | `ruff check .` |
 | **Formatting — separate gate** | `ruff format --check .` |
 | Types | `mypy repo2graph/` |
