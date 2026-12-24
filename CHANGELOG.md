@@ -68,6 +68,10 @@ makes keeping it current a release-blocking step rather than a good intention.
   drop them).
 - The long budget spellings are gone: use `--budget` for `--retrieve-budget-chars` and
   `--context-budget-chars`, and `--budget-tokens` for `--context-budget-tokens`.
+- Chunks no longer carry the `callers`, `callees`, `callees_external`, `caller_edges`,
+  `callee_edges` and `base_edges` lists, in `chunks.jsonl`, `query` and `rag` JSON and the
+  manifest. Read the header lines at the top of a chunk's `text`, or `edges.jsonl`. Older indexes
+  still load.
 
 ### Fixed
 

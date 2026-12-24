@@ -190,16 +190,6 @@ def _conf(text: str, edge: dict[str, Any]) -> str:
     return text if c >= 1.0 else f"{text} (confidence {c})"
 
 
-def _neighbour_edge(target: str, edge: dict[str, Any], direction: str) -> dict[str, Any]:
-    """Structured form of a callers/callees/bases entry: the target, edge type,
-    direction and, only when below 1.0, confidence."""
-    d = {"target": target, "edge_type": edge["type"], "edge_direction": direction}
-    c = edge.get("confidence", 1.0)
-    if c < 1.0:
-        d["confidence"] = c
-    return d
-
-
 def build_chunks(g: Any, include_files: bool = True) -> list[dict[str, Any]]:
     """All retrieval chunks as a list (stable public API)."""
     return list(iter_chunks(g, include_files))
@@ -383,11 +373,6 @@ def _symbol_chunks(
     # or a reader follows the wrong edge believing it is the only one.
     out_conf = [_conf(t, e) for t, e in zip(callees, call_out, strict=True)]
     in_conf = [_conf(t, e) for t, e in zip(callers, call_in, strict=True)]
-    callee_edges = [
-        _neighbour_edge(t, e, "outbound") for t, e in zip(callees, call_out, strict=True)
-    ]
-    caller_edges = [_neighbour_edge(t, e, "inbound") for t, e in zip(callers, call_in, strict=True)]
-    base_edges = [_neighbour_edge(t, e, "outbound") for t, e in zip(bases, base_out, strict=True)]
     header = [f"# file: {n['path']}", ""]  # [1] is the per-part kind line
     if n["path"].lower().endswith(".ipynb"):
         # A notebook is read by cell, not by line of JSON (#398).
@@ -451,12 +436,6 @@ def _symbol_chunks(
             "start_line": p_start,
             "end_line": p_end,
             "entrypoint": bool(n.get("entrypoint")),
-            "callers": callers,
-            "callees": callees,
-            "callees_external": ext,
-            "caller_edges": caller_edges,
-            "callee_edges": callee_edges,
-            "base_edges": base_edges,
             "text": "\n".join(header) + "\n" + part,
             **_cut_mark(part, lo, hi, long_lines),
             # Only on a symbol too large for one chunk (#287).
@@ -647,12 +626,6 @@ def _file_chunks(
                         "start_line": md_start,
                         "end_line": md_end,
                         "entrypoint": False,
-                        "callers": [],
-                        "callees": [],
-                        "callees_external": [],
-                        "caller_edges": [],
-                        "callee_edges": [],
-                        "base_edges": [],
                         "text": "\n".join(sec_header) + "\n" + part,
                         **_cut_mark(part, lo, hi, long_lines),
                     }
@@ -681,12 +654,6 @@ def _file_chunks(
             "start_line": p_start,
             "end_line": p_end,
             "entrypoint": False,
-            "callers": [],
-            "callees": [],
-            "callees_external": [],
-            "caller_edges": [],
-            "callee_edges": [],
-            "base_edges": [],
             "text": "\n".join(header) + "\n" + part,
             **_cut_mark(part, lo, hi, long_lines),
         }

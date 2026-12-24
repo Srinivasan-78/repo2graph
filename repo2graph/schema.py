@@ -152,23 +152,6 @@ class EdgeRecord(TypedDict, total=False):
     hops: int
 
 
-class _NeighbourEdgeRequired(TypedDict):
-    target: str
-    edge_type: EdgeType
-    edge_direction: Literal["inbound", "outbound"]
-
-
-class NeighbourEdge(_NeighbourEdgeRequired, total=False):
-    """One entry of a chunk's `caller_edges`/`callee_edges`/`base_edges` —
-    see `chunks._neighbour_edge`. `confidence` is present only when the edge
-    is an ambiguous `CALLS` edge scoring below 1.0; `IMPORTS`/`DEFINES`/
-    `INHERITS` neighbours never carry it (they have no `confidence` key to
-    read in the first place — see the `min_confidence` note in .github/CONTRIBUTING.md).
-    """
-
-    confidence: float
-
-
 class ChunkSplit(TypedDict):
     """Where a part sits when one symbol was too large for one chunk."""
 
@@ -200,12 +183,6 @@ class ChunkRecord(_ChunkOptional):
     start_line: int | None
     end_line: int | None
     entrypoint: bool
-    callers: list[str]
-    callees: list[str]
-    callees_external: list[str]
-    caller_edges: list[NeighbourEdge]
-    callee_edges: list[NeighbourEdge]
-    base_edges: list[NeighbourEdge]
     text: str
 
 

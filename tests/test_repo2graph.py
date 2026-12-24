@@ -553,8 +553,7 @@ def test_chunks_carry_graph_context(sample_graph):
     chunks = build_chunks(sample_graph)
     run = next(c for c in chunks if c["node_id"] == "sym:pkg/main.py::Runner.run")
     assert run["text"].startswith("# file: pkg/main.py")
-    assert "pkg/util.py::helper" in run["callees"]
-    assert "# calls:" in run["text"]
+    assert "# calls: pkg/util.py::helper" in run["text"]
     assert "def run" in run["text"]
 
 
@@ -806,8 +805,7 @@ def test_manifest_usage_hints_are_present_and_non_empty(tmp_path, sample_repo):
     assert "1.0" in hints["confidence_semantics"]
     assert "lt_1.0" in hints["confidence_semantics"]
     node_id_format = hints["tool_decision_tree"]["node_id_format"]
-    assert "base_edges" in node_id_format
-    assert "caller_edges/callee_edges/base_edges target" in node_id_format
+    assert "'# calls:', '# called by:' or '# inherits:' header line" in node_id_format
     assert "prefix 'sym:'" in node_id_format
 
 
@@ -868,8 +866,6 @@ def test_chunks_separate_in_repo_and_external_calls(tmp_path, sample_repo):
     main(["build", str(sample_repo), "-o", str(out), "--formats", "jsonl"])
     chunks = [json.loads(l) for l in artifact_path(out, "chunks.jsonl").read_text().splitlines()]
     run = next(c for c in chunks if c["qualname"] == "Runner.run")
-    assert run["callees"] == ["pkg/util.py::helper"]
-    assert run["callees_external"] == ["getpid"]
     assert "# calls: pkg/util.py::helper" in run["text"]
     assert "# calls (outside the repo): getpid" in run["text"]
     # `entry()`'s body is `Runner().run(3)` -- a chained call. Now that
@@ -880,13 +876,11 @@ def test_chunks_separate_in_repo_and_external_calls(tmp_path, sample_repo):
     assert "# entry point:" not in run["text"]
     entry = next(c for c in chunks if c["qualname"] == "entry")
     assert "# entry point:" in entry["text"]
-    assert "pkg/main.py::Runner.run" in entry["callees"]
+    assert "# calls: pkg/main.py::Runner" in entry["text"]
+    assert "pkg/main.py::Runner.run" in entry["text"]
 
 
-def test_chunk_neighbours_carry_structured_edge_info(tmp_path):
-    """caller_edges/callee_edges/base_edges are the additive, structured
-    sibling of callers/callees/bases: same targets, plus edge_type,
-    edge_direction and -- only when ambiguous -- confidence."""
+def test_chunk_headers_name_neighbours_and_mark_ambiguous_calls(tmp_path):
     (tmp_path / "base.py").write_text("class Base:\n    pass\n")
     (tmp_path / "sub.py").write_text(
         "from base import Base\n\n\nclass Sub(Base):\n    def run(self):\n        helper()\n"
@@ -897,34 +891,39 @@ def test_chunk_neighbours_carry_structured_edge_info(tmp_path):
     g = build(tmp_path)
     chunks = {(c["path"], c["qualname"]): c for c in build_chunks(g)}
 
-    sub_class = chunks[("sub.py", "Sub")]
-    assert sub_class["base_edges"] == [
-        {"target": "base.py::Base", "edge_type": "INHERITS", "edge_direction": "outbound"}
-    ]
-    assert "confidence" not in sub_class["base_edges"][0]  # INHERITS is never ambiguous
+    assert "# inherits: base.py::Base\n" in chunks[("sub.py", "Sub")]["text"]
+    # helper() has two candidates: each is flagged, not omitted.
+    run = chunks[("sub.py", "Sub.run")]["text"]
+    calls = next(ln for ln in run.splitlines() if ln.startswith("# calls: "))
+    assert "util.py::helper (confidence 0.5)" in calls
+    assert "other.py::helper (confidence 0.5)" in calls
+    helper = chunks[("util.py", "helper")]["text"]
+    assert "# called by: sub.py::Sub.run (confidence 0.5)\n" in helper
 
-    run = chunks[("sub.py", "Sub.run")]
-    assert run["base_edges"] == []
-    callee_edges = run["callee_edges"]
-    assert len(callee_edges) == len(run["callees"]) == 2  # helper() is ambiguous: 2 candidates
-    targets = {e["target"] for e in callee_edges}
-    assert targets == {"util.py::helper", "other.py::helper"}
-    for e in callee_edges:
-        assert e["edge_type"] == "CALLS"
-        assert e["edge_direction"] == "outbound"
-        assert 0 < e["confidence"] < 1.0  # ambiguous: must be flagged, not omitted
 
-    helper_chunk = chunks[("util.py", "helper")]
-    assert helper_chunk["caller_edges"] == [
-        {
-            "target": "sub.py::Sub.run",
-            "edge_type": "CALLS",
-            "edge_direction": "inbound",
-            "confidence": next(
-                e["confidence"] for e in callee_edges if e["target"] == "util.py::helper"
-            ),
-        }
-    ]
+LINK_FIELDS = {
+    "callers",
+    "callees",
+    "callees_external",
+    "caller_edges",
+    "callee_edges",
+    "base_edges",
+}
+
+
+def test_chunks_have_no_link_fields_and_an_index_that_has_them_still_loads(tmp_path, sample_repo):
+    out = tmp_path / "idx"
+    main(["build", str(sample_repo), "-o", str(out), "--formats", "jsonl"])
+    jsonl = artifact_path(out, "chunks.jsonl")
+    chunks = [json.loads(l) for l in jsonl.read_text(encoding="utf8").splitlines()]
+    assert chunks and not any(LINK_FIELDS & c.keys() for c in chunks)
+    manifest = json.loads(artifact_path(out, "manifest.json").read_text(encoding="utf8"))
+    assert not LINK_FIELDS & set(manifest["chunk_fields"])
+
+    old = [c | {key: ["x"] for key in LINK_FIELDS} for c in chunks]
+    jsonl.write_text("".join(json.dumps(c) + "\n" for c in old), encoding="utf8", newline="\n")
+    pack = Index(out).pack_context("run")
+    assert pack["chunks"] and "Runner.run" in pack["markdown"]
 
 
 def test_no_chunks_flag(tmp_path, sample_repo):
