@@ -29,6 +29,7 @@ import subprocess
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from functools import cached_property, lru_cache, partial
+from inspect import signature
 from itertools import islice
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -5085,7 +5086,7 @@ _BUILD_NAME_RE = re.compile(r"\bproject\s*\(\s*\"?([\w.+-]+)", re.I)
 _BUILD_SET_RE = re.compile(r"\bset\s*\(\s*(\w+)\s([^()]*)\)", re.I)
 #: A program or folder of the tests' own: `unit_tests`, `AppTest`; not `inspector`.
 _BUILD_SUPPORT_RE = re.compile(
-    r"(?<![A-Za-z])(?i:(?:unit|run)?(?:tests?|testing|specs?|e2e))(?![a-z])"
+    r"(?<![A-Za-z])(?i:test\w*|[a-z]+tests|unittest|runtest|specs?|e2e)(?![a-z])"
     r"|(?<=[a-z])(?:Tests?|Specs?)(?![a-z])"
 )
 #: `check: app` then `./app < in | diff - out`, in a Makefile, and the programs that runs.
@@ -5105,7 +5106,7 @@ def _build_tests(root: Any, files: list[str], mains: set[str]) -> list[str]:
         if base in ("makefile", "gnumakefile") or base.endswith(".mk"):
             for recipe in _MAKE_TEST_RE.findall(_source(root, f) or ""):
                 if any(
-                    not _TEST_SUPPORT_RE.search(a or b) for a, b in _MAKE_RUN_RE.findall(recipe)
+                    not _BUILD_SUPPORT_RE.search(a or b) for a, b in _MAKE_RUN_RE.findall(recipe)
                 ):
                     found.append(f)
         elif base in ("cmakelists.txt", "meson.build") or base.endswith(".cmake"):
@@ -5124,25 +5125,33 @@ def _build_tests(root: Any, files: list[str], mains: set[str]) -> list[str]:
     shared = settings(*texts.values())
     programs: dict[str, list[str]] = defaultdict(list)  # name -> sources, not of the tests
     names: set[str] = set()
+    commands: list[tuple[str, str]] = []  # (build file, what a test runs)
     for f, text in texts.items():
-        for var, value in {**shared, **settings(text)}.items():
-            text = text.replace(f"${{{var}}}", value)
-        texts[f] = text
+        known = {**shared, **settings(text)}
+
+        def plain(words: str, known: dict[str, str] = known) -> str:
+            for var, value in known.items():
+                words = words.replace(f"${{{var}}}", value)
+            return words
+
+        # The sources keep their variables: `list(APPEND SRCS main.cc)` may add to one.
         for name, sources, meson, more in _BUILD_PROGRAM_RE.findall(text):
-            names.add(name or meson)
-            if not _BUILD_SUPPORT_RE.search(f"{f} {name}{meson}"):
-                programs[name or meson].append(sources + more)
+            name = plain(name or meson)
+            names.add(name)
+            if not _BUILD_SUPPORT_RE.search(f"{f} {name}"):
+                programs[name].append(sources + more)
+        commands += [(f, plain(command)) for command in _BUILD_TEST_RE.findall(text)]
     tested: dict[str, str] = {}  # a word of a test's command -> its build file
     # Who runs a program named by a variable, or one no build file here names.
     hidden = unnamed = ""
-    for f, text in texts.items():
-        for command in _BUILD_TEST_RE.findall(text):
-            words = _build_command(command)
-            tested.update((w, f) for w in words)
-            if words and words[0] not in names:
-                unnamed = f
-                if any(w[0] == "$" and w not in names for w in words):
-                    hidden = f
+    ours = {var for text in texts.values() for var, _ in _BUILD_SET_RE.findall(text)}
+    for f, command in commands:
+        words = _build_command(command, ours)
+        tested.update((w, f) for w in words)
+        if words and words[0] not in names:
+            unnamed = f
+            if any(w[0] == "$" and w not in names for w in words):
+                hidden = f
     for name, parts in programs.items():
         by = tested.get(name) or hidden or (unnamed if "$" in name else "")
         sources = " ".join(parts)
@@ -5153,16 +5162,21 @@ def _build_tests(root: Any, files: list[str], mains: set[str]) -> list[str]:
     return found + [f for f in scripts if _starts_program(root, f)]
 
 
-def _build_command(arguments: str) -> list[str]:
+def _build_command(arguments: str, ours: set[str]) -> list[str]:
     """What an `add_test` or Meson `test` runs, the program first: `$<TARGET_FILE:app>` and
-    `${BIN}/app` as `app`. A folder or a found tool (`${Python3_EXECUTABLE}`) is no program."""
+    `${BIN}/app` as `app`. A folder or a found tool (`${Python3_EXECUTABLE}`, not one of the
+    variables `ours` that a build file sets) is no program."""
     _, new_form, command = arguments.partition("COMMAND")
     if new_form:
         command = re.split(r"\b(?:WORKING_DIRECTORY|CONFIGURATIONS)\b", command)[0]
     else:  # after the test's name
         command = re.sub(r"\A\s*(?:'[^']*'|\"[^\"]*\"|\S+)", "", arguments)
     command = re.sub(r"\$<TARGET_FILE\w*:([^<>]*)>", r" \1 ", command)
-    command = re.sub(r"\$\{(?:CMAKE_\w*|\w+_(?:DIR|EXECUTABLE))\}", "", command)
+    command = re.sub(
+        r"\$\{(?:CMAKE_\w*|\w+_DIR|(\w+_EXECUTABLE))\}",
+        lambda m: m[0] if m[1] in ours else "",
+        command,
+    )
     words = (w.rpartition("/")[2] for w in re.split(r"[\s\"',;()\[\]]+", command))
     return [w for w in words if w and w[0] != "-"]
 
@@ -5692,16 +5706,8 @@ def find_affected_tests(
     from .query import Index
     from .runner_config import config_reasons, custom_tests
 
-    _source.cache_clear()  # the files may have changed since the last run
-    _words.cache_clear()
-    _exports_an_import.cache_clear()
-    _type_only_import.cache_clear()
-    _import_aliases.cache_clear()
-    _alias_map.cache_clear()
-    _imports_module.cache_clear()
-    _class_level_code.cache_clear()
-    _code_of.cache_clear()
-    _module_code.cache_clear()
+    for cached in _FILE_CACHES:  # the files may have changed since the last run
+        cached.cache_clear()
     index = index_or_dir if isinstance(index_or_dir, Index) else Index(index_or_dir)
     spans = _spans_to_check(
         index, base_commit, repo_path, modified_files, modified_spans, old_index_dir
@@ -6179,3 +6185,12 @@ def write_changelog(
     with atomic_write(target, "w", encoding="utf8", newline="\n") as fh:
         fh.write(text)
     return target
+
+
+#: The caches of what files say: those keyed by a checkout's `root`, or by a file's text, which
+#: only take memory.
+_FILE_CACHES = [
+    f
+    for f in list(globals().values())
+    if hasattr(f, "cache_clear") and {"root", "text", "chunk_text"} & {*signature(f).parameters}
+]
