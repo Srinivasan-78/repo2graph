@@ -192,7 +192,7 @@ def test_w23_committed_index_reports_current(tmp_path):
     assert "only to commit index artifacts" in notes
 
 
-def test_w24_min_confidence_validation_in_explain_retrieval(tmp_path):
+def test_w24_min_confidence_validation_in_explain_retrieval(tmp_path, capsys):
     """W24: explain retrieval rejects out-of-range --min-confidence / --min-conf values."""
     src = tmp_path / "repo"
     src.mkdir()
@@ -200,24 +200,11 @@ def test_w24_min_confidence_validation_in_explain_retrieval(tmp_path):
     out = tmp_path / "idx"
     assert main(["build", str(src), "-o", str(out)]) == 0
 
-    with pytest.raises(SystemExit) as excinfo:
-        main(["explain", "retrieval", "--index", str(out), "--query", "run", "--min-conf", "1.5"])
-    assert excinfo.value.code != 0
-
-    with pytest.raises(SystemExit) as excinfo2:
-        main(
-            [
-                "explain",
-                "retrieval",
-                "--index",
-                str(out),
-                "--query",
-                "run",
-                "--min-confidence",
-                "-0.1",
-            ]
-        )
-    assert excinfo2.value.code != 0
+    for value in ("1.5", "-0.1"):
+        capsys.readouterr()
+        with pytest.raises(SystemExit) as excinfo:
+            main(["explain", "retrieval", "run", "-o", str(out), f"--min-confidence={value}"])
+        assert excinfo.value.code == 2 and value in capsys.readouterr().err
 
 
 def test_total_symbols_in_stats_json(tmp_path):

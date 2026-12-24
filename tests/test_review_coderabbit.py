@@ -613,7 +613,7 @@ def test_a_path_deleted_then_added_again_is_not_deleted():
     assert "t.py" in spans
 
 
-def test_cited_neighbours_suppress_an_identical_copy():
+def test_a_neighbour_suppresses_an_identical_copy():
     body = "def helper(x):\n    return x + 1  # " + "same body " * 10
     seed = {
         "id": "s",
@@ -640,7 +640,7 @@ def test_cited_neighbours_suppress_an_identical_copy():
 
     from repo2graph.query import _fit_pack
 
-    picked, _fitted, _cut = _fit_pack("", [[seed]], [[twin(1)], [twin(2)]], [], True, 0, len, False)
+    picked, _fitted, _cut = _fit_pack("", [[seed]], [[twin(1)], [twin(2)]], [], 0, len, False)
     assert [p["id"] for p, _t in picked] == ["s", "n1"]
 
 
@@ -782,7 +782,7 @@ def test_a_reindented_copy_is_still_a_copy():
         }
 
     picked, _f, _c = _fit_pack(
-        "", [[seed]], [[twin(1, "    ")], [twin(2, "        ")]], [], False, 0, len, False
+        "", [[seed]], [[twin(1, "    ")], [twin(2, "        ")]], [], 0, len, False
     )
     assert [p["id"] for p, _t in picked] == ["s", "n1"]
 
@@ -829,7 +829,7 @@ def test_a_neighbour_of_a_seed_the_budget_cut_is_left_out():
         [rec("b_callee", "def b_callee(): pass", "CALLS")],
     ]
     roots = {"a_callee": "a", "b_callee": "b"}
-    picked, fitted, cut = _fit_pack("", seeds, hood, [], False, 400, len, False, roots)
+    picked, fitted, cut = _fit_pack("", seeds, hood, [], 400, len, False, roots)
     assert [p["id"] for p, _t in picked] == ["a", "a_callee"] and fitted == 1 and cut
 
 
@@ -854,7 +854,7 @@ def test_a_seed_inside_a_packed_class_is_not_packed_again():
         "end_line": 3,
         "text": "def m(self):\n    return 1",
     }
-    picked, fitted, _cut = _fit_pack("", [[cls], [meth]], [], [], False, 10_000, len, False)
+    picked, fitted, _cut = _fit_pack("", [[cls], [meth]], [], [], 10_000, len, False)
     assert [p["id"] for p, _t in picked] == ["c"] and fitted == 2
 
 
@@ -913,7 +913,7 @@ def test_a_class_coming_after_its_method_is_not_packed_again():
         "text": "class C:\n    def m(self):\n        return 1",
         "why": "DEFINES in of m",
     }
-    picked, fitted, _cut = _fit_pack("", [[meth]], [[cls]], [], False, 10_000, len, False)
+    picked, fitted, _cut = _fit_pack("", [[meth]], [[cls]], [], 10_000, len, False)
     assert [p["id"] for p, _t in picked] == ["m"] and fitted == 1
 
 
