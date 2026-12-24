@@ -6,6 +6,8 @@ from __future__ import annotations
 import pytest
 from test_cr7_tw import _affected
 
+from repo2graph.graphdiff import _source, _starts_program
+
 _MAIN = "src/commonMain/kotlin/C.kt"
 _SCENARIO = "it/kotlin/Scenario.kt"
 
@@ -62,3 +64,78 @@ def test_gradle_annotated_test_in_a_main_folder_is_selected(tmp_path):
     check = "class Check {\n    @Test\n    fun run() {\n        C().f()\n    }\n}\n"
     res = _gradle(tmp_path, 'java.srcDirs(\n    "src/jvmMain/kotlin"\n)', {path: check})
     assert path in res["affected_tests"]
+
+
+# --- "tests here start programs": real calls only, per language
+
+
+@pytest.mark.parametrize(
+    "name, code",
+    [
+        ("t.py", '"""Runs subprocess."""\n\ndef f():\n    """os.system(x)."""\n    return 1\n'),
+        ("t.py", "def test_f():\n    pass  # subprocess.run(x)\n"),
+        ("t.ts", "const greeting = `hello`;\n"),
+        ("t.js", "// require('child_process')\n/* execa('x') */\n"),
+        ("t.kt", "val keyword = `in`\n"),
+        ("t.java", "class T {\n    @Test\n    void passthru() {}\n}\n"),
+        ("t.java", "// new ProcessBuilder(x)\n/*\n * getRuntime().exec(x)\n */\n"),
+        ("t.go", "// exec.Command is not used\nvar q = 1\n"),
+        ("t.rs", "//! Command::new in a doc comment\nfn f() {}\n"),
+        ("t.rb", "# system('x')\n=begin\nOpen3.capture3\n=end\n"),
+        ("expected.stderr", "error: subprocess Command::new\n"),
+        ("notes.txt", "call subprocess.run\n"),
+    ],
+)
+def test_no_program_is_started_by_prose_or_names(tmp_path, name, code):
+    (tmp_path / name).write_text(code, encoding="utf8")
+    _source.cache_clear()
+    assert not _starts_program(tmp_path, name)
+
+
+@pytest.mark.parametrize(
+    "name, code",
+    [
+        ("t.py", "def test_f():\n    subprocess.run(['app'])\n"),
+        ("t.py", 'def f():\n    """Doc."""\n    os.system("app")\n'),
+        ("t.py", 'script = """\nimport subprocess\n"""\n'),
+        ("t.py", 'run(\n    """\nimport subprocess\n"""\n)\n'),
+        ("t.py", 'url = "#"; subprocess.run([url])\n'),
+        ("t.js", "const { exec } = require('node:child_process');\n"),
+        ("t.ts", "await execa('node', ['cli.js']);\n"),
+        ("t.ts", "const child = spawn('node');\n"),
+        ("t.kt", 'val p = ProcessBuilder("app")\n'),
+        ("t.java", 'String u = "//x"; new ProcessBuilder(u);\n'),
+        ("t.go", 'cmd := exec.CommandContext(ctx, "app") // run it\n'),
+        ("t.rs", "fn f<'a>(x: &'a str) { let q = '\"'; Command::new(\"app\"); }\n"),
+        ("t.c", 'int main() { return system("./app"); }\n'),
+        ("t.cs", 'Process.Start("app");\n'),
+        ("t.swift", "let p = Process()\n"),
+        ("t.php", "<?php\n$out = `./app`;\n"),
+        ("t.rb", "out = `bin/app`\n"),
+        ("t.rb", 'system("bin/app") # run\n'),
+        ("t.pl", 'system("app");\n'),
+        ("run", "#!/bin/sh\nout=`./app`\n"),
+        ("t.sh", "./app\n"),
+    ],
+)
+def test_a_program_start_is_still_seen(tmp_path, name, code):
+    (tmp_path / name).write_text(code, encoding="utf8")
+    _source.cache_clear()
+    assert _starts_program(tmp_path, name)
+
+
+@pytest.mark.parametrize(
+    "body, flagged",
+    [
+        ('    """Not run through subprocess."""\n    assert helper() == 1\n', False),
+        ("    subprocess.run([sys.executable, 'app.py'])\n    assert helper() == 1\n", True),
+    ],
+)
+def test_program_reason_needs_a_real_call(tmp_path, body, flagged):
+    files = {
+        "app.py": "def helper():\n    return 1\n\n\ndef main():\n    print(helper())\n",
+        "tests/test_app.py": f"from app import helper\n\n\ndef test_h():\n{body}",
+    }
+    res = _affected(tmp_path, files, "app.py", "return 1", "return 2")
+    assert res["affected_tests"] == ["tests/test_app.py"]
+    assert ("start programs" in res["incomplete_reason"]) is flagged

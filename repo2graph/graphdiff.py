@@ -44,7 +44,8 @@ from .edgemeta import (
 from .export import AGENT_DIR, atomic_write, make_path, md_name
 from .export import path as artifact_path
 from .graph import Graph
-from .parse import JS_REGEX_LITERAL
+from .imports import _js_uncomment
+from .parse import EXT_LANG, JS_REGEX_LITERAL
 from .query import read_jsonl
 from .security import MAX_QUALNAME_CHARS, clean_identifier
 
@@ -1198,8 +1199,6 @@ def _is_code_file(index: Any, path: str) -> bool:
 
 def _looks_like_code(path: str) -> bool:
     """Whether an unindexed path has a source extension the parser reads."""
-    from .parse import EXT_LANG
-
     return Path(path).suffix.lower() in EXT_LANG
 
 
@@ -5153,17 +5152,105 @@ def _lua_reasons(spans: Any) -> list[str]:
     ]
 
 
-#: Code that starts another program, in any indexed language.
-_STARTS_PROGRAM_RE = re.compile(
-    r"\b(?:Command::new|cargo_bin|CARGO_BIN_EXE|trycmd|exec\.Command|testscript|ProcessBuilder"
+#: Calls like `system("x")`, bare in C, PHP and Ruby; `re.exec(s)` and `platform.system()`
+#: are something else.
+_BARE_EXEC = r"(?<![\w.>$])(?:system|popen|exec[lv]?[pe]{0,2}|posix_spawnp?)\s*\("
+_BACKTICKS = r"=\s*`"  # a command in PHP and Ruby; a string or a name elsewhere
+
+
+def _starter_re(words: str, *extra: str) -> re.Pattern[str]:
+    """`words`, a `spawn("x"` with a literal program, and any of `extra`."""
+    return re.compile("|".join((rf"""\b(?:{words}|spawn\w*\s*\(\s*["'\[])""", *extra)))
+
+
+#: Code that starts another program. This one reads a file of a language not listed below.
+_STARTS_PROGRAM_RE = _starter_re(
+    r"Command::new|cargo_bin|CARGO_BIN_EXE|trycmd|exec\.Command|testscript|ProcessBuilder"
     r"|getRuntime\(|Process\.(?:Start|run|start)|ProcessStartInfo|subprocess|runpy|pexpect|child_process|execa"
     r"|Open3|proc_open|shell_exec|passthru|create_subprocess_\w+|sys\.process"
-    r"|os\.(?:system|popen|exec\w+|posix_spawnp?|spawn\w+)|new Process\b|Process\(\)"
-    r"|spawn\w*\s*\(\s*[\"'\[])"
-    # Bare in C, PHP and Ruby; `re.exec(s)` and `platform.system()` are something else.
-    r"|(?<![\w.>$])(?:system|popen|exec[lv]?[pe]{0,2}|posix_spawnp?)\s*\("
-    r"|=\s*`"
+    r"|os\.(?:system|popen|exec\w+|posix_spawnp?|spawn\w+)|new Process\b|Process\(\)",
+    _BARE_EXEC,
+    _BACKTICKS,
 )
+_JVM_STARTS = r"ProcessBuilder|getRuntime\(|new Process\b|sys\.process"
+_JS_STARTS = _starter_re(
+    r"""child_process|execa|cross-spawn|shelljs|tinyexec|nano-spawn|node-pty|zx(?=["'/])"""
+    r"|new Deno\.Command"
+)
+_C_STARTS = _starter_re(r"subprocess|CreateProcess\w*", _BARE_EXEC)
+_STARTS_BY_LANG = {
+    "python": _starter_re(
+        r"subprocess|runpy|pexpect|create_subprocess_\w+"
+        r"|os\.(?:system|popen|exec\w+|posix_spawnp?|spawn\w+)"
+    ),
+    **dict.fromkeys(("javascript", "typescript", "tsx", "vue", "svelte"), _JS_STARTS),
+    "go": _starter_re(r"exec\.Command|testscript|os\.StartProcess|syscall\.(?:Exec|ForkExec)"),
+    "rust": _starter_re(r"Command::new|cargo_bin|CARGO_BIN_EXE|trycmd"),
+    "java": _starter_re(_JVM_STARTS),
+    "scala": _starter_re(_JVM_STARTS),
+    "kotlin": _starter_re(_JVM_STARTS, _BARE_EXEC),
+    "csharp": _starter_re(r"Process\.(?:Start|run|start)|ProcessStartInfo|new Process\b"),
+    "swift": _starter_re(r"Process\(\)|Process\.(?:run|start)", _BARE_EXEC),
+    **dict.fromkeys(("c", "cpp", "objc"), _C_STARTS),
+    "php": _starter_re(r"proc_open|shell_exec|passthru|new Process\b", _BARE_EXEC, _BACKTICKS),
+    "ruby": _starter_re(
+        r"Open3|IO\.popen|Process\.(?:spawn|exec)", r"%x[\(\[{]", _BARE_EXEC, _BACKTICKS
+    ),
+    "lua": _starter_re(r"os\.(?:execute|exec\w+|system|popen)|io\.popen"),
+}
+
+#: Prose, data and expected output: nothing in them runs.
+_NOT_CODE_EXTS = frozenset(
+    ".md .mdx .rst .txt .adoc .json .yaml .yml .toml .ini .cfg .xml .csv .html .svg .lock "
+    ".log .diff .patch .snap .out .stdout .stderr".split()
+)
+
+# A string (group 1, kept) or a comment (dropped).
+_DOUBLE = r""""{3}[\s\S]*?(?:"{3}|\Z)|"(?:\\.|[^"\\\n])*"?|`[^`]*`?"""
+_SINGLE = r"""'{3}[\s\S]*?(?:'{3}|\Z)|'(?:\\.|[^'\\\n])*'?"""
+_CHAR = r"""'(?:\\[^'\n]{1,8}|[^'\\\n])'"""  # C-like: a lone `'a` is a Rust lifetime
+_SLASHES = r"//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)"
+_C_UNCOMMENT_RE = re.compile(rf"({_DOUBLE}|{_CHAR})|{_SLASHES}")
+_UNCOMMENT_RES = {
+    "php": re.compile(rf"({_DOUBLE}|{_SINGLE})|{_SLASHES}|#(?!\[)[^\n]*"),
+    "ruby": re.compile(
+        rf"({_DOUBLE}|{_SINGLE})|^=begin\b[\s\S]*?(?:^=end\b|\Z)|(?<![^\s;])#[^\n]*", re.M
+    ),
+    "lua": re.compile(rf"""({_DOUBLE}|{_SINGLE})|--\[\[[\s\S]*?(?:\]\]|\Z)|--[^\n]*"""),
+    **dict.fromkeys(
+        ("c", "cpp", "objc", "java", "kotlin", "scala", "swift", "csharp", "go", "rust"),
+        _C_UNCOMMENT_RE,
+    ),
+}
+_PY_PART_RE = re.compile(
+    rf"""(?P<long>[rRuUbBfF]{{0,2}}(?:"{{3}}[\s\S]*?(?:"{{3}}|\Z)|'{{3}}[\s\S]*?(?:'{{3}}|\Z)))"""
+    rf"""|(?P<comment>#[^\n]*)|{_DOUBLE}|{_SINGLE}|\n|[^\s#"']+"""
+)
+
+
+def _without_comments(lang: str, text: str) -> str:
+    """`text` without its comments, and in Python without its doc strings. A language not
+    known here keeps all of it."""
+    if lang in ("javascript", "typescript", "tsx", "vue", "svelte"):
+        return _js_uncomment(text)
+    if lang != "python":
+        rx = _UNCOMMENT_RES.get(lang)
+        return rx.sub(lambda m: m[1] or " ", text) if rx else text
+    out: list[str] = []
+    end, last, fresh = 0, ":", True  # the last character of code; whether a line just began
+    for m in _PY_PART_RE.finditer(text):
+        part = m[0]
+        # A doc string: a `"""` alone at the start of a file or of a `:` block.
+        if m["comment"] or (m["long"] and fresh and last == ":"):
+            out.append(text[end : m.start()])
+            end = m.end()
+        elif part == "\n":
+            fresh = True
+        else:
+            fresh, last = False, part[-1]
+    return "".join(out) + text[end:]
+
+
 _TEST_SUPPORT_RE = re.compile(r"test|spec|e2e", re.I)
 _SCRIPT_EXTS = (".sh", ".bash", ".bats", ".ps1", ".bat", ".cmd")
 #: What a CMake or Meson test runs, and the programs those build: (name, sources).
@@ -5278,7 +5365,17 @@ def _build_command(arguments: str, ours: set[str]) -> list[str]:
 
 
 def _starts_program(root: Any, path: str) -> bool:
-    return path.endswith(_SCRIPT_EXTS) or bool(_STARTS_PROGRAM_RE.search(_source(root, path) or ""))
+    """Whether `path` is a script, or code (not comments) that starts another program."""
+    if path.endswith(_SCRIPT_EXTS):
+        return True
+    suffix = Path(path).suffix.lower()
+    if suffix in _NOT_CODE_EXTS:
+        return False
+    lang = EXT_LANG.get(suffix, "")
+    rx = _STARTS_BY_LANG.get(lang, _STARTS_PROGRAM_RE)
+    text = _source(root, path) or ""
+    # Searched twice so that the many files with no such word cost one pass.
+    return bool(rx.search(text)) and bool(rx.search(_without_comments(lang, text)))
 
 
 def _program_reasons(index: Any, walk: _TestWalk, reached: set[str], root: Any) -> list[str]:
@@ -5341,8 +5438,6 @@ def _reachable(graph: dict[str, set[str]], start: set[str]) -> set[str]:
 
 def _named_by(index: Any, walk: _TestWalk, node: Record, words: tuple[str, ...]) -> str | None:
     """The code outside the walk that names one of `words` (`node`, its class), if any does."""
-    from .parse import EXT_LANG
-
     rx = re.compile(r"\b(?:" + "|".join(map(re.escape, words)) + r")\b")
     nid, name = str(node["id"]), str(node["name"])
     in_c = node.get("lang") in _C_LANGS
@@ -5552,7 +5647,6 @@ def _repo_files(root: Any) -> list[str]:
 def _select_unindexed_tests(index: Any, walk: _TestWalk, spans: Any, root: Any) -> None:
     """A test file on disk that the index does not hold (secret-named, filtered out, too
     large) may exercise anything in its language: select it."""
-    from .parse import EXT_LANG
 
     def family(path: str) -> str:
         lang = EXT_LANG.get(Path(path).suffix.lower(), "")
