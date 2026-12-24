@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import itertools
+import json
+import os
 import re
 import runpy
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 from conftest import in_part
 
 ROOT = Path(__file__).resolve().parent.parent
-test_jobs = runpy.run_path(str(ROOT / ".github" / "scripts" / "test_jobs.py"))["test_jobs"]
+SCRIPT = ROOT / ".github" / "scripts" / "test_jobs.py"
+test_jobs = runpy.run_path(str(SCRIPT))["test_jobs"]
 test_jobs.__test__ = False  # a function of the script, not a test
 ALL = {
     (f"{system}-latest", version)
@@ -56,6 +62,166 @@ def test_only_documentation_runs_one_job():
         "pyproject.toml",
     ):
         assert len(cells("develop", [*docs, path])) == 7, path
+
+
+@pytest.mark.parametrize(
+    "event, base, change, jobs",
+    [
+        ("pull_request", "main", {}, 1),
+        ("push", "", {}, 1),
+        ("workflow_dispatch", "", {}, 16),  # started by hand: all of them
+        ("pull_request", "develop", {}, 9),
+        ("pull_request", "main", {"CHANGELOG.md": "# 5.4.0\n"}, 1),
+        ("pull_request", "main", {"pkg/__init__.py": '__version__ = "5.4.0"\nx = 1\n'}, 16),
+        ("pull_request", "main", {"pkg/new.py": "x = 1\n"}, 16),
+        ("pull_request", "main", {"pyproject.toml": '[project]\nversion = "5.3.0"\nx = 1\n'}, 16),
+    ],
+)
+def test_a_commit_that_changes_only_the_version_runs_one_job(tmp_path, event, base, change, jobs):
+    """The release pull request took 27 to 60 minutes, waiting for macOS machines to test
+    code that had passed on every system before."""
+
+    def commit(files):
+        for name, text in files.items():
+            (tmp_path / name).parent.mkdir(exist_ok=True)
+            (tmp_path / name).write_text(text, encoding="utf-8")
+        for args in (["add", "-A"], ["commit", "-qm", "x"]):
+            subprocess.run(["git", *who, *args], cwd=tmp_path, check=True)
+
+    who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    bumped = {
+        "pyproject.toml": '[project]\nversion = "{}"\n',
+        "pkg/__init__.py": '__version__ = "{}"\n',
+    }
+    commit({name: text.format("5.3.0") for name, text in bumped.items()})
+    commit({name: text.format("5.4.0") for name, text in bumped.items()} | change)
+    out = subprocess.run(
+        [sys.executable, str(SCRIPT), base],
+        cwd=tmp_path,
+        env=os.environ | {"GITHUB_EVENT_NAME": event},
+        check=True,
+        capture_output=True,
+    ).stdout
+    assert len(json.loads(out)) == jobs
+
+
+#: The programs a step of publish.yml runs, as functions: they log the call and answer as told.
+STAND_INS = r"""
+git() {
+  echo "git $*" >> "$LOG"
+  case "$*" in
+    "rev-parse -q --verify refs/tags/"*) return 1 ;;
+    "rev-parse -q --verify "*) echo "sha-of-$4" ;;
+    "diff --quiet "*) [ "$SAME_FILES" = yes ] ;;
+  esac
+}
+python() {
+  case "$*" in
+    *tomllib*) echo 6.0.0 ;;
+    *--files*) echo a b c d e ;;
+    *commit_release*) echo tested-sha ;;
+  esac
+}
+sleep() { SECONDS=$((SECONDS + $1)); }
+gh() {
+  echo "gh $*" >> "$LOG"
+  case "$*" in
+    "pr list"*) echo https://example.invalid/pull/1 ;;
+    "pr view"*) echo "$PR" ;;
+    *"--json name,bucket"*) echo "$FAILED" ;;
+    *"/sha-of-HEAD^{commit}/"*) printf "$HEAD_GATE" ;;
+    *"/sha-of-HEAD^2^{commit}/"*) printf "$MERGED_GATE" ;;
+  esac
+}
+"""
+
+
+def run_release_step(tmp_path, name, **answers):
+    """(exit code, output, calls, step outputs) of one step of publish.yml's first job."""
+    yaml = pytest.importorskip("yaml")
+    text = (ROOT / ".github" / "workflows" / "publish.yml").read_text(encoding="utf-8")
+    steps = yaml.safe_load(text)["jobs"]["prepare-release"]["steps"]
+    script = next(step["run"] for step in steps if step.get("name") == name)
+    log, outputs = tmp_path / "log", tmp_path / "outputs"
+    log.touch()
+    (tmp_path / "server.json").write_text('{"name": "x"}', encoding="utf-8")
+    script = script.replace("import json;print(json.load(open('server.json'))['name'])", "tomllib")
+    (tmp_path / "README.md").write_text("mcp-name: 6.0.0\n", encoding="utf-8")
+    env = {
+        "SAME_FILES": "yes",
+        "PR": "",
+        "FAILED": "",
+        "HEAD_GATE": "",
+        "MERGED_GATE": "",
+    } | answers
+    env |= {"LOG": "log", "GITHUB_OUTPUT": "outputs", "RELEASE_BASE": "main"}
+    env |= {"GITHUB_REPOSITORY": "o/r"}
+    got = subprocess.run(
+        [shutil.which("bash"), "-c", STAND_INS + script],
+        cwd=tmp_path,
+        env=os.environ | env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    said = outputs.read_text(encoding="utf-8") if outputs.exists() else ""
+    return got.returncode, got.stdout + got.stderr, log.read_text(encoding="utf-8"), said
+
+
+needs_bash = pytest.mark.skipif(
+    sys.platform == "win32" or not shutil.which("bash"), reason="the step runs on Linux"
+)
+
+
+@needs_bash
+@pytest.mark.parametrize("same, tested", [("yes", "true"), ("no", "false")])
+def test_a_release_is_tagged_once_its_checks_pass(tmp_path, same, tested):
+    code, out, calls, said = run_release_step(
+        tmp_path, "Prepare release version and tag", PR="OPEN CLEAN", SAME_FILES=same
+    )
+    assert code == 0, out
+    assert calls.index("gh pr merge") < calls.index("git push origin refs/tags/v6.0.0")
+    assert f"tested={tested}\n" in said and "tag=v6.0.0\n" in said
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    "pr, failed, message",
+    [
+        ("OPEN BLOCKED", "CI gate", "failed: CI gate"),
+        ("OPEN BLOCKED", "", "could not be merged in 40 minutes"),
+        ("OPEN BEHIND", "", "has moved"),
+        ("", "", "could not be merged in 40 minutes"),  # `gh` answers nothing
+    ],
+)
+def test_a_release_that_cannot_merge_stops_with_a_reason(tmp_path, pr, failed, message):
+    """It asked 30 times in an hour whether the pull request could merge, with a required
+    check red for half of it, and ended on its own expired token."""
+    code, out, calls, _ = run_release_step(
+        tmp_path, "Prepare release version and tag", PR=pr, FAILED=failed
+    )
+    assert code == 1 and message in out
+    asked = calls.count("gh pr view")
+    assert asked == 1 if failed or "BEHIND" in pr else 100 < asked <= 160
+    assert "--disable-auto" in calls  # or a later green check merges the bump, with no tag
+    assert "refs/tags" not in calls
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    "answers, code",
+    [
+        ({"HEAD_GATE": "success"}, 0),
+        ({"HEAD_GATE": "in_progress", "MERGED_GATE": "success"}, 0),
+        ({"HEAD_GATE": "in_progress", "MERGED_GATE": "success", "SAME_FILES": "no"}, 1),
+        ({"HEAD_GATE": "failure", "MERGED_GATE": "failure\\nsuccess"}, 1),
+        ({}, 1),
+    ],
+)
+def test_a_release_starts_only_from_a_commit_that_passed_ci(tmp_path, answers, code):
+    got = run_release_step(tmp_path, "Check the release branch has passed CI", **answers)
+    assert got[0] == code, got
 
 
 def test_the_workflow_runs_the_listed_jobs_and_the_gate_needs_them():
