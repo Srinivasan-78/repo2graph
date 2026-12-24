@@ -52,16 +52,13 @@ class Loaders:
             str(n.get("path") or "").replace("\\", "/") for n in nodes if n.get("type") == "file"
         }
 
-    def missed(self, files: Iterable[str]) -> bool:
-        """Whether a test left out may load one of `files` and an edited file."""
-        if self.left is None:
-            return True
-        found = self._loading(frozenset(files)) if self.left else frozenset()
-        return found is None or bool(found & self.left)
-
-    def left_out(self, tests: set[str]) -> bool:
-        """Whether one of `tests` is left out and may load an edited file."""
-        return bool(tests - self.walk.tests if self.left is None else tests & self.left)
+    def missing(self, files: Iterable[str]) -> frozenset[str] | None:
+        """The tests left out that may load one of `files` and an edited file; None where
+        that cannot be told."""
+        if not self.left:
+            return self.left
+        found = self.loading(frozenset(files))
+        return None if found is None else found & self.left
 
     @property
     def left(self) -> frozenset[str] | None:
@@ -72,7 +69,7 @@ class Loaders:
     def _reaching(self) -> frozenset[str] | None:
         root = self.walk.root
         plugin = any("pytest11" in (_source(root, f) or "") for f in _PACKAGING)
-        return None if root is None or plugin else self._loading(self.edited)
+        return None if root is None or plugin else self.loading(self.edited)
 
     def callers(self) -> set[str]:
         """The JS/TS tests left out that call a reached function by its name and may load it.
@@ -91,7 +88,7 @@ class Loaders:
                     reached[name].add(path)
         out: set[str] = set()
         for name, paths in reached.items():
-            loading = self._loading(frozenset(paths))
+            loading = self.loading(frozenset(paths))
             out |= {t for t in called if name in called[t] and (loading is None or t in loading)}
         return out
 
@@ -108,7 +105,7 @@ class Loaders:
             or (f.endswith(_JS_EXTS) and "import.meta.vitest" in (_source(walk.root, f) or ""))
         )
 
-    def _loading(self, files: frozenset[str]) -> frozenset[str] | None:
+    def loading(self, files: frozenset[str]) -> frozenset[str] | None:
         """The tests that may load one of `files`; None where that cannot be told."""
         if not all(f.endswith(_KNOWN_EXTS) and "__mocks__/" not in f for f in files):
             return None
@@ -118,9 +115,11 @@ class Loaders:
         queue = [*seen]
         while queue:
             f = queue.pop()
-            if f in self.walk.config_loaded:
-                return self.tests
             more = set(importers.get(f, ()))
+            if f in self.walk.config_loaded:
+                if (only := self.walk.config_loaded[f]) is None:
+                    return self.tests
+                more |= only
             if posixpath.basename(f) in ("__init__.py", "conftest.py"):
                 # Runs before any module, or any test, below its folder.
                 more |= {p for p in self.files if p.endswith(_PY_EXTS) and p.startswith(_folder(f))}

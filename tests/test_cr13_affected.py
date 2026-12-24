@@ -136,7 +136,7 @@ def test_edit_selects_the_tests_that_run_it(tmp_path, files, path, old, new, exp
     assert set(expected) <= set(res["affected_tests"])
 
 
-def test_implicit_protocol_method_is_flagged(tmp_path):
+def test_an_implicit_protocol_method_selects_the_tests_that_may_run_it(tmp_path):
     files = {
         "lib/name.py": "class Name:\n    def __repr__(self):\n        return 'a'\n",
         "tests/test_it.py": (
@@ -145,8 +145,7 @@ def test_implicit_protocol_method_is_flagged(tmp_path):
         "tests/test_far.py": "def test_far(m):\n    __import__(m)\n",  # left out, may load it
     }
     res = _affected(tmp_path, files, "lib/name.py", "return 'a'", "return 'b'")
-    assert res["truncated"]
-    assert "implicitly" in res["incomplete_reason"]
+    assert "tests/test_far.py" in res["affected_tests"]
 
 
 def test_an_ordinary_edit_stays_complete(tmp_path):
@@ -171,7 +170,7 @@ def test_an_imported_name_exported_again_is_followed_to_its_importers(tmp_path):
     assert res["affected_tests"] == ["tests/a.test.js"]
 
 
-def test_go_stdlib_interface_method_with_only_a_guessed_caller_is_flagged(tmp_path):
+def test_go_stdlib_interface_method_with_only_a_guessed_caller_selects_its_package(tmp_path):
     files = {
         "go.mod": "module x\n",
         "e.go": (
@@ -189,8 +188,7 @@ def test_go_stdlib_interface_method_with_only_a_guessed_caller_is_flagged(tmp_pa
         "far_test.go": 'package x\n\nimport "testing"\n\nfunc TestFar(t *testing.T) {}\n',
     }
     res = _affected(tmp_path, files, "e.go", "return e.err", "return nil")
-    assert res["truncated"]
-    assert "no callers" in res["incomplete_reason"]
+    assert {"errors_test.go", "w_test.go"} <= {*res["affected_tests"]}  # `errors.Is` unwraps
 
 
 @pytest.mark.parametrize(
@@ -504,11 +502,13 @@ JAVA_TEST = (
          "go-harness", "cmake", "meson", "make", "make-variable", "cmake-variable", "cmake-folders",
          "cmake-sources", "cmake-target-sources"],
 )  # fmt: skip
-def test_code_a_test_runs_by_starting_the_program_is_flagged(tmp_path, files, edited):
+def test_code_a_test_runs_by_starting_the_program_selects_it_or_is_flagged(tmp_path, files, edited):
     result = _affected(tmp_path, files, edited, "x + 1", "x + 2")
-    assert result["affected_tests"] == []
-    assert result["truncated"]
-    assert "start programs" in result["incomplete_reason"]
+    # In Go and Python what loads the code that starts it can be told.
+    tests = [f for f in files if f.endswith(("_test.go", "test_cli.py"))]
+    assert result["affected_tests"] == tests
+    assert result["truncated"] is not bool(tests)
+    assert tests or "start programs" in result["incomplete_reason"]
 
 
 @pytest.mark.parametrize(

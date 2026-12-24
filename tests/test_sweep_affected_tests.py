@@ -1391,7 +1391,7 @@ def test_a_module_registry_is_not_credited_to_the_next_function(tmp_path):
     )
     assert "tests/test_cmd.py" in res["affected_tests"]
     assert "app/fmt.py::unrelated" not in res["impacted_callers"]
-    assert "module-level value" in res["incomplete_reason"]
+    assert "tests/test_far.py" in res["affected_tests"] and not res["truncated"]
 
 
 def test_a_constructor_does_not_walk_up_to_every_sibling_of_its_base(tmp_path):
@@ -1904,11 +1904,8 @@ def test_a_fastapi_annotated_alias_of_a_class_dependency_is_followed(tmp_path):
     assert _affected_in_checkout(tmp_path, files, "app/deps.py", 7) == {"tests/test_items.py"}
 
 
-def test_a_handler_with_code_callers_still_reaches_its_framework_tests_and_no_bystanders(
-    tmp_path,
-):
-    """A Celery task a CLI also calls is still queued by a view; a module importing only a
-    helper next to a route is no route registration."""
+def test_a_handler_with_code_callers_still_reaches_its_framework_tests(tmp_path):
+    """A Celery task a CLI also calls is still queued by a view, and by whatever else loads it."""
     files = {
         "proj/__init__.py": "",
         "proj/celery.py": "from celery import Celery\n\ncelery = Celery('p')\n",
@@ -1924,10 +1921,12 @@ def test_a_handler_with_code_callers_still_reaches_its_framework_tests_and_no_by
         "tests/test_cli.py": "from proj.cli import main\n\n\ndef test_c():\n    main()\n",
         "tests/test_api.py": "from proj.views import signup\n\n\ndef test_a():\n    signup(1)\n",
         "tests/test_m1.py": "from proj.m1 import f1\n\n\ndef test_m():\n    f1('A')\n",
+        "tests/test_apart.py": "def test_a():\n    assert 1\n",
     }
     assert _affected_in_checkout(tmp_path, files, "proj/tasks.py", 6) == {
         "tests/test_cli.py",
         "tests/test_api.py",
+        "tests/test_m1.py",
     }
 
 

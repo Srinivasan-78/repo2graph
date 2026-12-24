@@ -217,5 +217,6 @@ def test_only_code_holds_a_module_value(tmp_path: Path, holder: dict, flagged: b
         **holder,
     }
     result = _affected(tmp_path, files, {"config.go": func.replace("return 1", "return 2")})
-    assert ("module-level value" in result["incomplete_reason"]) is flagged, result
-    assert result["affected_tests"] == ["config_test.go"]
+    # A value may be read anywhere in the package.
+    assert result["affected_tests"] == ["config_test.go", "far_test.go"][: 1 + flagged]
+    assert not result["truncated"], result["incomplete_reason"]

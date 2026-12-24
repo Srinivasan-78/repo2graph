@@ -298,7 +298,7 @@ def _pytest_plugins(
             continue
         seen.add((name, folder))
         for mod in _module_files(name, files):
-            walk.config_loaded.add(mod)
+            walk.config_loaded[mod] = None
             src = _source(root, mod) or ""
             if "pytest_plugins" in src:
                 names, dynamic = _declared_plugins(src)
@@ -628,10 +628,11 @@ def _setup_files(
                         continue
                     matched = True
                     setups.add(found)
-                    walk.config_loaded.add(found)
+                    only = limits.get(c.rel, {}).get(found)
+                    walk.loaded_by_config(found, only)
                     if _loads_change(found, imports, changed, reached):
                         projects.add(base)
-                        scopes.append((base, limits.get(c.rel, {}).get(found)))
+                        scopes.append((base, only))
                 if not matched and local:  # else a package: `jest-extended/all`
                     unsure.append(c.rel)
     selected = False
@@ -1315,7 +1316,8 @@ def _referenced_files(
     }
     for rel in own:
         folder, exts, refs = _config_refs(rel, root, listed, own, rel in followed, mocha.get(rel))
-        walk.config_loaded |= refs
+        for f in refs:
+            walk.loaded_by_config(f, limits.get(rel, {}).get(f))
         if loaded := {f for f in refs if _loads_change(f, imports, changed, reached)}:
             hits.append((rel, folder, exts, loaded))
     for entry, folder in [*_angular_entries(own, root), *_cypress_entries(own, root)]:

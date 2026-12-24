@@ -742,7 +742,7 @@ Example JSON output:
 | `--affected-tests` | off | Output the minimal covering set of test files for the diff |
 | `--affected-tests-max-hops N` | `100` | Reverse-call hops to walk. If the walk is still expanding at the limit the result is marked incomplete rather than returned as if it were whole |
 | `--affected-tests-min-confidence F` | `0.0` | Drop `CALLS` edges below this confidence. `0.0` keeps every edge, which is the safe default; raising it narrows the run but can miss a test reached only through an ambiguous call |
-| `--affected-tests-follow-shadowed-builtins` | off | Keep `CALLS` edges into a symbol that shadows a builtin, in Python, JavaScript/TypeScript and Go (in other languages they are always followed). Off because the call almost always went to the builtin, and following them selects every test that calls e.g. `len()`; turn it on if your code really does define and call its own. Skipped edges are counted in `shadowed_builtin_skipped` and mark the result incomplete where one may lead to a test that was left out |
+| `--affected-tests-follow-shadowed-builtins` | off | Keep `CALLS` edges into a symbol that shadows a builtin, in Python, JavaScript/TypeScript and Go (in other languages they are always followed). Off because the call almost always went to the builtin, and following them selects every test that calls e.g. `len()`; turn it on if your code really does define and call its own. Skipped edges are counted in `shadowed_builtin_skipped`; the tests one may lead to are selected, or the result is marked incomplete where they cannot be told |
 | `--github-step-summary` | off | Append an executive blast-radius card to `$GITHUB_STEP_SUMMARY` |
 | `--format` | `text` | `text` or `json` |
 | `--include-confidence` | off | Also list edges whose only change is confidence |
@@ -807,11 +807,12 @@ deleted definitions carry their own reasons too):
 **A step the graph cannot follow counts only where it can cost a test.** An edited function may
 be held in a module-level value, registered with a framework, passed as a Go function value, run
 by Python as `__repr__`, injected as a fixture, or share a builtin's name. In Python, Go and
-JavaScript/TypeScript, such a step sets `truncated` only if a test that was left out may load both
-the edited file and the file the step is in. "May load" is read broadly: imports in any form,
-package `__init__.py` files, `conftest.py`, a runner's set-up files, module names in strings, and
-tests that start programs. A file whose imports cannot be told counts as loading everything. In
-other languages the step always sets `truncated`.
+JavaScript/TypeScript, such a step selects every test that may load both the edited file and the
+file the step is in, so the answer stays complete and holds some tests the edit does not touch.
+"May load" is read broadly: imports in any form, package `__init__.py` files, `conftest.py`, a
+runner's set-up files, module names in strings, and tests that start programs. A file whose
+imports cannot be told counts as loading everything. Where those tests cannot be named, and always
+in other languages, the step sets `truncated`.
 
 A change outside every symbol (a constant, an import) is a change to the whole
 module: every symbol in the file is treated as changed, and so is every symbol of
@@ -821,8 +822,8 @@ it like an `import`, and so is an import through a `paths` alias (`@/lib/x`) of 
 package's `tsconfig.json` or `jsconfig.json`, or the repository's root one, read through its
 `extends` and `references` chain and an Nx `tsconfig.base.json`. An alias still left unresolved is
 matched by path suffix, and the selection is flagged incomplete. An index of a subdirectory of the
-git repository reads the diff relative to that subdirectory. A reached `conftest.py` hook or helper (not a
-fixture) sets `truncated`: it can apply to every test under its directory.
+git repository reads the diff relative to that subdirectory. A reached
+`conftest.py` hook selects every test under its directory that may load the edited file.
 
 A call with more candidates than `--max-call-candidates` keeps edges to only
 some of them. When a changed method shares the name of such a capped call, the
@@ -838,8 +839,9 @@ explicitly *is* found (helpers under `tests/` are expanded, not treated as
 leaves); a test that only injects a fixture is not.
 
 What the walk can tell is that it is standing on the mechanism: if it reaches a
-`conftest.py` and a test that was left out may receive the fixture, `truncated` is set
-and `incomplete_reason` names fixture injection, so this failure is loud rather than silent. The conftest itself is listed in `conftests_reached` and kept
+`conftest.py`, the tests that may receive the fixture are selected. Where they cannot be told,
+`truncated` is set and `incomplete_reason` names fixture injection, so this failure is loud rather
+than silent. The conftest itself is listed in `conftests_reached` and kept
 **out** of `affected_tests` — pytest collects no test from a conftest, so
 handing one to a runner selects nothing, and `affected_tests` stays a list you
 can pipe straight to `pytest`. Under `--framework-edges`, repo2graph resolves

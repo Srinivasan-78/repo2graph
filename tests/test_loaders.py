@@ -166,10 +166,13 @@ GO = {
 
 
 @pytest.mark.parametrize(
-    ("extra", "flagged"),
+    ("extra", "doubtful"),
     [
-        ({}, False),
-        ({"name/far_test.go": GO["util/util_test.go"].replace("util", "name", 1)}, True),
+        ({}, []),
+        (
+            {"name/far_test.go": GO["util/util_test.go"].replace("util", "name", 1)},
+            ["name/far_test.go"],
+        ),
         (
             {
                 "util/util.go": (
@@ -177,7 +180,7 @@ GO = {
                     "func Twice(x int) string {\n\treturn fmt.Sprint(name.Name{})\n}\n"
                 )
             },
-            True,
+            ["util/util_test.go"],
         ),
         (
             {
@@ -186,18 +189,17 @@ GO = {
                     "func TestTwice(t *testing.T) {\n\t_ = exec.Command(bin).Run()\n}\n"
                 )
             },
-            True,
+            ["util/util_test.go"],
         ),
     ],
     ids="apart same-package importer subprocess".split(),
 )
-def test_go_interface_method_is_a_doubt_only_for_tests_of_code_that_loads_it(
-    tmp_path, extra, flagged
+def test_go_interface_method_selects_only_the_tests_of_code_that_loads_it(
+    tmp_path, extra, doubtful
 ):
     res = _affected(tmp_path, {**GO, **extra}, "name/name.go", 'return "a"', 'return "b"')
-    assert "name/name_test.go" in res["affected_tests"]
-    lost = {p for p in {**GO, **extra} if p.endswith("_test.go")} - {*res["affected_tests"]}
-    assert res["truncated"] is (flagged and bool(lost)), res
+    assert res["affected_tests"] == sorted(["name/name_test.go", *doubtful])
+    assert not res["truncated"], res["incomplete_reason"]
 
 
 @pytest.mark.parametrize(
@@ -233,7 +235,8 @@ def test_a_call_taken_for_a_builtin_is_a_doubt_only_where_it_can_be_ours(tmp_pat
         )
     res = _affected(tmp_path, {**files, **extra}, "shadow.py", "return 42", "return 43")
     assert res["shadowed_builtin_skipped"] == 3
-    assert ("shadowed builtin" in res["incomplete_reason"]) is flagged
+    assert ("tests/test_m0.py" in res["affected_tests"]) is flagged
+    assert not res["truncated"], res["incomplete_reason"]
 
 
 @pytest.mark.parametrize(
@@ -261,13 +264,13 @@ def test_a_fixture_is_a_doubt_only_for_tests_that_may_receive_it(tmp_path, far, 
     assert res["truncated"] is flagged or FAR in res["affected_tests"], res
 
 
-def test_an_index_whose_sources_cannot_be_read_keeps_the_warning(tmp_path):
+def test_an_index_whose_sources_cannot_be_read_selects_every_test_in_doubt(tmp_path):
     _py(tmp_path, {})
     index = Index(next(p.parent for p in tmp_path.rglob("agent")))
     res = find_affected_tests(
         index, repo_path=tmp_path / "gone", modified_spans={"lib/name.py": [(3, 3)]}
     )
-    assert "implicitly" in res["incomplete_reason"]
+    assert FAR in res["affected_tests"]
 
 
 @pytest.mark.parametrize(
@@ -339,4 +342,5 @@ def test_a_go_function_no_code_names_has_no_hidden_user(tmp_path, use, flagged):
     }
     res = _affected(tmp_path, files, "a.go", "return 1", "return 2")
     assert "a_test.go" in res["affected_tests"]
-    assert res["truncated"] is flagged, res
+    assert ("b_test.go" in res["affected_tests"]) is flagged, res
+    assert not res["truncated"], res["incomplete_reason"]

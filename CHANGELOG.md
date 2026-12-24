@@ -86,9 +86,11 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
-- `diff --affected-tests` marks its answer incomplete far less often. A step it cannot follow (a
-  function held in a value, a framework's handler, a fixture, a call named like a builtin) counts
-  only where a test that was left out may load that code. Python, Go and JavaScript/TypeScript.
+- `diff --affected-tests` seldom marks its answer incomplete in Python, Go and
+  JavaScript/TypeScript. At a step it cannot follow (a function held in a value, a framework's
+  handler, a fixture, a call named like a builtin, a test that starts a program) it selects the
+  tests that may load that code, where it asked for the full suite. Expect a longer list; it warns
+  only where those tests cannot be told.
 - `diff --affected-tests` selects a JavaScript or TypeScript test that calls a reached method only on
   an object it got from elsewhere (`builder.build().addError()`), with no import of its file.
 - `diff --affected-tests` no longer takes text for module-level code: a Go raw string or a JavaScript
@@ -124,6 +126,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 - Swift `import struct Core.Thing` (`class`, `enum`, `protocol`, ...) imports `Core`, not a module
   called `struct`.
 - `explain-path` reports a Git LFS pointer as `lfs_pointer`, as the build skips it, not as included.
+- `explain-path` in a folder without git agrees with the build on `vendor/`, `build/` and other
+  skipped folders: with `--include "*.py"` it said INCLUDED for files there that the build leaves out.
 - MCP `repo_map` checks the working tree once per call, not twice, and no longer repeats the
   stale note when it is sent an unknown argument.
 - An MCP server started with `--allow-foreign-index` says in its replies that freshness was not

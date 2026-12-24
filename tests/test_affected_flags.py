@@ -127,18 +127,19 @@ def test_a_program_start_is_still_seen(tmp_path, name, code):
 @pytest.mark.parametrize(
     "body, flagged",
     [
-        ('    """Not run through subprocess."""\n    assert helper() == 1\n', False),
-        ("    subprocess.run([sys.executable, 'app.py'])\n    assert helper() == 1\n", True),
+        ('    """Not run through subprocess."""\n    assert 1\n', False),
+        ("    subprocess.run(['app'])\n", True),
     ],
 )
-def test_program_reason_needs_a_real_call(tmp_path, body, flagged):
+def test_a_test_that_really_starts_a_program_is_selected(tmp_path, body, flagged):
     files = {
         "app.py": "def helper():\n    return 1\n\n\ndef main():\n    print(helper())\n",
-        "tests/test_app.py": f"from app import helper\n\n\ndef test_h():\n{body}",
+        "tests/test_app.py": "from app import helper\n\n\ndef test_h():\n    helper()\n",
+        "tests/test_run.py": f"def test_r():\n{body}",
     }
     res = _affected(tmp_path, files, "app.py", "return 1", "return 2")
-    assert res["affected_tests"] == ["tests/test_app.py"]
-    assert ("start programs" in res["incomplete_reason"]) is flagged
+    assert res["affected_tests"] == ["tests/test_app.py", "tests/test_run.py"][: 1 + flagged]
+    assert not res["truncated"], res["incomplete_reason"]
 
 
 # --- "calls were skipped as builtin names": only where the name is that language's builtin
@@ -166,15 +167,15 @@ def test_php_get_is_no_builtin(tmp_path):
     assert "builtin" not in res["incomplete_reason"]
 
 
-def test_python_get_is_still_skipped_and_said_so(tmp_path):
+def test_python_get_is_still_skipped_but_for_a_test_that_may_load_it(tmp_path):
     _, res = _twelve_getters(
         tmp_path,
         "py",
         "class S{i}:\n    def get(self):\n        return {i}\n",
         "def test_get(x):\n    x.get()\n",
     )
-    assert res["affected_tests"] == []
-    assert res["truncated"] and "builtin" in res["incomplete_reason"]
+    assert res["shadowed_builtin_skipped"] and not res["truncated"]
+    assert res["affected_tests"] == ["tests/test_far.py"]
 
 
 # --- a test that starts a script rests on what the script imports
@@ -212,7 +213,7 @@ def test_naming_a_script_without_starting_a_program_links_nothing(tmp_path):
     files = {
         "lib/cmd.js": "function help() {\n  return 1;\n}\nmodule.exports = { help };\n",
         "scripts/pm.js": "const { help } = require('../lib/cmd.js');\nhelp();\n",
-        "tests/read.test.js": "test('reads', () => read('../scripts/pm.js'));\n",
+        "tests/read.test.js": "const fs = require('fs');\ntest('reads', () => fs.readFileSync('scripts/pm.js'));\n",
     }
     res = _affected(tmp_path, files, "lib/cmd.js", "return 1", "return 2")
     assert res["affected_tests"] == []

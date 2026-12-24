@@ -31,7 +31,6 @@ from collections.abc import Callable, Iterable, Iterator
 from copy import copy
 from functools import cached_property, lru_cache, partial
 from inspect import signature
-from itertools import islice
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
@@ -4210,7 +4209,7 @@ class _TestWalk:
         self.pytest_relaxed = False  # set by `find_affected_tests`
         # For `Loaders`: the files a runner's configuration loads for every test, the documents
         # it runs as doc tests, and the test code that starts a program nothing here names.
-        self.config_loaded: set[str] = set()
+        self.config_loaded: dict[str, set[str] | None] = {}
         self.docs: set[str] = set()
         self.starts_unknown: set[str] = set()
         self.has_public_defs = {
@@ -4308,6 +4307,11 @@ class _TestWalk:
             or _runner_collects(path)
             or self._pytest_collects(path)
         )
+
+    def loaded_by_config(self, path: str, only: set[str] | None) -> None:
+        """Note that a runner's configuration loads `path`, for the tests `only` or for all."""
+        before = self.config_loaded.get(path, set())
+        self.config_loaded[path] = None if before is None or only is None else before | only
 
     def record_test_path(self, path: str) -> None:
         base = path.rpartition("/")[2]
@@ -4538,9 +4542,10 @@ class _TestWalk:
             for src in callers
         )
 
-    def skipped_lost(self, loaders: Loaders, max_hops: int) -> bool:
-        """Whether a call taken for a builtin's may have cost a test: following those calls
-        reaches one left out, or code the walk cannot see the users of."""
+    def skipped_tests(self, loaders: Loaders, max_hops: int) -> frozenset[str] | None:
+        """The tests a call taken for a builtin's may have cost: those left out that following
+        such calls reaches, or that may load code whose users the walk cannot see. None where
+        they cannot be told."""
         trial = copy(self)
         for name, value in vars(self).items():
             if isinstance(value, (set, list)):
@@ -4556,7 +4561,8 @@ class _TestWalk:
             if n.startswith("sym:") and not self._has_code_caller(n)
         }
         blind = {p for p in blind if not self._test_like(p)} | (trial.conftests - self.conftests)
-        return loaders.left_out(trial.tests) or loaders.missed(blind)
+        lost = loaders.missing(blind)
+        return None if lost is None or loaders.left is None else lost | trial.tests & loaders.left
 
     def _note_constructed(self, nid: str, frontier: list[str]) -> None:
         """A reached `Foo.Foo` is run by whoever calls `Foo`: no call edge names it."""
@@ -5503,8 +5509,8 @@ def _starts_program(root: Any, path: str) -> bool:
     return bool(rx.search(text)) and bool(rx.search(_without_comments(lang, text)))
 
 
-def _program_reasons(index: Any, walk: _TestWalk, reached: set[str], root: Any) -> list[str]:
-    """A test that starts the built program runs `main`, and no edge says so."""
+def _program_doubts(index: Any, walk: _TestWalk, reached: set[str], root: Any) -> list[_Doubt]:
+    """A test that starts the built program runs `main`, and no edge says so: what starts one."""
     scripts = "\n".join(_source(root, f) or "" for f in ("pyproject.toml", "setup.cfg", "setup.py"))
     mains = []
     for nid in sorted(reached):
@@ -5539,13 +5545,14 @@ def _program_reasons(index: Any, walk: _TestWalk, reached: set[str], root: Any) 
         helpers = _reachable(uses, tests) - _reachable(uses, main_files) - tests
         yield from (f for f in sorted(helpers) if _starts_program(root, f))
 
-    if not (shown := list(dict.fromkeys(islice(evidence(), 5)))):
+    if not (starters := list(dict.fromkeys(evidence()))):
         return []
-    return [
+    note = (
         f"the change reaches a program's entry point ({', '.join(_format_sym(n) for n in mains[:5])}), "
-        f"and tests here start programs ({', '.join(shown)}); a test that runs the built program has "
-        "no edge to its code"
-    ]
+        f"and tests here start programs ({', '.join(starters[:5])}); a test that runs the built "
+        "program has no edge to its code"
+    )
+    return [(note, set(starters))]
 
 
 def _file_of(nid: Any) -> str:
@@ -6250,7 +6257,7 @@ def find_affected_tests(
         served = _fixture_users(walk, walk.conftests)
         doubts += [(note, served) for note in notes]
     doubts += _uncalled_doubts(index, walk)
-    reasons += _program_reasons(index, walk, walk.impacted | set(modified_sym_ids), root)
+    programs = _program_doubts(index, walk, walk.impacted | set(modified_sym_ids), root)
     reasons += _ruby_reasons(spans, walk)
     reasons += _lua_reasons(spans)
     reasons += url_reasons
@@ -6272,12 +6279,18 @@ def find_affected_tests(
     # Last, as it asks which tests are still left out.
     loaders = Loaders(walk, spans)
     walk.tests |= loaders.callers()
-    reasons += [note for note, files in doubts if loaders.missed(files)]
-    if walk.unreached(walk.skipped_from) and walk.skipped_lost(loaders, max_hops):
-        reasons.append(
+    lost = [(note, loaders.missing(files)) for note, files in doubts]
+    # A helper that starts a program, and that no test seems to load, is still a doubt.
+    lost += [(note, loaders.loading(frozenset(files)) or None) for note, files in programs]
+    if walk.unreached(walk.skipped_from):
+        note = (
             f"{walk.shadowed_builtin_skipped} CALLS edge(s) were skipped as calls to a "
             "shadowed builtin or a builtin container method, which is a heuristic"
         )
+        lost.append((note, walk.skipped_tests(loaders, max_hops)))
+    # The tests a doubt may have cost are cheaper to run than the full suite a reason asks for.
+    reasons += [note for note, tests in lost if tests is None]
+    walk.tests |= frozenset().union(*(tests or () for _, tests in lost))
     reasons = reasons or _unlinked_reasons(index, walk)
     return {
         "modified_symbols": sorted({_format_sym(nid) for nid in modified_sym_ids}),

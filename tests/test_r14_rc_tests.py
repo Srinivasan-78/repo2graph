@@ -54,8 +54,8 @@ def test_a_commonjs_export_is_no_module_level_value(tmp_path, export, flagged) -
         "src/far.test.js": "test('far', () => require(process.env.LIB));\n",
     }
     res = _affected(tmp_path, files, "src/math.js", "a + b", "a - b")
-    assert res["affected_tests"] == ["src/math.test.js"]
-    assert ("module-level value" in res["incomplete_reason"]) is flagged, res
+    assert ("src/far.test.js" in res["affected_tests"]) is flagged, res
+    assert "src/math.test.js" in res["affected_tests"] and not res["truncated"]
 
 
 GO_T = """package {pkg}
