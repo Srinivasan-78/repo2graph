@@ -118,6 +118,9 @@ makes keeping it current a release-blocking step rather than a good intention.
   Spring XML. Shell profile files, `.ksh` scripts and unquoted bash arrays follow the shell rules.
   Also covered: a wrapped `else`, the end of a Rust method chain, Rust and Ruby getters, associative
   bash arrays, and a value joined to a shell variable. Command flags in a token array stay visible.
+- The literal a Rust `unwrap_or_else` block returns is redacted when the block logs or comments first.
+- A CRLF file with a long method chain after a secret-named assignment, or a run of spaces after
+  PowerShell `ConvertTo-SecureString`, no longer stalls the secret scan.
 - Many more secrets are redacted: in config, data and document files, read by their format (keys
   anywhere on a line, YAML blocks and lists, XML and plist elements, tables, SQL, Terraform,
   Kubernetes, CI files, notebooks); on command lines (`curl -u`, `mysql -p`, `docker login`,
