@@ -135,7 +135,7 @@ CPP_HEADER_HINTS = (
 )
 # A header can be C++ by its base classes or virtual members alone.
 _CPP_HEADER_RE = re.compile(
-    rb"^[ \t]*(?:struct[ \t]+\w+[ \t]*(?:final[ \t]*)?:[^:;{}]*\{|virtual\b[^;{}()\n]*\(|~\w+[ \t]*\()",
+    rb"^[ \t]*(?:struct[ \t]+(?:[A-Z][A-Z0-9_]+[ \t]+)?\w+[ \t]*(?:final[ \t]*)?:[^:;{}]*\{|virtual\b[^;{}()\n]*\(|~\w+[ \t]*\()",
     re.M,
 )
 
@@ -2749,30 +2749,37 @@ def _damage(tree: Tree) -> int:
 
 
 _C_TYPE_MACRO_RE = re.compile(
-    rb"\b(?:class|struct|union|enum)[ \t]+([A-Z][A-Z0-9_]+)(?=[ \t]+[A-Za-z_])"
+    rb"\b(?:class|struct|union)[ \t]+([A-Z][A-Z0-9_]+)(?=[ \t]+[A-Za-z_])"
 )
+
+
+#: The name and the start of the base list, after the macro of `class API Foo : public Base`.
+_C_BASES_RE = re.compile(rb"[ \t]+\w+[ \t]*(?:final[ \t]*)?:(?!:)")
 
 
 def _without_type_macros(tree: Tree, source: bytes) -> bytes:
     """`source` with the macro of `struct LIB_EXPORT Options {` blanked: that is read as a
-    function called `Options` with no parameter list, often without a parse error. A variable,
+    function called `Options` with no parameter list, often without a parse error, and
+    `class API Foo : ns::Base {` as a variable after an error. A variable,
     `struct timeval tv{..}`, is read as one."""
     at = [m.start(1) for m in _C_TYPE_MACRO_RE.finditer(source)]
     out, stack = bytearray(source), [tree.root_node] if at else []
     while stack:
         n = stack.pop()
         kind, name = n.child_by_field_name("type"), n.child_by_field_name("declarator")
+        macro = kind.child_by_field_name("name") if kind is not None else None
         if (
-            n.type == "function_definition"
+            kind is not None
             and name is not None
-            and name.type == "identifier"
-            and kind is not None
-            and (macro := kind.child_by_field_name("name")) is not None
+            and macro is not None
             and _C_TYPE_MACRO_RE.match(source, kind.start_byte)
-        ):
-            out[macro.start_byte : macro.end_byte] = _blank(
-                source[macro.start_byte : macro.end_byte]
+            and (
+                b"(" not in source[name.start_byte : name.end_byte]
+                if n.type == "function_definition"
+                else n.type == "declaration" and _C_BASES_RE.match(source, macro.end_byte)
             )
+        ):
+            out[macro.start_byte : macro.end_byte] = b" " * (macro.end_byte - macro.start_byte)
         stack += (
             c for c in n.children if bisect_left(at, c.start_byte) < bisect_left(at, c.end_byte)
         )

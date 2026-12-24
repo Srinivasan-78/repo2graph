@@ -488,9 +488,19 @@ JAVA_TEST = (
           "test('cli', exe, args: ['1'])\n"}, "src/main.c"),
         ({"src/main.c": C_MAIN, "Makefile": "app: src/main.c\n\tcc -o app src/main.c\n\n"
           "check: app\n\t./app 1 | diff - expected\n"}, "src/main.c"),
+        ({"src/main.c": C_MAIN, "Makefile": "check: app\n\t$(BIN)/app 1 | diff - expected\n"}, "src/main.c"),
+        ({"src/main.c": C_MAIN, "CMakeLists.txt": "project(app)\nadd_executable(${PROJECT_NAME} src/main.c)\n"
+          "add_test(NAME cli COMMAND ${PROJECT_NAME})\n"}, "src/main.c"),
+        ({"src/main.c": C_MAIN, "src/CMakeLists.txt": "add_executable(app main.c)\n",
+          "test/CMakeLists.txt": "add_test(NAME cli COMMAND app 1)\n"}, "src/main.c"),
+        ({"src/main.c": C_MAIN, "CMakeLists.txt": "set(SRCS src/main.c)\n"
+          "add_executable(app ${SRCS} src/version.c)\nadd_test(NAME cli COMMAND app)\n"}, "src/main.c"),
+        ({"src/main.c": C_MAIN, "CMakeLists.txt": "add_executable(app src/version.c)\n"
+          "target_sources(app PRIVATE src/main.c)\nadd_test(NAME cli COMMAND app)\n"}, "src/main.c"),
     ],
     ids=["rust", "go", "go-testutil", "shell", "java", "python-script", "python-package-script",
-         "go-harness", "cmake", "meson", "make"],
+         "go-harness", "cmake", "meson", "make", "make-variable", "cmake-variable", "cmake-folders",
+         "cmake-sources", "cmake-target-sources"],
 )  # fmt: skip
 def test_code_a_test_runs_by_starting_the_program_is_flagged(tmp_path, files, edited):
     result = _affected(tmp_path, files, edited, "x + 1", "x + 2")

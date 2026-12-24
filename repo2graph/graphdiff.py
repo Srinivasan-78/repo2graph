@@ -2213,8 +2213,9 @@ def _value_ref(
         return re.compile(r"(?:[(,=\[{:]|\breturn|\bto)[ \t]*" + ref + r"[ \t]*(?=[,)\]};]|$)")
     if path.endswith(".swift") and kind == "function":
         ref = rf"(?<![\w$.:]){re.escape(name)}\b"  # `xs.map(price)`; `item.price` is a property
-    address = r"&?" if path.endswith(_C_EXTS) else ""  # `Schedule(&Foo::Run, this)`
-    return re.compile(r"(?:[(,=\[{:]|\breturn)[ \t]*" + address + ref + r"[ \t]*(?=[,)\]};]|$)")
+    if path.endswith(_C_EXTS):  # `Schedule(&Foo::Run, this)`, `{Conv<int>, Conv<char>}`
+        ref = rf"&?{ref}(?:{_C_TEMPLATE})?"
+    return re.compile(r"(?:[(,=\[{:]|\breturn)[ \t]*" + ref + r"[ \t]*(?=[,)\]};]|$)")
 
 
 #: Methods the language or its standard library runs with no call naming them: duck-typed
@@ -2245,12 +2246,17 @@ _TYPE_USE = {
 #: Where `_TYPE_USE` is more than building the type.
 _NAMED_USE_EXTS = (".scala", ".sc", ".swift", ".php")
 _TARGET_TYPED_NEW_RE = re.compile(r"\bnew\s*\(")
+_C_LANGS = ("c", "cpp", "objc")
 _C_EXTS = (".c", ".cc", ".cpp", ".cxx", ".m", ".mm", ".h", ".hh", ".hpp", ".hxx")
+#: `<int, Vec<int>>`
+_C_TEMPLATE = r"<[^<>;(){}]*(?:<[^<>;(){}]*>[^<>;(){}]*)*>"
 _C_ALIAS_RE = re.compile(
     r"\btypedef\s([^;{}]{0,400}?)(\w+)\s*;|\busing\s+(\w+)\s*=([^;{}]{0,400});"
 )
 _C_DEFINE_RE = re.compile(r"(?m)^[ \t]*#[ \t]*define[ \t]+\w+(\([^()\n]*\))?((?:\\\r?\n|[^\n])*)")
-_C_NO_CODE_RE = re.compile(r'"(?:\\.|[^"\\\n])*"|//[^\n]*|/\*(?:[^*]|\*(?!/))*')
+_C_NO_CODE_RE = re.compile(
+    r'"(?:\\.|[^"\\\n])*"?|\'(?:\\.|[^\'\\\n])\'|//[^\n]*|/\*(?:[^*]|\*(?!/))*'
+)
 _SPAN_EXTS = (*_C_EXTS, ".cs", ".java", ".kt", ".kts", ".scala", ".sc", ".swift", ".php", ".rs")
 _C_HEADER_EXTS = (".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp")
 _CONSTRUCTORS = frozenset({"__init__", "__new__", "__post_init__", "constructor"})
@@ -2591,7 +2597,7 @@ def _rust_module(path: str) -> str:
 
 def _lines_with(text: str, names: tuple[str, ...]) -> Iterator[str]:
     """The lines of `text` holding one of `names`. Splitting every text took most of the walk."""
-    at = {n: text.find(n) for n in names}  # the next place of each name
+    at = {n: text.find(n) for n in names if n}  # the next place of each name
     while found := [i for i in at.values() if i >= 0]:
         first = min(found)
         end = text.find("\n", first)
@@ -2649,7 +2655,7 @@ def _value_users(
             continue
         scope = _value_scope(index, walk, by_path, path)
         scope |= walk.declared_scope(path, name)
-        bare = walk.static_uses(node)
+        bare = walk.bare_uses(node)
         # Code only: a CHANGELOG naming the function holds no value.
         readers = scope | _rust_crate_files(by_path, path)
         for f in sorted(x for x in readers if _is_code_file(index, x)):
@@ -2710,8 +2716,7 @@ def _value_users(
             code = walk.module_code(root, f)
             if not any(x in code for x in names):
                 continue
-            if f.endswith(".go"):  # `type Shape interface{ Area() float64 }` declares, never calls
-                code = re.sub(r"\binterface\s*\{[^{}]*\}", "interface{}", code)
+            code = _without_declarations(code, f, names)
             regexes = [*rxs, _call_re([*names], in_c=f.endswith(_C_EXTS))]
             hits = (_value_line(r, code, names) for r in regexes)
             if (ln := next(filter(None, hits), None)) is not None:
@@ -2998,13 +3003,27 @@ def _imports_module(root: Any, importer: str, path: str) -> bool:
 
 
 def _call_re(names: list[str], in_c: bool = False) -> re.Pattern[str]:
-    """A call of any of `names`, bare or through a module: `load_flags()`, `app.cfg.load()`.
-    `in_c`: not a prototype, `int work(int x);`, whose name follows a type."""
+    """A call of any of `names`, bare or through a module: `load_flags()`, `app.cfg.load()`;
+    in C, through anything: `reg.add(1)`, `Reg::get().add(1)`, `conv<int>(1)`."""
     alt = "|".join(map(re.escape, names))
-    if in_c:  # `= work(1)`, `{"a", work(1)}`, `g(work(1))`, a line starting with it
-        before = r"(?:=[^;=]*|^[ \t]+|[^\w\s*&>~$.:][ \t]*)(?<![\w$.])(?:\w+::)*"
-        return re.compile(rf"{before}(?:{alt})[ \t]*\(")
+    if in_c:
+        return re.compile(rf"(?<![\w$])(?:{alt})(?:{_C_TEMPLATE})?[ \t]*\(")
     return re.compile(rf"(?<![\w$.])(?:[A-Za-z_$][\w$]*\.)*(?:{alt})[ \t]*\(")
+
+
+def _without_declarations(code: str, path: str, names: tuple[str, ...]) -> str:
+    """Module `code` without what declares one of `names` and reads as a call: a Go
+    interface, a C or C++ prototype. That has only a type before the name
+    (`static int work(int x);`) or nothing, not even an indent (`int` on the line above). A
+    literal argument makes it a call: `base * work(1)`."""
+    if path.endswith(".go"):  # `type Shape interface{ Area() float64 }`
+        return re.sub(r"\binterface\s*\{[^{}]*\}", "interface{}", code)
+    if not path.endswith(_C_EXTS):
+        return code
+    alt = "|".join(map(re.escape, names))
+    typed = rf"[ \t]*(?!(?:return|else|throw|do|co_\w+)\b)[\w:]+(?:{_C_TEMPLATE})?[\s*&]"
+    typed += rf"(?:[\w\s:*&\[\]]|{_C_TEMPLATE})*?(?<![\w$])"
+    return re.sub(rf"(?m)^(?:{typed}|(?:\w+::)*)(?:{alt})[ \t]*\((?![ \t]*[\d\"'])", "", code)
 
 
 def _dependency_users(
@@ -4075,18 +4094,18 @@ class _TestWalk:
         headers = [h for h in self._included(path) if self.names_in(h, (name,))]
         return {f for h in headers for f in self._includers(h)}
 
-    def static_uses(self, node: Record) -> list[re.Pattern[str]]:
-        """How a value use of a C++ method declared `static` reads in its own class:
-        `Schedule(Work, this)`."""
+    def bare_uses(self, node: Record) -> list[re.Pattern[str]]:
+        """How a value use of C++ function `Foo::work` reads without the `Foo::`: in its own
+        class when it is `static` (`Schedule(work, this)`), or in its namespace."""
         path, name = self._path_of(str(node.get("id") or "")), str(node.get("name") or "")
-        if "." not in str(node.get("qualname") or "") or not path.endswith(_C_EXTS) or not name:
+        owner = str(node.get("qualname") or "").rpartition(".")[0].rpartition(".")[2]
+        if not owner or not name or not path.endswith(_C_EXTS):
             return []
-        rx = re.compile(rf"\bstatic\b[^;{{}}()]*\b{re.escape(name)}\s*\(")
-        if not any(
-            rx.search(ln)
+        rx = re.compile(rf"\bstatic\b[^;{{}}()]{{0,200}}\b{re.escape(name)}\s*\(")
+        if self._cpp_classes(path, owner) and not any(
+            rx.search(_source(self.root, f) or "")
             for f in (path, *self._included(path))
             if self.names_in(f, (name,))
-            for ln in _lines_with(_source(self.root, f) or "", (name,))
         ):
             return []
         return _named_uses({**node, "kind": "function", "signature": ""}, (name,))
@@ -4594,29 +4613,50 @@ _SCRIPT_EXTS = (".sh", ".bash", ".bats", ".ps1", ".bat", ".cmd")
 #: What a CMake or Meson test runs, and the programs those build: (name, sources).
 _BUILD_TEST_RE = re.compile(r"\b(?:add_test|test)\s*\(([^()]*)\)", re.I)
 _BUILD_PROGRAM_RE = re.compile(
-    r"\badd_executable\s*\(\s*([\w.+-]+)([^()]*)\)|\b(\w+)\s*=\s*executable\s*\(([^()]*)\)", re.I
+    r"\b(?:add_executable|target_sources)\s*\(\s*\"?([^\s\"()]+)(?![^\s\"()])([^()]*)\)"
+    r"|\b(\w+)\s*=\s*executable\s*\(([^()]*)\)",
+    re.I,
 )
-#: `check: app` then `./app < in | diff - out`, in a Makefile.
+#: `check: app` then `./app < in | diff - out`, in a Makefile, and the programs that runs.
 _MAKE_TEST_RE = re.compile(r"(?m)^(?:test|check)[\w.-]*[ \t]*:[^\n]*((?:\n\t[^\n]*)*)")
+_MAKE_RUN_RE = re.compile(
+    r"(?<![\w.)}])(?:\./|\$[({]\w+[)}]/)([\w./-]+)|\n\t[@-]?\$[({](\w*(?:PROG|BIN|EXE|APP|TARGET)\w*)[)}]"
+)
 
 
-def _build_file_runs(root: Any, path: str, mains: set[str]) -> bool:
-    """Whether the tests in build file `path` run a program with its `main` in one of `mains`."""
-    base, text = path.rpartition("/")[2].lower(), _source(root, path) or ""
-    if base in ("makefile", "gnumakefile") or base.endswith(".mk"):
-        runs = " ".join(_MAKE_TEST_RE.findall(text))
-        return any(
-            not _TEST_SUPPORT_RE.search(p) for p in re.findall(r"(?<![\w.])\./([\w./-]+)", runs)
-        )
-    if base not in ("cmakelists.txt", "meson.build") and not base.endswith(".cmake"):
-        return False
-    tested = set(re.findall(r"[\w.+-]+", " ".join(_BUILD_TEST_RE.findall(text))))
-    for cmake, sources, meson, more in _BUILD_PROGRAM_RE.findall(text):
-        if (cmake or meson) in tested and not _TEST_SUPPORT_RE.search(cmake or meson):
-            files = set(re.findall(r"[\w.+-]+\.(?:c|cc|cpp|cxx|m|mm)\b", sources + more))
-            if not files or files & mains:  # none: they are in a variable
-                return True
-    return False
+def _build_tests(root: Any, files: list[str], mains: set[str]) -> list[str]:
+    """The build files whose tests run a program with its `main` in one of `mains`. A name in
+    a variable may be any program."""
+    found, cmake = [], []
+    for f in files:
+        base = f.rpartition("/")[2].lower()
+        if base in ("makefile", "gnumakefile") or base.endswith(".mk"):
+            for recipe in _MAKE_TEST_RE.findall(_source(root, f) or ""):
+                if any(
+                    not _TEST_SUPPORT_RE.search(a or b) for a, b in _MAKE_RUN_RE.findall(recipe)
+                ):
+                    found.append(f)
+        elif base in ("cmakelists.txt", "meson.build") or base.endswith(".cmake"):
+            cmake.append(f)
+    tested: dict[str, str] = {}  # a word of a test's command -> its build file
+    programs: dict[str, list[str]] = defaultdict(list)  # name -> sources, not of the tests
+    names: set[str] = set()
+    for f in cmake:
+        text = _source(root, f) or ""
+        for command in _BUILD_TEST_RE.findall(text):
+            tested.update((w, f) for w in re.findall(r"\$\{\w+\}|[\w.+-]+", command))
+        for name, sources, meson, more in _BUILD_PROGRAM_RE.findall(text):
+            names.add(name or meson)
+            if not _TEST_SUPPORT_RE.search(f"{f} {name}{meson}"):
+                programs[name or meson].append(sources + more)
+    unknown = [w for w in tested if w[0] == "$" and w not in names and w[:8] != "${CMAKE_"]
+    for name, parts in programs.items():
+        run = [w for w in tested if w == name or name[0] == "$"] or unknown
+        sources = " ".join(parts)
+        files_built = set(re.findall(r"[\w.+-]+\.(?:c|cc|cpp|cxx|m|mm)\b", sources))
+        if run and (files_built & mains or not files_built or "$" in sources):
+            found.append(tested[run[0]])
+    return found
 
 
 def _program_reasons(index: Any, walk: _TestWalk, reached: set[str], root: Any) -> list[str]:
@@ -4643,8 +4683,7 @@ def _program_reasons(index: Any, walk: _TestWalk, reached: set[str], root: Any) 
     def evidence() -> Iterator[str]:
         tests = {f for f in files if walk._test_like(f)}
         yield from (f for f in files if (f in tests or _TEST_SUPPORT_RE.search(f)) and starts(f))
-        names = {f.rpartition("/")[2] for f in main_files}
-        yield from (f for f in files if _build_file_runs(root, f, names))
+        yield from _build_tests(root, files, {f.rpartition("/")[2] for f in main_files})
         # A helper of the tests that the program itself does not use: `harness/run.go`.
         uses: dict[str, set[str]] = defaultdict(set)
         for e in index.edges:
@@ -4653,7 +4692,7 @@ def _program_reasons(index: Any, walk: _TestWalk, reached: set[str], root: Any) 
         helpers = _reachable(uses, tests) - _reachable(uses, main_files) - tests
         yield from (f for f in sorted(helpers) if starts(f))
 
-    if not (shown := list(islice(dict.fromkeys(evidence()), 5))):
+    if not (shown := list(dict.fromkeys(islice(evidence(), 5)))):
         return []
     return [
         f"the change reaches a program's entry point ({', '.join(_format_sym(n) for n in mains[:5])}), "
@@ -4678,14 +4717,15 @@ def _reachable(graph: dict[str, set[str]], start: set[str]) -> set[str]:
 def _named_by(index: Any, walk: _TestWalk, node: Record, words: tuple[str, ...]) -> str | None:
     """The code outside the walk that names one of `words` (`node`, its class), if any does."""
     rx = re.compile(r"\b(?:" + "|".join(map(re.escape, words)) + r")\b")
-    nid, name, lang = str(node["id"]), str(node["name"]), node.get("lang")
+    nid, name = str(node["id"]), str(node["name"])
+    in_c = node.get("lang") in _C_LANGS
+    langs = _C_LANGS if in_c else (node.get("lang"),)
+    exts = _C_EXTS if in_c else (Path(walk._path_of(nid)).suffix,)
     first, last = node.get("start_line") or 0, node.get("end_line") or 0
-    uses = [
-        _call_re([name], in_c=lang in ("c", "cpp", "objc")),
-        _value_ref_re(node, local=True),
-    ]
+    uses = [_call_re([name], in_c=in_c), _value_ref_re(node, local=True), *walk.bare_uses(node)]
 
     def used_in(code: str) -> bool:
+        code = _without_declarations(code, walk._path_of(nid), (name,))
         return any(_value_line(r, code, (name,)) for r in uses if r)
 
     for f, chunks in walk.by_path.items():
@@ -4694,7 +4734,7 @@ def _named_by(index: Any, walk: _TestWalk, node: Record, words: tuple[str, ...])
         for c in chunks:
             user = str(c.get("node_id") or "")
             holder = index.store.node(user) or {}
-            if user[:4] != "sym:" or user in walk.visited or holder.get("lang") != lang:
+            if user[:4] != "sym:" or user in walk.visited or holder.get("lang") not in langs:
                 continue
             if holder.get("kind") in ("namespace", "module"):
                 continue  # what is in it has its own chunk, or is module code
@@ -4706,7 +4746,7 @@ def _named_by(index: Any, walk: _TestWalk, node: Record, words: tuple[str, ...])
                     return _format_sym(user)
             elif rx.search(text):
                 return _format_sym(user)
-        if _is_code_file(index, f) and used_in(walk.module_code(walk.root, f)):
+        if f.endswith(exts) and used_in(walk.module_code(walk.root, f)):
             return f
     return None
 
@@ -4735,7 +4775,7 @@ def _unlinked_reasons(index: Any, walk: _TestWalk) -> list[str]:
             or walk._test_like(walk._path_of(nid))
         ):
             continue
-        in_c, plain = lang in ("c", "cpp"), re.fullmatch(r"\w+", name) is not None
+        in_c, plain = lang in _C_LANGS, re.fullmatch(r"\w+", name) is not None
         # Not a namespace: `leveldb.operator!=` is a free function.
         owners = walk._definitions(nid.rpartition(".")[0], lang, 1)
         cls = next(filter(walk._is_class, owners), "")

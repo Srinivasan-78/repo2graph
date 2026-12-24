@@ -806,6 +806,13 @@ def _cpp(use: str, header: str, definition: str) -> dict[str, str]:
             '#include "run.h"\n#include "foo.h"\n\nint Run() {\n  return CHECKED(1);\n}\n',
             "in a #define",
         ),
+        (  # The code between two quote characters is no string.
+            "#pragma once\nint Helper(int x);\n"
+            "#define CHECKED(x) ((x) == '\"' ? Helper(x) : (x) == '\"')\n",
+            '#include "foo.h"\n\nint Helper(int x) {\n  return x; // OLD\n}\n',
+            '#include "run.h"\n#include "foo.h"\n\nint Run() {\n  return CHECKED(1);\n}\n',
+            "in a #define",
+        ),
         (
             "#pragma once\nstruct Foo {\n  int v;\n};\nbool operator==(const Foo& a, const Foo& b);\n",
             '#include "foo.h"\n\nbool operator==(const Foo& a, const Foo& b) {\n'
@@ -822,7 +829,7 @@ def _cpp(use: str, header: str, definition: str) -> dict[str, str]:
             "module-level value (src/run.cc)",
         ),
     ],
-    ids=["macro", "free-operator", "table"],
+    ids=["macro", "macro-quotes", "free-operator", "table"],
 )
 def test_code_run_in_a_way_the_graph_cannot_follow_is_flagged(
     tmp_path, header, definition, use, said
@@ -885,8 +892,26 @@ def _in_namespace(files: dict[str, str]) -> dict[str, str]:
         "static Box g(Work(1));\n",
         "static Box g{Work(1)};\n",
         'static const struct Cmd {\n  const char* n;\n  int (*f)(int);\n} kCmds[] = {{"a", Work}};\n',
+        "static const int kId = g_reg.Work(1);\n",
+        "static const int kId = Registry::Get().Work(1);\n",
+        "static const int kValue = [] {\n  return Work(1);\n}();\n",
+        "static const int kValue = Work<int>(1);\n",
+        "static const Fn kTable[] = {Work<int>, Work<char>};\n",
+        "static const int kValue =\n    kBase * Work(1);\n",
     ],
-    ids=["table", "next-line", "parentheses", "braces", "after-type"],
+    ids=[
+        "table",
+        "next-line",
+        "parentheses",
+        "braces",
+        "after-type",
+        "method",
+        "getter",
+        "lambda",
+        "template-call",
+        "template-table",
+        "product",
+    ],
 )
 def test_a_c_value_built_at_load_time_is_followed(tmp_path, use):
     files = _work(use + "\nint Run() {\n  return 1;\n}\n")
@@ -901,16 +926,21 @@ def test_a_c_prototype_is_no_use(tmp_path):
     assert not result["truncated"], result["incomplete_reason"]
 
 
+@pytest.mark.parametrize("qualified", [False, True])
 @pytest.mark.parametrize("argument", ["Work", "&Work", "app::Work"])
-def test_a_function_of_a_cpp_namespace_is_followed_as_a_value(tmp_path, argument):
+def test_a_function_of_a_cpp_namespace_is_followed_as_a_value(tmp_path, argument, qualified):
     use = f"int Apply(int (*f)(int));\n\nint Run() {{\n  return Apply({argument});\n}}\n"
     files = _in_namespace(_work(use))
+    if qualified:  # `int app::Work(int x) {`, outside `namespace app`
+        files["src/foo.cc"] = WORK["src/foo.cc"].replace("Work(", "app::Work(")
     result = _affected(tmp_path, files, "src/foo.cc", "// OLD", "// NEW")
     assert result["affected_tests"] == ["tests/other_test.cc", "tests/run_test.cc"]
 
 
-def test_a_static_method_named_bare_in_its_class_is_followed(tmp_path):
+@pytest.mark.parametrize("static", ["static ", "static\n      "])
+def test_a_static_method_named_bare_in_its_class_is_followed(tmp_path, static):
     header = FOO_DTOR.replace("  void Tick();\n", "  static int Start();\n")
+    header = header.replace("static void", static + "void")
     definition = (
         '#include "foo.h"\n\nvoid Schedule(void (*f)(void*), void* p);\n\n'
         "void Foo::Work(void* p) {\n  *(int*)p = 1; // OLD\n}\n\n"
@@ -986,7 +1016,9 @@ def test_a_word_of_a_macro_that_is_no_code_does_not_flag(tmp_path, header):
 def test_an_uncalled_function_is_not_flagged_for_its_own_namespace(tmp_path):
     files = _work("int Run() {\n  return Work(1);\n}\n")
     files["src/entry.cc"] = '#include "foo.h"\n\nint Entry() {\n  return Work(3);\n}\n'
-    result = _affected(tmp_path, _in_namespace(files), "src/foo.cc", "// OLD", "// NEW")
+    files = _in_namespace(files)
+    files["scripts/release.py"] = 'status = Entry("make")\n'  # another `Entry`
+    result = _affected(tmp_path, files, "src/foo.cc", "// OLD", "// NEW")
     assert result["affected_tests"] == ["tests/other_test.cc", "tests/run_test.cc"]
     assert not result["truncated"], result["incomplete_reason"]
 
@@ -1031,6 +1063,9 @@ def test_only_starting_a_program_counts_as_starting_one(line, starts):
         ("class LIB_EXPORT Foo {\n public:\n  int v;\n};\n", "class"),
         ("class LIB_EXPORT Foo : public Base {\n public:\n  int v;\n};\n", "class"),
         ("struct FOO final {\n  int v;\n};\n", "struct"),
+        ("class API Foo : public Base {};\n", "class"),
+        ("class API Foo : public ns::Base, public Other {\n  int v;\n};\n", "class"),
+        ("struct API Foo : Base<int> {\n  int v;\n};\n", "struct"),
     ],
 )
 def test_an_export_macro_does_not_turn_a_type_into_a_function(source, kind):
@@ -1047,12 +1082,28 @@ def test_lines_with_finds_what_splitting_every_line_finds():
 
 @pytest.mark.parametrize(
     "unit",
-    ["typedef a ", "using A = b ", "typedef " + "x" * 40, "#define A \\\n", "= f.", "= a", "  "],
+    [
+        "add_executable(a ",
+        '"\\',
+        "a::",
+        "typedef a ",
+        "using A = b ",
+        "typedef " + "x" * 40,
+        "#define A \\\n",
+        "= f.",
+        "= a",
+        "  ",
+    ],
 )
 def test_the_c_patterns_stay_linear(unit):
     call = graphdiff._call_re(["work"], in_c=True)
-    for rx in (graphdiff._C_ALIAS_RE, graphdiff._C_DEFINE_RE, call, graphdiff._STARTS_PROGRAM_RE):
+    module = graphdiff
+    for rx in (
+        *(module._C_ALIAS_RE, module._C_DEFINE_RE, module._C_NO_CODE_RE, call),
+        *(module._STARTS_PROGRAM_RE, module._BUILD_PROGRAM_RE, module._MAKE_TEST_RE),
+    ):
         assert_linear(lambda n, rx=rx: rx.findall(unit * n), 20_000)
+    assert_linear(lambda n: module._without_declarations(unit * n, "a.cc", ("work",)), 20_000)
 
 
 @pytest.mark.parametrize("unit", ["class A", "struct AB x ", "class  ", "A_"])
@@ -1062,3 +1113,8 @@ def test_the_type_macro_pattern_stays_linear(unit):
 
 def test_finding_lines_stays_linear_when_a_name_is_absent():
     assert_linear(lambda n: list(graphdiff._lines_with("fmt(x)\n" * n, ("fmt", "absent"))), 100_000)
+
+
+def test_a_header_whose_only_cpp_sign_is_the_base_of_an_exported_struct_is_cpp():
+    source = b"#pragma once\nstruct LIB_EXPORT Foo : Base, Other {\n  int v;\n};\n"
+    assert parse.sniff_header_lang(source) == "cpp"
