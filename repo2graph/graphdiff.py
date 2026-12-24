@@ -4959,6 +4959,20 @@ class _TestWalk:
         return found
 
     @cached_property
+    def bound(self) -> Counter[tuple[str, str]]:
+        """(caller, name) -> the sites the graph binds to a symbol of that name, for certain."""
+        out: Counter[tuple[str, str]] = Counter()
+        for edges in self.reverse_edges.values():
+            for e in edges:
+                if e.get("type") in ("CALLS", "INHERITS") and not e.get("ambiguous"):
+                    if float(e.get("confidence", 1.0)) >= 1.0:
+                        src, name = str(e["src"]), self._name(e["dst"])
+                        # A class's own text holds what its members say.
+                        for user in (src, src.rpartition(".")[0]):
+                            out[user, name] += int(e.get("count", 1))
+        return out
+
+    @cached_property
     def split_names(self) -> dict[str, list[str]]:
         """Simple name -> symbols so called, in the languages that split a type over files."""
         found: dict[str, list[str]] = defaultdict(list)
@@ -5453,6 +5467,39 @@ def _reachable(graph: dict[str, set[str]], start: set[str]) -> set[str]:
     return seen
 
 
+_DOUBLE_QUOTED_RE = re.compile(r'"(?:\\.|[^"\\\n])*"')
+_EITHER_QUOTED_RE = re.compile(r""""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'""")
+#: What stands before a name where it is declared and not used: `fun put`, `class Put`, and a
+#: typed `void put(K k) {`, `Status Put(const Slice& k);`, but not `return put(k);`.
+_DECLARATION = (
+    r"(?<![\w$])(?:fun|func|fn|def|function|class|struct|interface|trait|record|enum|object|protocol)"
+    r"[ \t]+(?:<[^<>\n]*>[ \t]*)?(?:[\w$]+(?:\.|::))*{0}(?![\w$])"
+    r"|(?<![\w$.>])(?!(?:return|new|else|throw|await|yield|case|delete|co_\w+|goto|do|in|try|assert)\b)"
+    r"[A-Za-z_][\w$]*(?:<[^<>;(){{}}]*(?:<[^<>;(){{}}]*>[^<>;(){{}}]*)*>|\[\])*"
+    r"(?:[ \t]+|[*&]+[ \t]+|[ \t]+[*&]+)(?:[\w$]+::)*{0}(?=[ \t]*\((?:[^()]|\([^()]*\))*\)\s*"
+    r"(?:(?:const|noexcept|override|final)\b\s*)*(?:throws\s+[\w.,\s]+)?(?:[{{;:]|=>))"
+)
+
+
+def _mentionable(lang: str, code: str) -> str:
+    """`code` without what says a name and cannot use it: comments, and strings of several
+    words. A string that is one word (`"put"`) may name code by reflection."""
+    strings = _EITHER_QUOTED_RE if lang == "php" else _DOUBLE_QUOTED_RE
+    return strings.sub(lambda m: '""' if " " in m[0] else m[0], _without_comments(lang, code))
+
+
+def _unbound(walk: _TestWalk, user: str, code: str, words: tuple[str, ...]) -> bool:
+    """Whether `user` says one of `words` more often than it declares it or the graph binds it
+    to a symbol: what is left is a use the resolver could not bind."""
+    for word in words:
+        if not (said := len(re.findall(rf"(?<![\w$]){re.escape(word)}(?![\w$])", code))):
+            continue
+        declared = len(re.findall(_DECLARATION.format(re.escape(word)), code))
+        if said > declared + walk.bound[user, word]:
+            return True
+    return False
+
+
 def _named_by(index: Any, walk: _TestWalk, node: Record, words: tuple[str, ...]) -> str | None:
     """The code outside the walk that names one of `words` (`node`, its class), if any does."""
     rx = re.compile(r"\b(?:" + "|".join(map(re.escape, words)) + r")\b")
@@ -5463,6 +5510,7 @@ def _named_by(index: Any, walk: _TestWalk, node: Record, words: tuple[str, ...])
     uses = [_call_re((name,), in_c=in_c), _value_ref_re(node, local=True), *walk.bare_uses(node)]
 
     def used_in(code: str) -> bool:
+        code = _mentionable(str(node.get("lang")), code)
         code = _without_declarations(code, walk._path_of(nid), (name,))
         return any(_value_line(r, code, (name,), walk._path_of(nid)) for r in uses if r)
 
@@ -5483,7 +5531,9 @@ def _named_by(index: Any, walk: _TestWalk, node: Record, words: tuple[str, ...])
                 if used_in(_class_level_code(_body(walk.root, holder) or text, f)[0]):
                     return _format_sym(user)
             elif rx.search(text):
-                return _format_sym(user)
+                code = _mentionable(str(holder.get("lang")), text)
+                if _unbound(walk, user, _without_declarations(code, f, words), words):
+                    return _format_sym(user)
         if EXT_LANG.get(Path(f).suffix.lower()) in langs and used_in(
             walk.module_code(walk.root, f)
         ):

@@ -228,3 +228,44 @@ def test_a_started_python_script_links_its_test(tmp_path):
     }
     res = _affected(tmp_path, files, "lib.py", "return 1", "return 2")
     assert res["affected_tests"] == ["tests/test_cli.py"]
+
+
+# --- "code the graph has no link to names function(s)": only a use nothing else explains
+
+
+def _unlinked(tmp_path, other):
+    files = {
+        "src/main/java/p/Alpha.java": (
+            "package p;\n\npublic class Alpha {\n    int put() {\n        return 1;\n    }\n}\n"
+        ),
+        "src/main/java/p/Other.java": f"package p;\n\npublic class Other {{\n{other}\n}}\n",
+    }
+    return _affected(tmp_path, files, "src/main/java/p/Alpha.java", "return 1", "return 2")
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        '    void log() {\n        // put it back\n        warn("could not put it back");\n    }',
+        "    void put(int key) {\n        store(key);\n    }",
+        "    int put() {\n        return 2;\n    }\n\n    void use() {\n        this.put();\n    }",
+        "    /** put */\n    int size() {\n        return 0; /* put */\n    }",
+    ],
+)
+def test_a_name_in_prose_a_declaration_or_a_bound_call_is_no_missing_link(tmp_path, other):
+    res = _unlinked(tmp_path, other)
+    assert not res["truncated"], res["incomplete_reason"]
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        '    void use(Object o) {\n        o.getClass().getDeclaredMethod("put");\n    }',
+        "    void use(Alpha a) {\n        total(a.put);\n    }",
+        "    int put() {\n        return 2;\n    }\n\n"
+        "    void use(Object o) {\n        this.put();\n        run(o, put);\n    }",
+    ],
+)
+def test_a_use_nothing_binds_is_still_a_missing_link(tmp_path, other):
+    res = _unlinked(tmp_path, other)
+    assert res["truncated"] and "no link" in res["incomplete_reason"], res
