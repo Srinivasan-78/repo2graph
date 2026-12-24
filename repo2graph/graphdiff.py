@@ -2162,6 +2162,36 @@ def _named_uses(node: Record, names: tuple[str, ...]) -> list[re.Pattern[str]]:
     return [r for r in found if r]
 
 
+def _value_position(ref: str, path: str) -> str:
+    """`ref` where a value stands (`map(fmt, xs)`, `x ? fmt : g`, `return fmt`, a line of a
+    list), so prose and docstrings that say "put" or "quote" are no use of `put` or `quote`."""
+    before = r"[(,=\[{:?]|=>|&&|\|\||\b(?:return|yield|else|or|and)\b"
+    after = r"[,)\]};]|$|&&|\|\||\?\?|(?:if|else|or|and|as|satisfies)\b"
+    if path.endswith(_C_EXTS):  # `(Fn)work`, `out << work`, `xs | work`, `{conv<int>, &work}`
+        before += r"|<<|\||\([\w:<>*& \t]+\)"
+        ref = rf"&?(?:{ref})(?:{_C_TEMPLATE})?"
+    elif path.endswith(".rs"):
+        before += "|&"
+    elif path.endswith((".scala", ".sc")):  # `xs map work`, `work _`
+        before += r"|[\w)\]][ \t]"
+        after += r"|_(?!\w)"
+    elif path.endswith(_JS_SOURCE_EXTS):  # `work!`
+        after += "|!(?!=)"
+    elif path.endswith(".py"):  # `for f in work, other`
+        before += r"|\bin\b"
+    return (
+        rf"(?:{before})[ \t]*(?:\.\.\.|\*)?(?:{ref})[ \t]*(?={after})"
+        rf"|(?:\?|:=)[ \t]*(?:{ref})[ \t]*:|^[ \t]*(?:{ref})[ \t]*[,;]?[ \t]*$"
+    )
+
+
+#: Ruby code that names a method: `method(:work)`, `send("work")`, `before_action :work`, `&:work`.
+_RUBY_NAMES_METHOD = (
+    r"(?:\b(?:\w*method|\w*send\w*|try!?|\w+_(?:action|filter|save|create|update|destroy|commit"
+    r"|validation)|validate|delegate|rescue_from)\b[^\n]{0,80}?|&)"
+)
+
+
 @lru_cache(maxsize=16384)
 def _value_ref(
     name: str, path: str, kind: Any, qual: str, local: bool, module: str | None
@@ -2175,11 +2205,18 @@ def _value_ref(
         return None
     if kind == "class":
         return _class_value_re(name, path, qual)
+    n = re.escape(name)
+    bare = rf"(?<![\w$.:]){n}\b"
+    sure: list[str] = []  # nothing but the function reads so, wherever it stands
+    if path.endswith(".rb"):
+        sure.append(rf"{_RUBY_NAMES_METHOD}(?::{n}\b(?!:)|[\"']{n}[\"'])")
+    if path.endswith((".java", ".kt", ".kts")):  # `Fmt::shout`, `mapper::toDto`, `::transform`
+        sure.append(rf"(?<![\w$])(?:[A-Za-z_$][\w$.]*)?::{n}\b")
     if path.endswith(".go"):
-        if kind != "method":
-            return None  # Go functions have their own fallback (`_uncalled_go_functions`)
-        # A method value through any receiver: `mux.HandleFunc("/x", h.List)`.
-        ref = rf"(?<![\w$.])[A-Za-z_]\w*\.{re.escape(name)}\b"
+        if kind == "method":  # through any receiver: `mux.HandleFunc("/x", h.List)`
+            ref = rf"(?<![\w$.])[A-Za-z_]\w*\.{n}\b"
+        else:
+            ref = rf"(?<![\w$.])(?:[A-Za-z_]\w*\.)?{n}\b"
     # A C++ method defined out of line is a function named `Foo.run`.
     elif kind == "method" or ("." in qual and path.endswith(_C_EXTS)):
         # Only `Owner.method` reads as the method itself.
@@ -2188,34 +2225,34 @@ def _value_ref(
             return None
         # `Calculator.Gross`, Java/Kotlin/C++ `Fmt::shout`
         owners = rf"(?:{re.escape(owner)}|self|this)" if local else re.escape(owner)
-        ref = rf"(?<![\w$]){owners}(?:\.|::){re.escape(name)}\b"
-        if path.endswith((".java", ".kt", ".kts")):  # a bound reference: `mapper::toDto`
-            ref += rf"|(?<![\w$])[A-Za-z_$][\w$.]*::{re.escape(name)}\b"
-        elif path.endswith(".php"):  # `array_map([self::class, "helper"], $xs)`
-            ref += rf"|(?:[\w\\]+::class|\$\w+)[ \t]*,[ \t]*[\"']{re.escape(name)}[\"']"
+        sure.append(rf"(?<![\w$]){owners}(?:\.|::){n}\b")
+        ref = ""
+        if path.endswith(".php"):  # `array_map([self::class, "helper"], $xs)`
+            sure.append(rf"(?:[\w\\]+::class|\$\w+)[ \t]*,[ \t]*[\"']{n}[\"']")
         elif path.endswith(_JS_SOURCE_EXTS):  # `xs.map(this.mapper.toDto)`
             # Through a field only: any `x.value` in value position is mostly a property.
-            ref += rf"|(?<![\w$.])this\.[A-Za-z_$][\w$]*\.{re.escape(name)}\b"
-    elif "." in qual and not path.endswith((".kt", ".kts")):  # Kotlin `Int::plusOne`
+            ref = rf"(?<![\w$.])this\.[A-Za-z_$][\w$]*\.{n}\b"
+        elif path.endswith((".cs", ".scala", ".sc")) or (local and path.endswith(".swift")):
+            ref = bare if name != owner else ""  # `xs.Select(Gross)`; `[Column]` is no constructor
+    elif path.endswith((".kt", ".kts")):
+        ref = ""  # only `::price`: a bare `price` is a variable, `item.price` a property
+    elif "." in qual:
         return None  # nested (`run_command.app`): only its parent can name it
     elif module:
-        ref = rf"(?<![\w$.:])(?:[A-Za-z_]\w*::){{0,3}}{re.escape(module)}::{re.escape(name)}\b"
+        ref = rf"(?<![\w$.:])(?:[A-Za-z_]\w*::){{0,3}}{re.escape(module)}::{n}\b"
+    elif path.endswith(".swift"):
+        ref = bare  # `xs.map(price)`; `item.price` is a property
     else:
         # `fmt`, or through its module: `fmt.fmt_lower`, `fmt::shout`
         dot = "::" if path.endswith(_C_EXTS) else r"(?:\.|::)"
-        ref = rf"(?<![\w$.:])(?:[A-Za-z_$][\w$]*{dot}){{0,4}}{re.escape(name)}\b"
-    # In value position only (`map(fmt, xs)`, `= fmt`, `return fmt`), so prose and
-    # docstrings that say "put" or "quote" are no use of `put` or `quote`.
-    if path.endswith((".kt", ".kts")) and kind == "function":
-        # A Kotlin function reference: `xs.map(::transform)`, `mapOf("a" to ::handleA)`.
-        # Only `::`: a bare `price` is a variable, `item.price` a property.
-        ref = rf"(?<![\w$.:])(?:[A-Za-z_]\w*)?::{re.escape(name)}\b"
-        return re.compile(r"(?:[(,=\[{:]|\breturn|\bto)[ \t]*" + ref + r"[ \t]*(?=[,)\]};]|$)")
-    if path.endswith(".swift") and kind == "function":
-        ref = rf"(?<![\w$.:]){re.escape(name)}\b"  # `xs.map(price)`; `item.price` is a property
-    if path.endswith(_C_EXTS):  # `Schedule(&Foo::Run, this)`, `{Conv<int>, Conv<char>}`
-        ref = rf"&?{ref}(?:{_C_TEMPLATE})?"
-    return re.compile(r"(?:[(,=\[{:]|\breturn)[ \t]*" + ref + r"[ \t]*(?=[,)\]};]|$)")
+        ref = rf"(?<![\w$.:])(?:[A-Za-z_$][\w$]*{dot}){{0,4}}{n}\b"
+        if path.endswith(".php"):  # `array_map('fmt', $xs)`
+            ref += rf"|[\"']\\?(?:\w+\\)*{n}[\"']"
+        elif path.endswith(_JS_SOURCE_EXTS):
+            sure.append(rf"(?<![\w$.]){n}\.(?:bind|call|apply)\(")
+    # A mention that is no call, and no `Owner.method = ...` putting another in its place.
+    uses = [rf"(?:{x})(?![ \t]*(?:{_C_TEMPLATE})?\()(?![ \t]*=(?!=))" for x in sure]
+    return re.compile("|".join([*uses, *([_value_position(ref, path)] if ref else [])]))
 
 
 #: Methods the language or its standard library runs with no call naming them: duck-typed
@@ -2537,6 +2574,8 @@ def _value_scope(index: Any, walk: _TestWalk, by_path: dict[str, Any], path: str
         files |= _package_importers(walk, path, frozenset(defined - {""}))
         if path.endswith(".swift") and (target := re.match(r"(.*?Sources/[^/]+/)", path)):
             files |= {p for p in by_path if p.startswith(target[1])}  # one Swift module
+    if path.endswith((".php", ".rb")):  # autoloaded: no line of the user names the file
+        files |= {p for p in by_path if p.endswith(path[path.rfind(".") :])}
     queue = [path]
     while queue:
         for e in walk.reverse_edges.get(f"file:{queue.pop()}", []):
@@ -2691,6 +2730,7 @@ def _value_users(
                     continue
                 # A later window of a long function is all body: no signature in it.
                 first = (c.get("start_line") or 0) <= (holder.get("start_line") or 0)
+                text = _without_docstring(text) if first and f.endswith(".py") else text
                 sig = _SIGNATURE_END_RE.search(text) if first else None
                 head = text[: sig.start() + 1] if sig else ""  # with the `)`: `cb=helper)`
                 if any(re.search(_DEFAULT_USE.format(re.escape(x)), head) for x in names):
@@ -3122,6 +3162,16 @@ def _class_level_code(text: str, path: str) -> tuple[str, tuple[tuple[str, str],
 def _code_of(chunk_text: str) -> str:
     """A chunk's code, without its `# calls: src/core/Button.tsx::...` header lines."""
     return _CHUNK_HEADER_RE.sub("", chunk_text)
+
+
+def _without_docstring(code: str) -> str:
+    """A Python function's `code` without the docstring it starts with, whose words are no code."""
+    m = _TRIPLE_QUOTED_RE.search(code)
+    return (
+        code
+        if m is None or code.count("\n", 0, m.start()) > 8
+        else code[: m.start()] + code[m.end() :]
+    )
 
 
 @lru_cache(maxsize=4096)
