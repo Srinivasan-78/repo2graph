@@ -7,12 +7,13 @@ import re
 from bisect import bisect_left
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
-from functools import cache, lru_cache
+from functools import lru_cache
 from typing import Any, TypedDict, cast
 
 from tree_sitter import Node, Parser, Tree
 
 from .bindings import (
+    _VALUE_WRAPPERS,
     BINDING_LANGS,
     FRAMEWORK_LANGS,
     REF_LANGS,
@@ -26,12 +27,14 @@ from .bindings import (
     _py_value_symbol,
     _RefState,
     _text,
+    _unwrap_function,
     annotation_type,
     injected_dependencies,
     model_relations,
     mount_prefix,
     route_from_decorator,
 )
+from .bindings import parser_for as parser_for
 from .parsepool import PARSE_TIMEOUT_S
 from .security import (
     MAX_QUALNAME_CHARS,
@@ -578,7 +581,7 @@ MAX_BYTES = 1_500_000
 
 @dataclass
 class BuildConfig:
-    max_file_bytes: int = 1_500_000
+    max_file_bytes: int = MAX_BYTES
     extra_exclude_dirs: list[str] = field(default_factory=list)
     include_vendor: bool = False
     chunk_large_files: bool = False
@@ -613,15 +616,6 @@ INDEX_MARKER_FORMAT = "repo2graph/"
 
 #: `.<out>.staging.<pid>.<hex8>` and `.<out>.backup.<pid>`, from export.dump_all.
 _SWAP_DIR_RE = re.compile(r"^\..+\.(?:staging\.\d+\.[0-9a-f]{8}|backup\.\d+)$")
-
-
-# `Callable[..., Parser]`: language-pack 0.x types the argument as a Literal,
-# 1.x as `str`, and no narrower signature type-checks against both.
-_get_parser: Callable[..., Parser] | None
-try:
-    from tree_sitter_language_pack import get_parser as _get_parser
-except ImportError:  # pragma: no cover
-    _get_parser = None
 
 
 @lru_cache(maxsize=1)
@@ -673,22 +667,6 @@ def parse_cache_identity(config: BuildConfig | None) -> dict[str, str]:
         **({"reference_edges": "True"} if config.reference_edges else {}),
         **({"framework_edges": "True"} if config.framework_edges else {}),
     }
-
-
-@cache
-def parser_for(lang: str) -> Parser | None:
-    """The parser for `lang`, or None if one cannot be obtained for any reason.
-
-    The except is deliberately broad: language-pack 1.x raises its own
-    download/load errors from a private base class, and every failure means
-    the same thing here. `parse_source` reports it as `grammar_unavailable`.
-    """
-    if _get_parser is None:
-        return None
-    try:
-        return _get_parser(lang)
-    except Exception:  # noqa: BLE001 - any failure means "no parser"; see docstring
-        return None
 
 
 @dataclass
@@ -781,6 +759,8 @@ class ParsedFile:
     parse_skipped: str = ""
     # Redaction found a secret in the file: its chunks are scrubbed of it too.
     has_secrets: bool = False
+    # Slices of a chunked file that were not UTF-8; the whole-file reader has none.
+    undecodable_slices: int = 0
 
 
 def _js_member_assignment(src: bytes, node: Node) -> tuple[str, str] | None:
@@ -1717,11 +1697,6 @@ def _signature(src: bytes, node: Node, redact: bool = False) -> str:
 # `export const getQueryParam = _getQueryParam as (...)` and
 # `export { Hono as HonoBase }` bind the public name consumers import.
 
-# `as` and `satisfies` keep the aliased expression as their first named child;
-# a parenthesised or non-null expression has only that child.
-_ALIAS_WRAPPERS = frozenset(
-    {"as_expression", "satisfies_expression", "parenthesized_expression", "non_null_expression"}
-)
 # A value that is only a *reference* renames something. Anything else -- a
 # literal, a call, a template -- is data or a computation, and `export const
 # LIMIT = 42` must stay out for the same reason `limit = 42` does.
@@ -1737,7 +1712,7 @@ def _alias_target(src: bytes, value: Node | None) -> str | None:
             return None
         if value.type in _ALIAS_REFERENCES:
             return _text(src, value).strip() or None
-        if value.type in _ALIAS_WRAPPERS:
+        if value.type in _VALUE_WRAPPERS:
             value = value.named_children[0] if value.named_children else None
             continue
         return None
@@ -2859,41 +2834,6 @@ def _record_macro_calls(
             owner.call_details.append(detail)
 
 
-_FUNCTION_VALUES = ("arrow_function", "function", "function_expression")
-_VALUE_WRAPPERS = (
-    "parenthesized_expression",
-    "as_expression",
-    "satisfies_expression",
-    "non_null_expression",
-)
-
-
-def _unwrap_function(node: Node | None, allow_call: bool = False, depth: int = 3) -> Node | None:
-    """The function value under `(f) as T`, `f!`, and (if `allow_call`) `memo(f)`; else None."""
-    while node is not None and depth > 0:
-        if node.type in _FUNCTION_VALUES:
-            return node
-        depth -= 1
-        if node.type in _VALUE_WRAPPERS:
-            node = node.named_children[0] if node.named_children else None
-        elif allow_call and node.type == "call_expression":
-            fn, args = node.child_by_field_name("function"), node.child_by_field_name("arguments")
-            if fn is None or args is None or not args.named_children:
-                return None
-            if fn.type != "identifier" and not (
-                fn.type == "member_expression"
-                and all(
-                    c.type in ("identifier", "property_identifier", "member_expression")
-                    for c in fn.named_children
-                )
-            ):
-                return None
-            node = args.named_children[0]
-        else:
-            return None
-    return None
-
-
 #: Symbol kinds whose member functions are methods (Python, C++, Rust `impl`, Kotlin, ...).
 _METHOD_OWNERS = frozenset(
     {"class", "struct", "interface", "trait", "impl", "object", "protocol", "enum", "extension"}
@@ -3437,47 +3377,7 @@ def parse_source(
     return _scrub_parsed(parsed, source, redact)
 
 
-# `discover` and `explain_path` moved to discovery.py (#315). Kept importable
-# from here, lazily, because discovery builds on the definitions above.
-_MOVED_TO_DISCOVERY = frozenset(
-    {
-        "_count_gitignored",
-        "_git_files",
-        "_glob_re",
-        "_is_index_dir",
-        "_output_rel_prefix",
-        "_walk_files",
-        "discover",
-        "explain_path",
-        "is_binary",
-        "is_lfs_pointer",
-        "matches_any",
-    }
-)
-
-
-def __getattr__(name: str) -> object:
-    if name in _MOVED_TO_DISCOVERY:
-        from . import discovery
-
-        return getattr(discovery, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
 # --- The incremental parse cache: one file's parse result to JSON and back (#315).
-
-
-@dataclass
-class ChunkedParsedFile(ParsedFile):
-    """What `_chunk_and_parse` produces: a `ParsedFile` plus what it could not read.
-
-    `undecodable_slices` does not belong on `ParsedFile` itself -- it is
-    meaningless for the whole-file reader, which either decodes a file or does
-    not. Every reader of the field uses `getattr(pf, ..., 0)`, the same way
-    `build()` already reads `is_chunked`.
-    """
-
-    undecodable_slices: int = 0
 
 
 # Bump whenever extraction output or a cache entry's shape changes: an older
@@ -3527,9 +3427,8 @@ def cache_entry(
         else {
             "lang": pf.lang,
             "parse_errors": pf.parse_errors,
-            "is_chunked": getattr(pf, "is_chunked", False),
-            # Only the chunked reader can lose a slice, and only it sets this.
-            "undecodable_slices": getattr(pf, "undecodable_slices", 0),
+            "is_chunked": pf.is_chunked,
+            "undecodable_slices": pf.undecodable_slices,
             "imports": list(pf.imports),
             # `refs` and `frameworks` only when there are some: a default
             # build's cache is byte-unchanged by either feature existing.
@@ -3551,9 +3450,9 @@ def cache_entry(
                 }
                 for s in pf.symbols
             ],
-            "import_details": [asdict(d) for d in getattr(pf, "import_details", [])],
+            "import_details": [asdict(d) for d in pf.import_details],
             # Index-aligned with "imports"; the IMPORTS edge's evidence.
-            "import_lines": list(getattr(pf, "import_lines", []) or []),
+            "import_lines": list(pf.import_lines),
             **({"has_secrets": True} if pf.has_secrets else {}),
         },
     }
@@ -3577,32 +3476,16 @@ def entry_read(entry: dict[str, Any]) -> tuple[int, int, ParsedFile | None, str]
         raw = entry.get("parsed")
         if raw is None:
             return size, lines, None, digest
-        symbols = [Symbol(**s) for s in raw["symbols"]]
-        import_details = [ImportDetail(**d) for d in raw.get("import_details", [])]
-        import_lines = [int(n) for n in raw.get("import_lines", [])]
-        pf: ParsedFile
-        # Same class as a fresh chunked read, so the two compare equal.
-        if raw.get("is_chunked"):
-            pf = ChunkedParsedFile(
-                lang=str(raw["lang"]),
-                symbols=symbols,
-                imports=[str(i) for i in raw["imports"]],
-                parse_errors=int(raw.get("parse_errors") or 0),
-                is_chunked=True,
-                undecodable_slices=int(raw.get("undecodable_slices") or 0),
-                import_details=import_details,
-                import_lines=import_lines,
-            )
-        else:
-            pf = ParsedFile(
-                lang=str(raw["lang"]),
-                symbols=symbols,
-                imports=[str(i) for i in raw["imports"]],
-                parse_errors=int(raw.get("parse_errors") or 0),
-                is_chunked=False,
-                import_details=import_details,
-                import_lines=import_lines,
-            )
+        pf = ParsedFile(
+            lang=str(raw["lang"]),
+            symbols=[Symbol(**s) for s in raw["symbols"]],
+            imports=[str(i) for i in raw["imports"]],
+            parse_errors=int(raw.get("parse_errors") or 0),
+            is_chunked=bool(raw.get("is_chunked")),
+            undecodable_slices=int(raw.get("undecodable_slices") or 0),
+            import_details=[ImportDetail(**d) for d in raw.get("import_details", [])],
+            import_lines=[int(n) for n in raw.get("import_lines", [])],
+        )
         pf.has_secrets = bool(raw.get("has_secrets"))
         return size, lines, pf, digest
     except (KeyError, TypeError, ValueError):

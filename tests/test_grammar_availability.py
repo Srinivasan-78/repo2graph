@@ -80,6 +80,7 @@ def test_parser_for_answers_none_for_a_backend_error_outside_the_old_tuple():
     derives from a private base outside that tuple, so offline they escaped
     instead of answering None and the file was dropped uncounted.
     """
+    from repo2graph import bindings as bindings_mod
     from repo2graph import parse as parse_mod
 
     class BackendError(Exception):
@@ -90,11 +91,11 @@ def test_parser_for_answers_none_for_a_backend_error_outside_the_old_tuple():
 
     parse_mod.parser_for.cache_clear()
     try:
-        monkey = parse_mod._get_parser
-        parse_mod._get_parser = boom
+        monkey = bindings_mod._get_parser
+        bindings_mod._get_parser = boom
         assert parse_mod.parser_for("python") is None
     finally:
-        parse_mod._get_parser = monkey
+        bindings_mod._get_parser = monkey
         parse_mod.parser_for.cache_clear()
 
 

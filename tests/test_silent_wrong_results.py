@@ -10,15 +10,15 @@ from unittest.mock import patch
 import pytest
 
 from repo2graph.cli import main
-from repo2graph.discovery import explain_path
-from repo2graph.integrity import get_source_provenance
-from repo2graph.parse import (
+from repo2graph.discovery import (
     _is_index_dir,
     _walk_files,
     discover,
+    explain_path,
     is_binary,
     is_lfs_pointer,
 )
+from repo2graph.integrity import get_source_provenance
 from repo2graph.status import index_status
 
 

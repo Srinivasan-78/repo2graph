@@ -192,7 +192,7 @@ class ExclusionGroup(NamedTuple):
     Args:
         name: The `--exclude-group` value.
         description: One line, shown by `--exclude-group help`.
-        globs: Patterns for `build --exclude`, in `parse._glob_re` syntax.
+        globs: Patterns for `build --exclude`, in `discovery._glob_re` syntax.
         already_default: True when repo2graph's *defaults* already keep these
             out of an index, so naming the group changes nothing. Recorded so
             the docs and `--exclude-group help` cannot overclaim.

@@ -71,7 +71,6 @@ from .parse import (  # noqa: F401
     PARSE_CACHE_FORMAT,
     SUPER_RECEIVERS,
     BuildConfig,
-    ChunkedParsedFile,
     ParsedFile,
     ParseError,
     Symbol,
@@ -1211,7 +1210,7 @@ def _chunk_and_parse(
             deduped_symbols.append(sym)
 
     # `lang` is None for a large file no grammar claims; "" as in `_abandoned`.
-    pf = ChunkedParsedFile(
+    pf = ParsedFile(
         lang=lang or "",
         symbols=deduped_symbols,
         imports=sorted(set(all_imports)),

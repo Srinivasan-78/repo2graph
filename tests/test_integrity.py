@@ -832,7 +832,7 @@ def test_untrusted_checkout_fsmonitor_does_not_run_during_build(tmp_path):
 
     if shutil.which("git") is None:
         pytest.skip("git not available")
-    from repo2graph.parse import _count_gitignored, _git_files, explain_path
+    from repo2graph.discovery import _count_gitignored, _git_files, explain_path
 
     repo = write_simple_repo(tmp_path)
     git = ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t"]
@@ -918,7 +918,7 @@ def test_ignored_directory_is_counted_once_not_walked(tmp_path):
 
     if shutil.which("git") is None:
         pytest.skip("git not available")
-    from repo2graph.parse import _count_gitignored
+    from repo2graph.discovery import _count_gitignored
 
     (tmp_path / ".gitignore").write_text("node_modules/\n", encoding="utf8")
     nm = tmp_path / "node_modules" / "pkg"

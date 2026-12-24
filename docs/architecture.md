@@ -47,7 +47,7 @@ is a bug in the change, not a missing feature.
 
 The stages, in order:
 
-1. **Discover** (`discovery.discover`, re-exported as `parse.discover`) — enumerate candidate files from `git ls-files`, falling back to
+1. **Discover** (`discovery.discover`) — enumerate candidate files from `git ls-files`, falling back to
    a directory walk. Applies `DEFAULT_SKIP_DIRS`, the size ceiling, and the exclusion layers below.
 2. **Parse** (`parse.py`) — run the tree-sitter grammar for each file's language, extract symbol
    definitions and import statements.

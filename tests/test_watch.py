@@ -8,8 +8,9 @@ import pytest
 
 from repo2graph import tasks as watch_mod
 from repo2graph.cli import main
+from repo2graph.discovery import discover
 from repo2graph.export import path as artifact_path
-from repo2graph.parse import DEFAULT_SKIP_DIRS, BuildConfig, discover
+from repo2graph.parse import DEFAULT_SKIP_DIRS, BuildConfig
 from repo2graph.tasks import poll_interval, snapshot, watch
 
 

@@ -349,6 +349,8 @@ rediscovery now records the new counters.
 
 - The C preprocessor (`cpp`) retry for C and C++ files that do not parse, which changed no node or edge, with its
   `cpp_fallback_files` stat and the `cpp fallback` line of `index-status`. Nothing replaces it.
+- `parse.discover`, `parse.explain_path` and the other names `repo2graph.parse` re-exported from discovery. Import
+  them from `repo2graph.discovery`.
 
 ## [5.3.0] — 2026-12-16
 

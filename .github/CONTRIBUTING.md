@@ -320,7 +320,7 @@ A permission error does not clear by itself on POSIX, so treating one as unrecov
 
 ### 3. Deterministic Discovery Order
 The order in which files are discovered dictates the emitted order of nodes, edges, and chunks across `nodes.jsonl`, `edges.jsonl`, and `chunks.jsonl`.
-- `discovery.discover()` (re-exported as `parse.discover`) must return paths in a stable, deterministic sort order keyed by `Path.as_posix()` rather than filesystem-dependent directory order.
+- `discovery.discover()` must return paths in a stable, deterministic sort order keyed by `Path.as_posix()` rather than filesystem-dependent directory order.
 - Discovery applies `DEFAULT_SKIP_DIRS` consistently across both git-tracked files and fallback directory scans.
 
 ### 4. Retrieval and Context Packing Budget Models

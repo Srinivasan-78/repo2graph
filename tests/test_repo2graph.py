@@ -11,9 +11,10 @@ import pytest
 
 from repo2graph.chunks import _split, build_chunks
 from repo2graph.cli import main, parse_formats
+from repo2graph.discovery import discover, matches_any
 from repo2graph.export import path as artifact_path
 from repo2graph.graph import build, import_targets, parse_all, path_index, resolve_import
-from repo2graph.parse import discover, matches_any, parse_source
+from repo2graph.parse import parse_source
 from repo2graph.query import Index, tokenize
 from repo2graph.viz import LoadedGraph, node_label, payload, select
 
@@ -2284,7 +2285,8 @@ def test_bm25_avgdl_is_corpus_mean(tmp_path):
 def test_skip_dirs_and_discovery_stat(tmp_path):
     """Verify DEFAULT_SKIP_DIRS includes cache dirs (.ruff_cache,
     .eggs, .cache, .gradle, .direnv, .yarn) and discovery method is recorded in stats."""
-    from repo2graph.parse import DEFAULT_SKIP_DIRS, discover
+    from repo2graph.discovery import discover
+    from repo2graph.parse import DEFAULT_SKIP_DIRS
 
     for d in (".ruff_cache", ".eggs", ".cache", ".gradle", ".direnv", ".yarn"):
         assert d in DEFAULT_SKIP_DIRS
@@ -2662,7 +2664,7 @@ class Runner {
 
 def test_glob_re_tolerates_malformed_bracket_classes():
     """A stray/empty bracket in --include/--exclude must not raise re.error."""
-    from repo2graph.parse import _glob_re
+    from repo2graph.discovery import _glob_re
 
     for pat in ("[]", "[!]", "foo[]", "test[!].py", "unclosed[abc"):
         _glob_re(pat)  # must not raise

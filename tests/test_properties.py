@@ -39,10 +39,10 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from repo2graph.chunks import MAX_CHARS, _keepends_lf, _lines, _split
+from repo2graph.discovery import explain_path
 from repo2graph.events import encodable
 from repo2graph.fetch import parse_ref, parse_spec
 from repo2graph.graph import _incomplete_utf8_tail
-from repo2graph.parse import explain_path
 from repo2graph.query import is_test_path
 from repo2graph.security import _is_secret_path, redact_content
 
@@ -523,7 +523,7 @@ def test_secret_path_detection_is_separator_invariant(parts, sep, lead):
 def test_secret_path_detection_is_idempotent_under_renormalization(parts, sep, lead):
     """Detects a verdict that depends on how many times a path has been normalized.
 
-    Paths reach this function from several directions -- `parse.discover` hands
+    Paths reach this function from several directions -- `discovery.discover` hands
     it `rel.as_posix()`, the MCP `repo_read` path hands it a caller-supplied
     string it has already slash-normalized itself -- so the same file is checked
     in more than one spelling within a single request. Normalizing again must
