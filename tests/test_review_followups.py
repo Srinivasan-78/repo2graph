@@ -190,3 +190,11 @@ def test_a_sampled_neighbour_list_says_so(tmp_path, callers, sampled):
 def test_github_reports_a_bad_repository_name():
     with pytest.raises(SystemExit, match="error:"):
         cli.main(["github", "bad spec"])
+
+
+@pytest.mark.parametrize("lang", ["javascript", "typescript", "tsx"])
+def test_an_apostrophe_in_a_comment_between_imported_names_opens_no_string(lang):
+    names = "{\n  spare,\n  // the helpers below don't tree-shake\n  work, /* it's */\n}"
+    assert import_targets(f"import {names} from './foo';", lang) == ["./foo"]
+    assert import_targets(f"export {names} from './foo';", lang) == ["./foo"]
+    assert import_targets(f"const {names} = require('./foo')", lang) == ["./foo"]
