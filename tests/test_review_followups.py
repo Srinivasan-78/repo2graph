@@ -235,3 +235,21 @@ def test_a_commonjs_barrel_links_every_module_it_loads(tmp_path, member, count):
     (tmp_path / "index.js").write_text(f"module.exports = {{\n  {body}\n}};\n", encoding="utf-8")
     imports = {e["dst"] for e in build(tmp_path).edges if e["type"] == "IMPORTS"}
     assert imports == {f"file:{name}.js" for name in names}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "{ a: require('./a') }",
+        "{ b: 1, v1: { a: require('./a') } }",
+        "{ c: wrap(require('./a')) }",
+        "[process.env.X ? require('./a') : null]",
+        "wrap(require('./a').a)",
+    ],
+)
+def test_a_commonjs_barrel_hands_on_what_it_requires_at_any_depth(tmp_path, body):
+    (tmp_path / "a.js").write_text("exports.a = 1;\n", encoding="utf-8")
+    (tmp_path / "index.js").write_text(f"module.exports = {body};\n", encoding="utf-8")
+    (tmp_path / "own.js").write_text("const own = wrap(require('./a'));\n", encoding="utf-8")
+    imports = {e["src"]: e.get("reexport") for e in build(tmp_path).edges if e["type"] == "IMPORTS"}
+    assert imports == {"file:index.js": True, "file:own.js": None}
