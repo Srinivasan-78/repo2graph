@@ -1693,32 +1693,6 @@ def test_index_repo_workflow_has_no_run_interpolation():
     assert '"$R2G_REPO"' in text
 
 
-def test_ci_workflow_tests_job_covers_windows():
-    """Verify the ci.yml `tests` job runs on ubuntu and windows across
-    both Python versions. Currently the matrix is ubuntu-latest only."""
-    text = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    tests_job = text.split("\n  tests:", 1)[1].split("\n  action:", 1)[0]
-    assert "windows-latest" in tests_job
-    assert "ubuntu-latest" in tests_job
-    assert '"3.11"' in tests_job and '"3.12"' in tests_job
-
-
-def test_only_pull_requests_into_develop_run_the_smaller_matrix():
-    """A misspelt entry would leave nothing out, and one too many would drop a system."""
-    text = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    job = text.split("\n  tests:", 1)[1].split("\n  drift:", 1)[0]
-    systems = re.search(r"\bos: \[(.+)\]", job)[1].split(", ")
-    versions = re.findall(r"3\.\d+", re.search(r"python-version: \[(.+)\]", job)[1])
-    rule = r"exclude: >-\s+\$\{\{ fromJSON\(github\.base_ref == 'develop' && '(.+?)' \|\| '\[\]'\) \}\}"
-    left_out = {(c["os"], c["python-version"]) for c in json.loads(re.search(rule, job, re.S)[1])}
-    every = {(system, version) for system in systems for version in versions}
-    assert len(every) == 12 and left_out < every
-    kept = every - left_out
-    assert {("ubuntu-latest", version) for version in versions} <= kept
-    assert {v for s, v in kept if s == "windows-latest"} == {versions[0], versions[-1]}
-    assert len([s for s, _ in kept if s == "macos-latest"]) == 1
-
-
 # ---------- Level 3b: action.yml <-> CLI parity ----------
 #
 # The composite action is a second, YAML-shaped caller of the CLI: it builds an

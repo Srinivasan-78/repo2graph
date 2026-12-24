@@ -20,6 +20,7 @@ import os
 import re
 import sys
 import time
+import zlib
 from pathlib import Path
 
 # Before anything imports argparse-driven code. Python 3.14 colourises its own
@@ -486,3 +487,18 @@ def assert_linear(run, n, floor=0.25):
     assert large < floor or large < 10 * (small + 1 / 64), (
         f"{small:.3f}s at {n // 4}, {large:.3f}s at {n}"
     )
+
+
+def in_part(test_id, part):
+    """Whether a test belongs to part `2/3` of the suite: each test is in exactly one."""
+    this, parts = map(int, part.split("/"))
+    assert 1 <= this <= parts, part
+    return zlib.crc32(test_id.encode()) % parts == this - 1
+
+
+def pytest_collection_modifyitems(config, items):
+    """`R2G_TEST_PART=2/3` runs a third of the suite: CI splits it over several machines."""
+    if part := os.environ.get("R2G_TEST_PART"):
+        others = [item for item in items if not in_part(item.nodeid, part)]
+        items[:] = [item for item in items if in_part(item.nodeid, part)]
+        config.hook.pytest_deselected(items=others)
