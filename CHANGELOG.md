@@ -86,6 +86,14 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- `diff --affected-tests` marks its answer incomplete far less often. A step it cannot follow (a
+  function held in a value, a framework's handler, a fixture, a call named like a builtin) counts
+  only where a test that was left out may load that code. Python, Go and JavaScript/TypeScript.
+- `diff --affected-tests` selects a JavaScript or TypeScript test that calls a reached method only on
+  an object it got from elsewhere (`builder.build().addError()`), with no import of its file.
+- `diff --affected-tests` no longer takes text for module-level code: a Go raw string or a JavaScript
+  template that starts at the margin, or a block comment. It selected tests for it.
+- `diff --affected-tests` reports an uncalled Go function only if some code names it.
 - `diff --affected-tests` reads a Gradle `srcDirs` declaration up to its closing bracket. One written
   over several lines marked every JVM edit of that build incomplete. A main source folder a test set
   also compiles adds its `@Test` files only, not its production code.

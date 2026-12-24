@@ -149,6 +149,8 @@ def _twelve_getters(tmp_path, ext, one, test):
     files = {f"src/S{i}.{ext}": one.format(i=i) for i in range(12)}
     path = "tests/GetTest." + ext if ext == "php" else "tests/test_get." + ext
     files[path] = test
+    if ext == "py":  # left out, and it may load any of them
+        files["tests/test_far.py"] = "def test_far(m):\n    __import__(m)\n"
     res = _affected(tmp_path, files, f"src/S3.{ext}", "return 3", "return 99")
     return path, res
 

@@ -123,6 +123,7 @@ def spawn_links(index: Any, walk: _TestWalk, root: Any) -> None:
         if _looks_like_code(f) and (walk._test_like(f) or _TEST_SUPPORT_RE.search(f))
     }
     starting = {f for f in test_side if _starts_program(root, f)}
+    walk.starts_unknown |= starting
     for test in sorted(test_side):
         if not (
             walk._test_like(test) and (test in starting or imports.get(test, set()) & starting)
@@ -150,6 +151,8 @@ def spawn_links(index: Any, walk: _TestWalk, root: Any) -> None:
                         _resolve(v, here, files, True) for v in _LOCAL_IMPORT_RE.findall(source)
                     )
                     targets |= {f for f in found if f}
+        if targets:
+            walk.starts_unknown.discard(test)
         for dst in sorted(targets - {test}):
             edge = {"type": "IMPORTS", "src": f"file:{test}", "dst": f"file:{dst}"}
             walk.reverse_edges[edge["dst"]].append(edge)
@@ -295,6 +298,7 @@ def _pytest_plugins(
             continue
         seen.add((name, folder))
         for mod in _module_files(name, files):
+            walk.config_loaded.add(mod)
             src = _source(root, mod) or ""
             if "pytest_plugins" in src:
                 names, dynamic = _declared_plugins(src)
@@ -369,6 +373,8 @@ def _doctest_globs(
         ):
             continue
         text = _source(root, f) or ""
+        if ">>> " in text:
+            walk.docs.add(f)
         if ">>> " in text and (f in changed or (modules and _doc_uses(text, modules))):
             walk.tests.add(f)
 
@@ -622,6 +628,7 @@ def _setup_files(
                         continue
                     matched = True
                     setups.add(found)
+                    walk.config_loaded.add(found)
                     if _loads_change(found, imports, changed, reached):
                         projects.add(base)
                         scopes.append((base, limits.get(c.rel, {}).get(found)))
@@ -1308,6 +1315,7 @@ def _referenced_files(
     }
     for rel in own:
         folder, exts, refs = _config_refs(rel, root, listed, own, rel in followed, mocha.get(rel))
+        walk.config_loaded |= refs
         if loaded := {f for f in refs if _loads_change(f, imports, changed, reached)}:
             hits.append((rel, folder, exts, loaded))
     for entry, folder in [*_angular_entries(own, root), *_cypress_entries(own, root)]:

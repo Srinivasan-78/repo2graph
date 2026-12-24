@@ -1,0 +1,342 @@
+"""A step the walk cannot follow makes the selection incomplete only where a test left out may
+load the code it is in. One case per way a test loads a file without an import of it."""
+
+import json
+
+import pytest
+from test_cr13_affected import _affected
+
+from repo2graph.graphdiff import find_affected_tests
+from repo2graph.query import Index
+
+FAR = "tests/test_far.py"
+#: Python runs an edited `__repr__` with no call to follow. `test_it` is always selected.
+PY = {
+    "lib/__init__.py": "",
+    "lib/name.py": "class Name:\n    def __repr__(self):\n        return 'a'\n",
+    "lib/util.py": "def twice(x):\n    return x * 2\n",
+    "tests/test_it.py": (
+        "from lib.name import Name\n\n\ndef test_it():\n    assert repr(Name())\n"
+    ),
+    FAR: "from lib.util import twice\n\n\ndef test_far():\n    assert twice(2) == 4\n",
+}
+
+
+def _py(tmp_path, extra):
+    return _affected(tmp_path, {**PY, **extra}, "lib/name.py", "return 'a'", "return 'b'")
+
+
+def test_a_test_that_cannot_load_the_edit_leaves_the_answer_complete(tmp_path):
+    res = _py(tmp_path, {})
+    assert res["affected_tests"] == ["tests/test_it.py"]
+    assert not res["truncated"], res["incomplete_reason"]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"lib/__init__.py": "from .name import Name\n"},
+        {"lib/util.py": "from . import name\n\n\ndef twice(x):\n    return x * 2\n"},
+        {"tests/conftest.py": "import lib.name\n"},
+        {FAR: "import importlib\n\n\ndef test_far(m):\n    importlib.import_module(m)\n"},
+        {FAR: "import runpy\n\n\ndef test_far():\n    runpy.run_module('lib.name')\n"},
+        {FAR: "def test_far(monkeypatch):\n    monkeypatch.setattr('lib.name.Name', 1)\n"},
+        {FAR: "import subprocess\n\n\ndef test_far(cmd):\n    subprocess.run(cmd)\n"},
+        {"lib/util.py": "PLUGINS = ['lib.name']\n\n\ndef twice(x):\n    return x * 2\n"},
+        {"site/urls.py": "urlpatterns = []\n", FAR: "def test_far(client):\n    client.get('/')\n"},
+        {"pytest.ini": "[pytest]\naddopts = -p lib.name\n"},
+        {
+            "pytest.ini": "[pytest]\naddopts = -p lib.plug\n",
+            "lib/plug.py": "import os\n\n__import__(os.environ['LIB'])\n",
+        },
+        {"setup.cfg": "[options.entry_points]\npytest11 =\n    x = lib.name\n"},
+    ],
+    ids="package-init helper conftest computed run-module patched-by-name subprocess "
+    "dotted-name django pytest-option pytest-option-computed pytest-plugin".split(),
+)
+def test_a_test_that_may_load_the_edit_keeps_the_warning(tmp_path, extra):
+    res = _py(tmp_path, extra)
+    assert res["truncated"] or FAR in res["affected_tests"], res
+    if FAR not in res["affected_tests"]:
+        assert "implicitly" in res["incomplete_reason"]
+
+
+#: `reg.js` holds the edited function in a module-level value. `it.test.js` is always selected.
+JS = {
+    "package.json": json.dumps({"name": "shout", "scripts": {"test": "mocha test"}}),
+    "lib/fmt.js": "function up(t) {\n  return 1;\n}\nmodule.exports = { up };\n",
+    "lib/reg.js": (
+        "const { up } = require('./fmt');\nconst TABLE = { up: up };\nmodule.exports = TABLE;\n"
+    ),
+    "lib/util.js": "function twice(x) {\n  return x * 2;\n}\nmodule.exports = { twice };\n",
+    "test/it.test.js": (
+        "const { up } = require('../lib/fmt');\nconst T = require('../lib/reg');\n"
+        "it('works', () => { up('a'); T.up('b'); });\n"
+    ),
+    "test/far.test.js": "const { twice } = require('../lib/util');\nit('far', () => { twice(2); });\n",
+}
+JS_FAR = "test/far.test.js"
+
+
+def _js(tmp_path, extra):
+    return _affected(tmp_path, {**JS, **extra}, "lib/fmt.js", "return 1", "return 2")
+
+
+def test_a_js_test_that_cannot_load_the_edit_leaves_the_answer_complete(tmp_path):
+    res = _js(tmp_path, {})
+    assert res["affected_tests"] == ["test/it.test.js"]
+    assert not res["truncated"], res["incomplete_reason"]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"lib/util.js": "const T = require('./reg');\nexports.twice = (x) => x * T.length;\n"},
+        {
+            JS_FAR: (
+                "const { twice } = require('../lib/util');\n"
+                "it('far', () => { require(process.env.LIB); });\n"
+            )
+        },
+        {JS_FAR: "const m = require('../dist/bundle.js');\nit('far', () => { m.go(); });\n"},
+        {JS_FAR: "const m = require('shout');\nit('far', () => { m.go(); });\n"},
+        {JS_FAR: "import m from '@/lib/missing';\nit('far', () => { m.go(); });\n"},
+        {JS_FAR: "const p = require('proxyquire');\nit('far', () => { p('../lib/reg', {}); });\n"},
+        {JS_FAR: "it('far', () => { window.shout.go(); });\n"},
+        {JS_FAR: "const c = require('child_process');\nit('far', () => { c.exec(cmd); });\n"},
+        {"lib/hooks.js": "require('./reg');\n", ".mocharc.json": '{"require": "./lib/hooks.js"}'},
+        {
+            "lib/hooks.js": "require(process.env.LIB);\n",
+            ".mocharc.json": '{"require": "./lib/hooks.js"}',
+        },
+    ],
+    ids="helper computed build-output own-name alias proxyquire page subprocess mocharc mocharc-computed".split(),
+)
+def test_a_js_test_that_may_load_the_edit_is_not_lost(tmp_path, extra):
+    res = _js(tmp_path, extra)
+    assert res["truncated"] or JS_FAR in res["affected_tests"], res
+
+
+@pytest.mark.parametrize(
+    ("line", "selected"),
+    [("new Builder().build().addError('x');", True), ("log('addError', new Builder());", False)],
+    ids="called named".split(),
+)
+def test_a_method_called_only_in_a_test_callback_selects_the_test(tmp_path, line, selected):
+    """The graph has no symbol for `it('..', () => { .. })`, so no edge for the calls in it."""
+    files = {
+        "lib/check.js": (  # a caller the graph does know
+            "const { Context } = require('./context');\nfunction check() {\n"
+            "  const c = new Context();\n  c.addError('x');\n}\nmodule.exports = { check };\n"
+        ),
+        "lib/context.js": (
+            "class Context {\n  addError(e) {\n    return 1;\n  }\n}\nmodule.exports = { Context };\n"
+        ),
+        "lib/builder.js": (
+            "const { Context } = require('./context');\nclass Builder {\n  build() {\n"
+            "    return new Context();\n  }\n}\nmodule.exports = { Builder };\n"
+        ),
+        "test/it.test.js": (
+            f"const {{ Builder }} = require('../lib/builder');\nit('works', () => {{ {line} }});\n"
+        ),
+        "test/apart.test.js": (  # `check` is reached too, but no such test loads its file
+            "const { Builder } = require('../lib/builder');\n"
+            "it('x', () => { other.check(Builder); });\n"
+        ),
+    }
+    res = _affected(tmp_path, files, "lib/context.js", "return 1", "return 2")
+    assert res["affected_tests"] == (["test/it.test.js"] if selected else []), res
+
+
+#: Go runs `String` through `fmt`, with no call to follow.
+GO = {
+    "go.mod": "module example.com/x\n",
+    "name/name.go": (
+        'package name\n\ntype Name struct{}\n\nfunc (n Name) String() string {\n\treturn "a"\n}\n'
+    ),
+    "name/name_test.go": (
+        'package name\n\nimport (\n\t"fmt"\n\t"testing"\n)\n\n'
+        "func TestName(t *testing.T) {\n\t_ = fmt.Sprint(Name{}.String())\n}\n"
+    ),
+    "util/util.go": "package util\n\nfunc Twice(x int) int {\n\treturn x * 2\n}\n",
+    "util/util_test.go": (
+        'package util\n\nimport "testing"\n\nfunc TestTwice(t *testing.T) {\n\t_ = Twice(2)\n}\n'
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("extra", "flagged"),
+    [
+        ({}, False),
+        ({"name/far_test.go": GO["util/util_test.go"].replace("util", "name", 1)}, True),
+        (
+            {
+                "util/util.go": (
+                    'package util\n\nimport (\n\t"fmt"\n\n\t"example.com/x/name"\n)\n\n'
+                    "func Twice(x int) string {\n\treturn fmt.Sprint(name.Name{})\n}\n"
+                )
+            },
+            True,
+        ),
+        (
+            {
+                "util/util_test.go": (
+                    'package util\n\nimport (\n\t"os/exec"\n\t"testing"\n)\n\n'
+                    "func TestTwice(t *testing.T) {\n\t_ = exec.Command(bin).Run()\n}\n"
+                )
+            },
+            True,
+        ),
+    ],
+    ids="apart same-package importer subprocess".split(),
+)
+def test_go_interface_method_is_a_doubt_only_for_tests_of_code_that_loads_it(
+    tmp_path, extra, flagged
+):
+    res = _affected(tmp_path, {**GO, **extra}, "name/name.go", 'return "a"', 'return "b"')
+    assert "name/name_test.go" in res["affected_tests"]
+    lost = {p for p in {**GO, **extra} if p.endswith("_test.go")} - {*res["affected_tests"]}
+    assert res["truncated"] is (flagged and bool(lost)), res
+
+
+@pytest.mark.parametrize(
+    ("extra", "flagged"),
+    [
+        ({}, False),  # no module that says `len` can load the edited one
+        (
+            {  # its test calls it, and so does code that no test left out loads
+                "mod0.py": "import shadow\n\n\ndef use0(xs):\n    return len(xs)\n",
+                "apart.py": "from mod0 import use0\n\n\ndef run():\n    return use0([1])\n",
+            },
+            True,
+        ),
+        (
+            {  # the skipped call is in code whose own users have no edge
+                "mod0.py": "import shadow\n\n\ndef use0(xs):\n    return len(xs)\n",
+                "app.py": "import mod0\n\n\ndef run(name, xs):\n    return getattr(mod0, name)(xs)\n",
+                "tests/test_m0.py": (
+                    "from app import run\n\n\ndef test_m0():\n    assert run('use0', [1])\n"
+                ),
+            },
+            True,
+        ),
+    ],
+    ids="cannot-load loads loads-and-hides".split(),
+)
+def test_a_call_taken_for_a_builtin_is_a_doubt_only_where_it_can_be_ours(tmp_path, extra, flagged):
+    files = {"shadow.py": "def len(x):\n    return 42\n"}
+    for i in range(3):
+        files[f"mod{i}.py"] = f"def use{i}(xs):\n    return len(xs)\n"
+        files[f"tests/test_m{i}.py"] = (
+            f"from mod{i} import use{i}\n\n\ndef test_m{i}():\n    assert use{i}([1]) == 1\n"
+        )
+    res = _affected(tmp_path, {**files, **extra}, "shadow.py", "return 42", "return 43")
+    assert res["shadowed_builtin_skipped"] == 3
+    assert ("shadowed builtin" in res["incomplete_reason"]) is flagged
+
+
+@pytest.mark.parametrize(
+    ("far", "conftest", "flagged"),
+    [
+        ("def test_far():\n    assert 1\n", "", False),
+        ("def test_far(request):\n    request.getfixturevalue('conn')\n", "", True),
+        ("def test_far(request):\n    request.getfixturevalue('named')\n", '(name="named")', True),
+        ("def test_far():\n    assert 1\n", "(autouse=True)", True),
+        ("def test_far(request):\n    request.getfixturevalue('session')\n", "", True),
+    ],
+    ids="apart by-name renamed autouse built-on-it".split(),
+)
+def test_a_fixture_is_a_doubt_only_for_tests_that_may_receive_it(tmp_path, far, conftest, flagged):
+    files = {
+        "db.py": "def connect():\n    return 1\n",
+        "tests/conftest.py": (
+            f"import pytest\nfrom db import connect\n\n\n@pytest.fixture{conftest}\n"
+            "def conn():\n    return connect()\n\n\n@pytest.fixture\n"
+            "def session(conn):\n    return conn\n"
+        ),
+        "tests/test_far.py": far,
+    }
+    res = _affected(tmp_path, files, "db.py", "return 1", "return 2")
+    assert res["truncated"] is flagged or FAR in res["affected_tests"], res
+
+
+def test_an_index_whose_sources_cannot_be_read_keeps_the_warning(tmp_path):
+    _py(tmp_path, {})
+    index = Index(next(p.parent for p in tmp_path.rglob("agent")))
+    res = find_affected_tests(
+        index, repo_path=tmp_path / "gone", modified_spans={"lib/name.py": [(3, 3)]}
+    )
+    assert "implicitly" in res["incomplete_reason"]
+
+
+@pytest.mark.parametrize(
+    ("files", "edit"),
+    [
+        (
+            {  # the raw string's second line starts at the margin
+                "go.mod": "module x\n",
+                "a.go": (
+                    "package x\n\nfunc One() int {\n\treturn 1\n}\n\nfunc Use(n int) int {\n"
+                    "\tif n > 0 {\n\t\tprint(`first\nsecond`)\n\t}\n\treturn run(One)\n}\n"
+                ),
+                "a_test.go": (
+                    'package x\n\nimport "testing"\n\nfunc TestUse(t *testing.T) {\n\tUse(1)\n}\n'
+                ),
+                "b_test.go": 'package x\n\nimport "testing"\n\nfunc TestB(t *testing.T) {}\n',
+            },
+            "a.go",
+        ),
+        (
+            {
+                "go.mod": "module x\n",
+                "a.go": "package x\n\nfunc One() int {\n\treturn 1\n}\n",
+                "doc.go": "/*\nPackage x counts.\n\n\tn := One()\n*/\npackage x\n",
+                "a_test.go": (
+                    'package x\n\nimport "testing"\n\nfunc TestUse(t *testing.T) {\n\tOne()\n}\n'
+                ),
+                "b_test.go": 'package x\n\nimport "testing"\n\nfunc TestB(t *testing.T) {}\n',
+            },
+            "a.go",
+        ),
+        (
+            {
+                "package.json": '{"scripts": {"test": "mocha"}}',
+                "a.js": (
+                    "function one() {\n  return 1\n}\nfunction use() {\n  log(`first\nsecond`);\n"
+                    "  return run(one);\n}\nmodule.exports = { one, use };\n"
+                ),
+                "test/a.test.js": "const { use } = require('../a');\nit('a', () => { use(); });\n",
+                "test/b.test.js": "it('b', () => { require(process.env.LIB); });\n",
+            },
+            "a.js",
+        ),
+    ],
+    ids="go-raw-string go-comment js-template".split(),
+)
+def test_text_at_the_margin_is_no_module_level_value(tmp_path, files, edit):
+    res = _affected(tmp_path, files, edit, "return 1", "return 2")
+    assert "module-level value" not in res["incomplete_reason"]
+
+
+@pytest.mark.parametrize(
+    ("use", "flagged"),
+    [
+        ("", False),  # nothing in the repository names it
+        ("// Get is exported.\ntype T struct{}\n\nfunc (t T) Get() int {\n\treturn 3\n}\n", False),
+        ('var table = map[string]func() int{"get": Get}\n', True),
+        ("func Table() int {\n\treturn run(Get)\n}\n", True),
+    ],
+    ids="unnamed method-of-that-name value argument".split(),
+)
+def test_a_go_function_no_code_names_has_no_hidden_user(tmp_path, use, flagged):
+    files = {
+        "go.mod": "module x\n",
+        "a.go": "package x\n\nfunc Get() int {\n\treturn one()\n}\n\nfunc one() int {\n\treturn 1\n}\n",
+        "b.go": "package x\n\n" + use,
+        "a_test.go": 'package x\n\nimport "testing"\n\nfunc TestOne(t *testing.T) {\n\tone()\n}\n',
+        "b_test.go": 'package x\n\nimport "testing"\n\nfunc TestB(t *testing.T) {}\n',
+    }
+    res = _affected(tmp_path, files, "a.go", "return 1", "return 2")
+    assert "a_test.go" in res["affected_tests"]
+    assert res["truncated"] is flagged, res

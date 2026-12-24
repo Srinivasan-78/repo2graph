@@ -213,6 +213,7 @@ def test_only_code_holds_a_module_value(tmp_path: Path, holder: dict, flagged: b
         "config.go": func,
         "config_test.go": 'package m\n\nimport "testing"\n\n'
         "func TestLoad(t *testing.T) {\n\tLoadConfig()\n}\n",
+        "far_test.go": 'package m\n\nimport "testing"\n\nfunc TestFar(t *testing.T) {}\n',
         **holder,
     }
     result = _affected(tmp_path, files, {"config.go": func.replace("return 1", "return 2")})

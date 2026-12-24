@@ -1383,6 +1383,7 @@ def test_a_module_registry_is_not_credited_to_the_next_function(tmp_path):
         "tests/test_cmd.py": (
             "from app.cmd import main\n\n\ndef test_main():\n    assert main() == 'A'\n"
         ),
+        "tests/test_far.py": "def test_far(m):\n    __import__(m)\n",  # left out, may load it
     }
     idx = _build(tmp_path, "v1", files)
     res = find_affected_tests(

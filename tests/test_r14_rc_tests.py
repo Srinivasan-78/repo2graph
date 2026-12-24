@@ -51,6 +51,7 @@ def test_a_commonjs_export_is_no_module_level_value(tmp_path, export, flagged) -
         "package.json": '{"scripts":{"test":"jest"}}',
         "src/math.js": CJS + export,
         "src/math.test.js": "const m = require('./math');\ntest('x', () => m.add(1, 2));\n",
+        "src/far.test.js": "test('far', () => require(process.env.LIB));\n",
     }
     res = _affected(tmp_path, files, "src/math.js", "a + b", "a - b")
     assert res["affected_tests"] == ["src/math.test.js"]

@@ -742,7 +742,7 @@ Example JSON output:
 | `--affected-tests` | off | Output the minimal covering set of test files for the diff |
 | `--affected-tests-max-hops N` | `100` | Reverse-call hops to walk. If the walk is still expanding at the limit the result is marked incomplete rather than returned as if it were whole |
 | `--affected-tests-min-confidence F` | `0.0` | Drop `CALLS` edges below this confidence. `0.0` keeps every edge, which is the safe default; raising it narrows the run but can miss a test reached only through an ambiguous call |
-| `--affected-tests-follow-shadowed-builtins` | off | Keep `CALLS` edges into a symbol that shadows a builtin, in Python, JavaScript/TypeScript and Go (in other languages they are always followed). Off because the call almost always went to the builtin, and following them selects every test that calls e.g. `len()`; turn it on if your code really does define and call its own. Skipped edges are counted in `shadowed_builtin_skipped` and mark the result incomplete, so you can tell when this would have mattered |
+| `--affected-tests-follow-shadowed-builtins` | off | Keep `CALLS` edges into a symbol that shadows a builtin, in Python, JavaScript/TypeScript and Go (in other languages they are always followed). Off because the call almost always went to the builtin, and following them selects every test that calls e.g. `len()`; turn it on if your code really does define and call its own. Skipped edges are counted in `shadowed_builtin_skipped` and mark the result incomplete where one may lead to a test that was left out |
 | `--github-step-summary` | off | Append an executive blast-radius card to `$GITHUB_STEP_SUMMARY` |
 | `--format` | `text` | `text` or `json` |
 | `--include-confidence` | off | Also list edges whose only change is confidence |
@@ -804,6 +804,15 @@ deleted definitions carry their own reasons too):
   vendor, secret, dotfile, over the size limit, or cut by `--include`/`--exclude`), so an edit
   to one cannot be seen. In both modes, test files cut by those filters are reported.
 
+**A step the graph cannot follow counts only where it can cost a test.** An edited function may
+be held in a module-level value, registered with a framework, passed as a Go function value, run
+by Python as `__repr__`, injected as a fixture, or share a builtin's name. In Python, Go and
+JavaScript/TypeScript, such a step sets `truncated` only if a test that was left out may load both
+the edited file and the file the step is in. "May load" is read broadly: imports in any form,
+package `__init__.py` files, `conftest.py`, a runner's set-up files, module names in strings, and
+tests that start programs. A file whose imports cannot be told counts as loading everything. In
+other languages the step always sets `truncated`.
+
 A change outside every symbol (a constant, an import) is a change to the whole
 module: every symbol in the file is treated as changed, and so is every symbol of
 the non-test files that import it (through re-exporting `__init__.py` / `index.js`
@@ -829,10 +838,8 @@ explicitly *is* found (helpers under `tests/` are expanded, not treated as
 leaves); a test that only injects a fixture is not.
 
 What the walk can tell is that it is standing on the mechanism: if it reaches a
-`conftest.py` at all, `truncated` is set and `incomplete_reason` names fixture
-injection, so this failure is loud rather than silent. It is conditioned on
-actually reaching one rather than on the repository containing fixtures, so it
-stays meaningful. The conftest itself is listed in `conftests_reached` and kept
+`conftest.py` and a test that was left out may receive the fixture, `truncated` is set
+and `incomplete_reason` names fixture injection, so this failure is loud rather than silent. The conftest itself is listed in `conftests_reached` and kept
 **out** of `affected_tests` — pytest collects no test from a conftest, so
 handing one to a runner selects nothing, and `affected_tests` stays a list you
 can pipe straight to `pytest`. Under `--framework-edges`, repo2graph resolves

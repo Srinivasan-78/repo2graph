@@ -142,6 +142,7 @@ def test_implicit_protocol_method_is_flagged(tmp_path):
         "tests/test_it.py": (
             "from lib.name import Name\n\n\ndef test_it():\n    assert repr(Name())\n"
         ),
+        "tests/test_far.py": "def test_far(m):\n    __import__(m)\n",  # left out, may load it
     }
     res = _affected(tmp_path, files, "lib/name.py", "return 'a'", "return 'b'")
     assert res["truncated"]
@@ -185,6 +186,7 @@ def test_go_stdlib_interface_method_with_only_a_guessed_caller_is_flagged(tmp_pa
             'package x\n\nimport "testing"\n\n'
             "func TestW(t *testing.T) {\n\tvar w interface{ Unwrap() error }\n\tw.Unwrap()\n}\n"
         ),
+        "far_test.go": 'package x\n\nimport "testing"\n\nfunc TestFar(t *testing.T) {}\n',
     }
     res = _affected(tmp_path, files, "e.go", "return e.err", "return nil")
     assert res["truncated"]
