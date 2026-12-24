@@ -23,6 +23,7 @@ from __future__ import annotations
 import re
 from bisect import bisect_right
 from collections.abc import Callable, Iterator
+from functools import cached_property
 from itertools import accumulate
 from typing import TYPE_CHECKING, Any
 
@@ -389,6 +390,13 @@ def annotation_type(text: str, ts: bool = False) -> str:
     return t
 
 
+_JS_MODULE_NAME_RE = re.compile(
+    rb"\b(?:const|let|var|import)\s+([^\s=]+)\s*=\s*require\s*\("
+    rb"|\bimport\s*\*\s*as\s+([\w$\x80-\xff]+)"
+)
+_JS_REQUIRED_LATER_RE = re.compile(rb"(?m)^[ \t]*([^\s=]+)[ \t]*=[ \t]*require\(")
+
+
 class _Scope:
     __slots__ = ("globals", "names", "nonlocals")
 
@@ -417,6 +425,17 @@ class Bindings:
         # class symbol id -> attribute -> [(hint, scope it was written in)]
         self.attrs: dict[int, dict[str, list[tuple[str, Symbol | None]]]] = {}
         self._asking: set[tuple[int, str]] = set()
+
+    # One scan per file, not one per declaration: a generated file declares thousands.
+    @cached_property
+    def modules(self) -> set[bytes]:
+        """Names a `const u = require(..)` or `import * as u` binds anywhere in a JS file."""
+        return {a or b for a, b in _JS_MODULE_NAME_RE.findall(self.src)}
+
+    @cached_property
+    def required_later(self) -> set[bytes]:
+        """Names a line of a JS file assigns a `require(..)` to, without declaring them."""
+        return set(_JS_REQUIRED_LATER_RE.findall(self.src))
 
     # ---- capture ----
     def visit(self, ntype: str, node: Node, owner: Symbol | None) -> None:
@@ -810,8 +829,7 @@ def _js_declarator(b: Bindings, node: Node, owner: Symbol | None) -> None:
     value = node.child_by_field_name("value")
     if value is None and name is not None and name.type == "identifier":
         # `let x; x = require('./m')` declares what the next line imports.
-        word = re.escape(_text(b.src, name)).encode()
-        if re.search(rb"(?m)^[ \t]*" + word + rb"[ \t]*=[ \t]*require\(", b.src):
+        if b.src[name.start_byte : name.end_byte] in b.required_later:
             return
     is_fn = value is not None and value.type in (
         "arrow_function",
@@ -852,12 +870,7 @@ def _is_module_member(b: Bindings, value: Node | None) -> bool:
         value = value.child_by_field_name("object")
     if value is None or value.type != "identifier":
         return False
-    word = re.escape(_text(b.src, value)).encode()
-    declared = (
-        rb"\b(?:const|let|var|import)\s+" + word + rb"\s*=\s*require\s*\("
-        rb"|\bimport\s*\*\s*as\s+" + word + rb"\b"
-    )
-    return re.search(declared, b.src) is not None
+    return b.src[value.start_byte : value.end_byte] in b.modules
 
 
 def _is_import_value(b: Bindings, value: Node | None) -> bool:

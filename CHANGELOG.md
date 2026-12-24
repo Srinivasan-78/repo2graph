@@ -54,6 +54,19 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- The build lock file no longer holds the command line: `github --token` left the token in plain text
+  in `.<name>.r2glock` when the build was killed, and a build waiting for the lock could print it.
+  Delete leftover lock files, and revoke a token that was passed that way.
+- A JS or TS file with thousands of `const x = a.b` lines parses in time that grows with its size: 4,000
+  lines took 7 seconds, and larger files ran out of the parse budget and lost their symbols.
+- Swift `import struct Core.Thing` (`class`, `enum`, `protocol`, ...) imports `Core`, not a module
+  called `struct`.
+- `explain-path` reports a Git LFS pointer as `lfs_pointer`, as the build skips it, not as included.
+- `doctor` warns about an index whose build hit a limit, or whose vectors are older than its text; it
+  called both corrupt.
+- `index-status` compares with the base branch, not with a tag of the same name.
+- `explain retrieval` no longer says vectors are enabled: its trace ranks by words only.
+
 #### Affected tests
 
 - A call through a Go interface or a C++ base class reaches every implementation, not only the one in

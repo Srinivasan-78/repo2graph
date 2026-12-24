@@ -10,6 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from repo2graph.cli import main
+from repo2graph.discovery import explain_path
 from repo2graph.integrity import get_source_provenance
 from repo2graph.parse import (
     _is_index_dir,
@@ -123,6 +124,9 @@ def test_w16_lfs_pointer_skipped(tmp_path):
     discovered = list(discover(src, stats=stats))
     assert len(discovered) == 0
     assert stats.get("skipped_lfs") == 1
+
+    verdict = explain_path(src, "model.py")
+    assert (verdict["included"], verdict["rule"]) == (False, "lfs_pointer")
 
 
 def test_w20_planted_manifest_does_not_drop_directory(tmp_path):
