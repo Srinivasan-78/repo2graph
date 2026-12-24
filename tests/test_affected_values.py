@@ -4,8 +4,6 @@ nothing else marks the selection incomplete."""
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 from conftest import assert_linear
 from test_cr7_tw import _affected
@@ -388,6 +386,8 @@ def test_a_js_method_or_default_export_held_as_a_value_selects_its_test(tmp_path
         "  return String(x).split(/\\//).map(work)[0];\n}\n",
         "import { work } from './foo';\n\nexport function run(x) {\n"
         '  return String(x).replace(/"/g, work);\n}\n',
+        "import { work } from './foo';\n\nexport function run(x) {\n  const total = x;\n"
+        "  return total! / [x].map(work)[0] / 100;\n}\n",
     ],
     ids=[
         "bare-arrow",
@@ -396,6 +396,7 @@ def test_a_js_method_or_default_export_held_as_a_value_selects_its_test(tmp_path
         "barrel",
         "slash-regex",
         "quote-regex",
+        "division",
     ],
 )
 def test_a_ts_function_held_in_any_form_selects_its_test(tmp_path, run):
@@ -431,6 +432,15 @@ def test_a_re_export_is_no_use_of_the_function(tmp_path, names):
     assert result["affected_tests"] == ["test/other.test.ts"]
 
 
+def test_a_field_named_like_a_function_of_a_held_module_is_no_use_of_it(tmp_path):
+    run = (
+        "from app import foo\n\n\nclass R:\n    def __init__(self, x):\n        self.work = x\n\n"
+        "    def go(self):\n        return str(self.work)\n\n\ndef run(x):\n    return R(x).go()\n"
+    )
+    result = _affected(tmp_path, _python(run), "app/foo.py", "OLD", "NEW")
+    assert result["affected_tests"] == ["tests/test_other.py"]
+
+
 def test_a_go_function_with_a_short_name_held_through_its_package_selects_its_test(tmp_path):
     def test(name: str) -> str:
         return (
@@ -451,14 +461,20 @@ def test_a_go_function_with_a_short_name_held_through_its_package_selects_its_te
     assert result["affected_tests"] == ["other/other_test.go", "run/run_test.go"]
 
 
+def _walk(root, chunks: dict[str, list[dict[str, str]]]) -> _TestWalk:
+    walk = _TestWalk.__new__(_TestWalk)
+    walk.root, walk.by_path, walk._held_words = root, chunks, {}
+    return walk
+
+
 def test_a_call_and_an_import_need_no_pattern(tmp_path):
     """A pattern for each function and file made one edit of this repository take 8 seconds."""
     (tmp_path / "a.py").write_text(
         "from b import work, held\n# work\nx = work(1)\ny = [held]\n", encoding="utf8"
     )
-    walk = SimpleNamespace(root=tmp_path, by_path={}, _held_words={})
-    assert _TestWalk.may_hold(walk, "a.py", ("held",))
-    assert not _TestWalk.may_hold(walk, "a.py", ("work",))
+    walk = _walk(tmp_path, {})
+    assert walk.may_hold("a.py", ("held",))
+    assert not walk.may_hold("a.py", ("work",))
 
 
 @pytest.mark.parametrize(
@@ -533,3 +549,11 @@ def test_a_rust_serde_default_selects_the_tests_that_read_the_type(tmp_path):
 @pytest.mark.parametrize("ext", ["py", "ts", "go", "cc", "cs", "rs"])
 def test_reading_a_function_for_a_value_stays_linear(ext, unit):
     assert_linear(lambda n: _held(ext, f"def run({unit * n}work"), 20_000)
+
+
+@pytest.mark.parametrize(("unit", "end"), [("x", "("), ("\n", "x"), (" ", "x"), ("import ", "x")])
+def test_looking_for_a_held_name_stays_linear(tmp_path, unit, end):
+    def look(n: int) -> None:
+        _walk(tmp_path, {"a.js": [{"text": unit * n + end}]}).may_hold("a.js", ("work",))
+
+    assert_linear(look, 20_000)

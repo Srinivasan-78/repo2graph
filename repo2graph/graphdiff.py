@@ -1875,10 +1875,10 @@ def _python_imports(root: Any, importer: str) -> list[tuple[set[str], bool]]:
         guard = isinstance(node, ast.If) and (
             getattr(node.test, "id", getattr(node.test, "attr", "")) == "TYPE_CHECKING"
         )
-        for field, value in ast.iter_fields(node):
-            for child in value if isinstance(value, list) else [value]:
-                if isinstance(child, ast.AST):
-                    todo.append((child, typed or (guard and field == "body")))
+        for field in ("body", "orelse", "finalbody", "handlers", "cases"):  # no expression imports
+            inner = getattr(node, field, None)
+            if isinstance(inner, list):
+                todo += [(x, typed or (guard and field == "body")) for x in inner]
     return found
 
 
@@ -2144,6 +2144,14 @@ _IMPORT_LINE_RE = re.compile(
 )
 #: The names of a Python import over several lines: a `)` in a comment ends none.
 _PY_NAMES = r"\((?:#[^\n]*\n|[^)#])*\)"
+#: A line of either kind, in a whole text.
+_NO_USE_LINE_RE = re.compile(
+    rf"(?m)(?:{_COMMENT_LINE_RE.pattern}|{_IMPORT_LINE_RE.pattern}).*".replace(
+        r"^\s*", r"^[^\S\n]*"
+    )
+)
+_WORD_RE = re.compile(r"\w+")
+_UNCALLED_WORD_RE = re.compile(r"\b\w+(?![\w(])")
 #: An import whose names stand on lines of their own, or a JS re-export: who imports that is
 #: walked itself. `export { work as run } from` stays: its importers never say `work`.
 _IMPORT_LIST_RE = re.compile(
@@ -2157,7 +2165,8 @@ _STRING = r"\"(?:\\.|[^\"\\])*(?:\"|$)"
 _NO_CODE_RES = {
     "#": re.compile(rf"{_STRING}|'(?:\\.|[^'\\])*'|(?:^|(?<=\s))#.*"),
     "//": re.compile(
-        r"(?<=[(,=:\[&|?!])[ \t]*/(?![/*])(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\\[])+/"
+        # Not the division of `total! / [n].map(work)[0] / 100`.
+        r"(?:(?<=[(,=:\[&|?])|(?<=(?<![\w$)\]])!))[ \t]*/(?![/*])(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\\[])+/"
         rf"|{_STRING}|'(?:\\.|[^'\\])*'|(?<![:\\])//.*|(?<!\\)/\*.*?(?:\*/|$)"
     ),
     ".rs": re.compile(rf"{_STRING}|'(?:\\.[^']*|[^'\\])'|//.*|/\*.*?(?:\*/|$)"),
@@ -2838,11 +2847,13 @@ def _value_hits(
                 bound is None
                 or first is None
                 or first[1] in bound
-                or ("." in bound and "." in first[0])
+                or ("." in bound and "." in first[0] and not _OWN_FIELD_RE.match(first[0]))
             ):
                 yield ln, m[0]
 
 
+#: `self.work`, `props.work`: a field, no function of a module the file holds.
+_OWN_FIELD_RE = re.compile(r"(?:self|cls|this|props)\??\.[\w$]+[^\w$.]*\Z")
 #: `foo` of the use `(foo.bar.work`.
 _FIRST_NAME_RE = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]*)(?:\??\.[A-Za-z_$][\w$]*)*[^\w$]*\Z")
 
@@ -4180,24 +4191,24 @@ class _TestWalk:
     def mentions(self, path: str, name: str) -> bool:
         """Whether `path` says `name` at all: most files do not, and this costs one lookup."""
         if (words := self._file_words.get(path)) is None:
-            self.names_in(path, ())
-            words = _words(self.root, path) | {*re.findall(r"\w+", self._file_texts[path])}
+            words = _words(self.root, path).union(*map(_WORD_RE.findall, self._unsourced(path)))
             self._file_words[path] = words
         return name in words if name.isidentifier() else self.names_in(path, (name,))
+
+    def _unsourced(self, path: str) -> list[str]:
+        """The code of the chunks of `path` that its file does not hold: redacted, or changed
+        since the index was built."""
+        src = _source(self.root, path) or ""
+        chunks = (_code_of(str(c.get("text") or "")) for c in self.by_path.get(path, ()))
+        return [text for text in chunks if text not in src]
 
     def may_hold(self, path: str, names: tuple[str, ...]) -> bool:
         """Whether a line of `path` that is no import says one of `names` without calling it.
         Most files that name a function only import and call it: they need no pattern."""
         if (words := self._held_words.get(path)) is None:
-            src = _source(self.root, path) or ""
-            chunks = (_code_of(str(c.get("text") or "")) for c in self.by_path.get(path, ()))
-            lines = (
-                ln
-                for text in (src, *(t for t in chunks if t not in src))
-                for ln in _without_import_lists(text).splitlines()
-                if not _IMPORT_LINE_RE.match(ln) and not _COMMENT_LINE_RE.match(ln)
-            )
-            words = frozenset(re.findall(r"\w+(?![\w(])", "\n".join(lines)))
+            texts = (_source(self.root, path) or "", *self._unsourced(path))
+            code = (_NO_USE_LINE_RE.sub("", _without_import_lists(text)) for text in texts)
+            words = frozenset().union(*map(_UNCALLED_WORD_RE.findall, code))
             self._held_words[path] = words
         return any(x in words or not x.isidentifier() for x in names)
 
@@ -4347,7 +4358,8 @@ class _TestWalk:
     def main_words(self, path: str) -> frozenset[str]:
         """The words of a Python file's `if __name__ == "__main__":`, which only running it runs."""
         if (words := self._main_words.get(path)) is None:
-            runs = path.endswith(".py") and not self._test_like(path)
+            runs = "__main__" in (_source(self.root, path) or "") and path.endswith(".py")
+            runs = runs and not self._test_like(path)
             guard = _MAIN_GUARD_RE.search(_module_code(self.root, path)) if runs else None
             words = frozenset(re.findall(r"\w+", guard[0])) if guard else frozenset()
             self._main_words[path] = words
