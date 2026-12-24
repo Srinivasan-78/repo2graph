@@ -470,7 +470,8 @@ def assert_linear(run, n, floor=0.25):
     wall-clock limit instead fails on a loaded or slow machine. `run` should build its
     input from `size`; a run under `floor` is too short to judge and too short to matter.
     A reading over the limit is taken again: the best of three is free of a busy machine's
-    noise, and work that really is quadratic stays over it."""
+    noise, and work that really is quadratic stays over it. Windows counts CPU time in
+    steps of 1/64 s, so a short reading can be one step too low."""
 
     def cpu(size):
         start = time.process_time()
@@ -479,7 +480,9 @@ def assert_linear(run, n, floor=0.25):
 
     small, large = cpu(n // 4), cpu(n)
     for _ in range(2):
-        if large < floor or large < 10 * small:
+        if large < floor or large < 10 * (small + 1 / 64):
             break
         small, large = min(small, cpu(n // 4)), min(large, cpu(n))
-    assert large < floor or large < 10 * small, f"{small:.3f}s at {n // 4}, {large:.3f}s at {n}"
+    assert large < floor or large < 10 * (small + 1 / 64), (
+        f"{small:.3f}s at {n // 4}, {large:.3f}s at {n}"
+    )
