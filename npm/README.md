@@ -41,15 +41,16 @@ npx -y repo2graph-mcp /path/to/project
 ## Resolution order
 
 `bin/repo2graph-mcp.js` tries, in order, and hands off to the first one it finds on `PATH`:
+(`X.Y.Z` is the launcher's own version.)
 
-1. **`uvx`** — `uvx --from "repo2graph[mcp]" repo2graph-mcp <args>`. Fetches and runs the server on
+1. **`uvx`** — `uvx --from "repo2graph[mcp]==X.Y.Z" repo2graph-mcp <args>`. Fetches and runs the server on
    demand; nothing to install ahead of time. This is the path documented as primary in
    [`docs/mcp.md`](../docs/mcp.md), so a working `uvx` gives you the identical behavior either way.
 2. **`repo2graph-mcp`** already on `PATH` — an existing `pip install "repo2graph[mcp]"` or a
    virtualenv script, run directly with no extra process in between.
 3. **Python with `repo2graph[mcp]` installed** — `python -P -m repo2graph.mcp <args>`, for a pip
    install whose scripts directory is not on `PATH`.
-4. **`pipx`** — `pipx run --spec "repo2graph[mcp]" repo2graph-mcp <args>`, pipx's own on-demand-run
+4. **`pipx`** — `pipx run --spec "repo2graph[mcp]==X.Y.Z" repo2graph-mcp <args>`, pipx's own on-demand-run
    equivalent of `uvx`.
 5. **None of the above** — prints the actual install instructions to stderr (never stdout, which
    would corrupt the stdio JSON-RPC stream a real MCP client is reading) and exits non-zero. This
@@ -66,21 +67,18 @@ passed safely through `cmd.exe`, so the launcher refuses it and says so.
 - **No bundled Python, no bundled `uv`.** Node has no story for shipping a Python interpreter
   inside an npm package that would not itself be a supply-chain and platform-support liability;
   this launcher finds an existing one instead.
-- **No silent install.** If none of `uvx`/`repo2graph-mcp`/`pipx` is found, the failure is loud and
+- **No silent install.** If none of the four above is found, the failure is loud and
   actionable, not a fallback that quietly runs `pip install` on your behalf.
-- **No version pin of its own by default.** `uvx --from "repo2graph[mcp]" repo2graph-mcp` resolves
-  the latest compatible release each time it runs, exactly like invoking `uvx` yourself — see
-  [`../.github/SECURITY.md`](../.github/SECURITY.md) if you need a pinned,
-  reproducible deployment; pin there, not in this launcher.
+- **No pin on an existing install.** Through `uvx` and `pipx` the launcher runs the server release
+  matching its own version. A `repo2graph-mcp` already on `PATH`, or a Python with
+  `repo2graph[mcp]` installed, is run as whatever version it is.
 
 ## Release story
 
 This package's `version` in `package.json` is kept in lockstep with the `repo2graph` version on
 PyPI — both are meant to be published from the same tag, so a `repo2graph-mcp@X.Y.Z` npm release
-always pairs with a `repo2graph==X.Y.Z` PyPI release. The launcher itself has no runtime dependency
-on that number (the resolution order above always reaches for whatever `uvx`/`pipx` resolves as
-current), so the version match is a release-process discipline rather than something the script
-checks.
+always pairs with a `repo2graph==X.Y.Z` PyPI release. The launcher asks `uvx` and `pipx` for exactly
+that release, so to run a newer server, run a newer launcher (`npx -y repo2graph-mcp@latest`).
 
 `publish.yml` publishes it from the same tag as the PyPI release, with `npm publish --provenance`
 (matching the `attestations: true` on the PyPI step), after the PyPI job succeeds and checking

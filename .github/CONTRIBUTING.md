@@ -18,31 +18,27 @@ Thanks for helping out.
 ```bash
 git clone https://github.com/Srinivasan-78/repo2graph
 cd repo2graph
-python3 -m venv .venv
-.venv/bin/pip install -e ".[dev]"
+uv sync --frozen --extra dev --extra mcp    # or: make install
 ```
 
-`.[dev]` pulls in `pytest`, `ruff`, `mypy`, and `pre-commit`; it does not pull in the `rag` or
-`mcp` extras, which are separate for a reason (see [docs/mcp.md](../docs/mcp.md) and the
-"Hosted builds" section below). Install those too if your change touches embeddings or the MCP
-server:
-
-```bash
-.venv/bin/pip install -e ".[dev,rag,mcp]"
-```
+This installs the exact versions CI tests, from `uv.lock`, into `.venv`. `dev` is `pytest` (with
+`pytest-xdist`, `pytest-cov`, `hypothesis` and `pyyaml`), `ruff`, `mypy` and `pre-commit`; `mcp` is
+the SDK the MCP-server tests need (without it they skip). The `rag` extra is left out because it
+pulls in torch; add `--extra rag` if your change touches embeddings. Without uv, `pip install -e
+".[dev,mcp]"` in a venv works, but resolves newer versions than CI tests.
 
 ## Running tests
 
 ```bash
-.venv/bin/python -m pytest
+uv run pytest
 ```
 
 Before opening a PR, run **all three** gates CI runs:
 
 ```bash
-.venv/bin/ruff check .           # lint
-.venv/bin/ruff format --check .  # formatting — a SEPARATE gate from the line above
-.venv/bin/mypy repo2graph
+uv run ruff check .           # lint
+uv run ruff format --check .  # formatting — a SEPARATE gate from the line above
+uv run mypy repo2graph
 ```
 
 `ruff format --check` is the one people miss. `ruff check` passing says nothing about it: a
@@ -52,7 +48,7 @@ red CI run on an otherwise-finished PR.
 The Makefile has one target per gate, so the full set is:
 
 ```bash
-make lint format-check typecheck test
+uv run make lint format-check typecheck test
 ```
 
 Note that `make lint` alone is only `ruff check .` — it does **not** include the format check.
@@ -69,7 +65,7 @@ There used to be an override list in `pyproject.toml` naming `cli.py`, `graph.py
 those are annotated now and the list is gone, so there is nothing to add yourself to and a new
 module is strict-checked automatically.
 
-`ruff` runs `E`, `F`, `W`, `BLE`, `B` (bugbear), `S` (bandit), `I`, `UP` and `RUF`. Two notes that
+`ruff` runs `E`, `F`, `W`, `BLE`, `B` (bugbear), `S` (bandit), `I`, `UP`, `RUF` and `C901`. Two notes that
 cost time otherwise: `S` is relaxed per-file for the modules that legitimately spawn `git` and
 `node` (`S603`/`S607` fire on the safe argument-list form too) and switched off entirely under
 `tests/`, `scripts/` and `benchmarks/`; and `benchmarks/corpus/**` is `ALL`-ignored for lint
@@ -115,7 +111,7 @@ is at `%LOCALAPPDATA%\Programs\coderabbit\coderabbit.exe`; pass it as
 
 | Gate | Command |
 |---|---|
-| Tests, 12-cell matrix (3 OSes × 4 Python versions) | `pytest` |
+| Tests, 3 OSes × 4 Python versions: 7 of the 12 for a PR into `develop` (1 if it changes only docs), all for one into `main`; two machines share each Windows run | `pytest` |
 | Lint | `ruff check .` |
 | **Formatting — separate gate** | `ruff format --check .` |
 | Types | `mypy repo2graph/` |
@@ -147,7 +143,7 @@ labelled is under [Issue triage](#issue-triage).
 
 ## Real-world examples and benchmarks
 
-`examples/` holds eleven public repositories analyzed at a pinned commit each, and `benchmarks/`
+`examples/` holds fifteen public repositories, each analyzed at the commit recorded on its page, and `benchmarks/`
 holds the machine-readable results those examples' numbers come from — see
 [docs/architecture.md](../docs/architecture.md) for the full pipeline and
 [benchmarks/README.md](../benchmarks/README.md) for what each results file measures. Two things worth knowing before touching either directory:
@@ -499,7 +495,7 @@ its own issue.
 ### Deriving from an existing language
 
 Where two languages share a grammar family, the config is copied and adjusted rather than rewritten
-— `parse.py:220-232`:
+— the `LANG_CFG["typescript"]` / `LANG_CFG["cpp"]` derivations in `parse.py`:
 
 ```python
 LANG_CFG["typescript"] = cast(LangConfig, dict(LANG_CFG["javascript"]))
@@ -544,7 +540,7 @@ entry without path resolution, and add resolution as a separate change with its 
 
 ### 5. Tests — two of them, and one is enforced
 
-Follow the Lua pair in `tests/test_repo2graph.py:213-254` exactly.
+Follow the Lua pair (`test_parse_lua_extracts_functions_and_calls`, `test_build_lua_calls_edge`) in `tests/test_repo2graph.py` exactly.
 
 **Unit: the parser sees the symbols.**
 
@@ -579,8 +575,8 @@ def test_build_lua_calls_edge(tmp_path):
 ```
 
 Assert **literal node-id tuples**, hand-derived from the fixture source. Never assert against a
-value recomputed by the code under test — see [the invariants](#architecture--os-compatibility-invariants), "Tests must pin values, not compare the
-implementation to itself". A test that asserts `len(calls) > 0` passes with the wrong edges.
+value recomputed by the code under test — see [the invariants](#architecture--os-compatibility-invariants) and
+[Testing Conventions](#8-testing-conventions). A test that asserts `len(calls) > 0` passes with the wrong edges.
 
 **The enforced one:** `tests/test_doc_consistency.py::test_languages_documented` asserts that
 every `LANG_CFG` key appears in `README.md`. Adding a grammar without documenting it fails CI. The mapping from grammar key to the token

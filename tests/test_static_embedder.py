@@ -188,7 +188,7 @@ def test_verify_rag_reports_the_backend_honestly(static_index, capsys, monkeypat
     assert report["ok"] is True
 
 
-def test_verify_rag_defaults_the_backend_field(static_index, capsys, monkeypatch):
+def test_verify_rag_reports_the_backend_the_index_recorded(static_index, capsys, monkeypatch):
     import repo2graph.embed as embed_mod
 
     monkeypatch.setattr(
@@ -198,7 +198,8 @@ def test_verify_rag_defaults_the_backend_field(static_index, capsys, monkeypatch
     )
     main(["embed", "-o", str(static_index), "--verify-rag"])
     report = json.loads(capsys.readouterr().out)
-    assert report["embed_backend"] == "sentence-transformers"
+    # No --embed-backend: the query side follows the index, which is static.
+    assert report["embed_backend"] == "static"
 
 
 # --------------------------------------------------------- the real adapter

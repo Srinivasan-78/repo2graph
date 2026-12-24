@@ -11,6 +11,7 @@ estimated from the file count, capped below 100 until the build finishes.
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 import uuid
@@ -19,6 +20,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from . import safeio
 
 # --- `repo2graph build --watch`: rebuild incrementally when the tree changes (#392).
 
@@ -137,10 +140,11 @@ def watch(
 #: `repo_map` reads the overview. Anything else is cost with no reader.
 AUTO_BUILD_FORMATS = {"jsonl", "overview"}
 
+#: Commits of history an auto-built index reads for CO_CHANGE edges, as docs/cli.md's example.
+AUTO_BUILD_GIT_HISTORY = 200
+
 #: Written into an index built on the tool's own initiative.
-AUTO_BUILD_GITIGNORE = (
-    "# written by repo2graph-mcp: an auto-built index holds full source text\n*\n"
-)
+AUTO_BUILD_GITIGNORE = "# written by repo2graph: an auto-built index holds full source text\n*\n"
 
 #: An organisation's own secret rules (`repo2graph-mcp --secret-keyword/--secret-dir`).
 #: Process-wide, set once by `mcp.server.main` before the first tool call: one
@@ -202,12 +206,16 @@ def _redaction_floor(out: Path, config_kw: dict[str, Any]) -> None:
         config_kw["secret_policy"] = held
 
 
-def build_index(repo: Path, out: Path, *, refresh: bool = False) -> None:
-    """Index `repo` into `out`, in-process, silent on stdout.
+def build_index(
+    repo: Path, out: Path, *, refresh: bool = False, replace_auto: bool = False
+) -> bool:
+    """Index `repo` into `out`, in-process, silent on stdout; False if it stood down.
 
     `refresh` is the background rebuild of an index this module built: it
     stops, under the build lock, if that index has meanwhile been replaced by
     one it may not touch (built by hand, or from another repository).
+    `replace_auto` is `setup` rebuilding a stale auto-built index: rechecked under
+    the lock, and held to the redaction it was built with.
     """
     import argparse
 
@@ -231,6 +239,9 @@ def build_index(repo: Path, out: Path, *, refresh: bool = False) -> None:
     # server's --secret-keyword/--secret-dir are its CLI flags: when given they
     # replace the file's lists, as on the command line.
     config_kw, build_kw = build_options(load_repo_config(repo).values)
+    # Co-change is local `git log`, no network; without it every `include_cochange`
+    # answer is empty (#11). The repo's config file still decides, 0 included.
+    build_kw.setdefault("git_history", AUTO_BUILD_GIT_HISTORY)
     if SECRET_RULES["keywords"]:
         config_kw["extra_secret_keywords"] = list(SECRET_RULES["keywords"])
     if SECRET_RULES["dirs"]:
@@ -239,14 +250,21 @@ def build_index(repo: Path, out: Path, *, refresh: bool = False) -> None:
     # server and a CLI build) pointed at one index interleave their swaps.
     with BuildLock(out):
         if _is_users_own(out) and not was_users_own:
-            return  # the user built one while this got ready or waited for the lock
+            return False  # the user built one while this got ready or waited for the lock
         if refresh:
             if not _may_refresh(repo, out):
-                return  # superseded since the refresh was admitted
+                return False  # superseded since the refresh was admitted
+            _redaction_floor(out, config_kw)
+        elif replace_auto:
+            if not _is_auto_built(out):
+                return False  # built by hand since setup looked: not setup's to replace
             _redaction_floor(out, config_kw)
         config = BuildConfig(output_dir=str(out), **config_kw)
         # Nobody asked for --incremental, so reuse only what this machine signed.
-        key = build_key(argparse.Namespace(**build_kw), config, repo, out, None)
+        # History only adds CO_CHANGE edges, never changes a parse or a secret scan, so
+        # it stays out of the key: in it, `build_key` gives None and every refresh reparses.
+        keyed = {k: v for k, v in build_kw.items() if k != "git_history"}
+        key = build_key(argparse.Namespace(**keyed), config, repo, out, None)
         cache = load_parse_cache(out, config)
         clean = scan_clean(out, key)
         graph = build(
@@ -263,12 +281,14 @@ def build_index(repo: Path, out: Path, *, refresh: bool = False) -> None:
     # `repo2graph build` keeps the narrower ignore file, because committing an
     # index on purpose is a supported workflow (the Action's commit-branch).
     ignore = out / ".gitignore"
-    if (
-        not ignore.exists()
-        or ignore.read_text(encoding="utf8", errors="replace") in LOCAL_GITIGNORES
-    ):
+    if not os.path.lexists(ignore) or safeio.read_text(ignore) in LOCAL_GITIGNORES:
         with atomic_write(ignore, "w", encoding="utf8", newline="\n") as fh:
             fh.write(AUTO_BUILD_GITIGNORE)
+    # As `repo2graph build` does, after the lock (the cache takes it): the server opens it.
+    from .cli_build import _save_query_cache
+
+    _save_query_cache(out)
+    return True
 
 
 #: Shortest gap between background refreshes of one index, so a tree that never

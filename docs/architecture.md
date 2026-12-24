@@ -89,7 +89,7 @@ A symbol node's id is `sym:<path>::<qualname>`. When two definitions in one file
 | `TESTS` | test symbol -> non-test symbol it reaches through at most 2 `CALLS` hops |
 
 `TESTS` means **tests that reach this symbol via calls**, not tests that assert on it: nothing
-reads an assertion. A test symbol is any symbol defined in a file `testpaths.is_test_path`
+reads an assertion. A test symbol is any symbol defined in a file `edgemeta.is_test_path`
 claims (`tests/`, `test/`, `__tests__/`, `spec/`, `test_*.py`, `*_test.py`, `*_test.go`,
 `*.test.ts`, `*.spec.ts`, `*Test.java`, `*_spec.rb`, ...), helpers and fixtures included.
 `derived.add_tests_edges` walks `CALLS` out of each one up to `TESTS_MAX_HOPS` (2), through test
@@ -142,10 +142,17 @@ and JS/TS only:
 
 | Edge | Meaning |
 | --- | --- |
-| `ROUTES_TO` | `route` -> the handler symbol whose decorator declares it; exact, confidence 1.0 |
+| `ROUTES_TO` | `route` -> the handler symbol whose decorator, or Django `urlpatterns` entry, declares it; exact, confidence 1.0 |
 | `INJECTS` | function/method -> a dependency it declares (FastAPI `Depends`, `Security`) |
 | `MODELS` | model class -> a related model class, from an ORM relation field |
 | `USES_FIXTURE` | pytest test or fixture -> a fixture it receives (Python only) |
+
+A `USES_FIXTURE` edge's `resolution_kind` says how the fixture is named: `param`, `usefixtures`
+or `autouse`.
+
+Retrieval follows `ROUTES_TO`, `INJECTS` and `MODELS` by default, but not `USES_FIXTURE`: like
+`TESTS` it is test wiring, so pass it in `edge_types` (`rag --edge-type USES_FIXTURE`).
+`repo_neighbours` lists it.
 
 | Node | Meaning |
 | --- | --- |
@@ -161,27 +168,34 @@ at an endpoint, and `ROUTES_TO` is the edge that makes them answerable. One
 handlers on one path is a real thing, and both edges are emitted rather than
 one silently winning.
 
-**Only decorator-declared routing is read.** FastAPI, Flask, Starlette, Sanic
-and NestJS put the route on the definition, so the handler is the decorated
-symbol and the edge is syntactic rather than inferred. Express, Hono and Koa
-register with a *call* -- `app.get("/x", handler)` -- where the handler is an
-argument, often an inline arrow with no symbol to point at, and the
-registration can sit behind a loop or a helper; Django's `urlpatterns` has the
-same shape. Those need call-argument dataflow, not a decorator read, so they
-get **no edge**, and `stats.json` does not pretend otherwise. A missing route
-edge never means "no route", exactly as a missing `CALLS` edge never means
-"no call".
+**Decorators and Django `urlpatterns` are read.** FastAPI, Flask, Starlette,
+Sanic and NestJS put the route on the definition, so the handler is the
+decorated symbol and the edge is syntactic rather than inferred. Django's
+`urlpatterns` is a module-level list whose entries name the handler, with
+`include()` prefixes joined on. Express, Hono and Koa register with a *call* --
+`app.get("/x", handler)` -- where the handler is an argument, often an inline
+arrow with no symbol to point at, and the registration can sit behind a loop or
+a helper. Those need call-argument dataflow, so they get **no edge**, and
+`stats.json` does not pretend otherwise. A missing route edge never means "no
+route", exactly as a missing `CALLS` edge never means "no call".
 
 The resolution rules differ per edge, deliberately:
 
 - **`ROUTES_TO`** resolves nothing. The handler is the symbol the decorator is
-  attached to, so confidence is 1.0 and `resolution_kind` is `decorator`. The
+  attached to, so confidence is 1.0 and `resolution_kind` is `decorator`. A
+  Django `urlpatterns` entry gives the same edge with method `ANY` and
+  `resolution_kind` `urlpattern`. The
   path is recorded exactly as written -- `{uid}`, `<int:uid>` and `:id` are
   three frameworks' syntax for one idea, and normalising them would stop the
   edge's evidence matching the line it cites. A class-level mount decorator
   (`@Controller('users')`, `@Blueprint`, `@APIRouter`) prefixes the routes its
   methods declare, so NestJS's `@Controller('users')` plus `@Get(':id')` is
-  one route, `GET /users/:id`.
+  one route, `GET /users/:id`. A router's own literal prefix
+  (`APIRouter(prefix="/items")`) is applied too, but a prefix given where the
+  router is mounted (`app.include_router(router, prefix="/v1")`,
+  `register_blueprint(bp, url_prefix=...)`) is in another file and is not: that
+  route is recorded as `/items/...`. Route nodes are keyed by method and path
+  alone, so two apps in one repository that both serve `GET /` share one node.
 - **`INJECTS`** binds a name the way reference edges do: a symbol at the top
   level of the same file, or one the file imports by that name. There is no
   repository-wide fallback, so an unbound dependency is counted in
@@ -265,12 +279,23 @@ moved off its recorded line; regenerate it with the code.
 
 Every edge goes through `Graph.add_edge()`, which normalises three fields:
 
-- **`method`** — how the edge was derived (for example `same_file`, `import_resolved`,
-  `receiver_typed`, `name_only`, or `call-graph` for `TESTS`, which is derived from `CALLS`
-  edges rather than read from source). It records the evidence class, not a quality score.
+- **`method`** — how the edge was derived (one of `tree-sitter/<lang>`, `name-resolver`,
+  `reference-resolver`, `framework-resolver`, `filesystem`, `git-log`, `scip`, or `call-graph` for
+  `TESTS`, which is derived from `CALLS` edges rather than read from source; the finer
+  `resolution_kind` such as `same_file` is a separate field). It records the evidence class, not a quality score.
 - **`confidence`** — a float on `CALLS` edges (and `TESTS`, which inherits it), reflecting how
   much the resolution narrowed the candidate set. It deliberately does **not** encode "how likely is this call at runtime": a
   dynamically dispatched call that resolved to exactly one candidate scores high.
+- **`resolution_kind`** — on `CALLS` edges, which rule picked the target, tightest first:
+  `scip` (an exact SCIP occurrence), `self_recursive`, `same_class`, `base_class` (an inherited
+  method), `static_type` (the call names the type: `Response.success()`, `Walker::new()`),
+  `receiver_typed` (the receiver's declared type holds the method), `protocol_member` (that type is
+  a `Protocol`, so several classes may be what runs), `same_file`, `import_alias`, `imported_symbol`, `module_member` (`mod.f()` through an import),
+  `same_module` (same directory), `unique_global_name` (the only definition of the name in the
+  repo) and `ambiguous_global_name` (one of several). `CALLS_EXTERNAL` edges carry
+  `external_receiver` or `unresolved_external`. Name-only matches on a receiver that names no
+  home for the target (`x.get()`, `client.newBuilder()`) also carry `untyped_receiver: true` and
+  a confidence of 0.2 split across candidates. A confidence of 1.0 means the resolver had evidence naming this one target, not that the line is proven to run it: a lone match for `x.m()` whose receiver nothing types (no declared or constructed type, not `self`/`this`, not an imported module or type) is instead `ambiguous: true` at 0.5. So is a lone match typed only by a borrowed type: one found outside the caller's own scope (its functions, its class's fields), such as another function's local of the same name. A module- or package-level declaration the function only reads through, and the one pytest fixture a test parameter binds to, are in scope. A `self.m()` or bare member call that the class and its repository bases and mixins do not define, under a base outside the repository, is 0.5 too. `x = f()` gives `x` the return type of `f` only when that call itself resolves at 1.0, and a `self.f()` or `this.f()` only within the caller's class or its repository bases.
 - **`evidence`** — the source line the reader is shown. Structural edges (`CONTAINS`) and
   historical ones (`CO_CHANGE`) legitimately carry `evidence: null`; never synthesise a line for a
   relation that has no syntactic site.
@@ -330,8 +355,10 @@ rather than going quietly stale:
 A file's parse can be far costlier than its size suggests: `x = a<b<a<b<...;` as C++ is quadratic
 in tree-sitter's time and memory, and 300 KB of it exhausted 13.8 GB. tree-sitter cannot be
 interrupted from Python, so `parsepool.py` runs parses that can be expensive in worker processes and
-kills a worker whose file runs over `--parse-timeout` (10 s by default; the slowest real file across
-the five benchmark corpora took 0.74 s). On Linux a worker's address space is capped too, so a
+kills a worker whose file runs over `--parse-timeout` (10 s of CPU time by default; the slowest real
+file across the five benchmark corpora took 0.74 s). CPU time, not clock time, so a loaded machine
+does not drop files an idle one keeps; a worker stuck without using the CPU is killed after 30 times
+the budget on the clock, and at least 60 s. On Linux a worker's address space is capped too, so a
 runaway allocation crashes only that worker, and the parent re-runs the files in flight one at a time
 to pin the crash on the file that caused it. Either way the file keeps its node, contributes no
 symbols, is counted (`skipped_parse_timeout`, `skipped_parse_crash`) and is never cached. A parallel
@@ -478,24 +505,24 @@ language has been exercised against real code".
 | Language | Tier | Overall | Parsing | Symbols | Calls | Imports | Tests Link | Framework | Repo Tests |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **tsx** | Tier 1 | **94 (A)** | 95 (A) | 100 (A) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 1 funcs |
-| **typescript** | Tier 1 | **94 (A)** | 95 (A) | 100 (A) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 3 funcs |
-| **javascript** | Tier 1 | **90 (A-)** | 95 (A) | 80 (B) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 6 funcs |
-| **python** | Tier 1 | **85 (B+)** | 95 (A) | 55 (D) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 17 funcs |
-| **java** | Tier 2 | **73 (B-)** | 90 (A-) | 65 (C+) | 75 (B-) | 80 (B) | 92 (A-) | 20 (F) | 1 funcs |
-| **go** | Tier 2 | **72 (B-)** | 95 (A) | 65 (C+) | 55 (D) | 100 (A) | 86 (B+) | 0 (F) | 5 funcs |
-| **kotlin** | Tier 2 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 4 funcs |
-| **php** | Tier 3 | **75 (B-)** | 90 (A-) | 85 (B+) | 80 (B) | 90 (A-) | 64 (C) | 0 (F) | 5 funcs |
-| **rust** | Tier 3 | **70 (B-)** | 90 (A-) | 75 (B-) | 55 (D) | 100 (A) | 56 (D) | 0 (F) | 3 funcs |
-| **ruby** | Tier 3 | **68 (C+)** | 90 (A-) | 45 (F) | 80 (B) | 80 (B) | 94 (A) | 0 (F) | 3 funcs |
-| **csharp** | Tier 3 | **67 (C+)** | 90 (A-) | 60 (C) | 65 (C+) | 90 (A-) | 60 (C) | 0 (F) | 3 funcs |
-| **c** | Tier 3 | **60 (C)** | 75 (B-) | 60 (C) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 1 funcs |
-| **cpp** | Tier 3 | **60 (C)** | 75 (B-) | 60 (C) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 16 funcs |
+| **typescript** | Tier 1 | **94 (A)** | 95 (A) | 100 (A) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 10 funcs |
+| **javascript** | Tier 1 | **90 (A-)** | 95 (A) | 80 (B) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 28 funcs |
+| **python** | Tier 1 | **85 (B+)** | 95 (A) | 55 (D) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 35 funcs |
+| **go** | Tier 2 | **74 (B-)** | 95 (A) | 75 (B-) | 55 (D) | 100 (A) | 86 (B+) | 0 (F) | 48 funcs |
+| **java** | Tier 2 | **73 (B-)** | 90 (A-) | 65 (C+) | 75 (B-) | 80 (B) | 92 (A-) | 20 (F) | 22 funcs |
+| **kotlin** | Tier 2 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 27 funcs |
+| **php** | Tier 3 | **79 (B)** | 90 (A-) | 90 (A-) | 80 (B) | 90 (A-) | 94 (A) | 0 (F) | 33 funcs |
+| **csharp** | Tier 3 | **76 (B-)** | 90 (A-) | 90 (A-) | 65 (C+) | 90 (A-) | 90 (A-) | 0 (F) | 23 funcs |
+| **rust** | Tier 3 | **70 (B-)** | 90 (A-) | 75 (B-) | 55 (D) | 100 (A) | 56 (D) | 0 (F) | 48 funcs |
+| **ruby** | Tier 3 | **68 (C+)** | 90 (A-) | 45 (F) | 80 (B) | 80 (B) | 94 (A) | 0 (F) | 28 funcs |
+| **c** | Tier 3 | **60 (C)** | 75 (B-) | 60 (C) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 11 funcs |
+| **cpp** | Tier 3 | **60 (C)** | 75 (B-) | 60 (C) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 39 funcs |
+| **scala** | Tier 4 | **71 (B-)** | 90 (A-) | 75 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 5 funcs |
+| **swift** | Tier 4 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 16 funcs |
 | **objc** | Tier 4 | **67 (C+)** | 85 (B+) | 85 (B+) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 2 funcs |
-| **scala** | Tier 4 | **67 (C+)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 56 (D) | 0 (F) | 0 funcs |
-| **swift** | Tier 4 | **67 (C+)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 56 (D) | 0 (F) | 4 funcs |
-| **bash** | Tier 4 | **57 (D)** | 85 (B+) | 35 (F) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 3 funcs |
-| **hcl** | Tier 4 | **46 (F)** | 85 (B+) | 10 (F) | 55 (D) | 50 (D) | 56 (D) | 0 (F) | 3 funcs |
-| **lua** | Tier 4 | **41 (F)** | 85 (B+) | 35 (F) | 55 (D) | 0 (F) | 56 (D) | 0 (F) | 2 funcs |
+| **bash** | Tier 4 | **57 (D)** | 85 (B+) | 35 (F) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 4 funcs |
+| **hcl** | Tier 4 | **46 (F)** | 85 (B+) | 10 (F) | 55 (D) | 50 (D) | 56 (D) | 0 (F) | 4 funcs |
+| **lua** | Tier 4 | **43 (F)** | 85 (B+) | 45 (F) | 55 (D) | 0 (F) | 56 (D) | 0 (F) | 9 funcs |
 <!-- END GENERATED: language-scorecard -->
 
 Regenerate with `python scripts/generate_language_scorecard.py`;
@@ -518,8 +545,8 @@ covers Python and TypeScript only.
 `Framework` is the dimension that still caps most of this table, but it is no longer a flat zero.
 `build --framework-edges` extracts `ROUTES_TO`, `INJECTS` and `MODELS` for Python and JS/TS, which
 is what takes TypeScript and TSX to an A overall — the first rows here to reach one. The remaining
-cap is real rather than bookkeeping: only *decorator*-declared routing is read, so Express, Hono
-and Django's `urlpatterns` contribute nothing, `CONFIGURES` does not exist at all, and Java and
+cap is real rather than bookkeeping: only decorator routing and Django's `urlpatterns` are read, so
+Express and Hono contribute nothing, `CONFIGURES` does not exist at all, and Java and
 Kotlin annotations (`@GetMapping`, `@Autowired`) are not covered — which is most of why Java sits
 at 20 and Go at 0. See *Framework edges* above for what each edge does and does not promise.
 
@@ -527,7 +554,7 @@ at 20 and Go at 0. See *Framework edges* above for what each edge does and does 
 since the edge table in §2 above was written (`derived.add_tests_edges`), but the generator
 asserted "TESTS edge type not yet implemented" and gave every language 30 or 50, costing all
 nineteen 10% of their weighted total for a feature that was already there. The dimension now
-scores the two things the edge actually depends on: whether `testpaths.is_test_path` recognises
+scores the two things the edge actually depends on: whether `edgemeta.is_test_path` recognises
 the language's test files — directory conventions count for everything, filename suffixes are
 read back out of the suffix tables — and the language's own `Calls` score, because a `TESTS` edge
 is derived by walking `CALLS` and cannot exist where calls do not resolve. That is why Go and
@@ -552,7 +579,7 @@ citation opens on the right line.
 | `.m` | Objective-C with `@interface`, `@implementation`, `@protocol` or `#import`; otherwise MATLAB, which is indexed as text |
 | `.mm` | Objective-C (the Objective-C++ in it parses with errors, best-effort) |
 | `.vue`, `.svelte` | The `<script>` blocks, as TypeScript when any has `lang="ts"`, else JavaScript. The template is blank lines to the parser, so bindings like `@click="save"` make no edge |
-| `.ipynb` | The code cells, as Python, at the JSON lines they occupy. Magics and `!` shell lines are dropped; a chunk names its cell (`# notebook cell 3`) and its text is the code, not the JSON or the outputs. A minified notebook (not one source line per JSON line) yields no symbols |
+| `.ipynb` | The code cells, as Python, at the JSON lines they occupy. Magics and `!` shell lines are dropped; a chunk names its cell (`# notebook cell 3`) and its text is the code, not the JSON or the outputs. A minified notebook (not one source line per JSON line) yields no symbols and is indexed as its raw JSON text |
 
 **HCL / Terraform** (`.tf`, `.hcl`): every top-level block with a label is a symbol named by its
 Terraform address — `aws_s3_bucket.logs` (kind `resource`), `data.aws_iam_policy_document.read`,
@@ -566,70 +593,71 @@ Built-in functions (`merge`, `cidrsubnet`) are external calls.
 
 ## 5. Module reference
 
-Sizes are a rough guide to where the complexity is, not a target.
-
 ### Core pipeline
 
-| Module | Lines | Owns |
-|---|---:|---|
-| `graph.py` | 2055 | Node and edge construction; call and inheritance resolution including the scoped-resolution tiers; the parse pass (`parse_all`, `parse_incremental`, chunked reads). |
-| `bindings.py` | 1375 | What each call's receiver is bound to, captured during the parse walk (Python, JS/TS). Also: Reference capture for `--reference-edges`: reads, writes and type references per symbol. A leaf. Also: `--framework-edges` capture: routes, injected dependencies and ORM relation targets read off a decorated definition. All the framework knowledge lives in its tables. A leaf. |
-| `imports.py` | 962 | Import resolution: an import statement's text to the in-repo file it names, per language. Also: Resolves those bindings to classes, modules and functions: the call targets the source itself proves. |
-| `derived.py` | 550 | What is derived from the resolved graph: `READS`/`WRITES`/`REFERENCES`, entrypoint marking, `TESTS`. |
-| `cochange.py` | 217 | `CO_CHANGE` (and `--git-authors`) from a bounded, timed read of `git log`. |
-| `parse.py` | 2144 | The language table (`LANG_CFG`, `EXT_LANG`), content sniffing, tree-sitter invocation, symbol and import extraction, `_callee_name`. Also: The incremental parse cache: one file's parse result to JSON and back (`PARSE_CACHE_FORMAT`). |
-| `discovery.py` | 769 | Which files a build indexes (`discover`, `_git_files`, `_walk_files`, exclusions) and `explain_path`. |
-| `_native.py` | 151 | Optional loader for the compiled PyO3 Rust core (`repo2graph._rust`) with `REPO2GRAPH_NO_RUST` opt-out and pure-Python fallback. Also: Native renderers for JSONL, GraphML, Cypher and BM25; each declines (returns None) so the Python writer runs instead. |
-| `export.py` | 1774 | Every artifact writer — JSONL, GraphML, Cypher, manifest, overview — plus the `.r2g` directory layout. Also: `build --neo4j-uri`: pushing `graph.cypher` to Neo4j's transactional endpoint in batches. A leaf. |
-| `query.py` | 2221 | `Index`: BM25 scoring, RRF fusion, `expand()` graph traversal, `retrieve()`, `pack_context()`. The whole retrieval layer, used identically by CLI, MCP and the Action. Also: The token counters `--tokenizer` selects, each carrying the `token_count_method` it reports. A leaf. |
-| `store.py` | 777 | `GraphStore`: the one interface traversal and retrieval read the graph through (node by id, a node's incident edges, nodes and edges in file order). `MemoryGraphStore` is the default; `SqliteGraphStore` is a stdlib-only on-disk backend, selected with `query`/`rag --store sqlite` and cached at `<index>/graph.sqlite` (keyed on the index's `build_id`, never on mtime). It also carries a `chunks` table, so `--store sqlite` answers retrieval without holding `chunks.jsonl` resident. `open_graph_store` owns the cache's lifecycle: one builder at a time behind `BuildLock`, a per-process staging name so concurrent materialisation cannot collide, a symlink refusal on both the primary and relocated paths, and a per-uid `0700` fallback under the system temp directory when the index directory is read-only. Order is part of the contract. |
-| `viz.py` | 1312 | `graph.html`: force-directed layout, the self-contained HTML template, escaping, and the `NODE_TYPES`/`EDGE_TYPES` descriptions `export.py` imports. |
-| `chunks.py` | 556 | Cutting source into retrieval units; the `_lines()` helper every slicer must use. |
+| Module | Owns |
+|---|---|
+| `graph.py` | Node and edge construction; call and inheritance resolution including the scoped-resolution tiers; the parse pass (`parse_all`, `parse_incremental`, chunked reads). |
+| `bindings.py` | What each call's receiver is bound to, captured during the parse walk (Python, JS/TS). Also: Reference capture for `--reference-edges`: reads, writes and type references per symbol. Also: `--framework-edges` capture: routes, injected dependencies and ORM relation targets read off a decorated definition. All the framework knowledge lives in its tables. |
+| `imports.py` | Import resolution: an import statement's text to the in-repo file it names, per language. Also: Resolves those bindings to classes, modules and functions: the call targets the source itself proves. |
+| `derived.py` | What is derived from the resolved graph: `READS`/`WRITES`/`REFERENCES`, entrypoint marking, `TESTS`. |
+| `cochange.py` | `CO_CHANGE` (and `--git-authors`) from a bounded, timed read of `git log`. |
+| `parse.py` | The language table (`LANG_CFG`, `EXT_LANG`), content sniffing, tree-sitter invocation, symbol and import extraction, `_callee_name`. Also: The incremental parse cache: one file's parse result to JSON and back (`PARSE_CACHE_FORMAT`). |
+| `discovery.py` | Which files a build indexes (`discover`, `_git_files`, `_walk_files`, exclusions) and `explain_path`. |
+| `export.py` | Every artifact writer — JSONL, GraphML, Cypher, manifest, overview — plus the `.r2g` directory layout. Also: `build --neo4j-uri`: pushing `graph.cypher` to Neo4j's transactional endpoint in batches. |
+| `query.py` | `Index`: BM25 scoring, RRF fusion, `expand()` graph traversal, `retrieve()`, `pack_context()`. The whole retrieval layer, used identically by CLI, MCP and the Action. Also: The token counters `--tokenizer` selects, each carrying the `token_count_method` it reports. |
+| `store.py` | `GraphStore`: the one interface traversal and retrieval read the graph through (node by id, a node's incident edges, nodes and edges in file order). `MemoryGraphStore` is the default; `SqliteGraphStore` is a stdlib-only on-disk backend, selected with `query`/`rag --store sqlite` and cached at `<index>/graph.sqlite` (keyed on the index's `build_id`, never on mtime). It also carries a `chunks` table, so `--store sqlite` answers retrieval without holding `chunks.jsonl` resident. `open_graph_store` owns the cache's lifecycle: one builder at a time behind `BuildLock`, a per-process staging name so concurrent materialisation cannot collide, a symlink refusal on both the primary and relocated paths, and a per-uid `0700` fallback under the system temp directory when the index directory is read-only. Order is part of the contract. |
+| `viz.py` | `graph.html`: force-directed layout, the self-contained HTML template, escaping, and the `NODE_TYPES`/`EDGE_TYPES` descriptions `export.py` imports. |
+| `chunks.py` | Cutting source into retrieval units; the `_lines()` helper every slicer must use. |
 
 ### Surfaces
 
-| Module | Lines | Owns |
-|---|---:|---|
-| `cli.py` | 1035 | Argument parsing and the build, github, query and rag commands. The widest module by fan-out. |
-| `cli_common.py` | 384 | Helpers the commands share: stdout (`_emit`), config-file merging, "is there an index here" checks. Also: Defaults the CLI states in `--help`, importable without the modules they configure. Also: argparse types and the flags more than one command takes. |
-| `cli_build.py` | 405 | `build`, `github`, and the index `rag <source-dir>` builds for itself. |
-| `cli_query.py` | 968 | `query` and `rag`. Also: `embed` and `--verify-rag`. Also: Commands that inspect an index or explain a result: map, stats, diff, explain-path, explain, index-status, bug-report, doctor, demo, completion. |
-| `mcp/` | 3,406 | The MCP server, split by concern — see below. |
-| `answer.py` | 761 | `rag --answer` only — the one network path in the package. |
-| `explain.py` | 649 | `explain edge` / `node` / `retrieval`. Also: `--index` more than once: per-index retrieval merged by reciprocal rank under one budget. |
+| Module | Owns |
+|---|---|
+| `cli.py` | Argument parsing and the build, github, query and rag commands. The widest module by fan-out. |
+| `cli_common.py` | Helpers the commands share: stdout (`_emit`), config-file merging, "is there an index here" checks. Also: Defaults the CLI states in `--help`, importable without the modules they configure. Also: argparse types and the flags more than one command takes. |
+| `cli_build.py` | `build`, `github`, and the index `rag <source-dir>` builds for itself. |
+| `cli_query.py` | `query` and `rag`. Also: `embed` and `--verify-rag`. Also: Commands that inspect an index or explain a result: map, stats, diff, explain-path, explain, index-status, bug-report, doctor, demo, completion. |
+| `mcp/` | The MCP server, split by concern — see below. |
+| `answer.py` | `rag --answer` only — the one network path in the package. |
+| `explain.py` | `explain edge` / `node` / `retrieval`. Also: `--index` more than once: per-index retrieval merged by reciprocal rank under one budget. |
 
 ### `mcp/` package
 
-| Module | Lines | Owns |
-|---|---:|---|
-| `schemas.py` | 453 | Tool annotations, titles, descriptions and JSON schemas. Declaration only. |
-| `server.py` | 711 | Server lifecycle, stdio connection, SDK version gate. |
-| `retrieval.py` | 1060 | `repo_map`, `repo_search`, `repo_neighbours`, `repo_find_symbol`, `repo_read`, and the bounded graph walks behind `repo_path_between` and `repo_blast_radius`. |
-| `common.py` | 540 | What the tools share: budget clamping and `MCP_MAX_*` ceilings, signed paging cursors, node labels, index opening and locking. |
-| `tools.py` | 370 | `dispatch()`, the cache and build-status tools, and the MCP resources and prompts. |
+| Module | Owns |
+|---|---|
+| `schemas.py` | Tool annotations, titles, descriptions and JSON schemas. Declaration only. |
+| `server.py` | Server lifecycle, stdio connection, SDK version gate. |
+| `retrieval.py` | `repo_map`, `repo_search`, `repo_neighbours`, `repo_find_symbol`, `repo_read`, and the bounded graph walks behind `repo_path_between` and `repo_blast_radius`. |
+| `common.py` | What the tools share: budget clamping and `MCP_MAX_*` ceilings, signed paging cursors, node labels, index opening and locking. |
+| `tools.py` | `dispatch()`, the cache and build-status tools, and the MCP resources and prompts. |
 
 ### Support
 
-| Module | Lines | Owns |
-|---|---:|---|
-| `security.py` | 974 | Credential path classification (`_is_secret_path`), content scanning and redaction, event/URL/header sanitisation. A leaf. |
-| `demo.py` | 671 | The bundled demo repository and its five starter questions. |
-| `status.py` | 847 | `repo2graph index-status` and the shared freshness computation. Also: Whether `build --incremental` would reproduce the index already on disk, and may therefore skip. |
-| `integrity.py` | 666 | Output path hardening, artifact checksums, provenance, index verification (`valid` / `corrupt` / `stale` / `incompatible` / `partial`). |
-| `doctor.py` | 812 | Environment and artifact diagnostics. Also: The redacted diagnostic bundle. |
-| `fetch.py` | 367 | `repo2graph github` — clone, build, clean up. |
-| `embed.py` | 491 | Vectors, and a stdlib-only `.npy` reader/writer. Also: `--rerank`: opt-in cross-encoder reordering of the first-stage candidates, before any budget is spent. A leaf. |
-| `scip.py` | 855 | `build --scip`: a bounded protobuf reader for SCIP indexes, symbol-to-node mapping, and the exact-edge merge. |
-| `lock.py` | 346 | Build locking and stale-lock recovery. A leaf. |
-| `audit.py` | 267 | Audit log sink. |
-| `schema.py` | 315 | The record shapes the artifacts promise. |
-| `tasks.py` | 388 | Background `--async-build` state. Also: `build --watch`: the polling snapshot and the quiet period before a rebuild. Also: Building an index on the tool's own initiative rather than on request: hardened output path, the repo's own config, the same `BuildLock`, and the `.gitignore` that keeps an unasked-for index out of a commit. Core, not MCP — `tasks.py` and the MCP server are both callers. |
-| `cache.py` | 186 | The MCP result cache. A leaf. |
-| `events.py` | 188 | Structured event sink. |
-| `edgemeta.py` | 234 | Edge citation formatting. Also: `is_test_path`: which paths are test code, shared by retrieval's test demotion and `TESTS` edges. |
-| `parsepool.py` | 569 | Supervised parse workers: the per-file parse budget, the Linux worker memory cap, and pinning a crash on the file that caused it. A leaf. |
-| `config.py` | 584 | `[tool.repo2graph]` and `.repo2graph.toml`: the build options a repository can set for itself, validated, and where each one came from. A leaf. Also: Shared numeric ceilings. Also: The named exclusion groups and their glob/reason tables. |
-| `graphdiff.py` | 1020 | The structural diff between two builds, behind `repo2graph diff` and the per-build changelog. Also the semantic PR surface: `get_git_diff_spans` maps a `git diff` to touched line ranges, and `find_affected_tests` walks `CALLS`/`TESTS`/`INHERITS`/`ROUTES_TO` backwards from the touched symbols to the tests covering them. That walk is tuned for recall, not precision — a missed test means CI is green over unexercised code — so it keeps ambiguous (`confidence = 1/n`) edges and reports `truncated` when `max_hops` cut it short, rather than returning a short answer that looks complete. Also: The per-push structural graph diff in `human/CHANGELOG.md`. |
+| Module | Owns |
+|---|---|
+| `security.py` | Credential path classification (`_is_secret_path`), content scanning and redaction, event/URL/header sanitisation. A leaf. |
+| `demo.py` | The bundled demo repository and its five starter questions. |
+| `status.py` | `repo2graph index-status` and the shared freshness computation. Also: Whether `build --incremental` would reproduce the index already on disk, and may therefore skip. |
+| `integrity.py` | Output path hardening, artifact checksums, provenance, index verification (`valid` / `corrupt` / `stale` / `incompatible` / `partial`). |
+| `indexcheck.py` | After a read of an index has failed, tells a malformed index from a bug. |
+| `doctor.py` | Environment and artifact diagnostics. Also: The redacted diagnostic bundle. |
+| `fetch.py` | `repo2graph github` — clone, build, clean up. |
+| `embed.py` | Vectors, and a stdlib-only `.npy` reader/writer. Also: `--rerank`: opt-in cross-encoder reordering of the first-stage candidates, before any budget is spent. |
+| `scip.py` | `build --scip`: a bounded protobuf reader for SCIP indexes, symbol-to-node mapping, and the exact-edge merge. |
+| `lock.py` | Build locking and stale-lock recovery. A leaf. |
+| `audit.py` | Audit log sink. |
+| `schema.py` | The record shapes the artifacts promise. |
+| `tasks.py` | Background `--async-build` state. Also: `build --watch`: the polling snapshot and the quiet period before a rebuild. Also: Building an index on the tool's own initiative rather than on request: hardened output path, the repo's own config, the same `BuildLock`, and the `.gitignore` that keeps an unasked-for index out of a commit. Core, not MCP — `tasks.py` and the MCP server are both callers. |
+| `cache.py` | The MCP result cache. A leaf. |
+| `events.py` | Structured event sink. |
+| `edgemeta.py` | Edge citation formatting. Also: `is_test_path`: which paths are test code, shared by retrieval's test demotion and `TESTS` edges. |
+| `parsepool.py` | Supervised parse workers: the per-file parse budget, the Linux worker memory cap, and pinning a crash on the file that caused it. |
+| `safeio.py` | Reading repository and index files: only regular files are opened, so a directory or FIFO at a manifest name is "no file" rather than a crash or a hang. |
+| `config.py` | `[tool.repo2graph]` and `.repo2graph.toml`: the build options a repository can set for itself, validated, and where each one came from. Also: Shared numeric ceilings. Also: The named exclusion groups and their glob/reason tables. |
+| `graphdiff.py` | The structural diff between two builds, behind `repo2graph diff` and the per-build changelog. Also the semantic PR surface: `get_git_diff_spans` maps a `git diff` to touched line ranges, and `find_affected_tests` walks `CALLS`/`TESTS`/`INHERITS`/`ROUTES_TO` backwards from the touched symbols to the tests covering them. That walk is tuned for recall, not precision — a missed test means CI is green over unexercised code — so it keeps ambiguous (`confidence = 1/n`) edges and reports `truncated` when `max_hops` cut it short, rather than returning a short answer that looks complete. Also: The per-push structural graph diff in `human/CHANGELOG.md`. |
+| `runner_config.py` | Tests a runner's configuration reaches with no graph edge, for `find_affected_tests`: pytest `pytest_plugins` / `-p` modules and `--doctest-glob` documents, jest/vitest setup files, jest module paths or vite aliases that leave an import unresolved, and the tests that commands and config files name. |
+| `runner_options.py` | What each test runner's command-line options do to the tests it runs (unknown ones mark the selection incomplete), and matching a repository's own test patterns in bounded time. |
 
 **If you add a module, make it a leaf.** `security.py`, `cache.py` and `lock.py` import nothing
 from the package, which is why they are the easiest modules here to change safely.

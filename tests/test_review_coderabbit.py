@@ -662,9 +662,7 @@ def test_cited_neighbours_suppress_an_identical_copy():
 
     from repo2graph.query import _fit_pack
 
-    picked, _fitted, _cut, _rej = _fit_pack(
-        "", [[seed]], [[twin(1)], [twin(2)]], [], True, 0, len, False
-    )
+    picked, _fitted, _cut = _fit_pack("", [[seed]], [[twin(1)], [twin(2)]], [], True, 0, len, False)
     assert [p["id"] for p, _t in picked] == ["s", "n1"]
 
 
@@ -836,7 +834,7 @@ def test_a_reindented_copy_is_still_a_copy():
             "why": "CALLS",
         }
 
-    picked, _f, _c, _r = _fit_pack(
+    picked, _f, _c = _fit_pack(
         "", [[seed]], [[twin(1, "    ")], [twin(2, "        ")]], [], False, 0, len, False
     )
     assert [p["id"] for p, _t in picked] == ["s", "n1"]
@@ -848,3 +846,141 @@ def test_index_status_reports_the_submodule_scope(tmp_path):
     out = tmp_path / "out"
     dump_all(g, iter_chunks(g), out, {"jsonl"})
     assert "submodules_checked" in status.index_status(out, repo=src)["source"]
+
+
+def test_an_index_opened_mid_publish_is_not_taken_for_the_new_generation(bm25_index, monkeypatch):
+    """Opened while manifest.json was unreadable, the instance used to read the
+    *new* manifest later and so never looked moved: a stale reply with no note."""
+    real = Index._load_manifest
+    monkeypatch.setattr(Index, "_load_manifest", lambda self: {})
+    index = Index(bm25_index)  # the old generation's data, its manifest unseen
+    monkeypatch.setattr(Index, "_load_manifest", real)
+    assert index.opened_build_id is None
+    assert _generation_moved(index, bm25_index)
+
+
+def test_a_neighbour_of_a_seed_the_budget_cut_is_left_out():
+    """The budget cut seed b; its callee used to fill the room b left, as context
+    for code the pack never showed."""
+    from repo2graph.query import _fit_pack
+
+    def rec(name: str, text: str, why: str) -> dict:
+        return {
+            "id": name,
+            "node_id": name,
+            "type": "symbol",
+            "path": f"{name}.py",
+            "start_line": 1,
+            "end_line": 1,
+            "text": text,
+            "why": why,
+        }
+
+    seeds = [[rec("a", "def a(): pass", "seed")], [rec("b", "def b(): " + "x" * 900, "seed")]]
+    hood = [
+        [rec("a_callee", "def a_callee(): pass", "CALLS")],
+        [rec("b_callee", "def b_callee(): pass", "CALLS")],
+    ]
+    roots = {"a_callee": "a", "b_callee": "b"}
+    picked, fitted, cut = _fit_pack("", seeds, hood, [], False, 400, len, False, roots)
+    assert [p["id"] for p, _t in picked] == ["a", "a_callee"] and fitted == 1 and cut
+
+
+def test_a_seed_inside_a_packed_class_is_not_packed_again():
+    from repo2graph.query import _fit_pack
+
+    cls = {
+        "id": "c",
+        "node_id": "c",
+        "type": "symbol",
+        "path": "m.py",
+        "start_line": 1,
+        "end_line": 9,
+        "text": "class C:\n    def m(self):\n        return 1",
+        "why": "seed",
+    }
+    meth = {
+        **cls,
+        "id": "m",
+        "node_id": "m",
+        "start_line": 2,
+        "end_line": 3,
+        "text": "def m(self):\n    return 1",
+    }
+    picked, fitted, _cut = _fit_pack("", [[cls], [meth]], [], [], False, 10_000, len, False)
+    assert [p["id"] for p, _t in picked] == ["c"] and fitted == 2
+
+
+def test_a_function_local_to_another_function_is_not_a_global_callee(tmp_path):
+    """click: 345 `echo(...)` calls bound to a test's nested `echo` at 1.0."""
+    src = _write(
+        tmp_path / "src",
+        {
+            "app.py": 'def cli():\n    log("x")\n',
+            "tests/test_a.py": "def test_x():\n    def log(m):\n        return m\n    log(1)\n",
+        },
+    )
+    g = build(src, jobs=1)
+    calls = {(e["src"], e["dst"]) for e in g.edges if e["type"] == "CALLS"}
+    assert ("sym:app.py::cli", "sym:tests/test_a.py::test_x.log") not in calls
+    assert ("sym:tests/test_a.py::test_x", "sym:tests/test_a.py::test_x.log") in calls
+
+
+def test_a_binary_document_without_a_nul_byte_is_not_indexed(tmp_path):
+    """ky's `media/logo.ai` opens as PostScript text and was served as 81 chunks."""
+    src = _write(
+        tmp_path / "src", {"m.py": "x = 1\n", "logo.ai": "%!PS-Adobe-3.0\n" + "\xe9" * 200}
+    )
+    g = build(src, jobs=1)
+    assert not any(n.get("path") == "logo.ai" for n in g.nodes.values())
+
+
+def test_max_files_keeps_source_before_dotfiles_and_docs(tmp_path):
+    src = _write(
+        tmp_path / "src", {".a.md": "x\n", "README.md": "x\n", "z.py": "def f():\n    pass\n"}
+    )
+    g = build(src, jobs=1, max_files=1, limit_policy="truncate")
+    assert {n.get("path") for n in g.nodes.values() if n.get("type") == "file"} == {"z.py"}
+
+
+def test_a_class_coming_after_its_method_is_not_packed_again():
+    """httpx: `GZipDecoder.decode` 95-99 then `GZipDecoder` 85-105 printed 5 lines twice."""
+    from repo2graph.query import _fit_pack
+
+    meth = {
+        "id": "m",
+        "node_id": "m",
+        "type": "symbol",
+        "path": "m.py",
+        "start_line": 2,
+        "end_line": 3,
+        "text": "def m(self):\n    return 1",
+        "why": "seed",
+    }
+    cls = {
+        **meth,
+        "id": "c",
+        "node_id": "c",
+        "start_line": 1,
+        "end_line": 9,
+        "text": "class C:\n    def m(self):\n        return 1",
+        "why": "DEFINES in of m",
+    }
+    picked, fitted, _cut = _fit_pack("", [[meth]], [[cls]], [], False, 10_000, len, False)
+    assert [p["id"] for p, _t in picked] == ["m"] and fitted == 1
+
+
+def test_max_files_keeps_library_code_before_examples_and_tests(tmp_path):
+    src = _write(
+        tmp_path / "src",
+        {
+            "docs/conf.py": "x = 1\n",
+            "examples/demo.py": "x = 1\n",
+            "tests/test_a.py": "x = 1\n",
+            "src/lib/core.py": "def f():\n    pass\n",
+        },
+    )
+    g = build(src, jobs=1, max_files=1, limit_policy="truncate")
+    assert {n.get("path") for n in g.nodes.values() if n.get("type") == "file"} == {
+        "src/lib/core.py"
+    }

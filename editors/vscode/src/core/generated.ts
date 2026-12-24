@@ -97,7 +97,8 @@ export const EDGE_TYPES: Readonly<Record<string, string>> = {
   "READS": "symbol -> module-level variable/constant or class field it reads",
   "WRITES": "symbol -> module-level variable (Python: under `global`) or class field it assigns",
   "REFERENCES": "symbol -> class/interface/type it names in a type annotation",
-  "ROUTES_TO": "route -> the handler symbol its decorator is attached to; exact, confidence 1.0. Decorator-declared routing only (FastAPI, Flask, Starlette, Sanic, NestJS); a call-registered route has no edge",
+  "ROUTES_TO": "route -> the handler symbol its decorator or Django `urlpatterns` entry names; exact, confidence 1.0. Decorators (FastAPI, Flask, Starlette, Sanic, NestJS) and `urlpatterns` only; a call-registered route has no edge",
   "INJECTS": "symbol -> a dependency it declares (FastAPI `Depends`/`Security`)",
   "MODELS": "model class -> a related model class, from an ORM relation field (Django `ForeignKey`/`ManyToManyField`, SQLAlchemy `relationship`); carries `relation` and the declaring `field`",
+  "USES_FIXTURE": "pytest test or fixture -> a fixture it receives or names",
 };

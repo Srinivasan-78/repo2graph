@@ -57,6 +57,13 @@ SURFACES: tuple[Surface, ...] = (
     # The npx launcher ships from the same tag as PyPI. The only `"version":`
     # key in the file (`engines.node` has a different key).
     Surface(kind="version", pattern=r'"version"\s*:\s*"(?P<v>[^"]+)"', paths=("npm/package.json",)),
+    # What the MCP Registry entry and the npx launcher run, pinned so a client
+    # gets the release it was configured from, not whatever PyPI serves later.
+    Surface(
+        kind="version",
+        pattern=rf"repo2graph\[mcp\]==(?P<v>{SEMVER})",
+        paths=("server.json", "npm/bin/repo2graph-mcp.js"),
+    ),
     # GitHub's "Cite this repository". Anchored so `cff-version:` is untouched.
     Surface(kind="version", pattern=rf"^version:\s*(?P<v>{SEMVER})\s*$", paths=("CITATION.cff",)),
     # `uv export --locked` in publish.yml fails on a stale lock after the tag

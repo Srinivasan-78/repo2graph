@@ -38,6 +38,8 @@ from itertools import chain
 from pathlib import Path
 from typing import Any, Protocol, Self
 
+from . import safeio
+
 Record = dict[str, Any]
 #: (other node id, edge type, "out" | "in", the edge record)
 Incident = tuple[str, str, str, Record]
@@ -142,7 +144,7 @@ _SOURCES = ("nodes.jsonl", "edges.jsonl", "chunks.jsonl", "bm25.jsonl", "bm25.me
 
 #: Bumped when the schema changes, so a database written by an older version is
 #: rebuilt rather than queried through a reader that expects a new table.
-SQLITE_STORE_FORMAT = 3
+SQLITE_STORE_FORMAT = 4
 
 
 class SqliteGraphStore(_ClosingContext):
@@ -214,7 +216,7 @@ class SqliteGraphStore(_ClosingContext):
                 for raw in _iter_raw_lines(fh, MAX_JSONL_LINE_BYTES, name):
                     text = raw.decode("utf8").strip()
                     if text:
-                        yield json.loads(text), text
+                        yield safeio.loads(text), text
 
         # Read before the artifacts: one rewritten meanwhile must not look current.
         sources = _source_state(index_dir, trust_manifest=records is not None)
@@ -246,7 +248,7 @@ class SqliteGraphStore(_ClosingContext):
     def node(self, node_id: str) -> Record | None:
         with self._lock:
             row = self._db.execute("SELECT rec FROM nodes WHERE id = ?", (node_id,)).fetchone()
-        return None if row is None else json.loads(row[0])
+        return None if row is None else safeio.loads(row[0])
 
     def has(self, node_id: str) -> bool:
         with self._lock:
@@ -263,19 +265,19 @@ class SqliteGraphStore(_ClosingContext):
                 ") ORDER BY seq, side",
                 (node_id, node_id),
             ).fetchall()
-        return [(other, etype, d, json.loads(rec)) for other, etype, d, rec in rows]
+        return [(other, etype, d, safeio.loads(rec)) for other, etype, d, rec in rows]
 
     def iter_nodes(self) -> Iterator[Record]:
         with self._lock:
             rows = self._db.execute("SELECT rec FROM nodes ORDER BY seq").fetchall()
         for (rec,) in rows:
-            yield json.loads(rec)
+            yield safeio.loads(rec)
 
     def iter_edges(self) -> Iterator[Record]:
         with self._lock:
             rows = self._db.execute("SELECT rec FROM edges ORDER BY seq").fetchall()
         for (rec,) in rows:
-            yield json.loads(rec)
+            yield safeio.loads(rec)
 
     def node_count(self) -> int:
         with self._lock:
@@ -302,12 +304,12 @@ class SqliteGraphStore(_ClosingContext):
             rows = self._db.execute(
                 "SELECT rec FROM chunks WHERE node_id = ? ORDER BY seq", (node_id,)
             ).fetchall()
-        return [json.loads(rec) for (rec,) in rows]
+        return [safeio.loads(rec) for (rec,) in rows]
 
     def get_chunk_by_seq(self, seq: int) -> Record | None:
         with self._lock:
             row = self._db.execute("SELECT rec FROM chunks WHERE seq = ?", (seq + 1,)).fetchone()
-        return None if row is None else json.loads(row[0])
+        return None if row is None else safeio.loads(row[0])
 
     def chunk_positions(self) -> dict[str, int]:
         """Chunk id -> its zero-based position in `chunks.jsonl`."""
@@ -346,7 +348,7 @@ class SqliteGraphStore(_ClosingContext):
         with self._lock:
             rows = self._db.execute("SELECT rec FROM chunks ORDER BY seq").fetchall()
         for (rec,) in rows:
-            yield json.loads(rec)
+            yield safeio.loads(rec)
 
 
 @contextmanager
@@ -456,7 +458,7 @@ def _source_state(index_dir: Path, *, trust_manifest: bool = False) -> dict[str,
 
     known: dict[str, str] = {}
     if trust_manifest:
-        manifest = json.loads(artifact_path(index_dir, "manifest.json").read_bytes())
+        manifest = safeio.loads(safeio.read_regular(artifact_path(index_dir, "manifest.json")))
         known = manifest.get("checksums") or {}
     state: dict[str, list[Any]] = {}
     for name in _SOURCES:
@@ -479,7 +481,7 @@ def _sources_match(store: SqliteGraphStore, index_dir: Path, *, rehash: bool) ->
     from .integrity import compute_file_checksum
 
     try:
-        recorded = json.loads(store.meta("sources") or "")
+        recorded = safeio.loads(store.meta("sources") or "")
         for name in _SOURCES:
             p = artifact_path(index_dir, name)
             if not p.is_file():
@@ -576,7 +578,7 @@ def _private_cache_dir(base: Path) -> Path:
 def _manifest_build_id(manifest_p: Path) -> str:
     """The index's `build_id`, or "" when the manifest is absent or unusable."""
     try:
-        loaded = json.loads(manifest_p.read_text(encoding="utf-8"))
+        loaded = safeio.loads(safeio.read_regular(manifest_p).decode("utf-8"))
     except (OSError, ValueError):
         return ""
     return str(loaded.get("build_id") or "") if isinstance(loaded, dict) else ""

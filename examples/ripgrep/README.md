@@ -22,7 +22,7 @@ The gallery's Rust entry, and the tool the retrieval benchmark's grep baseline a
 
 ## Why this scope
 
-The full repository at the pinned commit was indexed — no `--include`/`--exclude` narrowing.
+The full repository at the recorded commit was indexed — no `--include`/`--exclude` narrowing.
 
 ## Repository statistics
 

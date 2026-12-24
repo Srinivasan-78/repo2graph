@@ -605,12 +605,20 @@ def test_every_block_has_a_citation_header_matching_its_chunk(rag_index):
         assert (b["path"], b["start"], b["end"]) in by_span, b
 
 
-def test_blocks_are_sorted_by_path_then_start_line(rag_index):
-    """Verify non-decreasing (path, start_line) order in the markdown."""
+def test_blocks_are_grouped_by_file_then_start_line(rag_index):
+    """Verify each file's blocks are contiguous and in line order, and the top seed's file leads.
+
+    Plain path order led packs with whichever file sorted first (first-user finding #7).
+    """
     res = rag_index.pack_context(ABLATION_QUERY, budget_chars=0)
     _map_text, blocks = split_pack(res["markdown"])
-    keys = [(b["path"], b["start"]) for b in blocks]
-    assert keys == sorted(keys), keys
+    paths = [b["path"] for b in blocks]
+    files = list(dict.fromkeys(paths))
+    assert paths == sorted(paths, key=files.index), paths
+    for f in files:
+        starts = [b["start"] for b in blocks if b["path"] == f]
+        assert starts == sorted(starts), (f, starts)
+    assert paths[0] == res["seeds"][0]["path"]
 
 
 def test_map_prepend_then_separator_then_context(rag_index, rag_out):

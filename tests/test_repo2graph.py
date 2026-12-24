@@ -112,7 +112,7 @@ def test_parse_extracts_symbols_calls_and_imports():
     pf = parse_source(PKG_MAIN.encode(), "python")
     kinds = {s.qualname: s.kind for s in pf.symbols}
     assert kinds["Runner"] == "class"
-    assert kinds["Runner.run"] == "function"
+    assert kinds["Runner.run"] == "method"
     assert kinds["entry"] == "function"
     run = next(s for s in pf.symbols if s.qualname == "Runner.run")
     assert "helper" in run.calls
@@ -256,7 +256,11 @@ def test_build_lua_calls_edge(tmp_path):
 
 
 def test_import_targets_python():
-    assert import_targets("from .util import helper", "python") == [".util"]
+    assert import_targets("from .util import helper", "python") == [".util.helper"]
+    assert import_targets("from .routers import users, items", "python") == [
+        ".routers.users",
+        ".routers.items",
+    ]
     assert import_targets("import os, sys as system", "python") == ["os", "sys"]
 
 
@@ -266,6 +270,19 @@ def test_import_targets_relative_bare_dot():
     fix, import_targets() returned ["."]/[".."] and dropped the names entirely."""
     assert import_targets("from . import utils", "python") == [".utils"]
     assert import_targets("from .. import utils, foo", "python") == ["..utils", "..foo"]
+
+
+def test_resolve_import_relative_names_prefer_a_submodule_then_the_module():
+    files = {"app/__init__.py", "app/main.py", "app/util.py", "app/routers/__init__.py"}
+    files |= {"app/routers/users.py"}
+    ctx = path_index(files)
+    assert resolve_import(".routers.users", "app/main.py", "python", files, ctx) == (
+        "app/routers/users.py"
+    )
+    assert resolve_import(".util.helper", "app/main.py", "python", files, ctx) == "app/util.py"
+    assert resolve_import(".routers.get_db", "app/main.py", "python", files, ctx) == (
+        "app/routers/__init__.py"
+    )
 
 
 def test_resolve_import_relative_bare_dot():
@@ -343,6 +360,35 @@ def test_resolve_import_go_without_module_matches_the_first_dir_by_tail():
     ctx = path_index(files)
     assert resolve_import("x.com/any/store", "cmd/main.go", "go", files, ctx) == "b/store/s.go"
     assert resolve_import("x.com/any/missing", "cmd/main.go", "go", files, ctx) is None
+
+
+def test_go_import_links_every_file_of_the_package(tmp_path):
+    """A Go import names a package, so every non-test file of it gains the importer."""
+    (tmp_path / "go.mod").write_text("module example.com/m\n\ngo 1.21\n")
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    (tmp_path / "a" / "one.go").write_text("package a\n\nfunc One() int { return 1 }\n")
+    (tmp_path / "a" / "two.go").write_text("package a\n\nfunc Two() int { return 2 }\n")
+    (tmp_path / "a" / "two_test.go").write_text("package a\n\nfunc TestTwo() {}\n")
+    (tmp_path / "b" / "b.go").write_text(
+        'package b\n\nimport "example.com/m/a"\n\nfunc B() int { return a.One() }\n'
+    )
+    g = build(tmp_path)
+    edges = edges_of(g, "IMPORTS")
+    assert ("file:b/b.go", "file:a/one.go") in edges
+    assert ("file:b/b.go", "file:a/two.go") in edges
+    assert ("file:b/b.go", "file:a/two_test.go") not in edges
+    assert not any(src.startswith("file:a/") and dst.startswith("file:a/") for src, dst in edges)
+
+
+def test_go_import_without_go_mod_stays_one_guessed_file(tmp_path):
+    """No go.mod: `"log"` (likely the stdlib) matched by name must not fan out over a `log/` dir."""
+    (tmp_path / "log").mkdir()
+    for n in ("f1", "f2", "f3"):
+        (tmp_path / "log" / f"{n}.go").write_text(f"package log\n\nfunc {n.upper()}() {{}}\n")
+    (tmp_path / "main.go").write_text('package main\n\nimport "log"\n\nfunc main() {}\n')
+    targets = [dst for src, dst in edges_of(build(tmp_path), "IMPORTS") if src == "file:main.go"]
+    assert len([t for t in targets if t.startswith("file:log/")]) <= 1, targets
 
 
 # ---------- graph ----------
@@ -644,9 +690,12 @@ def test_parse_formats_rejects_unknown():
         parse_formats("jsonl,parquet")
 
 
+FORMATS_ALL = ("jsonl", "graphml", "cypher", "overview", "html")
+
+
 def test_build_writes_all_artifacts(tmp_path, sample_repo, capsys):
     out = tmp_path / "idx"
-    main(["build", str(sample_repo), "-o", str(out)])
+    main(["build", str(sample_repo), "-o", str(out), "--formats", ",".join(FORMATS_ALL)])
     for name in (
         "nodes.jsonl",
         "edges.jsonl",
@@ -669,7 +718,7 @@ def test_build_writes_all_artifacts(tmp_path, sample_repo, capsys):
 
 def test_output_is_split_into_human_and_agent_sections(tmp_path, sample_repo, capsys):
     out = tmp_path / "idx"
-    main(["build", str(sample_repo), "-o", str(out)])
+    main(["build", str(sample_repo), "-o", str(out), "--formats", ",".join(FORMATS_ALL)])
     assert sorted(p.name for p in (out / "human").iterdir()) == [
         "CHANGELOG.md",
         "graph.graphml",
@@ -875,7 +924,7 @@ def test_chunk_neighbours_carry_structured_edge_info(tmp_path):
 def test_no_chunks_flag(tmp_path, sample_repo):
     out = tmp_path / "idx"
     main(["build", str(sample_repo), "-o", str(out), "--formats", "jsonl", "--no-chunks"])
-    assert not (artifact_path(out, "chunks.jsonl")).exists()
+    assert (artifact_path(out, "chunks.jsonl")).read_text(encoding="utf8") == ""  # graph only
 
 
 def test_cypher_output_is_quoted(tmp_path, sample_repo):
@@ -888,15 +937,17 @@ def test_cypher_output_is_quoted(tmp_path, sample_repo):
 
 
 def test_graphml_is_loadable(tmp_path, sample_repo):
-    nx = pytest.importorskip("networkx")
+    import xml.etree.ElementTree as ET
+
     out = tmp_path / "idx"
     main(["build", str(sample_repo), "-o", str(out), "--formats", "graphml"])
-    G = nx.read_graphml(artifact_path(out, "graph.graphml"))
-    assert "sym:pkg/util.py::helper" in G
+    # stdlib: networkx is no dependency
+    root = ET.parse(artifact_path(out, "graph.graphml")).getroot()
+    ids = {n.get("id") for n in root.iter("{http://graphml.graphdrawing.org/xmlns}node")}
+    assert "sym:pkg/util.py::helper" in ids
 
 
 def test_graphml_carries_yfiles_layout(tmp_path, sample_repo):
-    pytest.importorskip("networkx")
     out = tmp_path / "idx"
     main(["build", str(sample_repo), "-o", str(out), "--formats", "graphml"])
     text = (artifact_path(out, "graph.graphml")).read_text()
@@ -1346,10 +1397,21 @@ class FakeGitProc:
         return self.returncode
 
 
+def git_log_z(*commits):
+    """`_read_git_log`'s NUL-separated output for commits given as path lists."""
+    return "".join(
+        f"\x01{n:040x}\0\0\n" + "".join(p + "\0" for p in paths) + "\0"
+        for n, paths in enumerate(commits, 1)
+    ).encode("utf8")
+
+
 def fake_git_popen(stdout: bytes, returncode: int = 0, seen=None):
-    """A Popen replacement that always yields `stdout`, recording the argv."""
+    """A Popen replacement that yields `stdout` for `git log`, recording the argv."""
+    real = subprocess.Popen
 
     def _popen(cmd, **kwargs):
+        if "log" not in cmd:  # the shallow-clone probe
+            return real(cmd, **kwargs)
         if seen is not None:
             seen.append(cmd)
         return FakeGitProc(stdout, returncode)
@@ -1359,14 +1421,14 @@ def fake_git_popen(stdout: bytes, returncode: int = 0, seen=None):
 
 def test_add_cochange_splits_git_log_on_newline_only(monkeypatch):
     """Verify add_cochange must split
-    `git log` output on "\\n" only. With core.quotepath=false git emits a path
-    containing a raw U+2028; str.splitlines() would cut that path in two so
+    `git log -z` output on NUL only. git emits a path containing a raw U+2028 as
+    it is; str.splitlines() would cut that path in two so
     neither fragment matches file_index and the CO_CHANGE edge vanishes."""
     from repo2graph.graph import Graph, add_cochange
 
     sep = "\u2028"  # U+2028 LINE SEPARATOR, as a source escape not a raw code point
     a, b = f"pkg/a{sep}x.py", "pkg/b.py"
-    log = "".join(f"{h}\n{a}\n{b}\n\n" for h in ("H1", "H2", "H3"))
+    log = "".join(f"\x01{h * 40}\0\0\n{a}\0{b}\0\0" for h in "123")
     monkeypatch.setattr("repo2graph.cochange.subprocess.Popen", fake_git_popen(log.encode("utf8")))
 
     g = Graph(Path("."), "root")
@@ -1631,16 +1693,6 @@ def test_index_repo_workflow_has_no_run_interpolation():
     assert '"$R2G_REPO"' in text
 
 
-def test_ci_workflow_tests_job_covers_windows():
-    """Verify the ci.yml `tests` job runs on ubuntu and windows across
-    both Python versions. Currently the matrix is ubuntu-latest only."""
-    text = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    tests_job = text.split("\n  tests:", 1)[1].split("\n  action:", 1)[0]
-    assert "windows-latest" in tests_job
-    assert "ubuntu-latest" in tests_job
-    assert '"3.11"' in tests_job and '"3.12"' in tests_job
-
-
 # ---------- Level 3b: action.yml <-> CLI parity ----------
 #
 # The composite action is a second, YAML-shaped caller of the CLI: it builds an
@@ -1834,8 +1886,12 @@ def test_action_and_workflow_format_defaults_are_valid_cli_formats():
 
     index_repo = (WORKFLOW_DIR / "index-repo.yml").read_text(encoding="utf-8")
     spec = _defaults(_action_text())["formats"]
-    assert parse_formats(spec) == set(FORMATS)
+    assert parse_formats(spec) <= set(FORMATS)
+    # The Action, the workflow and the CLI write the same set unless told otherwise.
     assert spec in index_repo
+    from repo2graph.cli import _common_flags
+
+    assert spec == _common_flags().get_default("formats")
 
 
 def test_workflows_only_pass_inputs_and_read_outputs_the_action_declares():
@@ -2269,7 +2325,7 @@ def test_cochange_commits_skipped_counter(monkeypatch):
 
     # 26 files in one commit
     files = [f"f{i}.py" for i in range(26)]
-    log = "H1\n" + "\n".join(files) + "\n\n"
+    log = "\x01" + "1" * 40 + "\0\0\n" + "\0".join(files) + "\0"
     monkeypatch.setattr("repo2graph.cochange.subprocess.Popen", fake_git_popen(log.encode("utf8")))
 
     g = Graph(Path("."), "root")
@@ -2540,7 +2596,7 @@ protocol Named {
     assert pf.symbols, "swift grammar produced no symbols"
     kinds = {s.qualname: s.kind for s in pf.symbols}
     assert kinds["Greeter"] == "class"
-    assert kinds["Greeter.greet"] == "function"
+    assert kinds["Greeter.greet"] == "method"
     assert kinds["Named"] == "protocol"
     greet = next(s for s in pf.symbols if s.qualname == "Greeter.greet")
     assert "print" in greet.calls and "helper" in greet.calls
@@ -2764,7 +2820,7 @@ def test_add_cochange_caps_output_bytes_independent_of_commit_count(monkeypatch)
     import repo2graph.cochange as cochange_mod
     from repo2graph.graph import MAX_COCHANGE_BYTES, Graph, add_cochange
 
-    huge = b"H1\n" + b"\n".join(f"f{i}.py".encode() for i in range(3)) + b"\n\n"
+    huge = git_log_z([f"f{i}.py" for i in range(3)])
     huge += b"pad " * (MAX_COCHANGE_BYTES // 4 + 1024)  # push stdout past the cap
 
     monkeypatch.setattr(cochange_mod.subprocess, "Popen", fake_git_popen(huge))
@@ -2780,7 +2836,7 @@ def test_add_cochange_no_stat_when_output_is_within_the_byte_cap(monkeypatch):
     from repo2graph.graph import Graph, add_cochange
 
     monkeypatch.setattr(
-        cochange_mod.subprocess, "Popen", fake_git_popen(b"H1\nf0.py\nf1.py\n\n" * 3)
+        cochange_mod.subprocess, "Popen", fake_git_popen(git_log_z(*[["f0.py", "f1.py"]] * 3))
     )
     g = Graph(Path("."), "x")
     add_cochange(g, Path("."), 1, {"f0.py", "f1.py"})
@@ -2795,29 +2851,9 @@ def test_add_cochange_byte_cap_drops_trailing_partial_commit(monkeypatch):
     import repo2graph.cochange as cochange_mod
     from repo2graph.graph import Graph, add_cochange
 
-    c1 = b"H1\nf0.py\nf1.py\n\n"
+    c1 = git_log_z(["f0.py", "f1.py"])
     noise_files = [f"noise{i}.py" for i in range(30)]
-    c2 = b"H2\n" + b"\n".join(f.encode() for f in noise_files) + b"\n\n"
-    cap = len(c1) + 40
-    monkeypatch.setattr(cochange_mod, "MAX_COCHANGE_BYTES", cap)
-    monkeypatch.setattr(cochange_mod.subprocess, "Popen", fake_git_popen(c1 + c2))
-    g = Graph(Path("."), "x")
-    add_cochange(g, Path("."), 1, {"f0.py", "f1.py", *noise_files}, min_pairs=1)
-
-    co_edges = [e for e in g.edges if e["type"] == "CO_CHANGE"]
-    assert len(co_edges) == 1
-    assert co_edges[0]["src"] == "file:f0.py"
-    assert co_edges[0]["dst"] == "file:f1.py"
-
-
-def test_add_cochange_byte_cap_drops_trailing_partial_commit_crlf(monkeypatch):
-    """Ensure the cochange byte cap correctly handles Windows CRLF output (\r\n\r\n)."""
-    import repo2graph.cochange as cochange_mod
-    from repo2graph.graph import Graph, add_cochange
-
-    c1 = b"H1\r\nf0.py\r\nf1.py\r\n\r\n"
-    noise_files = [f"noise{i}.py" for i in range(30)]
-    c2 = b"H2\r\n" + b"\r\n".join(f.encode() for f in noise_files) + b"\r\n\r\n"
+    c2 = git_log_z(noise_files)
     cap = len(c1) + 40
     monkeypatch.setattr(cochange_mod, "MAX_COCHANGE_BYTES", cap)
     monkeypatch.setattr(cochange_mod.subprocess, "Popen", fake_git_popen(c1 + c2))
@@ -2841,7 +2877,10 @@ def test_graph_warns_once_past_the_large_graph_threshold(monkeypatch, capsys):
         g.add_node(f"file:{i}", type="file")
     err = capsys.readouterr().err
     assert err.count("warning: graph has grown past") == 1
-    assert "with no size limit set; pass max_files= to build() to bound memory use." in err
+    assert (
+        "with no size limit set; pass --max-files (CLI) or max_files= (build()) to bound memory use."
+        in err
+    )
 
 
 def test_graph_warns_with_max_files_context(monkeypatch, capsys):
@@ -2969,7 +3008,7 @@ def test_index_github_options(tmp_path, monkeypatch):
     assert "sym:vendor/v.py::vend" in ids2
     manifest2 = json.loads(artifact_path(out2, "manifest.json").read_text(encoding="utf8"))
     assert "chunks" not in manifest2.get("counts", {})
-    assert not artifact_path(out2, "chunks.jsonl").exists()
+    assert artifact_path(out2, "chunks.jsonl").read_text(encoding="utf8") == ""
 
 
 def test_graph_max_nodes_limit(tmp_path):

@@ -1,5 +1,6 @@
 """Regression tests for the round-1 CLI/MCP audit findings."""
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -11,6 +12,11 @@ import pytest
 from repo2graph import mcp as mcp_mod
 from repo2graph.cli import main
 from repo2graph.query import Index
+
+# serve() runs on anyio even under a stub SDK; anyio arrives with the mcp extra.
+needs_anyio = pytest.mark.skipif(
+    importlib.util.find_spec("anyio") is None, reason="needs repo2graph[mcp] (anyio)"
+)
 
 SRC = 'def greet(name):\n    """Say hello."""\n    return "hello " + name\n\n\nTABLE = {"a": 1, "b": 2, "c": 3, "d": 4}\n'
 
@@ -238,6 +244,7 @@ def _install_fake_sdk(monkeypatch):
     return captured
 
 
+@needs_anyio
 def test_serve_list_tools_handler_reports_every_tool_and_honest_annotations(git_index, monkeypatch):
     """The registered list handler is what a real client reads the tool set
     and its annotations from, so it is the path #292's honesty has to hold on.
@@ -259,9 +266,16 @@ def test_serve_list_tools_handler_reports_every_tool_and_honest_annotations(git_
     assert len(names) == len(set(names)), f"a tool is registered twice: {names}"
     assert all(_ann(t, "read_only_hint", "readOnlyHint") is True for t in tools)
 
-    # Given a repo, the first call to any tool but repo_build_status may build.
+    # Given a repo whose index exists, nothing builds: still read-only (#27).
     captured = _install_fake_sdk(monkeypatch)
     mcp_mod.serve(out, repo=_repo)
+    by_name = {t.name: t for t in asyncio.run(captured["list"](None, None)).tools}
+    assert _ann(by_name["repo_search"], "read_only_hint", "readOnlyHint") is True
+
+    # Given a repo and no index yet, the first call to any tool but
+    # repo_build_status and repo_cache_stats builds one.
+    captured = _install_fake_sdk(monkeypatch)
+    mcp_mod.serve(out.parent / "not-built-yet", repo=_repo)
     by_name = {t.name: t for t in asyncio.run(captured["list"](None, None)).tools}
     assert _ann(by_name["repo_search"], "read_only_hint", "readOnlyHint") is False
     assert _ann(by_name["repo_build_status"], "read_only_hint", "readOnlyHint") is True
@@ -278,6 +292,7 @@ def _ann(tool, *names):
     raise AssertionError(f"no annotation named any of {names} on {tool.name}")
 
 
+@needs_anyio
 def test_serve_flags_tool_errors_as_is_error(git_index, monkeypatch):
     """A failing tool is reported as `isError`, never as a crashed server."""
     import asyncio
@@ -443,6 +458,7 @@ def test_verify_rag_reports_extra_as_bool_without_vectors(git_index, capsys):
     assert report["rag_extra_installed"] in (True, False)
 
 
+@needs_anyio
 def test_an_sdk_without_resource_hooks_still_gets_the_tools(git_index, monkeypatch):
     """#388: registering resources and prompts must not cost an older 2.x its tools."""
     captured = _install_fake_sdk(monkeypatch)

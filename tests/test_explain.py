@@ -343,3 +343,21 @@ def test_explain_retrieval_include_secrets_opts_back_in(secret_repo: Path, capsy
     res = json.loads(capsys.readouterr().out)
     assert ".env" in {c["path"] for c in res["retrieved_chunks"]}
     assert res["secrets_hidden"] == 0
+
+
+def test_explain_node_takes_the_names_query_prints(indexed_repo: Path):
+    """`query` prints `path::qualname`; a bare or dotted name works too."""
+    for given in ("helper", "Runner.run", "main.py::Runner.run", "util.py::helper"):
+        res = explain_node(indexed_repo, given)
+        assert res["found"] is True, (given, res.get("reason"))
+    assert explain_edge(indexed_repo, "Runner.run", "helper")["found"] is True
+    missing = explain_node(indexed_repo, "helpr")
+    assert "does not exist" in missing["reason"] and "helper" in missing["reason"]
+
+
+def test_explain_misses_and_ambiguities_read_cleanly(indexed_repo: Path):
+    """A dotted miss used to split the message on the name's own dot."""
+    miss = explain_node(indexed_repo, "Runner.nosuch")["reason"]
+    assert miss.startswith("node 'Runner.nosuch' does not exist in graph. Ids look like"), miss
+    edge = explain_edge(indexed_repo, "Runner.nosuch", "helper")
+    assert "Runner.nosuch' does not exist" in edge["reason"]

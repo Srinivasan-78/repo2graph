@@ -209,7 +209,13 @@ class ChunkRecord(_ChunkOptional):
     text: str
 
 
-class RetrievalResult(ChunkRecord):
+class _RetrievalOptional(TypedDict, total=False):
+    #: Set by `Index.retrieve` on a top match returned whole although it alone
+    #: exceeds the budget.
+    over_budget: bool
+
+
+class RetrievalResult(ChunkRecord, _RetrievalOptional):
     """A `ChunkRecord` as returned by `Index.retrieve()` or found in
     `pack_context()`'s `chunks`/`seeds`/`neighbors` lists: the chunk plus why
     it was picked. `score` is 0.0 for a graph neighbour, never meaningful to
@@ -236,12 +242,15 @@ class PackResult(TypedDict):
     used_chars: int
     tokens_used: int
     tokens_budget: int
+    #: "tokens" when `budget_tokens` governed the pack (0 = unlimited), else "characters".
+    budget_unit: str
     query: str
     #: Characters of chunk text selected, before citation headers and the map.
     source_text_chars: int
     #: Characters actually rendered into `markdown` (always `len(markdown)`).
     rendered_context_chars: int
-    #: True when anything (a chunk, part of the map) was cut to fit the budget.
+    #: True when anything (a chunk, part of the map) was cut to fit the budget,
+    #: or a candidate chunk was left out (`omitted_chunk_count` > 0).
     budget_exhausted: bool
     #: Candidate seeds and neighbours left out of the pack entirely.
     omitted_chunk_count: int

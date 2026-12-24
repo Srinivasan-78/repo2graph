@@ -9,7 +9,7 @@
 Every answer cites file and line, and the benchmark against grep shows where grep wins.
 
 - **Cited:** every block of source it returns is headed `[cite: path:start-end]`.
-- **Bounded:** replies fit a token ceiling the tool enforces, at most 12,000 tokens over MCP.
+- **Bounded:** replies are sized by an estimate of characters / 4. Over MCP they are filled only to the budget / 1.2, a 20% margin under the ceiling (at most 12,000 tokens); the CLI takes `--token-margin`.
 - **Follows the code:** who calls whom, who imports what, and which files keep changing together in git.
 - **Where you already work:** the CLI, an MCP server for Claude Code and Cursor, or a GitHub Action.
 - **Measured against grep:** [where repo2graph wins, and where grep does](#is-it-better-than-grep).
@@ -22,6 +22,8 @@ uvx repo2graph demo                                   # bundled example repo, fi
 uvx repo2graph build . -o .r2g                        # index your own code
 uvx repo2graph rag "how does routing work" -o .r2g    # a cited, budget-bounded context pack
 ```
+
+The index holds full source text. Add `/.r2g/` to `.gitignore` unless you mean to commit it; `repo2graph setup` ignores the index it builds automatically.
 
 No `uvx`? It comes with [uv](https://docs.astral.sh/uv/getting-started/installation/). Or
 `pip install "repo2graph[mcp]"` and leave `uvx` off these commands.
@@ -40,12 +42,14 @@ together in git. Retrieval starts from BM25 matches and follows those links.
 
 Claude Desktop and other clients: [docs/mcp.md](docs/mcp.md). Step-by-step with expected
 output: [`demo` in docs/cli.md](docs/cli.md#demo--the-first-command-to-run). What it produces on
-thirteen well-known repositories — Django, FastAPI, React, Kubernetes, Linux and others, each at a
-pinned commit with the command to reproduce it: [examples/](examples/README.md).
+fifteen well-known repositories — Django, FastAPI, React, Kubernetes, Linux and others, each at a
+recorded commit with the command to rerun it: [examples/](examples/README.md).
 
 In VS Code, the extension in [`editors/vscode/`](editors/vscode/README.md) (a preview, built from
 source) shows the callers, callees, base classes and co-changed files of the symbol at the cursor,
 through the same MCP server.
+
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-srinivasan-78-repo2graph-49fe75cd/badge.svg)](https://www.tensorblock.co/mcp/servers/github-srinivasan-78-repo2graph-49fe75cd)
 
 [![PyPI](https://img.shields.io/pypi/v/repo2graph.svg?color=blue&label=PyPI)](https://pypi.org/project/repo2graph/)
 [![CI](https://github.com/Srinivasan-78/repo2graph/actions/workflows/ci.yml/badge.svg)](https://github.com/Srinivasan-78/repo2graph/actions/workflows/ci.yml)
@@ -136,9 +140,9 @@ If that is too much to carry — on a CI runner, say — `pip install "repo2grap
 `--embed-backend static` get dense retrieval without torch: model2vec is a token→vector table
 plus mean pooling, so inference is numpy, and it costs ~60 MB of packages and a ~31 MB model.
 It is a *different* model (256-dim against 384), not a cheaper way to run the same one, so expect
-it to retrieve differently — the figures above are the `rag` backend's. Pass the same
-`--embed-backend` on the query side as you did to `embed`: the recorded model id is prefixed per
-backend, so a mismatch is refused rather than silently fused.
+it to retrieve differently — the figures above are the `rag` backend's. On the query side `--vectors`
+uses the backend the index was embedded with; naming another with `--embed-backend` is refused,
+not silently fused, since the recorded model id is prefixed per backend.
 
 ### Where repo2graph wins for agents: fewer turns
 
@@ -168,9 +172,11 @@ What it does do that grep doesn't:
 
 - **Relationships in one hop.** `repo_neighbours` returns a symbol's callers, callees, base
   classes and defining file, each with a line number. Every edge carries a `confidence`: a name
-  that could mean several definitions is marked `ambiguous` and priced at `1/n`, not guessed.
-- **A hard ceiling.** The pack is measured, clamped and re-measured before it's returned
-  (12k tokens max over MCP), so an agent can't flood its own context through this tool.
+  that could mean several definitions is marked `ambiguous` and priced at `1/n`; a builtin-looking
+  method on a receiver of unknown type (`x.get()`, `self.store.insert()`) is kept as a guess at `0.2/n`.
+- **A bounded reply.** The pack is measured with a characters / 4 estimate and filled only to
+  the budget / 1.2 over MCP, a 20% margin for tokenizers that count higher (12k tokens max), so an
+  agent can't flood its own context through this tool.
 - **Reverse closures from the graph.** `repo_blast_radius` walks what depends on a symbol,
   bounded by hop count and visit cap, with a citation per edge.
 
@@ -194,7 +200,7 @@ a drop-in replacement — there is no interactive desktop UI — and
 ## GitHub Action
 
 ```yaml
-- uses: actions/checkout@v4
+- uses: actions/checkout@v7
   with: { fetch-depth: 0 }   # full history, so CO_CHANGE edges are meaningful
 
 - uses: Srinivasan-78/repo2graph@v5
@@ -237,9 +243,9 @@ Build cost up to 50,000 files: [benchmarks/perf/README.md](benchmarks/perf/READM
 - **Cross language boundaries** (Python calling C++ through bindings).
 - **See a route that is registered by a call.** `build --framework-edges` links
   decorator-declared routes to their handlers (FastAPI, Flask, Starlette, Sanic, NestJS) and adds
-  a node per endpoint, so `GET /users/{id}` is a thing you can ask about. Express, Hono and
-  Django's `urlpatterns` register with a call instead — `app.get("/x", handler)` — where the
-  handler is an argument and often an inline function, and those get no edge.
+  a node per endpoint, so `GET /users/{id}` is a thing you can ask about. Django's `urlpatterns` are
+  read too (method `ANY`). Express and Hono register with a call instead — `app.get("/x", handler)` — where
+  the handler is an argument and often an inline function, and those get no edge.
 
 <a id="languages"></a>Symbols, calls and classes are extracted for Python, JS, TS, TSX, Go, Rust, Java, Ruby, C, C++,
 C#, PHP, Kotlin, Swift, Scala, Bash, Lua, Objective-C and HCL (Terraform), plus the `<script>` blocks
@@ -260,8 +266,8 @@ been visible without a real repository to ask questions about.
 
 ## Status
 
-The CLI, MCP tools and output schema follow semver. Default paths run locally, send no telemetry and exclude secrets from agent replies
-unconditionally ([what never leaves your machine](.github/SECURITY.md#what-never-leaves-your-machine),
+The CLI, MCP tools and output schema follow semver. Default paths run locally, send no telemetry, always leave credential files (`.env`, key
+stores) out of agent replies, and redact credentials found inside source as a best effort ([what never leaves your machine](.github/SECURITY.md#what-never-leaves-your-machine),
 [how credential files are excluded](.github/SECURITY.md#how-credential-files-are-excluded),
 [reporting a vulnerability](.github/SECURITY.md#reporting-a-vulnerability)). A non-root container
 image is published as `ghcr.io/srinivasan-78/repo2graph`
@@ -291,9 +297,11 @@ Run `repo2graph doctor` to diagnose environment and platform support.
 
 ```bash
 git clone https://github.com/Srinivasan-78/repo2graph && cd repo2graph
-python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
-make lint format-check typecheck test
+uv sync --frozen --extra dev --extra mcp     # the exact versions CI tests, from uv.lock
+uv run make lint format-check typecheck test
 ```
+
+No `make` (Windows): `uv run ruff check . && uv run ruff format --check . && uv run mypy repo2graph && uv run pytest -n auto`.
 
 Branch from `develop`. Start with [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md) and
 [docs/architecture.md](docs/architecture.md). The most useful contribution right now is new

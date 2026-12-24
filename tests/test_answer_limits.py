@@ -509,7 +509,7 @@ def test_answer_text_is_capped_and_marked_incomplete(monkeypatch, capsys):
 
 def test_a_whole_answer_is_complete(monkeypatch, capsys):
     only_provider(monkeypatch, "OLLAMA_HOST", "http://127.0.0.1:11434")
-    serve(monkeypatch, ndjson(["fine"]))
+    serve(monkeypatch, ndjson(["fine"]) + b'{"done": true, "done_reason": "stop"}\n')
     assert answer.stream_answer(PACK, out=io.StringIO()).complete is True
 
 

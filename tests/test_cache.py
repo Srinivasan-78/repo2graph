@@ -14,11 +14,9 @@ import pytest
 
 from repo2graph import mcp
 from repo2graph.cache import (
-    CACHE_METADATA,
     DEFAULT_MAX_SIZE,
     DEFAULT_TTL,
     ResultCache,
-    cache_metadata,
     make_key,
 )
 
@@ -208,34 +206,6 @@ def test_stats_reports_every_documented_field():
         assert field in stats, field
     assert stats["max_size"] == DEFAULT_MAX_SIZE
     assert stats["ttl_s"] == int(DEFAULT_TTL)
-
-
-# ------------------------------------------------------------- metadata ----
-
-
-@pytest.mark.parametrize(
-    "method,ttl,scope",
-    [
-        ("tools/list", 3_600_000, "global"),
-        ("resources/list", 60_000, "session"),
-        ("resources/read", 30_000, "session"),
-    ],
-)
-def test_cache_metadata_matches_the_documented_defaults(method, ttl, scope):
-    meta = cache_metadata(method)
-    assert meta["ttlMs"] == ttl
-    assert meta["cacheScope"] == scope
-
-
-def test_an_unknown_method_has_no_hints():
-    assert cache_metadata("tools/call") == {}
-
-
-def test_cache_metadata_is_a_copy():
-    """A caller mutating what it got back must not edit the table."""
-    got = cache_metadata("tools/list")
-    got["ttlMs"] = 1
-    assert CACHE_METADATA["tools/list"]["ttlMs"] == 3_600_000
 
 
 # ------------------------------------------------------------- dispatch ----

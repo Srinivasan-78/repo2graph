@@ -168,14 +168,18 @@ def test_the_rerank_puts_the_method_above_its_container(index):
     them. Under a budget that cannot hold both, the method must survive, and
     the re-rank must widen its lead.
     """
-    off = _seed_scores(index.pack_context(QUERY, budget_tokens=4000, rerank_answerability=False))
-    on = _seed_scores(index.pack_context(QUERY, budget_tokens=4000, rerank_answerability=True))
+    off = _seed_scores(index.pack_context(QUERY, budget_tokens=0, rerank_answerability=False))
+    on = _seed_scores(index.pack_context(QUERY, budget_tokens=0, rerank_answerability=True))
 
     def lead(scores):
         return scores["OrderService.refund_order"] / scores["OrderService"]
 
     assert lead(on) > 1, on
     assert lead(on) > lead(off), (off, on)
+    # Scored above without a budget: under one, the class that holds the
+    # method is not packed beside it.
+    tight = _seed_scores(index.pack_context(QUERY, budget_tokens=4000))
+    assert "OrderService.refund_order" in tight and "OrderService" not in tight
 
 
 def test_rerank_can_be_turned_off(index):
@@ -186,8 +190,8 @@ def test_rerank_can_be_turned_off(index):
     method = _by_qualname(index, "refund_order")
     assert index._answerability(terms, container) < index._answerability(terms, method)
 
-    off = _seed_scores(index.pack_context(QUERY, budget_tokens=4000, rerank_answerability=False))
-    on = _seed_scores(index.pack_context(QUERY, budget_tokens=4000, rerank_answerability=True))
+    off = _seed_scores(index.pack_context(QUERY, budget_tokens=0, rerank_answerability=False))
+    on = _seed_scores(index.pack_context(QUERY, budget_tokens=0, rerank_answerability=True))
     assert off != on
     # The flag changes ranking only -- it must not change which chunks exist.
     assert set(off) == set(on)

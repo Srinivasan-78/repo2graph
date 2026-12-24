@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import itertools
 import json
-import time
 
 import pytest
+from conftest import assert_linear
 
 import repo2graph.export as export
 from repo2graph import cli
@@ -18,7 +18,7 @@ from repo2graph.export import dump_all
 from repo2graph.graph import build
 from repo2graph.imports import import_targets
 from repo2graph.mcp.retrieval import tool_repo_neighbours
-from repo2graph.parse import component_script, parse_import_details
+from repo2graph.parse import _cjs_forwarding, component_script, parse_import_details
 from repo2graph.query import Index
 
 
@@ -36,10 +36,11 @@ def _calls(g):
 
 @pytest.mark.parametrize("pattern", ["*a*a*a*a*b", "**a**a**a**a**b", "**/a/**/a/**/a/**/a/**/b"])
 def test_a_pattern_with_many_wildcards_does_not_backtrack(pattern):
-    started = time.perf_counter()
-    assert not matches_any("a" * 400, [pattern])
-    assert not matches_any("a/" * 200 + "a", [pattern])
-    assert time.perf_counter() - started < 2
+    def run(n):
+        assert not matches_any("a" * n, [pattern])
+        assert not matches_any("a/" * (n // 2) + "a", [pattern])
+
+    assert_linear(run, 400)
 
 
 def test_walking_a_glob_agrees_with_its_regex():
@@ -73,9 +74,7 @@ def test_an_ordinary_config_with_several_wildcards_is_accepted(tmp_path):
 
 @pytest.mark.parametrize("text", ["<script>", "<script>x</script", "<script"])
 def test_unclosed_script_tags_are_read_in_linear_time(text):
-    started = time.perf_counter()
-    component_script((text * 100_000).encode())
-    assert time.perf_counter() - started < 5
+    assert_linear(lambda n: component_script((text * n).encode()), 100_000)
 
 
 def test_script_blocks_keep_their_lines_and_language():
@@ -191,3 +190,87 @@ def test_a_sampled_neighbour_list_says_so(tmp_path, callers, sampled):
 def test_github_reports_a_bad_repository_name():
     with pytest.raises(SystemExit, match="error:"):
         cli.main(["github", "bad spec"])
+
+
+@pytest.mark.parametrize("lang", ["javascript", "typescript", "tsx"])
+def test_an_apostrophe_in_a_comment_between_imported_names_opens_no_string(lang):
+    names = "{\n  spare,\n  // the helpers below don't tree-shake\n  work, /* it's */\n}"
+    assert import_targets(f"import {names} from './foo';", lang) == ["./foo"]
+    assert import_targets(f"export {names} from './foo';", lang) == ["./foo"]
+    assert import_targets(f"const {names} = require('./foo')", lang) == ["./foo"]
+
+
+@pytest.mark.parametrize(
+    "member",
+    [
+        "files: `${__dirname}/*.js`,",
+        "isUrl: (s) => /^https?:\\/\\//.test(s),",
+        "quoted: (s) => !/[\"'/]/.test(s),",
+        "name: 'util', // don't remove\n",
+        "/** The user's limits. */",
+        "// old: require('./gone'),\n",
+    ],
+)
+def test_module_exports_loads_what_it_requires_and_nothing_else(member):
+    raw = f"module.exports = {{\n  work: require('./work').work, {member}  ...require('./util')\n}}"
+    assert import_targets(raw, "javascript") == ["./work", "./util"]
+
+
+@pytest.mark.parametrize(
+    "member",
+    [
+        "{0}: require('./{0}'),",
+        "...require('./{0}'),",
+        "u{0}: (b) => `${{b ? `${{b}}/*` : '*'}}`, {0}: require('./{0}'),",
+        "q{0}(s) {{ return /^https?:\\/\\//.test(s); }}, {0}: require('./{0}'),",
+        "{0}: require('./{0}').{0}, // don't remove, was: require('./gone')",
+    ],
+)
+@pytest.mark.parametrize("count", [2, 12])
+def test_a_commonjs_barrel_links_every_module_it_loads(tmp_path, member, count):
+    names = [f"m{i}" for i in range(count)]
+    for name in names:
+        (tmp_path / f"{name}.js").write_text(f"exports.{name} = 1;\n", encoding="utf-8")
+    body = "\n  ".join(member.format(name) for name in names)
+    (tmp_path / "index.js").write_text(f"module.exports = {{\n  {body}\n}};\n", encoding="utf-8")
+    imports = {e["dst"] for e in build(tmp_path).edges if e["type"] == "IMPORTS"}
+    assert imports == {f"file:{name}.js" for name in names}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "module.exports = { a: require('./a') };",
+        "module.exports = { b: 1, v1: { a: require('./a') } };",
+        "module.exports = { c: wrap(require('./a')) };",
+        "module.exports = [process.env.X ? require('./a') : null];",
+        "module.exports = wrap(require('./a').a);",
+        "module.exports = app.use(require('./a'))" + ".use(b)" * 40 + ";",
+        "const k = { a: require('./a') };\nmodule.exports = k;",
+        "module.exports = { a: require('./a')! as A };",
+    ],
+)
+def test_a_commonjs_barrel_hands_on_what_it_requires_at_any_depth(tmp_path, text):
+    (tmp_path / "a.ts").write_text("export const a = 1;\n", encoding="utf-8")
+    (tmp_path / "index.ts").write_text(text + "\n", encoding="utf-8")
+    (tmp_path / "own.ts").write_text("const own = wrap(require('./a'));\n", encoding="utf-8")
+    imports = {e["src"]: e.get("reexport") for e in build(tmp_path).edges if e["type"] == "IMPORTS"}
+    assert imports == {"file:index.ts": True, "file:own.ts": None}
+
+
+def test_the_climb_from_a_require_to_its_export_is_bounded():
+    climbed = []
+
+    class Link:  # one call of an endless `.use(require(..)).use(..)` chain
+        type = "call_expression"
+
+        def child_by_field_name(self, _name):
+            return None
+
+        @property
+        def parent(self):
+            climbed.append(1)
+            assert len(climbed) < 100, "each level costs a walk from the root"
+            return self
+
+    assert _cjs_forwarding(b"", Link()) == "module.exports"

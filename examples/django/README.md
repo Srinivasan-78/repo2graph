@@ -22,7 +22,7 @@ Mature, long-lived, single-language Python framework — decorators, URL routing
 
 ## Why this scope
 
-The full repository at the pinned commit was indexed — no `--include`/`--exclude` narrowing.
+The full repository at the recorded commit was indexed — no `--include`/`--exclude` narrowing.
 
 ## Repository statistics
 

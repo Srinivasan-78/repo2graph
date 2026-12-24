@@ -12,8 +12,8 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import hmac
-import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 from typing import IO, Any
 
+from . import safeio
 from .security import sanitize_url
 
 
@@ -124,6 +125,18 @@ def validate_outdir(
                 f"being indexed ({r_root}), which the build would delete."
             )
 
+    home = Path.home().resolve()
+    if home.is_relative_to(target) or (target / ".git").exists():
+        raise ValueError(
+            f"Refusing to use {target} as output directory: it is your home directory, a parent "
+            "of it, or a directory with a .git in it. Not even with --force."
+        )
+
+    # Any git dir, not only this repo's: a worktree's gitdir lives in the main checkout's
+    # `.git/worktrees/`. Not even with --force: there is no undo for this.
+    if any(part.lower() == ".git" for part in target.parts):
+        raise ValueError(f"Refusing to use a .git directory as output directory: {target}")
+
     if target.exists() and not target.is_dir():
         raise ValueError(f"Output path exists and is not a directory: {target}")
 
@@ -156,7 +169,7 @@ def read_bounded(path: Path | str, limit: int, *, what: str = "file") -> bytes:
     Raises:
         ValueError: When the file is larger than `limit`.
     """
-    with open(path, "rb") as fh:
+    with safeio.open_regular(path) as fh:
         size = os.fstat(fh.fileno()).st_size
         if size > limit:
             raise ValueError(f"{path}: {what} is {size} bytes, over the {limit}-byte limit")
@@ -231,7 +244,7 @@ def iter_jsonl_bounded(
         line is not valid JSON. Never lets a lower-level exception escape.
     """
     total = 0
-    with open(path, "rb") as fh:
+    with safeio.open_regular(path) as fh:
         for lineno, raw in enumerate(_iter_raw_lines(fh, max_line_bytes, str(path)), 1):
             total += len(raw)
             if len(raw) > max_line_bytes:
@@ -248,8 +261,8 @@ def iter_jsonl_bounded(
             if not line.strip():
                 continue
             try:
-                rec = json.loads(line)
-            except json.JSONDecodeError as e:
+                rec = safeio.loads(line)
+            except ValueError as e:
                 raise ValueError(f"{path}: line {lineno} is not valid JSON: {e}") from None
             yield lineno, rec
 
@@ -258,14 +271,63 @@ def compute_file_checksum(path: Path | str) -> str:
     """Compute sha256 checksum of a file formatted as 'sha256:<hex>'."""
     p = Path(path)
     hasher = hashlib.sha256()
-    with open(p, "rb") as fh:
+    with safeio.open_regular(p) as fh:
         while chunk := fh.read(65536):
             hasher.update(chunk)
     return f"sha256:{hasher.hexdigest()}"
 
 
-def _is_own_transient(porcelain_line: str) -> bool:
-    """True for repo2graph's own in-flight files in a `git status --porcelain` line.
+# Everything a build leaves at the top of its output directory.
+_INDEX_TOP = frozenset({"agent", "human", "local.json", ".gitignore"})
+
+
+def _is_index_dir(path: Path) -> bool:
+    """An index directory holding nothing else: a source tree that merely
+    contains an index (or its look-alike) is still the user's change."""
+    if not (path / "agent" / "manifest.json").is_file():
+        return False
+    try:
+        names = [p.name for p in path.iterdir()]
+    except OSError:
+        return False
+    return all(n in _INDEX_TOP or n.startswith("graph.sqlite") for n in names)
+
+
+def hide_userinfo(url: str) -> str:
+    """`url` with everything before its last "@" masked, for a value that is about
+    to be refused or echoed. Coarse on purpose: a password holding "/" or "#"
+    breaks URL parsing, so nothing before the "@" can be assumed to be harmless.
+    """
+    scheme, sep, rest = url.partition("://")
+    if not sep:
+        scheme, rest = "", url
+    if "@" not in rest:
+        return url
+    return f"{scheme}{sep}[redacted:userinfo]@{rest.rsplit('@', 1)[1]}"
+
+
+def _stored_remote_url(url: str) -> str:
+    """A remote URL as the artifacts record it, without credentials."""
+    cleaned = sanitize_url(url)
+
+    def userinfo(m: re.Match[str]) -> str:
+        info = m[2]
+        # Kept: plain account names, and what sanitize_url already redacted --
+        # unless the "password" is GitHub's filler, so the name is the token.
+        redacted = info == "[redacted:userinfo]" or info.endswith(":[redacted:password]")
+        filler = url.partition("@")[0].endswith((":x-oauth-basic", ":"))
+        if info in ("git", "oauth2") or (redacted and not filler):
+            return m[0]
+        return f"{m[1]}[redacted:userinfo]@"
+
+    return re.sub(r"^((?:[^/?#:]*:)?//)([^/?#]*)@", userinfo, cleaned)
+
+
+def _is_own_transient(porcelain_line: str, root: Path | None = None) -> bool:
+    """True for repo2graph's own files in a `git status --porcelain` line.
+
+    With `root`, an untracked index directory (`?? .r2g/`) is ours too: the
+    recommended `build . -o .r2g` otherwise marked every rebuild dirty.
 
     The build lock (`..r2g.r2glock`) and the staging directory
     (`..r2g.staging.<pid>.<hex>/`) sit *beside* the output directory, so
@@ -277,7 +339,10 @@ def _is_own_transient(porcelain_line: str) -> bool:
     if status.strip() != "??":
         return False
     # Porcelain may quote the path; untracked directories end in "/".
-    name = rest.strip().strip('"').rstrip("/").rsplit("/", 1)[-1]
+    path = rest.strip().strip('"')
+    if root is not None and path.endswith("/") and _is_index_dir(root / path):
+        return True
+    name = path.rstrip("/").rsplit("/", 1)[-1]
     if not name.startswith("."):
         return False
     return name.endswith(".r2glock") or ".staging." in name
@@ -287,6 +352,10 @@ def _is_own_transient(porcelain_line: str) -> bool:
 # checkout's own `.git/config`, whose fsmonitor, external diff and hooks run
 # code on a mere `status`/`diff`/`log`; `-c` outranks repo-level config.
 # `core.hooksPath` is the null device: it exists but never holds a hook.
+# Only a hung git should reach it: on a busy or slow disk a short limit turns a good
+# answer into "no provenance", "unchanged unknown" or "unreadable git config".
+LOCAL_GIT_TIMEOUT = 60
+
 GIT_HARDENING_ARGS: tuple[str, ...] = (
     "--no-optional-locks",
     "-c",
@@ -330,7 +399,7 @@ def _repo_filter_keys(root: str | Path, env: Mapping[str, str]) -> list[str] | N
             ["git", *GIT_HARDENING_ARGS, "-C", str(root), "config", *args],
             capture_output=True,
             stdin=subprocess.DEVNULL,
-            timeout=5,
+            timeout=LOCAL_GIT_TIMEOUT,
             env=env,
         )
         return proc.returncode, proc.stdout.decode("utf8").split("\n")
@@ -392,9 +461,10 @@ def run_git(
     root: str | Path,
     args: Sequence[str],
     *,
-    timeout: float = 10.0,
+    timeout: float = LOCAL_GIT_TIMEOUT,
     allow_empty: bool = False,
     scope: dict[str, Any] | None = None,
+    strip: bool = True,
 ) -> str | None:
     """Run a read-only git command in `root` and return its stdout.
 
@@ -410,6 +480,7 @@ def run_git(
         args: Git arguments after the repository options, e.g. `["rev-parse", "HEAD"]`.
         timeout: Seconds to wait before giving up.
         allow_empty: When True, return empty string for zero-output commands that exit 0.
+        strip: False for `-z` output, where a leading space belongs to a path.
 
     Returns:
         Stripped stdout, or None when git is missing, the directory is not a
@@ -438,7 +509,8 @@ def run_git(
         return None
     if proc.returncode != 0:
         return None
-    out = proc.stdout.decode("utf8", "surrogateescape").strip()
+    out = proc.stdout.decode("utf8", "surrogateescape")
+    out = out.strip() if strip else out
     if not out and not allow_empty:
         return None
     return out
@@ -450,7 +522,7 @@ def get_source_provenance(root: str | Path) -> dict[str, Any]:
     provenance: dict[str, Any] = {}
 
     def _run_git(args: list[str]) -> str | None:
-        return run_git(root_path, args, timeout=5)
+        return run_git(root_path, args)
 
     commit = _run_git(["rev-parse", "HEAD"])
     if not commit:
@@ -472,7 +544,10 @@ def get_source_provenance(root: str | Path) -> dict[str, Any]:
     # split("\n"), not splitlines(): a raw path containing U+2028 would count twice.
     scope: dict[str, Any] = {}
     status_out = run_git(
-        root_path, ["status", "--porcelain"], timeout=5, allow_empty=True, scope=scope
+        root_path,
+        ["status", "--porcelain"],
+        allow_empty=True,
+        scope=scope,
     )
     # run_git skips submodule worktrees: a clean verdict is for the superproject only.
     provenance["submodules_checked"] = False
@@ -480,8 +555,10 @@ def get_source_provenance(root: str | Path) -> dict[str, Any]:
         provenance["dirty"] = None
         provenance["status_error"] = True
     else:
+        # Porcelain paths are relative to the top of the checkout, not to `root`.
+        top = Path(_run_git(["rev-parse", "--show-toplevel"]) or root_path)
         dirty_lines = [
-            ln for ln in status_out.split("\n") if ln.strip() and not _is_own_transient(ln)
+            ln for ln in status_out.split("\n") if ln.strip() and not _is_own_transient(ln, top)
         ]
         provenance["dirty"] = bool(dirty_lines)
         if dirty_lines and scope.get("filters_disabled"):
@@ -517,7 +594,7 @@ def get_source_provenance(root: str | Path) -> dict[str, Any]:
 
     remote_url = _run_git(["config", "--get", "remote.origin.url"])
     if remote_url:
-        provenance["remote_url"] = sanitize_url(remote_url)
+        provenance["remote_url"] = _stored_remote_url(remote_url)
 
     return provenance
 
@@ -525,10 +602,7 @@ def get_source_provenance(root: str | Path) -> dict[str, Any]:
 def _read_json_object(path: Path, what: str) -> dict[str, Any]:
     """A bounded metadata file parsed as a JSON object; ValueError otherwise."""
     raw = read_bounded(path, MAX_METADATA_BYTES, what=what).decode("utf8", "replace")
-    try:
-        data = json.loads(raw)
-    except RecursionError:
-        raise ValueError(f"{what} is nested too deeply") from None
+    data = safeio.loads(raw)
     if not isinstance(data, dict):
         raise ValueError(f"{what} is not a JSON object")
     return data
@@ -693,8 +767,17 @@ def verify_artifacts(outdir: str | Path) -> IntegrityReport:
         limits = manifest.get("limits_hit") or {}
         report.warnings.append(f"Index is marked incomplete due to resource limits: {limits}")
 
+    # Only what the build wrote: `--formats html` has no jsonl. Neither list: an old index.
+    # `written` as well, so dropping a file's checksum does not drop the file from the check.
+    sums, written = manifest.get("checksums"), manifest.get("written")
+    listed = {
+        str(k).rsplit("/", 1)[-1]
+        for names in (sums, written)
+        if isinstance(names, dict | list)
+        for k in names
+    }
     for req in ("nodes.jsonl", "edges.jsonl", "chunks.jsonl"):
-        if not (agent_dir / req).exists():
+        if (not listed or req in listed) and not (agent_dir / req).exists():
             report.status = "partial"
             report.errors.append(f"Missing critical artifact: {req}")
 
@@ -782,9 +865,9 @@ def is_foreign_index(outdir: str | Path) -> bool:
         return True
     try:
         with open(local_path, encoding="utf8") as fh:
-            local_data = json.load(fh)
+            local_data = safeio.loads(fh.read())
         with open(manifest_path, encoding="utf8") as fh:
-            manifest_data = json.load(fh)
+            manifest_data = safeio.loads(fh.read())
         if not isinstance(local_data, dict) or not isinstance(manifest_data, dict):
             return True
         marker = local_data.get("machine_marker")
