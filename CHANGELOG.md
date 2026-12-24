@@ -86,6 +86,21 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- `diff --affected-tests` reads a Gradle `srcDirs` declaration up to its closing bracket. One written
+  over several lines marked every JVM edit of that build incomplete. A main source folder a test set
+  also compiles adds its `@Test` files only, not its production code.
+- `diff --affected-tests` says tests start programs only for a real call in the file's own language:
+  not for a comment, a doc string, a template string, a backticked Kotlin name, a Java method called
+  `passthru`, prose or expected output.
+- `diff --affected-tests` follows a call named like a builtin (`get`, `read`, `open`) in Java, Kotlin,
+  PHP, Ruby, C++ and the other languages the builtin list is not from, instead of skipping it and
+  marking the answer incomplete.
+- `diff --affected-tests` selects a test that starts a script of the repository by its path
+  (`path.join(dir, './fixtures/pm')`) when an edit reaches that script or what it imports.
+- `diff --affected-tests` reports code the graph has no link to only for a use nothing explains:
+  not for a comment, a message, a declaration, or a call already bound to another symbol.
+- `diff --affected-tests` limits a vitest set-up file to the tests of the literal `include` beside it,
+  and keeps every test where the `include` is computed, extended, imported or split into projects.
 - A password under a service name with a short `pw`, such as `dbpw`, `smtppw` or `userPw`, was left
   visible; it is redacted like `dbpass`.
 - `repo2graph.schema` now declares the node and edge types that framework edges write, and the
