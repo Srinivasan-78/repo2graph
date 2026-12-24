@@ -339,13 +339,9 @@ functions around each answer come along too.
 | `-k` | `8` | Pieces the text search starts with. At the default, spare budget adds more; any other value is exact. |
 | `--hops` | `1` | Steps to walk along the arrows. |
 | `--budget` | `24000` | Character budget for the **chunk text only**. `0` means no budget. The top match is always returned, even when it alone is larger; it then carries `"over_budget": true` in `--format json` and a note goes to stderr. |
-| `--retrieve-budget-chars` | — | Alias of `--budget` whose name says what it caps: retrieved chunk text, in characters. |
 | `--min-conf`, `--min-confidence` | off | Drop `CALLS` arrows below this confidence. |
 | `--format` | `text` | `text` or `json`. `--json` is the old spelling of `--format json`. |
 | `--include-secrets` | off | Include secret-looking files (`.env`, keys, credentials) in the results. Off by default **even if the index was built with `--include-secrets`** — see [Secrets at query time](#secrets-at-query-time). |
-| `--exclude-secrets` | — | Deprecated no-op kept for old scripts; exclusion is the default. |
-| `--neighbours`, `--neighbors` | `full` | **Retired no-op.** Measured worse than the default on 40 held-out lexical and 40 held-out structural questions; still parses so existing commands do not break, and emits a `retired_flag_ignored` warning when set. See [benchmarks/real/README.md](../benchmarks/real/README.md). |
-| `--conditional-expansion` | off | **Retired no-op.** Measured worse than the default on 40 held-out lexical and 40 held-out structural questions; still parses so existing commands do not break, and emits a `retired_flag_ignored` warning when set. See [benchmarks/real/README.md](../benchmarks/real/README.md). |
 | `--vectors` / `--no-vectors` | off | `--vectors` fuses the index's dense vectors into the ranking (an error if they are missing or the model does not match); `--no-vectors` forces word matching only. Same meaning as on `rag`. |
 | `--embed-model` | the `embed` default | Model used to embed the query for `--vectors`; must match the index. |
 | `--embed-backend` | the index's backend | Which embedder embeds your question for `--vectors`. Left out, the one the index was embedded with; given, it must match it. `static` is a model2vec table — no transformer forward pass, no torch — and needs the `rag-static` extra. The recorded model id is prefixed per backend, so an index embedded with one backend is refused by the other rather than silently fused. |
@@ -389,8 +385,6 @@ repo2graph rag psf/requests "how are redirects followed"    # download, index, a
 | `--budget-tokens` | unset | Token budget for the **whole** pack. When given it replaces `--budget` as the unit. |
 | `--tokenizer` | `heuristic` | How `--budget-tokens` counts: `heuristic` (4 characters per token), `conservative` (3 per token, over-counts most text) or `tiktoken[:ENCODING]` (exact for that BPE encoding, default `o200k_base`; needs `pip install tiktoken`, which downloads the encoding on first use). The pack's `token_count_method` names the one used. |
 | `--token-margin` | `0`, or `0.25` with `--answer` and the heuristic counter | Fill the pack to `--budget-tokens / (1 + FRACTION)`, headroom for a counter that under-counts a model's real tokenizer. Reported as `token_safety_margin`. |
-| `--context-budget-chars` | — | Alias of `--budget`: rendered context, in characters. |
-| `--context-budget-tokens` | — | Alias of `--budget-tokens`: rendered context, in estimated tokens. |
 | `--min-conf`, `--min-confidence` | `1.0` | Drop `CALLS` arrows the parser was less than this sure about. |
 | `--vectors` / `--no-vectors` | off | `--vectors` adds meaning-based search on top of the word matching. An error if the index has no vectors, the `rag` extra is missing, or the model does not match. Off unless you ask: turning it on loads a model and downloads ~90 MB the first time. An index that happens to carry vectors is not permission to go and fetch one. |
 | `--embed-model` | the `embed` default | Which sentence-transformers model embeds your question for `--vectors`. Must match the one the index was built with. Not `--model`. |
@@ -406,10 +400,6 @@ repo2graph rag psf/requests "how are redirects followed"    # download, index, a
 | `--model` | provider default | Override the best-effort default model, only with `--answer`. |
 | `--provider` | auto | `gemini`, `openai`, `anthropic` or `ollama`, only with `--answer`. |
 | `--include-secrets` | off | Include secret-looking files in the pack (and, for a source-folder target, index them). See below. |
-| `--exclude-secrets` | — | Deprecated no-op kept for old scripts; exclusion is the default. |
-| `--neighbours`, `--neighbors` | `full` | **Retired no-op.** Measured worse than the default on 40 held-out lexical and 40 held-out structural questions; still parses so existing commands do not break, and emits a `retired_flag_ignored` warning when set. See [benchmarks/real/README.md](../benchmarks/real/README.md). |
-| `--conditional-expansion` | off | **Retired no-op.** Measured worse than the default on 40 held-out lexical and 40 held-out structural questions; still parses so existing commands do not break, and emits a `retired_flag_ignored` warning when set. See [benchmarks/real/README.md](../benchmarks/real/README.md). |
-| `--precision-first` | off | **Retired no-op.** Measured worse than the default on 40 held-out lexical and 40 held-out structural questions; still parses so existing commands do not break, and emits a `retired_flag_ignored` warning when set. See [benchmarks/real/README.md](../benchmarks/real/README.md). |
 | `--secret-policy` | `redact-match` | Inline content secret handling: `redact-match` (default, line-preserving), `exclude-file`, `warn-only`, `off`. |
 | `--secret-keyword` | none | Custom substring keyword for secret file matching (repeatable). |
 | `--secret-dir` | none | Custom directory name for secret directory matching (repeatable). |
@@ -439,8 +429,7 @@ keystores, credential stores — out of what they return unless you pass
 `--include-secrets` **on that command**. The build-time flag decides what goes
 *into* the index; it does not decide what every later reader gets back, so an
 index built with `build --include-secrets` still answers a plain `rag` or
-`query` without them. (Previously a plain `rag` only excluded them with
-`--answer`; `--exclude-secrets` is now a deprecated no-op that prints a warning.)
+`query` without them.
 
 ## `embed` — meaning-based search on top of the words
 
@@ -531,10 +520,6 @@ This surprises people, so it is worth saying plainly. Both commands take
 So the same number gives you less code from `rag` than from `query`. That is on
 purpose: `query`'s accounting is what it has always done and programs depend on
 it, while `rag` has to promise an LLM that the thing it is handed fits.
-
-The longer names say which stage and which unit each one caps:
-`query --retrieve-budget-chars`, `rag --context-budget-chars` and
-`rag --context-budget-tokens`. The short names keep working.
 
 ```
 retrieve ──► expand ──► pack ──────────────► clamp (MCP only)

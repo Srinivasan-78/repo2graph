@@ -46,7 +46,7 @@ makes keeping it current a release-blocking step rather than a good intention.
 - `setup` pins the MCP launcher to the installed version (`repo2graph[mcp]==X.Y.Z`) and uses the
   current interpreter for an editable install; `server.json` and the npm launcher are pinned too.
 - The Docker image installs from `uv.lock` with hashes.
-- `rag --help` hides retired, deprecated and alias flags; they still parse.
+- `rag --help` hides alias flags; they still parse.
 - `build`, `github` and the GitHub Action write `jsonl,overview,html` by default. `graphml` and
   `cypher` are now opt-in: they were about half of every index (repo2graph's own went from 128 MB to
   60 MB). To keep them, pass `--formats jsonl,graphml,cypher,overview,html` (Action input
@@ -63,6 +63,11 @@ makes keeping it current a release-blocking step rather than a good intention.
 - Python API: `Index.retrieve` and `Index.pack_context` no longer take `neighbours`,
   `max_neighbours`, `precision_first` or `conditional_expansion`, and `repo2graph.query` has no
   `is_lexical_weak`. The default call is unchanged. All of them measured worse than the default.
+- `query` and `rag` no longer accept `--exclude-secrets` (exclusion is the default: drop the flag),
+  `--neighbours`/`--neighbors`, `--conditional-expansion` or `--precision-first` (they did nothing:
+  drop them).
+- The long budget spellings are gone: use `--budget` for `--retrieve-budget-chars` and
+  `--context-budget-chars`, and `--budget-tokens` for `--context-budget-tokens`.
 
 ### Fixed
 

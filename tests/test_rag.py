@@ -1629,7 +1629,7 @@ def test_configurable_secret_denylist(rag_index):
 
 
 def test_cli_flags(monkeypatch):
-    """Issue 83: CLI supports --secret-keyword, --secret-dir, and --exclude-secrets flags."""
+    """Issue 83: CLI supports the --secret-keyword and --secret-dir flags."""
     from repo2graph import cli
 
     seen = {}
@@ -1644,12 +1644,10 @@ def test_cli_flags(monkeypatch):
             "bar",
             "--secret-dir",
             "baz",
-            "--exclude-secrets",
         ]
     )
     assert seen["extra_secret_keywords"] == ["foo", "bar"]
     assert seen["extra_secret_dirs"] == ["baz"]
-    assert seen["exclude_secrets"] is True
 
 
 def test_stream_answer_propagates_writer_broken_pipe(monkeypatch):

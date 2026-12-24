@@ -18,13 +18,11 @@ from .cli_common import (
     PARSE_TIMEOUT_S,
     DefaultIndex,
     _add_embed_backend_flag,
-    _add_exclude_secrets_flag,
     _add_index_positional,
     _add_min_conf_flags,
     _add_no_chunks_and_candidates_flags,
     _add_out_flag,
     _add_rerank_flags,
-    _add_retired_flags,
     _add_secret_path_flags,
     _add_secret_policy_flag,
     _add_store_flag,
@@ -86,15 +84,12 @@ _HOMES: dict[str, tuple[str, ...]] = {
     ),
     "cli_query": (
         "RAG_TARGET_HELP",
-        "_RETIRED_RETRIEVAL_FLAGS",
         "_open_index",
         "_rag_index_dir",
         "_rag_output",
         "_resolve_reranker",
         "_resolve_vectors",
         "_token_counter",
-        "_warn_exclude_secrets_deprecated",
-        "_warn_retired_retrieval_flags",
         "artifact_path",
         "cmd_query",
         "cmd_rag",
@@ -576,13 +571,6 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
         help="characters of chunk text to retrieve (0 = unlimited). Caps source "
         "text only, not rendered output",
     )
-    q.add_argument(
-        "--retrieve-budget-chars",
-        dest="budget",
-        type=_nonneg,
-        default=argparse.SUPPRESS,
-        help=argparse.SUPPRESS,
-    )
     _add_min_conf_flags(q, None)
     q.add_argument("--format", choices=("text", "json"), default="text")
     q.add_argument("--json", action="store_true")
@@ -593,8 +581,6 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
         help="include secret-looking files (.env, keys, credentials) in results "
         "(default: excluded, even if the index was built with --include-secrets)",
     )
-    _add_exclude_secrets_flag(q)
-    _add_retired_flags(q, precision_first=False)
     _add_vector_flags(q)
     _add_rerank_flags(q)
     _add_store_flag(q)
@@ -618,13 +604,6 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
         help="character budget for the whole pack, map and headers included (0 = unlimited)",
     )
     r.add_argument(
-        "--context-budget-chars",
-        dest="budget",
-        type=_nonneg,
-        default=argparse.SUPPRESS,
-        help=argparse.SUPPRESS,
-    )
-    r.add_argument(
         "--budget-tokens",
         type=_nonneg,
         default=None,
@@ -644,13 +623,6 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
         metavar="FRACTION",
         help="fill the pack to --budget-tokens / (1 + FRACTION), headroom for a counter "
         "that under-counts (default: 0, or 0.25 with --answer and the heuristic counter)",
-    )
-    r.add_argument(
-        "--context-budget-tokens",
-        dest="budget_tokens",
-        type=_nonneg,
-        default=argparse.SUPPRESS,
-        help=argparse.SUPPRESS,
     )
     _add_min_conf_flags(r, 1.0)
     r.add_argument("--no-expand", action="store_true", help="lexical seeds only")
@@ -694,9 +666,7 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
         "with a source-directory target, also index them",
     )
     _add_secret_policy_flag(r)
-    _add_exclude_secrets_flag(r)
     _add_secret_path_flags(r)
-    _add_retired_flags(r, precision_first=True)
     _add_vector_flags(r)
     _add_rerank_flags(r)
     _add_store_flag(r)

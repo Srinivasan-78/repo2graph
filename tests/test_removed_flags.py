@@ -12,6 +12,16 @@ REMOVED = [
     ["rag", "x", "--answer", "--hyde"],
     ["rag", "x", "--answer", "--verify-answer"],
     ["embed", "--verify-rag"],
+    ["query", "x", "--exclude-secrets"],
+    ["rag", "x", "--exclude-secrets"],
+    ["query", "x", "--neighbours", "cite"],
+    ["rag", "x", "--neighbors", "cite"],
+    ["query", "x", "--conditional-expansion"],
+    ["rag", "x", "--conditional-expansion"],
+    ["rag", "x", "--precision-first"],
+    ["query", "x", "--retrieve-budget-chars", "9"],
+    ["rag", "x", "--context-budget-chars", "9"],
+    ["rag", "x", "--context-budget-tokens", "9"],
 ]
 
 

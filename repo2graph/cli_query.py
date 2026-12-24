@@ -132,44 +132,6 @@ def _resolve_reranker(args: argparse.Namespace) -> Any:
         return None
 
 
-def _warn_exclude_secrets_deprecated(args: argparse.Namespace) -> None:
-    """`--exclude-secrets` is accepted for compatibility; it is the default now."""
-    if getattr(args, "exclude_secrets", False):
-        diagnostic(
-            "warning: --exclude-secrets is deprecated and has no effect; secret-looking "
-            "files are excluded by default (pass --include-secrets to include them)"
-        )
-
-
-#: Retrieval flags retired after measuring worse than the default on held-out
-#: questions (see docs/cli.md). Still parsed so old commands work, but each use
-#: says it is ignored rather than going quiet.
-_RETIRED_RETRIEVAL_FLAGS = {
-    "neighbours": ("--neighbours", "full"),
-    "conditional_expansion": ("--conditional-expansion", False),
-    "precision_first": ("--precision-first", False),
-}
-
-
-def _warn_retired_retrieval_flags(args: argparse.Namespace) -> None:
-    """Emit one event per retired retrieval flag the caller actually set."""
-    from .events import emit
-
-    for attr, (flag, default) in _RETIRED_RETRIEVAL_FLAGS.items():
-        value = getattr(args, attr, default)
-        if value != default:
-            emit(
-                "retired_flag_ignored",
-                level="warning",
-                flag=flag,
-                value=value,
-                reason=(
-                    "retired after measuring worse than the default on the held-out "
-                    "benchmark; see docs/cli.md"
-                ),
-            )
-
-
 def _token_counter(spec: str | None) -> Callable[[str], int]:
     from .query import get_token_counter
 
@@ -181,7 +143,6 @@ def _token_counter(spec: str | None) -> Callable[[str], int]:
 
 @_retry_without_cache
 def cmd_query(args: argparse.Namespace) -> int:
-    _warn_retired_retrieval_flags(args)
     from .query import format_pack
 
     as_json = getattr(args, "format", "text") == "json" or args.json
@@ -190,7 +151,6 @@ def cmd_query(args: argparse.Namespace) -> int:
     _warn_if_stale(out)
     idx = _open_index(out, args)
     vectors, embedder = _resolve_vectors(idx, args, out)
-    _warn_exclude_secrets_deprecated(args)
     res = idx.retrieve(
         args.query,
         k=args.k,
@@ -398,13 +358,10 @@ def _token_margin(args: argparse.Namespace) -> float:
 @_retry_without_cache
 def cmd_rag(args: argparse.Namespace) -> int:
     """Pack an agent-ready, citation-carrying context for one question."""
-    _warn_retired_retrieval_flags(args)
-
     out = _rag_index_dir(args)
     _require_graph_index(out)
     idx = _open_index(out, args)
     vectors, embedder = _resolve_vectors(idx, args, out)
-    _warn_exclude_secrets_deprecated(args)
     pack = idx.pack_context(
         args.query,
         k=args.k,

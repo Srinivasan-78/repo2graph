@@ -360,14 +360,6 @@ def test_query_time_secret_exclusion_is_the_default(secret_index, capsys, cmd):
     assert "abc123deadbeef" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("cmd", ["rag", "query"])
-def test_exclude_secrets_is_a_deprecated_noop(secret_index, capsys, cmd):
-    main([cmd, "ledger token greet", "-o", str(secret_index), "--exclude-secrets"])
-    captured = capsys.readouterr()
-    assert "abc123deadbeef" not in captured.out
-    assert "deprecated" in captured.err
-
-
 def test_retrieve_python_api_default_is_unchanged(secret_index):
     """CONTRIBUTING.md: retrieve() is a back-compat surface; the new keyword defaults off."""
     idx = Index(secret_index)
