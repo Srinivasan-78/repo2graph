@@ -46,11 +46,43 @@ makes keeping it current a release-blocking step rather than a good intention.
 - `setup` pins the MCP launcher to the installed version (`repo2graph[mcp]==X.Y.Z`) and uses the
   current interpreter for an editable install; `server.json` and the npm launcher are pinned too.
 - The Docker image installs from `uv.lock` with hashes.
-- `rag --help` hides retired, deprecated and alias flags; they still parse.
+- `rag --help` hides alias flags; they still parse.
 - `build`, `github` and the GitHub Action write `jsonl,overview,html` by default. `graphml` and
   `cypher` are now opt-in: they were about half of every index (repo2graph's own went from 128 MB to
   60 MB). To keep them, pass `--formats jsonl,graphml,cypher,overview,html` (Action input
   `formats`). `--neo4j-uri` adds `cypher` itself.
+
+### Removed
+
+- SCIP import (the build option --scip and the config key scip). Delete both from scripts and
+  config files: calls and base classes are resolved by name. For compiler-exact references use a
+  language server.
+- The Python names ServerWrapper, ToolCallFailed and server in repo2graph.mcp: an unused tool
+  registry. MCP tools and their replies are unchanged.
+- The C preprocessor (`cpp`) retry for C and C++ files that do not parse, which changed no node or edge, with its
+  `cpp_fallback_files` stat and the `cpp fallback` line of `index-status`. Nothing replaces it.
+- `parse.discover`, `parse.explain_path` and the other names `repo2graph.parse` re-exported from discovery. Import
+  them from `repo2graph.discovery`.
+- `query --index` and `rag --index` (one question over several indexes) are gone. Ask each index on
+  its own with `-o`, or run one MCP server per repository.
+- `rag --hyde` and `rag --verify-answer` are gone: `rag --answer` now sends one request. To check an
+  answer, open the lines it cites (`rag --format json` lists them).
+- `embed --verify-rag` is gone: `rag --vectors` and `query --vectors` refuse an index whose vectors
+  are missing or do not match, and say why.
+- Python API: `Index.retrieve` and `Index.pack_context` no longer take `neighbours`,
+  `max_neighbours`, `precision_first` or `conditional_expansion`, and `repo2graph.query` has no
+  `is_lexical_weak`. The default call is unchanged. All of them measured worse than the default.
+- `query` and `rag` no longer accept `--exclude-secrets` (exclusion is the default: drop the flag),
+  `--neighbours`/`--neighbors`, `--conditional-expansion` or `--precision-first` (they did nothing:
+  drop them).
+- The long budget spellings are gone: use `--budget` for `--retrieve-budget-chars` and
+  `--context-budget-chars`, and `--budget-tokens` for `--context-budget-tokens`.
+- Chunks no longer carry the `callers`, `callees`, `callees_external`, `caller_edges`,
+  `callee_edges` and `base_edges` lists, in `chunks.jsonl`, `query` and `rag` JSON and the
+  manifest. Read the header lines at the top of a chunk's `text`, or `edges.jsonl`. Older indexes
+  still load.
+- Python API: `repo2graph.cli` no longer re-exports the command modules' names. Import them from
+  `repo2graph.cli_build`, `repo2graph.cli_query` or `repo2graph.cli_common`.
 
 ### Fixed
 
@@ -69,6 +101,11 @@ makes keeping it current a release-blocking step rather than a good intention.
   not for a comment, a message, a declaration, or a call already bound to another symbol.
 - `diff --affected-tests` limits a vitest set-up file to the tests of the literal `include` beside it,
   and keeps every test where the `include` is computed, extended, imported or split into projects.
+- A password under a service name with a short `pw`, such as `dbpw`, `smtppw` or `userPw`, was left
+  visible; it is redacted like `dbpass`.
+- `repo2graph.schema` now declares the node and edge types that framework edges write, and the
+  node, chunk, result and manifest fields it lacked. The manifest lists `cut_line` as an optional
+  chunk field.
 - The MCP audit log and event log no longer keep a password that is only part of a value, such as a
   command line or an `Authorization` header in a question. Old logs may hold some.
 - The build lock file no longer holds the command line: `github --token` left the token in plain text
@@ -79,6 +116,12 @@ makes keeping it current a release-blocking step rather than a good intention.
 - Swift `import struct Core.Thing` (`class`, `enum`, `protocol`, ...) imports `Core`, not a module
   called `struct`.
 - `explain-path` reports a Git LFS pointer as `lfs_pointer`, as the build skips it, not as included.
+- MCP `repo_map` checks the working tree once per call, not twice, and no longer repeats the
+  stale note when it is sent an unknown argument.
+- An MCP server started with `--allow-foreign-index` says in its replies that freshness was not
+  checked, where it dropped the stale note without a word.
+- A build that times out waiting for a lock on Windows says the holder is unknown. It said the
+  holder was on another host.
 - `doctor` warns about an index whose build hit a limit, or whose vectors are older than its text; it
   called both corrupt.
 - `index-status` compares with the base branch, not with a tag of the same name.
@@ -241,7 +284,6 @@ makes keeping it current a release-blocking step rather than a good intention.
 - CRLF files resolve like LF ones, cp1252 files are decoded as such, and import resolution no longer
   depends on Python's hash seed. `stats` hubs count only unambiguous calls, and tests and fixtures
   are not entry points.
-- `--scip` matches a definition on the line of the name, so multi-line declarations resolve.
 - Java, C# and C++ constructors are told from methods and functions that only share the class or
   namespace name, and more declared targets resolve: Ruby superclasses and block parameters, C#
   receivers beside an external base, Lua nested functions, Rust inline-module re-exports.
@@ -299,7 +341,7 @@ makes keeping it current a release-blocking step rather than a good intention.
   refuses another repository's index and reuses a current one.
 - Packs find non-ASCII names and module constants, never hold a method and its class twice, cite only
   the lines they show, and report what was left out (`omitted_chunk_count`, `budget_exhausted`,
-  `budget_unit`, `over_budget`), also with several `--index`. `--budget 0` means unlimited.
+  `budget_unit`, `over_budget`). `--budget 0` means unlimited.
 - `rag --answer` exits 3 when the provider cuts the answer short, calls no model when the pack has no
   code, and never prints or records credentials in `OLLAMA_HOST`, `GITHUB_SERVER_URL` or a Neo4j
   URI.
@@ -320,8 +362,7 @@ makes keeping it current a release-blocking step rather than a good intention.
 - `embed` on a damaged index says so instead of printing a traceback.
 - A source line can no longer pose as a `### [cite: …]` header, `explain-path` no longer calls a
   credential file indexable when its path holds `..`, and more hidden Unicode is detected.
-- `rag --index` honours `--edge-type` and `--expansion`, and `rag --vectors` on an index embedded
-  with `--embed-backend static` uses that backend.
+- `rag --vectors` on an index embedded with `--embed-backend static` uses that backend.
 - MCP tools: `repo_find_symbol` takes qualified names and file paths, `repo_read` serves the
   module-level lines other tools cite, `repo_path_between` reads a single `edge_types` string,
   `repo_cache_stats` never builds, and rejected calls are audited as errors.

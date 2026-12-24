@@ -357,11 +357,10 @@ def use_stub_embedder(monkeypatch):
 
     Returns the factory's record: `.made` is every embedder handed out, `.names`
     every `name` argument it was called with. The patch is applied to
-    `repo2graph.embed` (and to `repo2graph.cli` if it re-exports the symbol), so
+    `repo2graph.embed`, so
     it holds whether the CLI reaches the function through the module or through
     a function-local `from .embed import default_embedder`.
     """
-    from repo2graph import cli as cli_mod
     from repo2graph import embed as embed_mod
 
     class Factory:
@@ -383,8 +382,6 @@ def use_stub_embedder(monkeypatch):
 
     factory = Factory()
     monkeypatch.setattr(embed_mod, "default_embedder", factory)
-    if hasattr(cli_mod, "default_embedder"):
-        monkeypatch.setattr(cli_mod, "default_embedder", factory)
     return factory
 
 

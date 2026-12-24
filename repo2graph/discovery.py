@@ -817,7 +817,8 @@ def _leaf_unresolved(path: Path) -> Path:
 def _explain_content(target_path: Path, rel_str: str) -> tuple[str, str] | None:
     if rel_str.lower().endswith(BINARY_DOC_EXTS):
         return "binary", "File extension marks a binary document format; it is never indexed"
-    if is_lfs_pointer(_read_header(target_path)):
+    # Under 512 bytes, as in `discover`: a larger text that starts so is a document about LFS.
+    if target_path.stat().st_size < 512 and is_lfs_pointer(_read_header(target_path)):
         return (
             "lfs_pointer",
             "File is a Git LFS pointer, not the content; run `git lfs pull` and rebuild",

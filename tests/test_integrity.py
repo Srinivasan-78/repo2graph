@@ -395,6 +395,37 @@ class TestBuildLock:
         finally:
             holder.release()
 
+    def test_an_unreadable_holder_is_unknown_not_on_another_host(self, tmp_path):
+        """Windows locks the byte a reader needs, so a held lock's details cannot be read."""
+        import time
+
+        from repo2graph.lock import BuildLock, LockTimeoutError
+
+        idx = tmp_path / "idx"
+        holder = BuildLock(idx)
+        holder.acquire()
+        try:
+            past = time.time() - 10_000.0
+            os.utime(holder.lock_file, (past, past))
+
+            def waited(**meta):
+                second = BuildLock(idx, stale_threshold=1.0, timeout=0.3)
+                if meta:
+                    second._read_holder_metadata = lambda: meta
+                with pytest.raises(LockTimeoutError) as exc:
+                    second.acquire()
+                return str(exc.value)
+
+            # What Windows gives while the lock is held; POSIX can read the holder.
+            unread = waited(file=str(holder.lock_file))
+            assert "held by: an unknown process" in unread and "holder is unknown" in unread
+            assert "another host" not in unread
+            assert "on another host" in waited(pid=os.getpid(), host="elsewhere.example")
+            if sys.platform == "win32":
+                assert "another host" not in waited()
+        finally:
+            holder.release()
+
     @pytest.mark.skipif(
         sys.platform == "win32",
         reason="Windows refuses to unlink an open file, which is why this race is POSIX-only",
@@ -832,7 +863,7 @@ def test_untrusted_checkout_fsmonitor_does_not_run_during_build(tmp_path):
 
     if shutil.which("git") is None:
         pytest.skip("git not available")
-    from repo2graph.parse import _count_gitignored, _git_files, explain_path
+    from repo2graph.discovery import _count_gitignored, _git_files, explain_path
 
     repo = write_simple_repo(tmp_path)
     git = ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t"]
@@ -918,7 +949,7 @@ def test_ignored_directory_is_counted_once_not_walked(tmp_path):
 
     if shutil.which("git") is None:
         pytest.skip("git not available")
-    from repo2graph.parse import _count_gitignored
+    from repo2graph.discovery import _count_gitignored
 
     (tmp_path / ".gitignore").write_text("node_modules/\n", encoding="utf8")
     nm = tmp_path / "node_modules" / "pkg"
@@ -1011,3 +1042,32 @@ def test_plain_directory_walk_is_silent(tmp_path, capsys):
     (tmp_path / "a.py").write_text("def f():\n    pass\n", encoding="utf8")
     build(tmp_path, jobs=1)
     assert "gitignore" not in capsys.readouterr().err
+
+
+def test_provenance_starts_git_once_for_the_commit_and_asks_the_top_only_for_untracked(
+    tmp_path, monkeypatch
+):
+    import subprocess
+
+    from repo2graph import integrity
+
+    git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@e"]
+    subprocess.run([*git, "init", "-q"], check=True, stdin=subprocess.DEVNULL)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "c"], check=True)
+    calls = []
+    real = integrity.run_git
+
+    def spy(root, args, **kwargs):
+        calls.append(args)
+        return real(root, args, **kwargs)
+
+    monkeypatch.setattr(integrity, "run_git", spy)
+    prov = integrity.get_source_provenance(tmp_path)
+    assert prov["dirty"] is False
+    assert len(prov["short_commit"]) < len(prov["commit"]) == 40
+    assert prov["commit"].startswith(prov["short_commit"])
+    assert sum(a[0] == "rev-parse" and "HEAD" in a and "--abbrev-ref" not in a for a in calls) == 1
+    assert ["rev-parse", "--show-toplevel"] not in calls
+    (tmp_path / "new.py").write_text("A = 1\n", encoding="utf8")
+    assert integrity.get_source_provenance(tmp_path)["dirty_files"] == 1
+    assert ["rev-parse", "--show-toplevel"] in calls

@@ -117,8 +117,7 @@ def test_repo_map_is_silent_when_the_tree_is_unchanged(mini_repo, mini_index):
     """#383: an index whose tree has not moved reports no staleness note --
     the check must not become a false positive on every call."""
     mcp = mcp_module()
-    idx = mcp.open_index(mini_index, repo=mini_repo)
-    assert "index may be stale" not in mcp.tool_repo_map(idx)
+    assert "index may be stale" not in mcp.run_tool(mini_index, mini_repo, "repo_map", {})
 
 
 def test_repo_map_warns_when_the_working_tree_moved(mini_repo, mini_index):
@@ -126,12 +125,11 @@ def test_repo_map_warns_when_the_working_tree_moved(mini_repo, mini_index):
     against itself at an earlier moment -- neither ever looks at the source
     tree, so a long-running server answered from a stale graph indefinitely
     and every `[cite: path:start-end]` anchor was then confidently wrong.
-    `tool_repo_map` must surface the mismatch using the per-file sha256
+    A `repo_map` call must surface the mismatch using the per-file sha256
     `index.state.json` already records (`status.compute_freshness`), not stay
     silent forever.
 
-    Detector: reverting `tool_repo_map` to `index.map_prepend()` (its
-    pre-#383 body) makes this fail while
+    Detector: dropping the server's staleness note makes this fail while
     test_repo_map_is_silent_when_the_tree_is_unchanged keeps passing.
     """
     import os
@@ -148,11 +146,52 @@ def test_repo_map_warns_when_the_working_tree_moved(mini_repo, mini_index):
     future = time.time() + 5
     os.utime(gateway, (future, future))
 
-    stale_map = mcp.tool_repo_map(idx)
+    stale_map = mcp.run_tool(mini_index, mini_repo, "repo_map", {})
     assert "index may be stale" in stale_map
     assert "repo2graph build" in stale_map
     # The map itself is still appended verbatim after the note.
     assert idx.map_prepend() in stale_map
+
+
+def test_a_call_checks_freshness_once_and_notes_it_once(mini_repo, mini_index, monkeypatch):
+    """`repo_map` scanned the tree twice, and with an unknown argument carried two stale notes."""
+    from repo2graph import status
+    from repo2graph.mcp.server import run_resource_read
+
+    mcp = mcp_module()
+    (mini_repo / "pkg" / "added.py").write_text("def added():\n    return 1\n", encoding="utf8")
+    scans = []
+    real = status.compute_freshness
+    monkeypatch.setattr(status, "compute_freshness", lambda *a: scans.append(a) or real(*a))
+    calls = [
+        lambda: mcp.run_tool(mini_index, mini_repo, "repo_map", {}),
+        lambda: mcp.run_tool(mini_index, mini_repo, "repo_map", {"x": 1}),
+        lambda: mcp.run_tool(mini_index, mini_repo, "repo_search", {"query": "request"}),
+        lambda: run_resource_read(mini_index, "repo2graph://map")[0],
+    ]
+    for call in calls:
+        scans.clear()
+        reply = call()
+        assert len(scans) == 1
+        assert reply.count("index may be stale") == 1
+
+
+def test_an_allowed_foreign_index_says_freshness_was_not_checked(
+    mini_repo, mini_index, monkeypatch
+):
+    """`--allow-foreign-index` silently turned the stale note off."""
+    from repo2graph import tasks
+
+    mcp = mcp_module()
+    (mini_index / "local.json").unlink()
+    (mini_repo / "pkg" / "added.py").write_text("def added():\n    return 1\n", encoding="utf8")
+    refreshed = []
+    monkeypatch.setattr(tasks, "refresh_in_background", lambda *a: refreshed.append(a) or True)
+    for name, args in (("repo_map", {}), ("repo_search", {"query": "request"})):
+        reply = mcp.run_tool(mini_index, mini_repo, name, args, allow_foreign_index=True)
+        assert reply.startswith("_note: freshness was not checked")
+        assert "index may be stale" not in reply
+    assert not refreshed  # not ours to rebuild
 
 
 # ==========================================================================
@@ -1358,10 +1397,11 @@ def test_git_subprocesses_never_inherit_stdin(monkeypatch, tmp_path, call):
         raise OSError("not actually running git")
 
     if call == "ls_files":
-        from repo2graph import parse as mod
+        from repo2graph import discovery
+        from repo2graph import integrity as mod
 
         target, attr = mod, "run"
-        run = lambda: mod._git_files(tmp_path)
+        run = lambda: discovery._git_files(tmp_path)
     else:
         # Popen, not run: since log streaming add_cochange streams the log so the byte
         # cap can bind during the read. The stdin=DEVNULL requirement is the
@@ -1925,13 +1965,6 @@ def test_repo_build_status_problems_are_tool_errors(mini_index):
         out = mcp.dispatch(None, "repo_build_status", args, tasks=tasks)
         assert isinstance(out, mcp.ToolError), (args, tasks)
         assert json.loads(out)["error"]
-
-
-def test_tool_call_failed_exception():
-    mcp = mcp_module()
-    err = mcp.ToolCallFailed("something went wrong")
-    assert isinstance(err, Exception)
-    assert str(err) == "something went wrong"
 
 
 # --------------------------------------------------------------------------

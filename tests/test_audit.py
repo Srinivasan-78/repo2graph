@@ -263,6 +263,12 @@ def test_a_password_inside_a_longer_value_is_redacted(text):
     assert secret[:4] not in sanitize_value("query", text.format(secret))
 
 
+def test_a_redacted_value_shows_nothing_from_behind_the_cut():
+    text = "--password " + "Zk9vQ2m" * 40 + " " + "word " * 60 + "BEHIND"
+    got = sanitize_value("query", text)
+    assert "word" in got and "BEHIND" not in got
+
+
 def test_redaction_recurses_into_containers():
     got = sanitize_params(
         {"outer": {"inner": {"password": "hunter2"}}, "list": ["ghp_" + "q" * 36, "fine"]}
