@@ -2284,7 +2284,8 @@ _TYPE_USE = {
 _NAMED_USE_EXTS = (".scala", ".sc", ".swift", ".php")
 _TARGET_TYPED_NEW_RE = re.compile(r"\bnew\s*\(")
 _C_LANGS = ("c", "cpp", "objc")
-_C_EXTS = (".c", ".cc", ".cpp", ".cxx", ".m", ".mm", ".h", ".hh", ".hpp", ".hxx")
+_C_HEADER_EXTS = (".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp", ".tpp")
+_C_EXTS = (".c", ".cc", ".cpp", ".cxx", ".ino", ".m", ".mm", *_C_HEADER_EXTS)
 #: `<int, Vec<int>>`
 _C_TEMPLATE = r"<[^<>;(){}]*(?:<[^<>;(){}]*>[^<>;(){}]*)*>"
 _C_ALIAS_RE = re.compile(
@@ -2292,10 +2293,9 @@ _C_ALIAS_RE = re.compile(
 )
 _C_DEFINE_RE = re.compile(r"(?m)^[ \t]*#[ \t]*define[ \t]+\w+(\([^()\n]*\))?((?:\\\r?\n|[^\n])*)")
 _C_NO_CODE_RE = re.compile(
-    r'"(?:\\.|[^"\\\n])*"?|\'(?:\\.|[^\'\\\n])\'|//[^\n]*|/\*(?:[^*]|\*(?!/))*'
+    r'"(?:\\.|[^"\\\n])*"?|\'(?:\\.|[^\'\\\n])\'|//[^\n]*|/\*(?:[^*]|\*(?!/))*(?:\*/)?'
 )
 _SPAN_EXTS = (*_C_EXTS, ".cs", ".java", ".kt", ".kts", ".scala", ".sc", ".swift", ".php", ".rs")
-_C_HEADER_EXTS = (".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp")
 _CONSTRUCTORS = frozenset({"__init__", "__new__", "__post_init__", "constructor"})
 #: Files where a class names its type in a value position: a dispatch table
 #: (`{"gzip": GzipDecoder}`), a default (`retry_cls=Retry`), an argument, a `return`.
@@ -3069,17 +3069,44 @@ def _call_re(names: list[str], in_c: bool = False) -> re.Pattern[str]:
 
 def _without_declarations(code: str, path: str, names: tuple[str, ...]) -> str:
     """Module `code` without what declares one of `names` and reads as a call: a Go
-    interface, a C or C++ prototype. That has only a type before the name
-    (`static int work(int x);`) or nothing, not even an indent (`int` on the line above). A
-    literal argument makes it a call: `base * work(1)`."""
+    interface, a C or C++ prototype. A literal argument makes it a call."""
     if path.endswith(".go"):  # `type Shape interface{ Area() float64 }`
         return re.sub(r"\binterface\s*\{[^{}]*\}", "interface{}", code)
-    if not path.endswith(_C_EXTS):
-        return code
     alt = "|".join(map(re.escape, names))
-    typed = rf"[ \t]*(?!(?:return|else|throw|do|co_\w+)\b)[\w:]+(?:{_C_TEMPLATE})?[\s*&]"
-    typed += rf"(?:[\w\s:*&\[\]]|{_C_TEMPLATE})*?(?<![\w$])"
-    return re.sub(rf"(?m)^(?:{typed}|(?:\w+::)*)(?:{alt})[ \t]*\((?![ \t]*[\d\"'])", "", code)
+    rx = re.compile(rf"(?<![\w$])(?:{alt})(?=(?:{_C_TEMPLATE})?[ \t]*\((?![ \t]*[\d\"']))")
+    if not path.endswith(_C_EXTS) or not rx.search(code):
+        return code
+
+    def blank(m: re.Match[str]) -> str:
+        return re.sub(r"[^\n]", " ", m[0])
+
+    plain = re.sub(r"(?m)^[ \t]*#[^\n]*", blank, _C_NO_CODE_RE.sub(blank, code))
+    return rx.sub(lambda m: "" if _declared_at(plain, m.start()) else m[0], code)
+
+
+def _declared_at(code: str, at: int) -> bool:
+    """Whether the C or C++ statement holding the name at `at` declares it: before it stands
+    only a type (`[[nodiscard]] static int work(int x);`), or nothing, not even an indent."""
+    before = code[max(0, at - 400) : at]
+    cut = max(map(before.rfind, ";{}")) + 1
+    scope, head = before[:cut], before[cut:]
+    if scope.endswith("{") and not re.search(
+        r"\b(?:namespace|extern|class|struct|union)\b[^;{}()=]*\{\Z", scope
+    ):
+        return False  # `{base * work(n)}`
+    head = re.sub(r"(?:\w+::)+\Z", "", head)
+    depth = ""
+    while depth != head:
+        depth, head = head, re.sub(r"\([^()]*\)", "@", head)
+    # `__attribute__((unused)) int`, `API(1) int`: no expression has a word after a `)`.
+    head = re.sub(rf"\[\[[^\[\]]*\]\]|{_C_TEMPLATE}|@(?=\s+(?:\w|\Z))", " ", head)
+    if not head.strip():
+        return head.endswith("\n") or at == len(head)
+    return bool(
+        re.fullmatch(r"[\w\s:*&~]*", head)
+        and re.search(r"[\w~]", head)
+        and not re.match(r"\s*(?:return|else|throw|do|case|new|if|for|while|switch|co_\w+)\b", head)
+    )
 
 
 def _dependency_users(
@@ -4694,11 +4721,19 @@ _STARTS_PROGRAM_RE = re.compile(
 _TEST_SUPPORT_RE = re.compile(r"test|spec|e2e", re.I)
 _SCRIPT_EXTS = (".sh", ".bash", ".bats", ".ps1", ".bat", ".cmd")
 #: What a CMake or Meson test runs, and the programs those build: (name, sources).
-_BUILD_TEST_RE = re.compile(r"\b(?:add_test|test)\s*\(([^()]*)\)", re.I)
+_BUILD_ARGS = r"((?:[^()]|\([^()]*\))*)"
+_BUILD_TEST_RE = re.compile(rf"\b(?:add_test|test)\s*\({_BUILD_ARGS}\)", re.I)
 _BUILD_PROGRAM_RE = re.compile(
-    r"\b(?:add_executable|target_sources)\s*\(\s*\"?([^\s\"()]+)(?![^\s\"()])([^()]*)\)"
-    r"|\b(\w+)\s*=\s*executable\s*\(([^()]*)\)",
+    rf"\b(?:add_executable|target_sources)\s*\(\s*\"?([^\s\"()]+)(?![^\s\"()]){_BUILD_ARGS}\)"
+    rf"|\b(\w+)\s*=\s*executable\s*\({_BUILD_ARGS}\)",
     re.I,
+)
+_BUILD_NAME_RE = re.compile(r"\bproject\s*\(\s*\"?([\w.+-]+)", re.I)
+_BUILD_SET_RE = re.compile(r"\bset\s*\(\s*(\w+)\s([^()]*)\)", re.I)
+#: A program or folder of the tests' own: `unit_tests`, `AppTest`; not `inspector`.
+_BUILD_SUPPORT_RE = re.compile(
+    r"(?<![A-Za-z])(?i:(?:unit|run)?(?:tests?|testing|specs?|e2e))(?![a-z])"
+    r"|(?<=[a-z])(?:Tests?|Specs?)(?![a-z])"
 )
 #: `check: app` then `./app < in | diff - out`, in a Makefile, and the programs that runs.
 _MAKE_TEST_RE = re.compile(r"(?m)^(?:test|check)[\w.-]*[ \t]*:[^\n]*((?:\n\t[^\n]*)*)")
@@ -4708,9 +4743,10 @@ _MAKE_RUN_RE = re.compile(
 
 
 def _build_tests(root: Any, files: list[str], mains: set[str]) -> list[str]:
-    """The build files whose tests run a program with its `main` in one of `mains`. A name in
-    a variable may be any program."""
-    found, cmake = [], []
+    """The build files whose tests run a program with its `main` in one of `mains`, and the
+    scripts those tests run that start one."""
+    found: list[str] = []
+    texts: dict[str, str] = {}
     for f in files:
         base = f.rpartition("/")[2].lower()
         if base in ("makefile", "gnumakefile") or base.endswith(".mk"):
@@ -4720,26 +4756,66 @@ def _build_tests(root: Any, files: list[str], mains: set[str]) -> list[str]:
                 ):
                     found.append(f)
         elif base in ("cmakelists.txt", "meson.build") or base.endswith(".cmake"):
-            cmake.append(f)
-    tested: dict[str, str] = {}  # a word of a test's command -> its build file
+            texts[f] = re.sub(r"#[^\n]*", "", _source(root, f) or "")
+
+    def settings(*texts: str) -> dict[str, str]:
+        """The variables with one plain value in all of `texts`."""
+        found: dict[str, set[str]] = defaultdict(set)
+        for text in texts:
+            found["PROJECT_NAME"].update(_BUILD_NAME_RE.findall(text))
+            for var, value in _BUILD_SET_RE.findall(text):
+                found[var].add(re.sub(r"\s+(?:PARENT_SCOPE|CACHE\s.*)", "", value).strip('" \t\n'))
+        one = {var: min(v) for var, v in found.items() if len(v) == 1}
+        return {var: v for var, v in one.items() if re.fullmatch(r"[\w.+-]+", v)}
+
+    shared = settings(*texts.values())
     programs: dict[str, list[str]] = defaultdict(list)  # name -> sources, not of the tests
     names: set[str] = set()
-    for f in cmake:
-        text = _source(root, f) or ""
-        for command in _BUILD_TEST_RE.findall(text):
-            tested.update((w, f) for w in re.findall(r"\$\{\w+\}|[\w.+-]+", command))
+    for f, text in texts.items():
+        for var, value in {**shared, **settings(text)}.items():
+            text = text.replace(f"${{{var}}}", value)
+        texts[f] = text
         for name, sources, meson, more in _BUILD_PROGRAM_RE.findall(text):
             names.add(name or meson)
-            if not _TEST_SUPPORT_RE.search(f"{f} {name}{meson}"):
+            if not _BUILD_SUPPORT_RE.search(f"{f} {name}{meson}"):
                 programs[name or meson].append(sources + more)
-    unknown = [w for w in tested if w[0] == "$" and w not in names and w[:8] != "${CMAKE_"]
+    tested: dict[str, str] = {}  # a word of a test's command -> its build file
+    # Who runs a program named by a variable, or one no build file here names.
+    hidden = unnamed = ""
+    for f, text in texts.items():
+        for command in _BUILD_TEST_RE.findall(text):
+            words = _build_command(command)
+            tested.update((w, f) for w in words)
+            if words and words[0] not in names:
+                unnamed = f
+                if any(w[0] == "$" and w not in names for w in words):
+                    hidden = f
     for name, parts in programs.items():
-        run = [w for w in tested if w == name or name[0] == "$"] or unknown
+        by = tested.get(name) or hidden or (unnamed if "$" in name else "")
         sources = " ".join(parts)
         files_built = set(re.findall(r"[\w.+-]+\.(?:c|cc|cpp|cxx|m|mm)\b", sources))
-        if run and (files_built & mains or not files_built or "$" in sources):
-            found.append(tested[run[0]])
-    return found
+        if by and (files_built & mains or not files_built or "$" in sources):
+            found.append(by)
+    scripts = (f for f in files if f.rpartition("/")[2] in tested)
+    return found + [f for f in scripts if _starts_program(root, f)]
+
+
+def _build_command(arguments: str) -> list[str]:
+    """What an `add_test` or Meson `test` runs, the program first: `$<TARGET_FILE:app>` and
+    `${BIN}/app` as `app`. A folder or a found tool (`${Python3_EXECUTABLE}`) is no program."""
+    _, new_form, command = arguments.partition("COMMAND")
+    if new_form:
+        command = re.split(r"\b(?:WORKING_DIRECTORY|CONFIGURATIONS)\b", command)[0]
+    else:  # after the test's name
+        command = re.sub(r"\A\s*(?:'[^']*'|\"[^\"]*\"|\S+)", "", arguments)
+    command = re.sub(r"\$<TARGET_FILE\w*:([^<>]*)>", r" \1 ", command)
+    command = re.sub(r"\$\{(?:CMAKE_\w*|\w+_(?:DIR|EXECUTABLE))\}", "", command)
+    words = (w.rpartition("/")[2] for w in re.split(r"[\s\"',;()\[\]]+", command))
+    return [w for w in words if w and w[0] != "-"]
+
+
+def _starts_program(root: Any, path: str) -> bool:
+    return path.endswith(_SCRIPT_EXTS) or bool(_STARTS_PROGRAM_RE.search(_source(root, path) or ""))
 
 
 def _program_reasons(index: Any, walk: _TestWalk, reached: set[str], root: Any) -> list[str]:
@@ -4760,12 +4836,13 @@ def _program_reasons(index: Any, walk: _TestWalk, reached: set[str], root: Any) 
     files = sorted({str(n.get("path") or "").replace("\\", "/") for n in index.nodes.values()})
     main_files = {walk._path_of(n) for n in mains}
 
-    def starts(f: str) -> bool:
-        return f.endswith(_SCRIPT_EXTS) or bool(_STARTS_PROGRAM_RE.search(_source(root, f) or ""))
-
     def evidence() -> Iterator[str]:
         tests = {f for f in files if walk._test_like(f)}
-        yield from (f for f in files if (f in tests or _TEST_SUPPORT_RE.search(f)) and starts(f))
+        yield from (
+            f
+            for f in files
+            if (f in tests or _TEST_SUPPORT_RE.search(f)) and _starts_program(root, f)
+        )
         yield from _build_tests(root, files, {f.rpartition("/")[2] for f in main_files})
         # A helper of the tests that the program itself does not use: `harness/run.go`.
         uses: dict[str, set[str]] = defaultdict(set)
@@ -4773,7 +4850,7 @@ def _program_reasons(index: Any, walk: _TestWalk, reached: set[str], root: Any) 
             if e.get("type") in (*_WALKED_EDGE_TYPES, "IMPORTS"):
                 uses[_file_of(e.get("src"))].add(_file_of(e.get("dst")))
         helpers = _reachable(uses, tests) - _reachable(uses, main_files) - tests
-        yield from (f for f in sorted(helpers) if starts(f))
+        yield from (f for f in sorted(helpers) if _starts_program(root, f))
 
     if not (shown := list(dict.fromkeys(islice(evidence(), 5)))):
         return []
@@ -4799,11 +4876,12 @@ def _reachable(graph: dict[str, set[str]], start: set[str]) -> set[str]:
 
 def _named_by(index: Any, walk: _TestWalk, node: Record, words: tuple[str, ...]) -> str | None:
     """The code outside the walk that names one of `words` (`node`, its class), if any does."""
+    from .parse import EXT_LANG
+
     rx = re.compile(r"\b(?:" + "|".join(map(re.escape, words)) + r")\b")
     nid, name = str(node["id"]), str(node["name"])
     in_c = node.get("lang") in _C_LANGS
     langs = _C_LANGS if in_c else (node.get("lang"),)
-    exts = _C_EXTS if in_c else (Path(walk._path_of(nid)).suffix,)
     first, last = node.get("start_line") or 0, node.get("end_line") or 0
     uses = [_call_re([name], in_c=in_c), _value_ref_re(node, local=True), *walk.bare_uses(node)]
 
@@ -4829,7 +4907,9 @@ def _named_by(index: Any, walk: _TestWalk, node: Record, words: tuple[str, ...])
                     return _format_sym(user)
             elif rx.search(text):
                 return _format_sym(user)
-        if f.endswith(exts) and used_in(walk.module_code(walk.root, f)):
+        if EXT_LANG.get(Path(f).suffix.lower()) in langs and used_in(
+            walk.module_code(walk.root, f)
+        ):
             return f
     return None
 

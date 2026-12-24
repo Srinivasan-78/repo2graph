@@ -1118,3 +1118,158 @@ def test_finding_lines_stays_linear_when_a_name_is_absent():
 def test_a_header_whose_only_cpp_sign_is_the_base_of_an_exported_struct_is_cpp():
     source = b"#pragma once\nstruct LIB_EXPORT Foo : Base, Other {\n  int v;\n};\n"
     assert parse.sniff_header_lang(source) == "cpp"
+
+
+@pytest.mark.parametrize(
+    "prototype",
+    [
+        "int Work(int x);",
+        "[[nodiscard]] int Work(int x);",
+        'extern "C" int Work(int x);',
+        "__declspec(dllexport) int Work(int x);",
+        '__attribute__((visibility("default"))) int Work(int x);',
+        "int __attribute__((noinline)) Work(int x);",
+        "API(1, 2)\nstatic const std::map<int, int>& app::Work(int x);",
+        "/* Work(x); it works */\nint\nWork(int x);",
+        "namespace app { int* Work(int x); }",
+        "int a = 1;  // one, two.\nextern int Work(int x);",
+        "#if defined(X)\nint Work(int x);\n#endif",
+        "template int Work<int>(int x);",
+    ],
+)
+def test_a_c_prototype_in_any_form_is_no_call(prototype):
+    code = graphdiff._without_declarations(prototype, "a.h", ("Work",))
+    assert not graphdiff._value_line(graphdiff._call_re(["Work"], in_c=True), code, ("Work",))
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "static char buf[Work(kN)];",
+        "static const bool ok =\n    kOn && Work(kN);",
+        "static const int size =\n    kRows * Work(kCols);",
+        "static const int size = kFast\n    ? kN\n    : Work(kN);",
+        "static const int all[] = {kRows * Work(kN)};",
+        "static const int all[] = {\n    Work(kN),\n    Work(kM)};",
+        "static const int all[] = {(int) Work(kN)};",
+        "static Reg reg(Work(kN));",
+        "static auto run = [] { return Work(kN); };",
+        "int other(int a = Work(kN));",
+    ],
+)
+def test_a_c_call_at_load_time_in_any_form_is_a_call(statement):
+    code = graphdiff._without_declarations(statement, "a.cc", ("Work",))
+    assert graphdiff._value_line(graphdiff._call_re(["Work"], in_c=True), code, ("Work",))
+
+
+UNIT = "add_executable(unit_tests tests/unit.cc src/lib.cc)\n"
+
+
+@pytest.mark.parametrize(
+    ("build", "runs"),
+    [
+        # The tests run a binary of their own, not the program.
+        (
+            UNIT
+            + "add_executable(${PROJECT_NAME} src/main.cc)\nadd_test(NAME u COMMAND unit_tests)",
+            False,
+        ),
+        (
+            UNIT
+            + "foreach(e main)\nadd_executable(${e} src/${e}.cc)\nendforeach()\nadd_test(u unit_tests)",
+            False,
+        ),
+        (
+            UNIT
+            + "add_executable(app src/main.cc)\nadd_test(NAME u COMMAND unit_tests WORKING_DIRECTORY ${ROOT})",
+            False,
+        ),
+        (
+            UNIT
+            + "add_executable(app src/main.cc)\nadd_test(NAME u COMMAND unit_tests ${PROJECT_SOURCE_DIR}/data)",
+            False,
+        ),
+        (
+            "add_executable(${t} ${t}.cc)\nadd_executable(${b} ${b}.cc)\nadd_test(NAME ${t} COMMAND ${t}_tests)\nadd_executable(${t}_tests x.cc)",
+            False,
+        ),
+        ("add_executable(app src/main.cc)\n# add_test(NAME cli COMMAND app)", False),
+        # They run the program.
+        ("add_executable(app src/main.cc)\nadd_test(NAME cli COMMAND app --help)", True),
+        (
+            "add_executable(${PROJECT_NAME} src/main.cc)\nadd_test(NAME cli COMMAND tool --help)",
+            True,
+        ),
+        ("add_executable(app src/main.cc)\nadd_test(NAME cli COMMAND $<TARGET_FILE:app>)", True),
+        (
+            "add_executable(app src/main.cc)\nadd_test(NAME cli COMMAND ${Python3_EXECUTABLE} run.py ${BIN_DIR}/app)",
+            True,
+        ),
+        ("add_executable(app src/main.cc)\nadd_test(NAME cli COMMAND ${VALGRIND} ${APP})", True),
+        ("set(APP app)\nadd_executable(${APP} src/main.cc)\nadd_test(NAME cli COMMAND app)", True),
+        (
+            "if(WIN32)\nset(APP a)\nelse()\nset(APP b)\nendif()\nadd_executable(b src/main.cc)\nadd_test(c ${APP})",
+            True,
+        ),
+        (
+            "foreach(e app main)\nadd_executable(${e} src/${e}.cc)\nendforeach()\nadd_test(NAME cli COMMAND main)",
+            True,
+        ),
+    ],
+)
+def test_a_cmake_test_runs_the_program_only_when_its_command_names_it(tmp_path, build, runs):
+    (tmp_path / "CMakeLists.txt").write_text(f"project(tool)\n{build}\n", encoding="utf-8")
+    assert bool(graphdiff._build_tests(tmp_path, ["CMakeLists.txt"], {"main.cc"})) is runs
+
+
+def test_a_folder_name_holding_spec_does_not_hide_its_build_test(tmp_path):
+    path = "tools/inspector/CMakeLists.txt"
+    (tmp_path / path).parent.mkdir(parents=True)
+    build = "add_executable(app main.cc)\nadd_test(NAME cli COMMAND app)\n"
+    (tmp_path / path).write_text(build, encoding="utf-8")
+    assert graphdiff._build_tests(tmp_path, [path], {"main.cc"}) == [path]
+
+
+def test_a_script_run_by_a_build_test_is_found_outside_the_test_folders(tmp_path):
+    (tmp_path / "meson.build").write_text(
+        "test('smoke run', find_program('ci/smoke.sh'), args: ['-v'])\n", encoding="utf-8"
+    )
+    (tmp_path / "ci").mkdir()
+    (tmp_path / "ci/smoke.sh").write_text("./build/app\n", encoding="utf-8")
+    files = ["ci/smoke.sh", "meson.build"]
+    assert graphdiff._build_tests(tmp_path, files, {"main.c"}) == ["ci/smoke.sh"]
+
+
+def test_a_php_template_that_calls_a_function_flags_it(tmp_path):
+    result = _affected(
+        tmp_path,
+        {
+            "src/helpers.php": "<?php\nfunction format_price(int $x): int {\n    return $x; // OLD\n}\n",
+            "views/price.phtml": "<p><?php echo format_price(1); ?></p>\n",
+            "tests/PageTest.php": "<?php\nclass PageTest extends TestCase {\n"
+            "    public function testRender(): void {\n        (new Page())->render();\n    }\n}\n",
+        },
+        "src/helpers.php",
+        "// OLD",
+        "// NEW",
+    )
+    assert result["truncated"], result
+
+
+@pytest.mark.parametrize(
+    "unit", ["a b\n", "a *\n", "a ", " ", "Work(x)\n", "{Work(x), ", "((Work(x)"]
+)
+def test_telling_prototypes_from_calls_stays_linear(unit):
+    assert_linear(lambda n: graphdiff._without_declarations(unit * n, "a.cc", ("Work",)), 1500)
+
+
+@pytest.mark.parametrize(
+    "unit", ["add_test(", "add_test((", "set(a ", "x = executable(", "project("]
+)
+def test_reading_build_files_stays_linear(tmp_path, unit):
+    def read(n: int) -> None:
+        (tmp_path / "meson.build").write_text(unit * n, encoding="utf-8")
+        graphdiff._source.cache_clear()
+        graphdiff._build_tests(tmp_path, ["meson.build"], {"main.c"})
+
+    assert_linear(read, 1500)
