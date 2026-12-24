@@ -56,6 +56,10 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 - `query --index` and `rag --index` (one question over several indexes) are gone. Ask each index on
   its own with `-o`, or run one MCP server per repository.
+- `rag --hyde` and `rag --verify-answer` are gone: `rag --answer` now sends one request. To check an
+  answer, open the lines it cites (`rag --format json` lists them).
+- `embed --verify-rag` is gone: `rag --vectors` and `query --vectors` refuse an index whose vectors
+  are missing or do not match, and say why.
 
 ### Fixed
 

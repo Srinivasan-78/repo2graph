@@ -405,8 +405,6 @@ repo2graph rag psf/requests "how are redirects followed"    # download, index, a
 | `--answer` | off | Send the pack to an LLM and stream the answer. [See the warning](#answer-sends-your-code-elsewhere). |
 | `--model` | provider default | Override the best-effort default model, only with `--answer`. |
 | `--provider` | auto | `gemini`, `openai`, `anthropic` or `ollama`, only with `--answer`. |
-| `--hyde` | off | With `--answer` and vectors, have the model write a hypothetical snippet first and use it for dense retrieval. One extra request, carrying your question only. |
-| `--verify-answer` | off | With `--answer`, have the model check its answer against the retrieved code. One extra request, carrying the question, the answer and the retrieved code. |
 | `--include-secrets` | off | Include secret-looking files in the pack (and, for a source-folder target, index them). See below. |
 | `--exclude-secrets` | — | Deprecated no-op kept for old scripts; exclusion is the default. |
 | `--neighbours`, `--neighbors` | `full` | **Retired no-op.** Measured worse than the default on 40 held-out lexical and 40 held-out structural questions; still parses so existing commands do not break, and emits a `retired_flag_ignored` warning when set. See [benchmarks/real/README.md](../benchmarks/real/README.md). |
@@ -468,7 +466,6 @@ repo2graph rag "how is a request routed" -o .r2g --vectors
 | `--dim` | `0` | Truncate Matryoshka vectors to this width and L2-normalize (`0` = keep model width). |
 | `--batch` | `64` | Texts handed to the model per call. |
 | `--force` | off | Re-embed everything instead of reusing unchanged chunks' vectors. |
-| `--verify-rag` | off | Check the index's vectors, model, dimensions, and chunk coverage to verify that dense retrieval can engage. Reports failures and exits non-zero if the dense path is broken. `rag_extra_installed` is always `true`/`false`, even for an index with no vectors. |
 
 Three things worth knowing:
 

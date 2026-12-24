@@ -8,7 +8,7 @@ import json
 import os
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from . import safeio
 from .cli_common import (
@@ -19,7 +19,6 @@ from .cli_common import (
     _require_index,
     _with_repo_config,
 )
-from .embed import EMBED_BACKENDS
 from .events import diagnostic, shell_arg
 from .export import make_path, register_written
 from .export import path as artifact_path
@@ -406,16 +405,6 @@ def cmd_rag(args: argparse.Namespace) -> int:
     idx = _open_index(out, args)
     vectors, embedder = _resolve_vectors(idx, args, out)
     _warn_exclude_secrets_deprecated(args)
-    pack_vectors: dict[Any, Any] | None = vectors
-    if getattr(args, "hyde", False) and getattr(args, "answer", False) and embedder is not None:
-        from .answer import hyde_query
-
-        hypo = hyde_query(args.query, model=args.model, provider=args.provider)
-        if hypo and hypo != args.query:
-            qvec = idx._encode_query(hypo, embedder)
-            if qvec is not None:
-                pack_vectors = dict(vectors) if vectors is not None else {}
-                pack_vectors["query"] = qvec
     pack = idx.pack_context(
         args.query,
         k=args.k,
@@ -425,7 +414,7 @@ def cmd_rag(args: argparse.Namespace) -> int:
         expand_graph=not args.no_expand,
         # Opt-in at query time only, --answer or not (see cmd_query).
         exclude_secrets=not getattr(args, "include_secrets", False),
-        vectors=pack_vectors,
+        vectors=vectors,
         embedder=embedder,
         budget_tokens=getattr(args, "budget_tokens", None),
         extra_secret_keywords=getattr(args, "extra_secret_keywords", None) or None,
@@ -461,15 +450,9 @@ def _rag_output(args: argparse.Namespace, pack: dict[str, Any]) -> int:
         diagnostic("note: --answer not sent: the pack holds no code to ground an answer in")
         return 1
     if args.answer:
-        from .answer import stream_answer, verify_grounding
+        from .answer import stream_answer
 
         text = stream_answer(pack, model=args.model, provider=args.provider)
-        if getattr(args, "verify_answer", False) and text:
-            audit = verify_grounding(text, pack, model=args.model, provider=args.provider)
-            if audit:
-                _emit(f"\n{audit}")
-            else:
-                diagnostic("warning: --verify-answer got no reply; the answer was not checked")
         # 3: an answer was printed but a size or time bound cut it short.
         return 0 if getattr(text, "complete", True) else 3
     if args.format == "json":
@@ -479,15 +462,13 @@ def _rag_output(args: argparse.Namespace, pack: dict[str, Any]) -> int:
     return 0
 
 
-# --- `repo2graph embed` and `--verify-rag`: vectors for an index, and a report on its dense path.
+# --- `repo2graph embed`: vectors for an index.
 
 # A runtime import, and a cheap one: embed.py keeps its heavy imports function-local.
 
 
 def cmd_embed(args: argparse.Namespace) -> int | None:
     """Embed an index's chunks, reusing every vector whose text is unchanged."""
-    if getattr(args, "verify_rag", False):
-        return cmd_verify_rag(args)
     from .embed import (
         build_vectors,
         make_embedder,
@@ -623,119 +604,6 @@ def _reusable_vectors(
         for cid, vec in previous.items()
         if cid in hashes and stored.get(cid) == hashes[cid]
     }
-
-
-def verify_rag(
-    idx: Index,
-    out: Path,
-    embed_model: str | None = None,
-    embed_backend: str | None = None,
-) -> tuple[dict[str, Any], str | None]:
-    """Self-test the dense-retrieval path against one index.
-
-    Are there vectors, which model and width built them, does the active
-    embedder agree, and does every chunk have one.
-
-    Args:
-        idx: An open `Index`.
-        out: The index directory, for error messages.
-        embed_model: Model id to check against, or None for the built-in
-            default. Never the index's own `model_id`: comparing a value with
-            itself would make the mismatch guard unfalsifiable.
-        embed_backend: The embedder backend, or None for the default.
-
-    Returns:
-        `(report, error)`. `error` is None when the path is sound, otherwise a
-        sentence naming what is broken and how to fix it.
-    """
-    report = {
-        "index": str(out),
-        "vectors_present": bool(idx.vectors),
-        "chunks": len(idx.chunks),
-        "model_id": None,
-        "dim": None,
-        "vectorised_chunks": len(idx.vectors or {}),
-        "unvectorised_chunks": len(idx.chunks) - len(idx.vectors or {}),
-        "embedder_model_id": None,
-        "embedder_dim": None,
-        # Never null, so a script can branch on it without vectors. It means "is
-        # the `rag` extra importable", not "can the chosen backend run".
-        "rag_extra_installed": _rag_extra_installed(),
-        "embed_backend": embed_backend or EMBED_BACKENDS[0],
-        "backend_available": None,
-    }
-    report["vectors_unavailable"] = getattr(idx, "vectors_unavailable", None)
-    if not idx.vectors:
-        why = f" ({report['vectors_unavailable']})" if report["vectors_unavailable"] else ""
-        return report, (
-            f"no vectors in the index at {out}{why}: dense retrieval is not "
-            f"available. Run `repo2graph embed -o {shell_arg(out)}` to build them."
-        )
-    meta = idx.vector_meta or {}
-    report["model_id"] = meta.get("model_id")
-    report["dim"] = meta.get("dim")
-    from .embed import backend_for
-
-    report["embed_backend"] = backend_for(embed_backend, meta.get("model_id"))
-
-    # fuse_ok cannot see missing chunk vectors, which silently disable fusion.
-    missing = cast(int, report["unvectorised_chunks"])
-
-    from .embed import make_embedder
-
-    try:
-        embedder = make_embedder(embed_model, embed_backend, meta.get("model_id"))
-        report["backend_available"] = True
-    except (RuntimeError, ValueError) as exc:
-        report["backend_available"] = False
-        return report, str(exc)
-    from .embed import dim_of, model_id_of
-
-    report["embedder_model_id"] = model_id_of(embedder)
-    try:
-        report["embedder_dim"] = dim_of(embedder)
-    except Exception:  # noqa: BLE001 - resilience boundary: external embedder inspection failure
-        report["embedder_dim"] = None
-    ok, reason = idx.fuse_ok(embedder)
-    if not ok:
-        return report, reason
-    if missing > 0:
-        return report, (
-            f"{missing} of {report['chunks']} chunks have no vector: a query "
-            f"whose BM25 shortlist touches one of them falls back to lexical "
-            f"ranking. Re-run `repo2graph embed -o {shell_arg(out)}`."
-        )
-    return report, None
-
-
-def _rag_extra_installed() -> bool:
-    import importlib.util
-
-    try:
-        return importlib.util.find_spec("sentence_transformers") is not None
-    except (ImportError, ValueError):
-        return False
-
-
-def cmd_verify_rag(args: argparse.Namespace) -> int | None:
-    """`--verify-rag`: report on the index's dense path, non-zero if broken."""
-    from .query import Index
-
-    out = Path(args.out)
-    _require_index(out, "chunks.jsonl")
-    try:
-        idx = Index(out)
-    except (KeyError, ValueError, FileNotFoundError) as exc:
-        raise _corrupt_index(out, exc) from None
-    # The embedding model under either spelling, never rag's LLM `--model`.
-    model = getattr(args, "embed_model", None) or getattr(args, "model", None)
-    report, error = verify_rag(idx, out, model, getattr(args, "embed_backend", None))
-    report["ok"] = error is None
-    report["error"] = error
-    _emit(json.dumps(report, indent=2))
-    if error:
-        raise SystemExit(1)
-    return 0
 
 
 # --- `repo2graph` commands that inspect an index or explain a result: map, stats, diff, explain-path, explain, index-status, bug-report, doctor, demo, completion.

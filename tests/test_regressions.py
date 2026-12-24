@@ -196,15 +196,6 @@ def test_index_status_reports_a_non_object_manifest_cleanly(built):
     assert "could not read the index" in str(exc.value)
 
 
-def test_verify_rag_reports_a_missing_graph_file_cleanly(built):
-    """`embed --verify-rag` checked only chunks.jsonl, then tracebacked on the others."""
-    _repo_dir, out = built
-    (out / "agent" / "nodes.jsonl").unlink()
-    with pytest.raises(SystemExit) as exc:
-        main(["embed", "-o", str(out), "--verify-rag"])
-    assert "corrupt index" in str(exc.value)
-
-
 def test_query_does_not_mistake_a_stray_nested_jsonl_for_a_partial_index(tmp_path):
     """`_require_index` rglob'd all of `-o`: a typo like `-o ~` walked the whole tree,
     and any nested .jsonl made a non-index read as "rebuild with --formats jsonl"."""

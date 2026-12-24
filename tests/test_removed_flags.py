@@ -9,6 +9,9 @@ from repo2graph.cli import main
 REMOVED = [
     ["query", "--index", ".r2g", "x"],
     ["rag", "--index", ".r2g", "x"],
+    ["rag", "x", "--answer", "--hyde"],
+    ["rag", "x", "--answer", "--verify-answer"],
+    ["embed", "--verify-rag"],
 ]
 
 

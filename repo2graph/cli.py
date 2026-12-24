@@ -100,8 +100,6 @@ _HOMES: dict[str, tuple[str, ...]] = {
         "cmd_rag",
         "open_graph_store",
         "cmd_embed",
-        "cmd_verify_rag",
-        "verify_rag",
         "cmd_bug_report",
         "cmd_completion",
         "cmd_demo",
@@ -688,18 +686,6 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
         help="force a specific LLM provider for --answer",
     )
     r.add_argument(
-        "--hyde",
-        action="store_true",
-        default=False,
-        help="with --answer and vectors, generate a hypothetical snippet for dense retrieval",
-    )
-    r.add_argument(
-        "--verify-answer",
-        action="store_true",
-        default=False,
-        help="with --answer, run a second pass to verify claims against retrieved chunks",
-    )
-    r.add_argument(
         "--include-secrets",
         action="store_true",
         default=False,
@@ -755,15 +741,6 @@ def _add_index_commands(sub: _Subparsers) -> None:
         "--force",
         action="store_true",
         help="re-embed every chunk instead of reusing unchanged vectors",
-    )
-    e.add_argument(
-        "--verify-rag",
-        action="store_true",
-        help="self-test this index's dense-retrieval path instead of "
-        "embedding: reports whether vectors are present, the "
-        "model and dimension they were built with, and whether "
-        "the active embedder matches. Exits 1 if the rag path "
-        "is broken or misconfigured (default: off)",
     )
     e.set_defaults(func=_command("cmd_embed"))
 

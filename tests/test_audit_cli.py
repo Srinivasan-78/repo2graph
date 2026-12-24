@@ -450,14 +450,6 @@ def test_explain_retrieval_default_k_matches_rag(git_index, monkeypatch, capsys)
     assert seen["k"] == 8
 
 
-def test_verify_rag_reports_extra_as_bool_without_vectors(git_index, capsys):
-    _repo, out = git_index
-    with pytest.raises(SystemExit):
-        main(["embed", "-o", str(out), "--verify-rag"])
-    report = json.loads(capsys.readouterr().out)
-    assert report["rag_extra_installed"] in (True, False)
-
-
 @needs_anyio
 def test_an_sdk_without_resource_hooks_still_gets_the_tools(git_index, monkeypatch):
     """#388: registering resources and prompts must not cost an older 2.x its tools."""
