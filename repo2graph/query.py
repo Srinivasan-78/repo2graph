@@ -436,29 +436,28 @@ def _drop_secret_lines(text: str, secret: Callable[[str], bool]) -> str:
     )
 
 
-def _shown_by(
+def _is_shown(
     c: Record,
     forms: Callable[[Record], list[Record]],
     picked: list[tuple[Record, str]],
-    admitted: dict[str, int],
-) -> int | None:
-    """Which packed chunk shows candidate *c*, or None when none does.
+    admitted: set[str],
+) -> bool:
+    """Whether a packed chunk shows candidate *c*.
 
     Itself, a whole symbol holding it, a packed class of its file holding it,
     a method of it that was packed instead (`_fit_pack` then leaves the class
-    out at every budget), or a copy of its code (`admitted` maps packed code to
-    its chunk).
+    out at every budget), or a copy of its code (`admitted` holds the packed code).
     """
     start, end = c.get("start_line") or 0, c.get("end_line") or 0
-    for i, (p, _text) in enumerate(picked):
+    for p, _text in picked:
         if p.get("id") == c.get("id") or (  # a compressed excerpt of it included
             p.get("node_id") == c.get("node_id")
             and (p.get("start_line") or 0) <= start
             and end <= (p.get("end_line") or 0)
         ):
-            return i
+            return True
     if c.get("type") == "symbol":
-        for i, (p, _text) in enumerate(picked):
+        for p, _text in picked:
             if (
                 p.get("type") == "symbol"
                 and not p.get("citation_only")  # a cited class shows its signature, not its methods
@@ -466,41 +465,24 @@ def _shown_by(
                 and (p.get("start_line") or 0) <= start
                 and end <= (p.get("end_line") or 0)
             ):
-                return i
+                return True
     for f in forms(c):
         code = " ".join((f.get("text") or "").split())
         if len(code) >= MIN_COPY_CHARS and code in admitted:
-            return admitted[code]
-        if held := _held_by(f, picked):
-            return min(held)
-    return None
+            return True
+        if _held_by(f, picked):
+            return True
+    return False
 
 
 def _omission_tally(
     candidates: Iterable[Record],
     forms: Callable[[Record], list[Record]],
     picked: list[tuple[Record, str]],
-) -> tuple[int, list[int]]:
-    """(candidates no packed chunk shows, per packed chunk the others it shows).
-
-    The second is what dropping that chunk later would leave unshown, so a
-    merge that drops it can count them (`explain.pack_context`).
-    """
-    admitted: dict[str, int] = {}
-    for n, (_c, text) in enumerate(picked):
-        admitted.setdefault(" ".join(text.split()), n)
-    missing, stands_for = 0, [0] * len(picked)
-    itself: set[int] = set()  # chunks already matched to the candidate they render
-    for c in candidates:
-        i = _shown_by(c, forms, picked, admitted)
-        if i is None:
-            missing += 1
-        # A split part joined whole is cited by its node id, not its own.
-        elif i not in itself and picked[i][0].get("id") in (c.get("id"), c.get("node_id")):
-            itself.add(i)
-        else:
-            stands_for[i] += 1
-    return missing, stands_for
+) -> int:
+    """How many candidates no packed chunk shows."""
+    admitted = {" ".join(text.split()) for _c, text in picked}
+    return sum(not _is_shown(c, forms, picked, admitted) for c in candidates)
 
 
 MAX_CONTAINER_CHARS = 1200  # of a class or file shown only because it holds a match
@@ -2239,7 +2221,6 @@ class Index:
         path_prefix: str | None = None,
         lang: str | None = None,
         include_timings: bool = False,
-        credit: list[int] | None = None,
     ) -> dict[str, Any]:
         """Assemble an agent-ready markdown context pack within budget.
 
@@ -2295,9 +2276,6 @@ class Index:
             fill: Spend budget left after the seeds and their neighbours on
                 further ranked definitions. None (the default) does so when `k`
                 is the default, so an explicit `k` stays exact.
-            credit: When given, filled with one count per returned chunk: the
-                other candidates that chunk shows, which a caller dropping it
-                must count as omitted.
 
         Returns:
             Dictionary containing 'markdown', 'chunks', 'used_chars', 'budget_chars',
@@ -2476,13 +2454,9 @@ class Index:
         # no budget would bring it back (`_fit_pack`'s `shown`).
         # A deferred seed opens the next page: it is not left out.
         shown_seeds = seeds[: fitted_seeds + paging["skipped_seeds"]] if paged else seeds
-        # Fillers too: one the budget cut is missing, and one skipped as a copy
-        # of an admitted filler is credited to it, for a merge that drops it.
+        # Fillers too: one the budget cut is missing.
         tallied = (*shown_seeds, *graph_neighbours, *more)
-        missing, stands_for = _omission_tally(tallied, forms, picked)
-        omitted = missing + containers_dropped
-        if credit is not None:
-            credit[:] = stands_for
+        omitted = _omission_tally(tallied, forms, picked) + containers_dropped
         result: dict[str, Any] = {
             **paging,
             "markdown": markdown,
@@ -2981,8 +2955,6 @@ def format_pack(results: Iterable[Record]) -> str:
     out: list[str] = []
     for r in results:
         path = r.get("path") or ""
-        if r.get("repo"):
-            path = f"{r['repo']}:{path}"
         qual = r.get("qualname") or r.get("name") or ""
         why = r.get("why") or ""
         text = r.get("text") or ""

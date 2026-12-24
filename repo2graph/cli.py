@@ -19,7 +19,6 @@ from .cli_common import (
     DefaultIndex,
     _add_embed_backend_flag,
     _add_exclude_secrets_flag,
-    _add_index_flag,
     _add_index_positional,
     _add_min_conf_flags,
     _add_no_chunks_and_candidates_flags,
@@ -88,7 +87,6 @@ _HOMES: dict[str, tuple[str, ...]] = {
     "cli_query": (
         "RAG_TARGET_HELP",
         "_RETIRED_RETRIEVAL_FLAGS",
-        "_federated",
         "_open_index",
         "_rag_index_dir",
         "_rag_output",
@@ -571,7 +569,6 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
     )
     q.add_argument("query")
     _add_out_flag(q)
-    _add_index_flag(q)
     q.add_argument("-k", type=_nonneg, default=8)
     q.add_argument("--hops", type=_nonneg, default=1)
     q.add_argument(
@@ -658,7 +655,6 @@ def _add_query_commands(sub: _Subparsers) -> argparse.ArgumentParser:
         help=argparse.SUPPRESS,
     )
     _add_min_conf_flags(r, 1.0)
-    _add_index_flag(r)
     r.add_argument("--no-expand", action="store_true", help="lexical seeds only")
     r.add_argument(
         "--expansion",

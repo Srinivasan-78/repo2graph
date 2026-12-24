@@ -336,10 +336,9 @@ functions around each answer come along too.
 | Flag | Default | What it does |
 | --- | --- | --- |
 | `-o`, `--out` | `.r2g` | Index folder to read. |
-| `--index` | unset | Search this index; repeat it to search several repositories at once (replaces `-o`). Results are merged by rank, held to one budget, and each names its repository: `billing:invoice.py`, `[cite: billing:invoice.py:1-2]`. A missing index is skipped with a warning. Not with `--vectors`. |
 | `-k` | `8` | Pieces the text search starts with. At the default, spare budget adds more; any other value is exact. |
 | `--hops` | `1` | Steps to walk along the arrows. |
-| `--budget` | `24000` | Character budget for the **chunk text only**. `0` means no budget. The top match is always returned, even when it alone is larger; it then carries `"over_budget": true` in `--format json` and a note goes to stderr. With several `--index`, the merged set holds the budget strictly instead: a repository's best match that does not fit is left out, and a note on stderr names the repository. |
+| `--budget` | `24000` | Character budget for the **chunk text only**. `0` means no budget. The top match is always returned, even when it alone is larger; it then carries `"over_budget": true` in `--format json` and a note goes to stderr. |
 | `--retrieve-budget-chars` | — | Alias of `--budget` whose name says what it caps: retrieved chunk text, in characters. |
 | `--min-conf`, `--min-confidence` | off | Drop `CALLS` arrows below this confidence. |
 | `--format` | `text` | `text` or `json`. `--json` is the old spelling of `--format json`. |
@@ -384,7 +383,6 @@ repo2graph rag psf/requests "how are redirects followed"    # download, index, a
 | Flag | Default | What it does |
 | --- | --- | --- |
 | `-o`, `--out` | `.r2g`; `<target>/.r2g` for a source-folder target | Index folder to read, or to write when a target has to be indexed first. A source-folder target reuses its index while it is current; when stale, one `rag` built is rebuilt and one built by hand is used with a warning naming the refresh command. An `-o` holding another repository's index is refused. With no target, `rag` (and `query`) still warns on stderr when the index is stale, since its line numbers may have moved. |
-| `--index` | unset | Search this index; repeat it to search several repositories at once (replaces `-o`). Results are merged by rank, held to one budget, and each names its repository: `billing:invoice.py`, `[cite: billing:invoice.py:1-2]`. A missing index is skipped with a warning. Not with `--vectors`. |
 | `-k` | `8` | Pieces the text search starts with. |
 | `--hops` | `1` | Steps to walk along the arrows. |
 | `--budget` | `24000` | Character budget for the **whole** pack. `0` means no budget. |
@@ -560,7 +558,7 @@ be inferred from flag names:
 | `token_count_method` | `heuristic` (4 characters per token) unless you passed your own `count_tokens`. An estimate: dense code and CJK run higher. |
 | `truncated` | A seed, a graph neighbour or a map you asked for was cut or compressed to fit. Lower-ranked filler left out does not set it. |
 | `budget_exhausted` | Something was cut to fit: `truncated`, or any candidate left out (`omitted_chunk_count > 0`). |
-| `omitted_chunk_count` | Candidate chunks left out entirely, filler included. With several `--index`, also what each repository left out on its own, and what a dropped chunk was showing for its repository. A candidate already shown, as a copy of packed code or inside a packed class, is not counted. |
+| `omitted_chunk_count` | Candidate chunks left out entirely, filler included. A candidate already shown, as a copy of packed code or inside a packed class, is not counted. |
 | `budget_unit` | `tokens` when a token budget governed the pack (`budget_tokens`; 0 is unlimited), otherwise `characters`. |
 
 ## Conventions

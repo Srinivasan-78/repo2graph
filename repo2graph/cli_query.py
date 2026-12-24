@@ -186,39 +186,25 @@ def cmd_query(args: argparse.Namespace) -> int:
     from .query import format_pack
 
     as_json = getattr(args, "format", "text") == "json" or args.json
-    if (indexes := _federated(args)) is not None:
-        from . import explain as federated
-
-        res = federated.retrieve(
-            indexes,
-            args.query,
-            args.budget,
-            k=args.k,
-            hops=args.hops,
-            min_confidence=getattr(args, "min_conf", None),
-            exclude_secrets=not getattr(args, "include_secrets", False),
-            rerank=_resolve_reranker(args),
-        )
-    else:
-        out = _query_index_dir(args.target) if getattr(args, "target", None) else Path(args.out)
-        _require_graph_index(out)
-        _warn_if_stale(out)
-        idx = _open_index(out, args)
-        vectors, embedder = _resolve_vectors(idx, args, out)
-        _warn_exclude_secrets_deprecated(args)
-        res = idx.retrieve(
-            args.query,
-            k=args.k,
-            hops=args.hops,
-            budget_chars=args.budget,
-            min_confidence=getattr(args, "min_conf", None),
-            vectors=vectors,
-            embedder=embedder,
-            # Opt-in at query time only: an index built with --include-secrets
-            # must not hand secret files to every later plain query.
-            exclude_secrets=not getattr(args, "include_secrets", False),
-            rerank=_resolve_reranker(args),
-        )
+    out = _query_index_dir(args.target) if getattr(args, "target", None) else Path(args.out)
+    _require_graph_index(out)
+    _warn_if_stale(out)
+    idx = _open_index(out, args)
+    vectors, embedder = _resolve_vectors(idx, args, out)
+    _warn_exclude_secrets_deprecated(args)
+    res = idx.retrieve(
+        args.query,
+        k=args.k,
+        hops=args.hops,
+        budget_chars=args.budget,
+        min_confidence=getattr(args, "min_conf", None),
+        vectors=vectors,
+        embedder=embedder,
+        # Opt-in at query time only: an index built with --include-secrets
+        # must not hand secret files to every later plain query.
+        exclude_secrets=not getattr(args, "include_secrets", False),
+        rerank=_resolve_reranker(args),
+    )
     if any(r.get("over_budget") for r in res):
         diagnostic(
             f"note: the top match alone is larger than --budget {args.budget}; "
@@ -394,22 +380,6 @@ def _rag_index_dir(args: argparse.Namespace) -> Path:
     return out
 
 
-def _federated(args: argparse.Namespace) -> list[tuple[str, Index]] | None:
-    """The --index set, or None; refuses combinations that do not federate."""
-    dirs = getattr(args, "indexes", None)
-    if not dirs:
-        return None
-    if getattr(args, "vectors", None):
-        raise SystemExit("error: --vectors searches one index's embeddings; drop it with --index")
-    if getattr(args, "target", None):
-        raise SystemExit("error: give either a target or --index, not both")
-    from .explain import open_indexes
-
-    for d in dirs:
-        _warn_if_stale(Path(d))
-    return open_indexes(dirs)
-
-
 def _token_margin(args: argparse.Namespace) -> float:
     """`--token-margin`, or when it was not given, headroom for an estimated `--answer` pack."""
     margin: float | None = getattr(args, "token_margin", None)
@@ -430,32 +400,6 @@ def _token_margin(args: argparse.Namespace) -> float:
 def cmd_rag(args: argparse.Namespace) -> int:
     """Pack an agent-ready, citation-carrying context for one question."""
     _warn_retired_retrieval_flags(args)
-
-    if (indexes := _federated(args)) is not None:
-        from . import explain as federated
-
-        return _rag_output(
-            args,
-            federated.pack_context(
-                indexes,
-                args.query,
-                k=args.k,
-                hops=args.hops,
-                budget_chars=args.budget,
-                budget_tokens=getattr(args, "budget_tokens", None),
-                count_tokens=_token_counter(getattr(args, "tokenizer", None)),
-                token_margin=_token_margin(args),
-                min_confidence=args.min_conf,
-                expand_graph=not args.no_expand,
-                exclude_secrets=not getattr(args, "include_secrets", False),
-                extra_secret_keywords=getattr(args, "extra_secret_keywords", None) or None,
-                extra_secret_dirs=getattr(args, "extra_secret_dirs", None) or None,
-                rerank=_resolve_reranker(args),
-                order="relevance" if getattr(args, "answer", False) else "reading",
-                expansion=getattr(args, "expansion", None),
-                edge_types=getattr(args, "edge_types", None) or None,
-            ),
-        )
 
     out = _rag_index_dir(args)
     _require_graph_index(out)

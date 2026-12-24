@@ -189,19 +189,6 @@ def _add_index_positional(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("out_pos", nargs="?", metavar="INDEX", help="same as -o")
 
 
-def _add_index_flag(parser: argparse.ArgumentParser) -> None:
-    """`--index DIR`, repeatable: federated search for `query` and `rag`."""
-    parser.add_argument(
-        "--index",
-        action="append",
-        default=[],
-        dest="indexes",
-        metavar="DIR",
-        help="search this index too; repeat to search several at once, each result naming "
-        "its repository (replaces -o)",
-    )
-
-
 def _add_min_conf_flags(parser: argparse.ArgumentParser, default: float | None) -> None:
     parser.add_argument(
         "--min-conf",

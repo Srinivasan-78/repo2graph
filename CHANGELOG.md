@@ -52,6 +52,11 @@ makes keeping it current a release-blocking step rather than a good intention.
   60 MB). To keep them, pass `--formats jsonl,graphml,cypher,overview,html` (Action input
   `formats`). `--neo4j-uri` adds `cypher` itself.
 
+### Removed
+
+- `query --index` and `rag --index` (one question over several indexes) are gone. Ask each index on
+  its own with `-o`, or run one MCP server per repository.
+
 ### Fixed
 
 - The MCP audit log and event log no longer keep a password that is only part of a value, such as a
@@ -284,7 +289,7 @@ makes keeping it current a release-blocking step rather than a good intention.
   refuses another repository's index and reuses a current one.
 - Packs find non-ASCII names and module constants, never hold a method and its class twice, cite only
   the lines they show, and report what was left out (`omitted_chunk_count`, `budget_exhausted`,
-  `budget_unit`, `over_budget`), also with several `--index`. `--budget 0` means unlimited.
+  `budget_unit`, `over_budget`). `--budget 0` means unlimited.
 - `rag --answer` exits 3 when the provider cuts the answer short, calls no model when the pack has no
   code, and never prints or records credentials in `OLLAMA_HOST`, `GITHUB_SERVER_URL` or a Neo4j
   URI.
@@ -305,8 +310,7 @@ makes keeping it current a release-blocking step rather than a good intention.
 - `embed` on a damaged index says so instead of printing a traceback.
 - A source line can no longer pose as a `### [cite: …]` header, `explain-path` no longer calls a
   credential file indexable when its path holds `..`, and more hidden Unicode is detected.
-- `rag --index` honours `--edge-type` and `--expansion`, and `rag --vectors` on an index embedded
-  with `--embed-backend static` uses that backend.
+- `rag --vectors` on an index embedded with `--embed-backend static` uses that backend.
 - MCP tools: `repo_find_symbol` takes qualified names and file paths, `repo_read` serves the
   module-level lines other tools cite, `repo_path_between` reads a single `edge_types` string,
   `repo_cache_stats` never builds, and rejected calls are audited as errors.

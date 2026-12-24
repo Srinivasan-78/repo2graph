@@ -620,7 +620,7 @@ Built-in functions (`merge`, `cidrsubnet`) are external calls.
 | `cli_query.py` | `query` and `rag`. Also: `embed` and `--verify-rag`. Also: Commands that inspect an index or explain a result: map, stats, diff, explain-path, explain, index-status, bug-report, doctor, demo, completion. |
 | `mcp/` | The MCP server, split by concern — see below. |
 | `answer.py` | `rag --answer` only — the one network path in the package. |
-| `explain.py` | `explain edge` / `node` / `retrieval`. Also: `--index` more than once: per-index retrieval merged by reciprocal rank under one budget. |
+| `explain.py` | `explain edge` / `node` / `retrieval`. |
 
 ### `mcp/` package
 
