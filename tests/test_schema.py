@@ -14,6 +14,7 @@ MCP and vector suites build on -- rather than inventing a second fixture repo.
 """
 
 import json
+from typing import get_args
 
 # tests/conftest.py's own vocabulary contract for `mini_repo`/`mini_index`:
 # this phrase hits pkg/gateway.py::route_request lexically. Reusing it rather
@@ -191,3 +192,90 @@ def test_verify_artifacts_reports_valid_on_a_fresh_index(mini_index):
     report = verify_artifacts(str(mini_index))
     assert report.status == "valid"
     assert report.is_valid is True
+
+
+def _write(root, files):
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8", newline="\n")
+
+
+def test_every_type_and_field_a_full_build_writes_is_declared(tmp_path):
+    """Framework and reference edges added node and edge types that schema.py never
+    learned, so the Literals are held to the tables and a build with both flags on."""
+    from repo2graph.cli import main
+    from repo2graph.schema import EdgeRecord, EdgeType, NodeRecord, NodeType
+    from repo2graph.viz import (
+        EDGE_TYPES,
+        FRAMEWORK_EDGE_TYPES,
+        FRAMEWORK_NODE_TYPES,
+        NODE_TYPES,
+        REFERENCE_EDGE_TYPES,
+    )
+
+    assert set(get_args(NodeType)) == {*NODE_TYPES, *FRAMEWORK_NODE_TYPES}
+    edge_types = {*EDGE_TYPES, *REFERENCE_EDGE_TYPES, *FRAMEWORK_EDGE_TYPES}
+    assert set(get_args(EdgeType)) == edge_types
+
+    src, out = tmp_path / "src", tmp_path / "idx"
+    body = "".join(f"    total = total + {i}  # padding padding padding\n" for i in range(200))
+    _write(
+        src,
+        {
+            "app/api.py": "from fastapi import Depends, FastAPI\n\napp = FastAPI()\n\n\n"
+            "def get_db():\n    return 1\n\n\n"
+            '@app.get("/users")\ndef read_users(db=Depends(get_db)):\n    return db\n',
+            "app/models.py": "from django.db import models\n\n\n"
+            "class Author(models.Model):\n    pass\n\n\n"
+            "class Book(models.Model):\n"
+            "    author = models.ForeignKey(Author, on_delete=models.CASCADE)\n",
+            "app/state.py": "import json\n\nLIMIT = 3\n\n\nclass Config:\n    pass\n\n\n"
+            "def bump(c: Config):\n    global LIMIT\n    LIMIT = LIMIT + 1\n"
+            "    return json.dumps(c)\n",
+            "app/big.py": f"def big(total):\n{body}    return total\n\n\n"
+            "def tiny_entry():\n    return big(1)\n",
+            "app/wide.py": f'WIDE = "{"w" * 9000}"\n',
+            "tests/test_app.py": "import pytest\n\n\n@pytest.fixture\ndef client():\n"
+            "    return 1\n\n\ndef test_client(client):\n    assert client\n",
+        },
+    )
+    flags = ["--formats", "jsonl", "--framework-edges", "--reference-edges"]
+    main(["build", str(src), "-o", str(out), *flags])
+
+    nodes = read_jsonl(str(out / "agent" / "nodes.jsonl"))
+    edges = read_jsonl(str(out / "agent" / "edges.jsonl"))
+    chunks = read_jsonl(str(out / "agent" / "chunks.jsonl"))
+    manifest = json.loads((out / "agent" / "manifest.json").read_text(encoding="utf8"))
+
+    # Not vacuous: the types that drifted are really in this build.
+    assert "route" in {n["type"] for n in nodes}
+    written = {e["type"] for e in edges}
+    assert {*FRAMEWORK_EDGE_TYPES, *REFERENCE_EDGE_TYPES, "CALLS_EXTERNAL"} <= written, written
+    assert any("split" in c for c in chunks) and any("cut_line" in c for c in chunks)
+
+    assert {n["type"] for n in nodes} <= set(get_args(NodeType))
+    assert written <= set(get_args(EdgeType))
+    for records, shape in (
+        (nodes, NodeRecord),
+        (edges, EdgeRecord),
+        (chunks, ChunkRecord),
+        ([manifest], ManifestRecord),
+    ):
+        found = set().union(*(r.keys() for r in records))
+        assert not found - set(shape.__annotations__), (
+            shape.__name__,
+            found - set(shape.__annotations__),
+        )
+    listed = {*manifest["chunk_fields"], *manifest["chunk_optional_fields"]}
+    assert listed == set(ChunkRecord.__annotations__)
+
+    idx = Index(str(out))
+    # A neighbour over half the budget is shown cut, which adds `excerpt_of`.
+    pack = idx.pack_context("tiny_entry", k=1, budget_chars=4000)
+    served = [*idx.retrieve("big total", k=5), *pack["chunks"]]
+    paged = idx.pack_context("GET /users", seed_offset=0, include_timings=True)
+    served += [*paged["chunks"], *idx.pack_context("WIDE")["chunks"]]
+    assert not set(paged) - set(PackResult.__annotations__), set(paged)
+    found = set().union(*(r.keys() for r in served))
+    assert not found - set(RetrievalResult.__annotations__), found
+    assert {"excerpt_of", "excerpt_exact", "fragment", "route"} <= found, found

@@ -75,6 +75,9 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- `repo2graph.schema` now declares the node and edge types that framework edges write, and the
+  node, chunk, result and manifest fields it lacked. The manifest lists `cut_line` as an optional
+  chunk field.
 - The MCP audit log and event log no longer keep a password that is only part of a value, such as a
   command line or an `Authorization` header in a question. Old logs may hold some.
 - The build lock file no longer holds the command line: `github --token` left the token in plain text

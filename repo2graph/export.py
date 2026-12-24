@@ -1257,7 +1257,7 @@ def write_manifest(
             "entrypoint",
             "text",
         ],
-        "chunk_optional_fields": ["split"],
+        "chunk_optional_fields": ["split", "cut_line"],
         "counts": dict(g.stats),
         "quality_metrics": {
             "files_discovered": g.stats.get("files", 0),

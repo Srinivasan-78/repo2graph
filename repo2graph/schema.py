@@ -52,7 +52,16 @@ __all__ = [
 # code written against this module. They are not re-derived from NODE_TYPES /
 # EDGE_TYPES at import time on purpose — a Literal built from a dict's keys at
 # runtime is not something mypy can narrow against.
-NodeType = Literal["repo", "dir", "file", "symbol", "module", "external"]
+NodeType = Literal[
+    "repo",
+    "dir",
+    "file",
+    "symbol",
+    "module",
+    "external",
+    # `build --framework-edges` only
+    "route",
+]
 EdgeType = Literal[
     "CONTAINS",
     "DEFINES",
@@ -66,6 +75,11 @@ EdgeType = Literal[
     "READS",
     "WRITES",
     "REFERENCES",
+    # `build --framework-edges` only
+    "ROUTES_TO",
+    "INJECTS",
+    "MODELS",
+    "USES_FIXTURE",
 ]
 
 
@@ -86,11 +100,7 @@ class NodeRecord(TypedDict, total=False):
     entrypoint: bool
     docstring: str
     file_type: str
-    # Symbol span and signature. Declared because they are the keys
-    # `impact.py` reads off a node (`analyze_diff_impact` matches
-    # `start_line`/`end_line` against a diff's hunks and compares `signature`
-    # to decide `signature_changed`) — while they were undeclared, a consumer
-    # annotating `node: NodeRecord` could not typecheck that path at all.
+    # Symbol span and signature; a route node's span is its declaring line.
     start_line: int
     end_line: int
     signature: str | None
@@ -104,6 +114,13 @@ class NodeRecord(TypedDict, total=False):
     # True on a node standing in for a symbol outside the indexed tree, which is
     # what a CALLS_EXTERNAL edge points at.
     external: bool
+    # route nodes: `GET`, the joined URL path, and the decorator as written.
+    method: str
+    route_path: str
+    framework_decorator: str
+    # pytest fixtures: the flag and the name tests request it by.
+    is_fixture: bool
+    fixture_name: str
 
 
 class EdgeRecord(TypedDict, total=False):
@@ -150,6 +167,9 @@ class EdgeRecord(TypedDict, total=False):
     min_pairs: int
     # TESTS: length of the best CALLS path from the test to `dst`.
     hops: int
+    # MODELS: the ORM relation ("ForeignKey", "relationship", ...) and its field.
+    relation: str
+    field: str
 
 
 class ChunkSplit(TypedDict):
@@ -163,13 +183,15 @@ class ChunkSplit(TypedDict):
 class _ChunkOptional(TypedDict, total=False):
     #: Present only on the parts of a split symbol; absent on a whole one.
     split: ChunkSplit
+    #: On a part ending in a line that fills it: True when that is a piece of a line.
+    cut_line: bool
 
 
 class ChunkRecord(_ChunkOptional):
     """One line of `chunks.jsonl` — exactly the field list `manifest.json`
     publishes as `chunk_fields` (`export.write_manifest`), which is the
-    authoritative list this TypedDict mirrors. `split` is the one optional
-    field, published as `chunk_optional_fields`.
+    authoritative list this TypedDict mirrors. The optional fields are
+    published as `chunk_optional_fields`.
     """
 
     id: str
@@ -190,6 +212,14 @@ class _RetrievalOptional(TypedDict, total=False):
     #: Set by `Index.retrieve` on a top match returned whole although it alone
     #: exceeds the budget.
     over_budget: bool
+    #: Set on a packed chunk that was shortened: its `[start_line, end_line]` before.
+    excerpt_of: list[int | None]
+    #: True when that cut chunk cites exactly the lines it shows.
+    excerpt_exact: bool
+    #: Set on a part of one very long line.
+    fragment: str
+    #: Set on a seed that handles a route the query names.
+    route: str
 
 
 class RetrievalResult(ChunkRecord, _RetrievalOptional):
@@ -203,7 +233,15 @@ class RetrievalResult(ChunkRecord, _RetrievalOptional):
     why: str  # "lexical" | "seed" | "<EDGE_TYPE> <direction> of <name>"
 
 
-class PackResult(TypedDict):
+class _PackOptional(TypedDict, total=False):
+    #: Only when paging with `seed_offset`.
+    next_seed_offset: int | None
+    skipped_seeds: int
+    #: Only with `include_timings`.
+    timings: dict[str, float]
+
+
+class PackResult(_PackOptional):
     """The return value of `Index.pack_context()`. `budget_chars` is 0 when
     `budget_tokens` was used instead — see `pack_context`'s docstring for the
     accounting rules; this type only documents the shape, not the budget
@@ -273,7 +311,11 @@ class ManifestRecord(TypedDict, total=False):
     node_types: dict[str, str]
     edge_types: dict[str, str]
     id_grammar: dict[str, str]
+    source_remote: str | None
+    edge_fields: dict[str, str]
+    edge_schema_version: str
     chunk_fields: list[str]
+    chunk_optional_fields: list[str]
     counts: dict[str, int]
     quality_metrics: dict[str, int]
     entrypoints: list[EntrypointRecord]
