@@ -147,7 +147,9 @@ not silently fused, since the recorded model id is prefixed per backend.
 ### Where repo2graph wins for agents: fewer turns
 
 In simulated agent workflows (`search` → `read` → `answer`, via `scripts/agent_eval.py`). No
-model is in the loop — the "agent" is a deterministic policy over real ripgrep and a real index:
+model is in the loop — the "agent" is a deterministic policy over real ripgrep and a real index.
+These were measured with a citation-mode first search that 6.0 removed
+([details](benchmarks/real/README.md#results-simulated-agent-loops)):
 
 | Task set | Method | Success | Mean turns | Mean tokens | Precision per read |
 |---|---|---:|---:|---:|---:|

@@ -172,9 +172,3 @@ def test_a_method_inside_a_packed_class_is_not_counted_as_omitted(tmp_path, caps
     assert any(c["path"] == "pkg/svc.py" for c in pack["chunks"])
     assert pack["omitted_chunk_count"] == 0
     assert pack["budget_exhausted"] is False
-    # Cited, the class shows only its signature: the method is not in the pack.
-    cited = Index(out).pack_context(
-        "ledger_entry book item", budget_chars=0, k=1, hops=2, neighbours="cite"
-    )
-    assert any(c.get("citation_only") for c in cited["chunks"])
-    assert cited["omitted_chunk_count"] >= 1

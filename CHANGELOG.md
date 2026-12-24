@@ -60,6 +60,9 @@ makes keeping it current a release-blocking step rather than a good intention.
   answer, open the lines it cites (`rag --format json` lists them).
 - `embed --verify-rag` is gone: `rag --vectors` and `query --vectors` refuse an index whose vectors
   are missing or do not match, and say why.
+- Python API: `Index.retrieve` and `Index.pack_context` no longer take `neighbours`,
+  `max_neighbours`, `precision_first` or `conditional_expansion`, and `repo2graph.query` has no
+  `is_lexical_weak`. The default call is unchanged. All of them measured worse than the default.
 
 ### Fixed
 

@@ -58,7 +58,6 @@ __all__ = [
     "classify_query",
     "edge_dirs_for",
     "format_pack",
-    "is_lexical_weak",
     "is_test_path",
     "read_jsonl",
     "rrf_weights_for",
@@ -460,7 +459,6 @@ def _is_shown(
         for p, _text in picked:
             if (
                 p.get("type") == "symbol"
-                and not p.get("citation_only")  # a cited class shows its signature, not its methods
                 and p.get("path") == c.get("path")
                 and (p.get("start_line") or 0) <= start
                 and end <= (p.get("end_line") or 0)
@@ -619,56 +617,6 @@ def _first_body_line(lines: list[str]) -> tuple[int, int]:
     while i < len(lines) and not lines[i].strip():
         i += 1
     return hdr, i
-
-
-def _chunk_signature(text: str) -> str:
-    """Extract the first non-header, non-blank declaration line from a chunk's text."""
-    lines = text.split("\n")
-    i = _first_body_line(lines)[1]
-    return lines[i].strip() if i < len(lines) else ""
-
-
-def is_lexical_weak(
-    ranked_scores: Sequence[tuple[float, int]],
-    k: int = 8,
-    min_top_score: float = 18.0,
-    flat_ratio: float = 1.35,
-    num_chunks: int | None = None,
-) -> bool:
-    """Determine whether lexical evidence for a query is weak or ambiguous.
-
-    A query has weak lexical evidence if:
-    1. No candidates were found at all.
-    2. The top-ranked BM25 score is below `min_top_score` (no strong keyword matches).
-    3. The score distribution across the top-k is flat (`top_score / s_k < flat_ratio`),
-       indicating ambiguity among candidates rather than a clear winner.
-
-    `min_top_score` is an absolute BM25 magnitude, so `ranked_scores` must be a
-    *lexical* ranking, never fused RRF scores (see `Index._lexical_for_weakness`).
-
-    Args:
-        ranked_scores: Ranked (score, index) pairs from BM25/lexical scoring.
-        k: Number of candidates to evaluate for flatness.
-        min_top_score: Absolute score floor below which lexical match is considered weak.
-        flat_ratio: Ratio of top-1 score to top-k score below which distribution is flat.
-        num_chunks: Total chunks in index to scale floor for tiny test fixtures.
-
-    Returns:
-        True if lexical evidence is weak and graph expansion is recommended; False otherwise.
-    """
-    if not ranked_scores:
-        return True
-    top_score = ranked_scores[0][0]
-    floor = min_top_score
-    if num_chunks is not None and num_chunks < 100:
-        floor = min(min_top_score, 1.0)
-    if top_score < floor:
-        return True
-    if len(ranked_scores) >= k:
-        s_k = ranked_scores[k - 1][0]
-        if s_k > 0 and (top_score / s_k) < flat_ratio:
-            return True
-    return False
 
 
 BM25_FORMAT = "repo2graph/bm25-2"
@@ -1437,23 +1385,6 @@ class Index:
             if not names.isdisjoint(n.lower() for n in declared_names(self.chunks[i]))
         }
 
-    def _lexical_for_weakness(
-        self,
-        query: str,
-        ranked: list[tuple[float, int]],
-        vectors: Mapping[Any, Vector] | None,
-        embedder: Embedder | None,
-    ) -> list[tuple[float, int]]:
-        """The BM25 ranking `is_lexical_weak` has to see, given a possibly fused one.
-
-        Its floors are absolute BM25 magnitudes; RRF scores (~0.016 at rank 1)
-        would read as always weak. With nothing to fuse, `ranked` is already
-        lexical and is reused.
-        """
-        if vectors is None and embedder is None:
-            return ranked
-        return self.score(query)
-
     @functools.cached_property
     def _vocabulary(self) -> list[str]:
         return sorted(self.postings)
@@ -1832,8 +1763,6 @@ class Index:
         exclude_secrets: bool = False,
         extra_secret_keywords: list[str] | None = None,
         extra_secret_dirs: list[str] | None = None,
-        neighbours: str = "full",
-        conditional_expansion: bool = False,
         rerank: Reranker | None = None,
     ) -> list[Record]:
         """Retrieve ranked seed chunks and graph neighbors within character budget.
@@ -1851,10 +1780,6 @@ class Index:
             exclude_secrets: Whether to filter secret-matching paths.
             extra_secret_keywords: Additional sensitive keywords to filter.
             extra_secret_dirs: Additional sensitive directory names to filter.
-            neighbours: Neighbour rendering mode: 'full' emits complete chunk text;
-                'cite' emits one-line signature citations without chunk body.
-            conditional_expansion: If True, only expands graph neighbours when lexical
-                evidence is weak or ambiguous.
             rerank: Optional cross-encoder that re-orders the top candidates
                 before any are picked (embed.py); None keeps today's order.
 
@@ -1874,7 +1799,6 @@ class Index:
             if vectors is None and embedder is None
             else self.score_rrf(query, vectors=vectors, embedder=embedder)
         )
-        lexical = ranked
         if rerank is not None:
             ranked = self.rerank(query, ranked, rerank)
         scored = ranked[: k * 3]
@@ -1905,12 +1829,6 @@ class Index:
             used += chunk_len
             if len(picked) >= k or used >= budget_chars:
                 break
-        if conditional_expansion and not is_lexical_weak(
-            self._lexical_for_weakness(query, lexical, vectors, embedder),
-            k=k,
-            num_chunks=len(self.chunks),
-        ):
-            return picked
         max_total = k * 2
         for nid, etype, direction, src in self.expand(
             seen_nodes_list, hops=hops, min_confidence=conf, edge_dirs=ALL_EDGE_DIRS
@@ -1922,15 +1840,10 @@ class Index:
                     break
                 if exclude_secrets:
                     c = self._served(c)
-                chunk_text = c.get("text") or ""
-                rec = c
-                if neighbours == "cite":
-                    chunk_text = _chunk_signature(chunk_text)
-                    rec = {**c, "text": chunk_text, "citation_only": True}
-                chunk_len = len(chunk_text)
+                chunk_len = len(c.get("text") or "")
                 if used + chunk_len > budget_chars:
                     break
-                picked.append({**rec, "score": 0.0, "why": self._why(etype, direction, src)})
+                picked.append({**c, "score": 0.0, "why": self._why(etype, direction, src)})
                 used += chunk_len
                 if len(picked) >= max_total or used >= budget_chars:
                     break
@@ -2130,50 +2043,39 @@ class Index:
         seeds: list[Record],
         seen: set[str],
         *,
-        per_seed: bool,
         hops: int,
         edge_types: frozenset[str] | None,
         edge_dirs: Mapping[str, tuple[str, ...]] | None,
         min_confidence: float,
-        max_neighbours: int | None,
         secret: Callable[[str], bool] | None,
-        roots: dict[Any, Any] | None = None,
+        roots: dict[Any, Any],
     ) -> list[Record]:
-        """Graph neighbours of the seeds, first chunk per node, at most `max_neighbours`.
+        """Graph neighbours of the seeds, first chunk per node, from one shared walk.
 
-        `per_seed` (precision-first) expands each seed on its own, in seed order;
-        otherwise all seeds share one walk. Mutates `seen`, and fills `roots`
-        with the seed node each neighbour was reached from.
+        Mutates `seen`, and fills `roots` with the seed node each neighbour was
+        reached from.
         """
         out: list[Record] = []
-        seed_ids = [c["node_id"] for c in seeds]
-        groups = [[nid] for nid in seed_ids] if per_seed else [seed_ids]
-        for group in groups:
-            if max_neighbours is not None and len(out) >= max_neighbours:
-                break
-            for nid, etype, direction, src in self.expand(
-                group,
-                hops=hops,
-                edge_types=edge_types,
-                min_confidence=min_confidence,
-                edge_dirs=edge_dirs,
-            ):
-                if nid in seen:
+        for nid, etype, direction, src in self.expand(
+            [c["node_id"] for c in seeds],
+            hops=hops,
+            edge_types=edge_types,
+            min_confidence=min_confidence,
+            edge_dirs=edge_dirs,
+        ):
+            if nid in seen:
+                continue
+            roots[nid] = roots.get(src, src)
+            node_chunks = self.by_node.get(nid, [])
+            if not node_chunks:
+                continue
+            c = node_chunks[0]
+            seen.add(nid)
+            if secret is not None:
+                if secret(c.get("path") or (self.store.node(nid) or {}).get("path") or ""):
                     continue
-                if roots is not None:
-                    roots[nid] = roots.get(src, src)
-                node_chunks = self.by_node.get(nid, [])
-                if not node_chunks:
-                    continue
-                c = node_chunks[0]
-                seen.add(nid)
-                if secret is not None:
-                    if secret(c.get("path") or (self.store.node(nid) or {}).get("path") or ""):
-                        continue
-                    c = self._served(c)
-                out.append({**c, "score": 0.0, "why": self._why(etype, direction, src)})
-                if max_neighbours is not None and len(out) >= max_neighbours:
-                    break
+                c = self._served(c)
+            out.append({**c, "score": 0.0, "why": self._why(etype, direction, src)})
         return out
 
     def _seeds_on_page(
@@ -2186,7 +2088,7 @@ class Index:
     ) -> list[Record]:
         """The seeds a page fits, fitted as `_fit_pack` fits them: first, before anything else."""
         forms = [self._pack_forms(c, redact=secret is not None) for c in seeds]
-        fitted = _fit_pack(head, forms, [], [], False, budget, measure, True)[1]
+        fitted = _fit_pack(head, forms, [], [], budget, measure, True)[1]
         return seeds[:fitted]
 
     def pack_context(
@@ -2204,10 +2106,6 @@ class Index:
         count_tokens: Callable[[str], int] | None = None,
         extra_secret_keywords: tuple[str, ...] | list[str] | None = None,
         extra_secret_dirs: tuple[str, ...] | list[str] | None = None,
-        neighbours: str = "full",
-        max_neighbours: int | None = None,
-        conditional_expansion: bool = False,
-        precision_first: bool = False,
         rerank_answerability: bool = True,
         edge_types: Iterable[str] | None = None,
         edge_dirs: Mapping[str, tuple[str, ...]] | None = None,
@@ -2244,13 +2142,6 @@ class Index:
             count_tokens: Token counting function (defaults to len // 4).
             extra_secret_keywords: Additional keywords for secret filtering.
             extra_secret_dirs: Additional directory names for secret filtering.
-            neighbours: Neighbour rendering mode: 'full' emits complete chunk text;
-                'cite' emits one-line signature citations without chunk body.
-            max_neighbours: Maximum neighbour chunks to admit into context.
-            conditional_expansion: If True, only expands graph neighbours when lexical
-                evidence is weak or ambiguous.
-            precision_first: If True, prioritizes direct lexical hits in score order and
-                only admits neighbours cited by an already-admitted chunk.
             rerank_answerability: Re-rank seed candidates by how answer-shaped
                 they are before taking the top `k` -- see `_answerability`.
                 Pass False for the pre-2.3 ordering.
@@ -2305,13 +2196,6 @@ class Index:
         )
         score_ms = (time.perf_counter() - t_score) * 1000.0
         ranked = self._in_scope(ranked, path_prefix, lang)
-        # Before any re-rank: weakness is read off the lexical distribution.
-        if conditional_expansion and not is_lexical_weak(
-            self._lexical_for_weakness(query, ranked, vectors, embedder),
-            k=k,
-            num_chunks=len(self.chunks),
-        ):
-            expand_graph = False
         reranked = False
         t_rerank = time.perf_counter()
         if rerank is not None:
@@ -2328,8 +2212,8 @@ class Index:
 
         if fill is None:
             fill = k == DEFAULT_SEEDS
-        fill = fill and not (paged or precision_first or neighbours == "cite")
-        seed_window = ranked[: PAGED_SEED_WINDOW if paged else (k if precision_first else k * 3)]
+        fill = fill and not paged
+        seed_window = ranked[: PAGED_SEED_WINDOW if paged else k * 3]
         if not asks_tests:
             seed_window = self._demote_test_seeds(seed_window)
         seeds, seen_nodes, more_seeds = self._pick_seeds(
@@ -2368,12 +2252,10 @@ class Index:
             graph_neighbours = self._pack_neighbours(
                 on_page,
                 seen_nodes,
-                per_seed=precision_first,
                 hops=hops,
                 edge_types=expand_types,
                 edge_dirs=shape_dirs,
                 min_confidence=min_confidence,
-                max_neighbours=max_neighbours,
                 secret=secret,
                 roots=roots,
             )
@@ -2410,7 +2292,6 @@ class Index:
             [forms(c) for c in seeds],
             [forms(c) for c in graph_neighbours],
             [forms(c) for c in more],
-            neighbours == "cite",
             budget,
             measure,
             paged,
@@ -2608,7 +2489,7 @@ def _cut_mid_line(chunk: Mapping[str, Any], parts: Sequence[Record]) -> bool:
 
 def _held_by(rec: Record, picked: list[tuple[Record, str]]) -> set[int]:
     """Indexes of picked symbols whose lines a whole symbol `rec` contains."""
-    if rec.get("type") != "symbol" or rec.get("citation_only") or rec.get("excerpt_of"):
+    if rec.get("type") != "symbol" or rec.get("excerpt_of"):
         return set()
     path, lo, hi = rec.get("path"), rec.get("start_line") or 0, rec.get("end_line") or 0
     return {
@@ -2627,7 +2508,6 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
     seeds: list[list[Record]],
     graph_neighbours: list[list[Record]],
     more: list[list[Record]],
-    cite_neighbours: bool,
     budget: int,
     measure: Callable[[str], int],
     paged: bool,
@@ -2718,17 +2598,6 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
         kept = [f for f in graph_neighbours if roots.get(f[-1].get("node_id")) in fitted_nodes]
         truncated = truncated or len(kept) < len(graph_neighbours)
         graph_neighbours = kept
-    if cite_neighbours:
-        for forms in graph_neighbours:
-            c = forms[-1]
-            if shown(c):
-                continue
-            if take({**c, "citation_only": True}, _chunk_signature(c.get("text") or "")):
-                # The citation shows this body: an identical neighbour is a copy of it.
-                bodies.add(" ".join((c.get("text") or "").split()))
-            else:
-                truncated = True
-        return picked, fitted_seeds, truncated
     ahead = FILL_NEIGHBOURS if more else len(graph_neighbours)
     missed: list[Record] = []
 
@@ -2937,12 +2806,9 @@ def _cite_block(chunk: Record, text: str) -> str:
         )
     if chunk.get("fragment"):
         mark += f" [fragment: {chunk['fragment']}]"
-    nid = chunk.get("node_id") or chunk.get("id") or ""
-    nid_tag = f" [{nid}]" if chunk.get("citation_only") and nid else ""
-    if chunk.get("route"):
-        nid_tag += f" [handles {chunk['route']}]"
+    route = f" [handles {chunk['route']}]" if chunk.get("route") else ""
     head = (
-        f"### [cite: {chunk.get('path') or ''}:{start}-{end}] `{qual}`{nid_tag}{mark} "
+        f"### [cite: {chunk.get('path') or ''}:{start}-{end}] `{qual}`{route}{mark} "
         # "DEFINES in of X" reads as "DEFINES X": the neighbour defines (calls) X.
         f"({(chunk.get('why') or '').replace(' in of ', ' ', 1)})"
     )

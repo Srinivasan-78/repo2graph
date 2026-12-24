@@ -433,8 +433,6 @@ def _dispatch(
             # stale index), so a patched handler is called as before otherwise.
             **({"reserve_tokens": reserve_tokens} if reserve_tokens else {}),
             **{k: args[k] for k in ("repo_map", "detail", "path_prefix", "lang") if k in args},
-            # `neighbours` / `max_neighbours` are deliberately not forwarded nor
-            # advertised: citation mode measured worse than the default.
         )
     elif name == "repo_neighbours":
         # `format` (#400) is passed only when sent, like `cursor`.

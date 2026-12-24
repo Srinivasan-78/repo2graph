@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 import yaml
-from conftest import MINI_QUERY, REPO_ROOT, assert_linear
+from conftest import REPO_ROOT, assert_linear
 
 from repo2graph import answer, fetch, graphdiff, integrity, scip
 from repo2graph import export as neo4j
@@ -876,23 +876,6 @@ def test_http_error_body_read_is_bounded():
     assert msg.startswith("ollama returned HTTP 500: ")
     assert body.sizes and all(s is not None and 0 < s <= 1 << 16 for s in body.sizes)
     assert len(msg) <= len("ollama returned HTTP 500: ") + answer.ERROR_SNIPPET
-
-
-@pytest.mark.parametrize("precision_first", [False, True])
-def test_max_neighbours_zero_admits_no_neighbour(mini_index, precision_first):
-    """`max_neighbours=0` means none, in both expansion modes.
-
-    The shared-walk mode checked the cap only after appending, so 0 admitted one
-    neighbour while precision-first admitted none.
-    """
-    idx = Index(mini_index)
-    unbounded = idx.pack_context(MINI_QUERY, k=1, budget_chars=0, precision_first=precision_first)
-    assert unbounded["neighbors"], "the fixture must have neighbours for this to bind"
-    pack = idx.pack_context(
-        MINI_QUERY, k=1, budget_chars=0, max_neighbours=0, precision_first=precision_first
-    )
-    assert pack["neighbors"] == []
-    assert pack["seeds"] == unbounded["seeds"]
 
 
 # ---------- secure ----------

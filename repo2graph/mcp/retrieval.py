@@ -46,7 +46,6 @@ from .common import (
     MCP_MAX_QUERY_CHARS,
     MCP_MAX_READ_CHARS,
     MCP_MAX_READ_CONTEXT,
-    MCP_MAX_SEARCH_NEIGHBOURS,
     MCP_MIN_BUDGET_TOKENS,
     MCP_NEIGHBOUR_LIMIT,
     MCP_PATH_HOPS,
@@ -168,8 +167,6 @@ def tool_repo_search(
     k: Any = 8,
     hops: Any = 1,
     budget_tokens: Any = None,
-    neighbours: Any = "full",
-    max_neighbours: Any = None,
     cursor: Any = None,
     repo_map: Any = None,
     detail: Any = None,
@@ -243,14 +240,6 @@ def tool_repo_search(
         # The continuation line is paid for out of the page's own budget.
         room = max(1, room - CURSOR_RESERVE_TOKENS)
     room = max(1, int(room / (1 + MCP_TOKEN_MARGIN)))
-    nbr_mode = _str(neighbours, 10).lower()
-    if nbr_mode not in ("full", "cite"):
-        nbr_mode = "full"
-    max_nbrs = (
-        _clamp(max_neighbours, 10, 0, MCP_MAX_SEARCH_NEIGHBOURS)
-        if max_neighbours is not None
-        else None
-    )
     # Passed only when asked for, so the plain call stays exactly as it was.
     asked: dict[str, Any] = {"seed_offset": offset, **scope} if paged else {**scope}
     if isinstance(repo_map, bool):
@@ -263,8 +252,6 @@ def tool_repo_search(
         exclude_secrets=True,
         extra_secret_keywords=SECRET_RULES["keywords"] or None,
         extra_secret_dirs=SECRET_RULES["dirs"] or None,
-        neighbours=nbr_mode,
-        max_neighbours=max_nbrs,
         **asked,
     )
     text: str = str(pack.get("markdown") or "")
