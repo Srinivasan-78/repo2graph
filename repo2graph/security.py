@@ -211,7 +211,7 @@ APPSETTINGS_OVERLAY_RE = re.compile(r"^appsettings\..+\.json$")
 
 SECRET_WORD_RE = re.compile(r"[a-z0-9]+")
 
-#: A service or account before a glued `pass`: `smtpPass`, `dbpass`, `ldapBindPass`.
+#: A service or account before a glued `pass` or `pw`: `smtpPass`, `dbpass`, `ldapBindPw`.
 _SERVICE_NAMES = (
     r"(?:require|smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind"
     r"|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key"
@@ -1220,7 +1220,7 @@ CLI_SECRET_RES = tuple(
         # Perl `(password => 'X')`. No space or `|` in the value: Laravel's
         # `'password' => 'required|min:8'` and translation strings are not credentials.
         r"""(?i)(?:(?P<kq>["'])|(?<![\w:]):|(?<=["']:)[ \t]+|(?<=[({,])[ \t]*|(?<=[({,])\s{1,40}|(?<![^\n])[ \t]*)(?P<name>[\w.-]{0,40}?"""
-        r"""(?:pass(?:word|wd|phrase)|pwd|(?:(?<![A-Za-z])pass|(?:smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)pass|(?-i:(?<=[a-z0-9])Pass))(?![A-Za-z])|secret|token|api[-_. ]?key"""
+        r"""(?:pass(?:word|wd|phrase)|pwd|(?:(?<![A-Za-z])pass|(?:smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)p(?:ass|w)|(?-i:(?<=[a-z0-9])Pass))(?![A-Za-z])|secret|token|api[-_. ]?key"""
         r"""|(?:private|access|secret|master|encryption|fernet)[-_]?key)"""
         r"""[\w.-]{0,40}?)(?(kq)(?P=kq))\s{0,40}=>[ \t]*(?P<vq>["'])(?P<value>[^\s"'|\\(]{6,1024})(?P=vq)""",
         # PowerShell `ConvertTo-SecureString [-AsPlainText -Force] [-String] "X"`, with
@@ -1418,7 +1418,7 @@ DB_URL_RE = re.compile(
 # annotation or walrus between: `password: str = "..."`, `let password: &str = "..."`,
 # `password := "..."`, and Go's `var password string = "..."` and backquoted raw strings.
 ASSIGNMENT_RE = re.compile(
-    r"""(?i)(?:^|(?<=[^A-Za-z0-9_]))([A-Za-z0-9_.-]{0,40}?(?:pass(?:word|wd|phrase)|(?:(?<![A-Za-z])pass|(?:smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)pass|(?-i:(?<=[a-z0-9])Pass))(?![A-Za-z])|pwd|(?<![A-Za-z])pw(?![A-Za-z0-9_])|secret|token|api[-_. ]?key|auth[-_]?key|(?<![A-Za-z])(?:salt|pepper|psk)(?![a-z])|access[-_]?token|(?:private|signing|encryption|master|client|fernet|secret)[-_ ]?key|access[-_. ]?key|"""
+    r"""(?i)(?:^|(?<=[^A-Za-z0-9_]))([A-Za-z0-9_.-]{0,40}?(?:pass(?:word|wd|phrase)|(?:(?<![A-Za-z])pass|(?:smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)p(?:ass|w)|(?-i:(?<=[a-z0-9])Pass))(?![A-Za-z])|pwd|(?<![A-Za-z])pw(?![A-Za-z0-9_])|secret|token|api[-_. ]?key|auth[-_]?key|(?<![A-Za-z])(?:salt|pepper|psk)(?![a-z])|access[-_]?token|(?:private|signing|encryption|master|client|fernet|secret)[-_ ]?key|access[-_. ]?key|"""
     + _QUALIFIED_KEY
     + r""")(?P<suffix>[A-Za-z0-9_.-]{0,40}?)(?:["'`]\])?(?:[ \t]?\[\w{0,40}\](?:byte|rune|string)?)?(?:\s*:[ \t]*&?(?:'[A-Za-z_]+[ \t]+)?[A-Za-z_][\w.\[\]<>| \t,]{0,40}?|[ \t]+\*?[A-Za-z_][\w.\[\]]{0,40}?)?\s*:?[:=]\s*(?:(?:(?<==)|(?<== ))(?P<br>\{)[ \t]*)?(?:[rRuUfFbB@$]{1,2}(?=["']))?(?P<vq>["'`]))(?P<value>[A-Za-z0-9_\-\.\+\/=]{6,}|(?:(?!(?P=vq))[^\\\s]|\\[^\r\n]){6,1024})(?P=vq)(?(br)(?=[ \t]*\}))"""
 )
@@ -1432,7 +1432,7 @@ _PLAIN_VALUE_RE = re.compile(r"[A-Za-z0-9_\-.+/=]+")
 JSON_SECRET_RE = re.compile(
     r"(?im)(?:(?P<kq>[\"'])|^[ \t]*(?:-[ \t]+)?)"
     r"[A-Za-z0-9_.-]{0,40}?"
-    r"(?:pass(?:word|wd|phrase)|(?:(?<![A-Za-z])pass|(?:smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)pass|(?-i:(?<=[a-z0-9])Pass))(?![A-Za-z])|pwd|(?<![A-Za-z])pw(?![A-Za-z0-9_])|secret"
+    r"(?:pass(?:word|wd|phrase)|(?:(?<![A-Za-z])pass|(?:smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)p(?:ass|w)|(?-i:(?<=[a-z0-9])Pass))(?![A-Za-z])|pwd|(?<![A-Za-z])pw(?![A-Za-z0-9_])|secret"
     r"|token|api[-_. ]?key|(?:private|signing|encryption|master|client|fernet|secret)[-_ ]?key|access[-_. ]?key"
     rf"|dockerconfigjson|(?<![A-Za-z])(?:salt|pepper|psk)(?![a-z])|{_QUALIFIED_KEY})"
     r"(?P<suffix>[A-Za-z0-9_.-]{0,40})(?(kq)(?P=kq))\s*:\s*(?:![\w!./:-]{0,60}[ \t]+)?(?:(?(kq)[rRuUfF]{1,2}|(?!))(?=[\"']))?(?P<vq>[\"'`])"
@@ -1453,7 +1453,7 @@ UNQUOTED_SECRET_RE = re.compile(
     r"(?:pass(?:word|wd|phrase)|pass|pwd|(?<![A-Za-z])pw(?![A-Za-z0-9_])|secret|token"
     r"|api[-_. ]?key|auth[-_]?key|(?<![A-Za-z])(?:salt|pepper|psk)(?![a-z])"
     r"|access[-_]?token|(?:private|signing|encryption|master|client|fernet|secret)[-_ ]?key|access[-_. ]?key"
-    rf"|accountkey|client[-_]key[-_]data|\.?dockerconfigjson|{_QUALIFIED_KEY})"
+    rf"|{_SERVICE_NAMES}pw(?![A-Za-z0-9_])|accountkey|client[-_]key[-_]data|\.?dockerconfigjson|{_QUALIFIED_KEY})"
     r"(?P<suffix>[A-Za-z0-9_.-]{0,40}?))"
     r"[ \t]*[:=][ \t]*(?:![A-Za-z!][\w!./:-]{0,60}[ \t]+(?=\S))?"
     rf"(?P<value>{_UNQUOTED_VALUE_CHAR}{{6,1024}})"
@@ -3276,7 +3276,7 @@ _CONTEXT_HINT_RE = re.compile(r"(?i)pass|pwd|secret|token|key|auth|credential")
 _CONTEXT_NAME_RE = re.compile(
     r"(?i)(?:password|passwd|pwd|secret|token(?!i[sz])|api[-_]?key"
     r"|(?:access|private|session|signing|encryption)[-_]?key"
-    rf"|{_SERVICE_NAMES}[-_]?pass(?![a-z])"
+    rf"|{_SERVICE_NAMES}[-_]?p(?:ass|w)(?![a-z])"
     rf"|credential|auth(?![a-z])|authorization|{_QUALIFIED_KEY})s?"
 )
 _CONTEXT_COUNT_RE = re.compile(
@@ -3349,7 +3349,7 @@ _CONTEXT_HEADER_RE = re.compile(
 #: Spring XML: `<property name="password">` then `<value>X</value>`.
 _CONTEXT_XML_RE = re.compile(
     r"""(?i)<property\b[^<>]{0,200}?\bname=["'][\w.:-]{0,80}?(?:password|passwd|secret|token|api[-_.]?key"""
-    rf"""|(?<![a-z])pass(?![a-z])|{_SERVICE_NAMES}[-_]?pass(?![a-z])|{_QUALIFIED_KEY})"""
+    rf"""|(?<![a-z])pass(?![a-z])|{_SERVICE_NAMES}[-_]?p(?:ass|w)(?![a-z])|{_QUALIFIED_KEY})"""
     r"""[\w.:-]{0,40}["'][^<>]{0,200}>\s{0,80}<value>(?P<value>[^<\s]{6,512})</value>"""
 )
 #: The literal is a log or error message, not a value.
@@ -5163,7 +5163,7 @@ _ENTRY_WORD_RE = re.compile(
     r"|api[-_. ]?key|(?:private|access|signing|encryption|master|client|secret|auth|account|fernet)"
     r"[-_ ]?key|(?<![a-z])(?:salt|pepper|psk)(?![a-z])|credentials?|masterauth|dockerconfigjson"
     rf"|client[-_]key[-_]data|routing_key|(?:validation|decryption)[-_]?key|{_QUALIFIED_KEY}"
-    r"|(?<![\w-])_auth(?![\w-])|(?:(?:root|bind)[-_]?pw|authtok)(?![a-z])"
+    rf"|(?<![\w-])_auth(?![\w-])|(?:{_SERVICE_NAMES}[-_]?pw|authtok)(?![a-z])"
 )
 #: What may follow that word: `password2`, `secret_access_key`, `token_prod`, not `token_url`.
 _ENTRY_TAIL_RE = re.compile(
@@ -5179,7 +5179,7 @@ _NOT_ENTRY_NAME_RE = re.compile(
 )
 #: Names whose digits-only value is a password, not a count or an id.
 _PASSWORD_NAME_RE = re.compile(
-    r"(?i)(?:pass(?:word|wd|phrase|code)?|pwd|secret|(?<![a-z])pw|(?:root|bind)pw|authtok|masterauth)"
+    rf"(?i)(?:pass(?:word|wd|phrase|code)?|pwd|secret|(?<![a-z])pw|{_SERVICE_NAMES}pw|authtok|masterauth)"
     r"(?:[-_.]?\d{1,3})?$"
 )
 

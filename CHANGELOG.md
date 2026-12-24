@@ -54,6 +54,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- A password under a service name with a short `pw`, such as `dbpw`, `smtppw` or `userPw`, was left
+  visible; it is redacted like `dbpass`.
 - The MCP audit log and event log no longer keep a password that is only part of a value, such as a
   command line or an `Authorization` header in a question. Old logs may hold some.
 - The build lock file no longer holds the command line: `github --token` left the token in plain text
