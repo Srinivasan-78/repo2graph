@@ -322,7 +322,8 @@ makes keeping it current a release-blocking step rather than a good intention.
   `REPO2GRAPH_NO_RUST`, `make build-rust`, the doctor "Rust Core" check and the `rust-core` CI job are
   gone.
 - CI has one `CI gate` job for branch protection, and publishing pins `build` and `twine`.
-- A pull request into `develop` runs 7 test jobs instead of 12; one into `main` still runs all 12.
+- A pull request into `develop` runs 7 test jobs instead of 12, or one if it changes only
+  documentation. One into `main` still runs all 12. Test jobs start after lint and type checks pass.
 - Docs list every edge `resolution_kind` and say that each package's `tsconfig.json` is read.
 
 An index built before this release rebuilds once on its next `--incremental` build, because

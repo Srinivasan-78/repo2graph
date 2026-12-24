@@ -34,10 +34,24 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      docs_only: ${{ steps.files.outputs.docs_only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          fetch-depth: 2  # the pull request's merge commit and its base, to compare them
           persist-credentials: false
+
+      # `tests` runs one job for a pull request into develop that touches only these files.
+      # `--no-renames` lists both names of a moved file; an odd name is quoted and matches nothing.
+      - name: See whether only documentation changed
+        id: files
+        if: github.base_ref == 'develop'
+        run: |
+          files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+          if [ -n "$files" ] && ! grep -qvE '^(docs/.+|[^/]+\.md|(\.github|npm|cloudflare|editors/vscode)/[^/]+\.md)$' <<< "$files"; then
+            echo "docs_only=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
@@ -124,6 +138,8 @@ jobs:
     name: Test Suite (${{ matrix.os }}, Python ${{ matrix.python-version }})
     # The scheduled run exists for `drift` alone; this job is what gates a PR.
     if: github.event_name != 'schedule'
+    # Which files changed, and no test jobs for code that fails lint or type checks.
+    needs: code-quality
     runs-on: ${{ matrix.os }}
     # Headroom for a slow runner, not for a slow suite. A Windows cell that
     # finished in 5m37s on one run reached 93% of the same suite in 20 minutes
@@ -143,16 +159,24 @@ jobs:
         # was a `requires-python` bump, a breaking change, not a matrix edit.
         python-version: ["3.11", "3.12", "3.13", "3.14"]
         # A pull request into develop runs 7 of the 12: every version on Linux, the oldest
-        # and newest on Windows, one on macOS, where jobs wait longest for a machine. Any
+        # and newest on Windows, one on macOS, where jobs wait longest for a machine. If it
+        # changes only documentation it runs one, for the tests that read the docs. Any
         # other trigger runs all 12, so nothing reaches main without them.
         exclude: >-
-          ${{ fromJSON(github.base_ref == 'develop' && '[
+          ${{ fromJSON(github.base_ref != 'develop' && '[]'
+          || needs.code-quality.outputs.docs_only == 'true' && '[
+          {"os": "windows-latest"},
+          {"os": "macos-latest"},
+          {"python-version": "3.11"},
+          {"python-version": "3.12"},
+          {"python-version": "3.14"}
+          ]' || '[
           {"os": "windows-latest", "python-version": "3.12"},
           {"os": "windows-latest", "python-version": "3.13"},
           {"os": "macos-latest", "python-version": "3.11"},
           {"os": "macos-latest", "python-version": "3.12"},
           {"os": "macos-latest", "python-version": "3.14"}
-          ]' || '[]') }}
+          ]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:

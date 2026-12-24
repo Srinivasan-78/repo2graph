@@ -1703,20 +1703,52 @@ def test_ci_workflow_tests_job_covers_windows():
     assert '"3.11"' in tests_job and '"3.12"' in tests_job
 
 
-def test_only_pull_requests_into_develop_run_the_smaller_matrix():
+def test_only_pull_requests_into_develop_run_fewer_test_jobs():
     """A misspelt entry would leave nothing out, and one too many would drop a system."""
     text = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     job = text.split("\n  tests:", 1)[1].split("\n  drift:", 1)[0]
     systems = re.search(r"\bos: \[(.+)\]", job)[1].split(", ")
     versions = re.findall(r"3\.\d+", re.search(r"python-version: \[(.+)\]", job)[1])
-    rule = r"exclude: >-\s+\$\{\{ fromJSON\(github\.base_ref == 'develop' && '(.+?)' \|\| '\[\]'\) \}\}"
-    left_out = {(c["os"], c["python-version"]) for c in json.loads(re.search(rule, job, re.S)[1])}
     every = {(system, version) for system in systems for version in versions}
-    assert len(every) == 12 and left_out < every
-    kept = every - left_out
-    assert {("ubuntu-latest", version) for version in versions} <= kept
-    assert {v for s, v in kept if s == "windows-latest"} == {versions[0], versions[-1]}
-    assert len([s for s, _ in kept if s == "macos-latest"]) == 1
+    assert len(every) == 12
+    rule = re.search(r"exclude: >-\s+\$\{\{ fromJSON\((.+?)\) \}\}", job, re.S)[1]
+    conditions = " ".join(re.sub(r"'\[.*?\]'", "LIST", rule, flags=re.S).split())
+    assert conditions == (
+        "github.base_ref != 'develop' && LIST"
+        " || needs.code-quality.outputs.docs_only == 'true' && LIST || LIST"
+    )
+
+    def kept(left_out):
+        for entry in left_out:
+            hit = {c for c in every if set(entry.values()) <= set(c)}
+            assert hit, f"{entry} leaves nothing out"
+        return {c for c in every if not any(set(e.values()) <= set(c) for e in left_out)}
+
+    full, docs, develop = (
+        kept(json.loads(x)) for x in re.findall(r"'(\[.*?\])'", rule, flags=re.S)
+    )
+    assert full == every
+    assert docs == {("ubuntu-latest", "3.13")}
+    assert {("ubuntu-latest", version) for version in versions} <= develop
+    assert {v for s, v in develop if s == "windows-latest"} == {versions[0], versions[-1]}
+    assert len([s for s, _ in develop if s == "macos-latest"]) == 1
+
+
+def test_only_documentation_counts_as_a_documentation_change():
+    text = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    docs = re.compile(re.search(r"grep -qvE '(.+?)' <<<", text)[1])
+    for path in ("README.md", "docs/cli.md", "docs/images/a.png", ".github/SECURITY.md"):
+        assert docs.search(path), path
+    for path in (
+        "repo2graph/parse.py",
+        "tests/golden/pack.md",
+        "benchmarks/corpus/ts_app/README.md",
+        "examples/django/overview.md",
+        ".github/workflows/ci.yml",
+        "pyproject.toml",
+        '"docs/caf\\303\\251.md"',
+    ):
+        assert not docs.search(path), path
 
 
 # ---------- Level 3b: action.yml <-> CLI parity ----------
