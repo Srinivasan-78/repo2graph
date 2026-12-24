@@ -54,6 +54,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- The MCP audit log and event log no longer keep a password that is only part of a value, such as a
+  command line or an `Authorization` header in a question. Old logs may hold some.
 - The build lock file no longer holds the command line: `github --token` left the token in plain text
   in `.<name>.r2glock` when the build was killed, and a build waiting for the lock could print it.
   Delete leftover lock files, and revoke a token that was passed that way.
