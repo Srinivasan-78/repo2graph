@@ -346,6 +346,36 @@ def _node_label(g: Any, nid: str) -> str:
     return n.get("path") or n.get("name") or nid
 
 
+def _chunk(
+    nid: str,
+    index: int,
+    chunk_type: str,
+    kind: str,
+    n: dict[str, Any],
+    qualname: str,
+    lines: tuple[int, int],
+    header: list[str],
+    part: str,
+    cut: dict[str, bool],
+) -> dict[str, Any]:
+    """One `chunks.jsonl` record: part `index` of node `nid`, under its header."""
+    return {
+        "id": f"{nid}#{index}" if index else nid,
+        "node_id": nid,
+        "type": chunk_type,
+        "kind": kind,
+        "path": n["path"],
+        "lang": n.get("lang"),
+        "name": n["name"],
+        "qualname": qualname,
+        "start_line": lines[0],
+        "end_line": lines[1],
+        "entrypoint": bool(n.get("entrypoint")) if chunk_type == "symbol" else False,
+        "text": "\n".join(header) + "\n" + part,
+        **cut,
+    }
+
+
 def _symbol_chunks(
     g: Any,
     nid: str,
@@ -424,27 +454,12 @@ def _symbol_chunks(
         p_start = min(n["end_line"], n["start_line"] + lo)
         p_end = min(n["end_line"], n["start_line"] + hi)
         header[1] = f"# {n['kind']}: {n['qualname']}  (lines {p_start}-{p_end}, {n['lang']})"
-        yield {
-            "id": f"{nid}#{i}" if i else nid,
-            "node_id": nid,
-            "type": "symbol",
-            "kind": n["kind"],
-            "path": n["path"],
-            "lang": n["lang"],
-            "name": n["name"],
-            "qualname": n["qualname"],
-            "start_line": p_start,
-            "end_line": p_end,
-            "entrypoint": bool(n.get("entrypoint")),
-            "text": "\n".join(header) + "\n" + part,
-            **_cut_mark(part, lo, hi, long_lines),
-            # Only on a symbol too large for one chunk (#287).
-            **(
-                {"split": {"part": i + 1, "of": len(body_spans), "by": "size"}}
-                if len(body_spans) > 1
-                else {}
-            ),
-        }
+        cut = _cut_mark(part, lo, hi, long_lines)
+        span = (p_start, p_end)
+        chunk = _chunk(nid, i, "symbol", n["kind"], n, n["qualname"], span, header, part, cut)
+        if len(body_spans) > 1:  # only on a symbol too large for one chunk (#287)
+            chunk["split"] = {"part": i + 1, "of": len(body_spans), "by": "size"}
+        yield chunk
 
 
 def _own_parts(
@@ -566,19 +581,14 @@ def _file_chunks(
     if not src.strip():
         return
     lines = _lines(src)
-    span_start: int | None
-    span_end: int | None
     if spans:
         residual = _residual(lines, sorted(spans))
         if residual is None:
             return
         body, line_map = residual
         label_kind = "file_residual"
-        span_start = line_map[0] if line_map else None
-        span_end = line_map[-1] if line_map else None
     else:
         body, label_kind = "\n".join(_lines(src)), "file"  # CRLF: no stray `\r` per line
-        span_start, span_end = 1, n.get("lines", 0)
         line_map = list(range(1, body.count("\n") + 2))
     imports = [e.get("target", "") for e in out_edges[nid] if e["type"] == "IMPORTS"][:MAX_IMPORTS]
     defines = [
@@ -595,68 +605,33 @@ def _file_chunks(
     # headers of its sections, so those must be cut from the redacted text.
     proc_body, _ = _process_chunk_content(body, nid, n["path"], policy, g)
     proc_body = _scrub_chunk(proc_body, n["path"], policy, sources)
+    if proc_body is None:
+        return
+    # (header, body, source line of each body line)
+    pieces = [(header, proc_body, line_map)]
     # Only split Markdown by headings when the file exceeds MAX_CHARS so small
     # docs remain a single chunk (preserving golden/compat baselines).
-    if (
-        proc_body is not None
-        and not spans
-        and len(body) > MAX_CHARS
-        and n["path"].lower().endswith(_MD_DOC_EXTS)
-    ):
+    if not spans and len(body) > MAX_CHARS and n["path"].lower().endswith(_MD_DOC_EXTS):
         sections = _markdown_sections(_lines(proc_body))
         if len(sections) > 1:
-            chunk_idx = 0
-            for sec_path, sec_start, sec_end, sec_body in sections:
-                sec_header = list(header)
-                if sec_path:
-                    sec_header.append(f"# section: {sec_path}")
-                long_lines = _long_lines(sec_body)
-                for part, lo, hi in _split_spans(sec_body):
-                    md_start = min(sec_end, sec_start + lo)
-                    md_end = min(sec_end, sec_start + hi)
-                    yield {
-                        "id": f"{nid}#{chunk_idx}" if chunk_idx else nid,
-                        "node_id": nid,
-                        "type": label_kind,
-                        "kind": n.get("file_type", "other"),
-                        "path": n["path"],
-                        "lang": n.get("lang"),
-                        "name": n["name"],
-                        "qualname": n["path"],
-                        "start_line": md_start,
-                        "end_line": md_end,
-                        "entrypoint": False,
-                        "text": "\n".join(sec_header) + "\n" + part,
-                        **_cut_mark(part, lo, hi, long_lines),
-                    }
-                    chunk_idx += 1
-            return
-
-    body_spans = _split_spans(proc_body) if proc_body is not None else []
-    long_lines = _long_lines(proc_body or "")
-    for i, (part, lo, hi) in enumerate(body_spans):
-        p_start: int | None
-        p_end: int | None
-        if line_map:
-            p_start = line_map[min(lo, len(line_map) - 1)]
-            p_end = line_map[min(hi, len(line_map) - 1)]
-        else:
-            p_start, p_end = span_start, span_end
-        yield {
-            "id": f"{nid}#{i}" if i else nid,
-            "node_id": nid,
-            "type": label_kind,
-            "kind": n.get("file_type", "other"),
-            "path": n["path"],
-            "lang": n.get("lang"),
-            "name": n["name"],
-            "qualname": n["path"],
-            "start_line": p_start,
-            "end_line": p_end,
-            "entrypoint": False,
-            "text": "\n".join(header) + "\n" + part,
-            **_cut_mark(part, lo, hi, long_lines),
-        }
+            pieces = [
+                (
+                    [*header, f"# section: {title}"] if title else header,
+                    text,
+                    list(range(start, end + 1)),
+                )
+                for title, start, end, text in sections
+            ]
+    kind = n.get("file_type", "other")
+    index = 0
+    for head, text, source_lines in pieces:
+        long_lines = _long_lines(text)
+        last = len(source_lines) - 1
+        for part, lo, hi in _split_spans(text):
+            span = (source_lines[min(lo, last)], source_lines[min(hi, last)])
+            cut = _cut_mark(part, lo, hi, long_lines)
+            yield _chunk(nid, index, label_kind, kind, n, n["path"], span, head, part, cut)
+            index += 1
 
 
 def iter_chunks(
