@@ -154,12 +154,12 @@ def test_a_read_command_finds_the_index_from_a_subdirectory(tmp_path, monkeypatc
 
 
 def test_the_refresh_hint_quotes_a_path_with_spaces():
-    from repo2graph.status import _shell_arg
+    from repo2graph.events import shell_arg
 
-    assert _shell_arg(".r2g") == ".r2g"
+    assert shell_arg(".r2g") == ".r2g"
     if os.name == "nt":  # PowerShell expands `$` and backticks inside "..."
-        assert _shell_arg("C:/a $b's") == "'C:/a $b''s'"
-    quoted = _shell_arg("/tmp/My Project (copy)")
+        assert shell_arg("C:/a $b's") == "'C:/a $b''s'"
+    quoted = shell_arg("/tmp/My Project (copy)")
     assert quoted != "/tmp/My Project (copy)" and "My Project (copy)" in quoted
 
 
@@ -179,7 +179,7 @@ def _calls(tmp_path, files: dict[str, str]) -> set[tuple[str, str]]:
 
 
 @pytest.mark.parametrize("escapes", [False, True])
-def test_a_method_call_does_not_reach_a_function_sealed_in_another_module(tmp_path, escapes):
+def test_a_call_does_not_reach_a_function_sealed_in_another_module(tmp_path, escapes):
     a = (
         "// read the rows once\nasync function read(id: string) {\n  return id;\n}\n"
         "export async function load() {\n  return read('x');\n}\n"
@@ -188,7 +188,7 @@ def test_a_method_call_does_not_reach_a_function_sealed_in_another_module(tmp_pa
         a += "export { read };\n"
     calls = _calls(
         tmp_path,
-        {"a.ts": a, "b.ts": "export function pull(r: any) {\n  return r.read();\n}\n"},
+        {"a.ts": a, "b.ts": "export function pull() {\n  return read('y');\n}\n"},
     )
     assert ("sym:a.ts::load", "sym:a.ts::read") in calls  # its own file still resolves
     assert (("sym:b.ts::pull", "sym:a.ts::read") in calls) is escapes

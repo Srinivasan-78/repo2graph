@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Any
 
 # --- Which repo-relative paths are test code.
@@ -31,6 +32,8 @@ _TEST_BASENAME_SUFFIXES = (
     ".spec.mts",
     ".test.cts",
     ".spec.cts",
+    # Cypress specs and Nest's `app.e2e-spec.ts`.
+    *(f"{kind}.{ext}" for kind in (".cy", ".e2e-spec") for ext in ("ts", "tsx", "js", "jsx")),
     # Deno's `{*_,*.,}test.*` and Bun's `*_test.*` / `*_spec.*`.
     *(
         f"_{kind}.{ext}"
@@ -56,6 +59,7 @@ _TEST_BASENAME_SUFFIXES_CASED = (
 )
 
 
+@lru_cache(maxsize=1 << 16)  # asked of the same few thousand paths a million times a build
 def is_test_path(path: str) -> bool:
     """Whether a repo-relative path is test code, matched per path component.
 
@@ -176,12 +180,22 @@ def constructor_class(node_id: str, node: Any) -> str | None:
     `node` looks a node up by id. Covers `__init__`-style names and Java/C# `Foo.Foo`.
     """
     cls, dot, name = node_id.rpartition(".")
+    name = name.partition("@")[0]  # an overload, `Foo.Foo@L10`
     if not dot or "::" not in cls:
         return None
     if name not in _CONSTRUCTORS and name != cls.rpartition("::")[2].rpartition(".")[2]:
         return None
     rec = node(cls) or {}
     return cls if rec.get("kind") in ("class", "struct", "object") else None
+
+
+def same_name_constructor(node: Any) -> str | None:
+    """The class name a Java, C# or C++ constructor (`Foo.Foo`) builds, else None.
+
+    No call edge targets one: `new Foo()` calls the class. The parser tells a
+    constructor from a method or function that only shares the name.
+    """
+    return str(node.get("name") or "") or None if node.get("ctor") else None
 
 
 def file_of(node_id: str) -> str | None:

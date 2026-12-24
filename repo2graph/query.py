@@ -8,15 +8,18 @@ import math
 import re
 import sys
 import time
+import unicodedata
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from . import safeio
 from .edgemeta import is_test_path
 from .embed import CROSS_ENCODER_CANDIDATES, Reranker
 from .embed import rerank as _rerank
-from .export import atomic_write
+from .events import shell_arg
+from .export import atomic_write, md_name
 from .export import path as artifact_path
 from .export import paths as artifact_paths
 from .integrity import MAX_JSONL_LINE_BYTES, _iter_raw_lines
@@ -66,6 +69,15 @@ __all__ = [
 SUPPORTED_INDEX_FORMATS = frozenset({"repo2graph/1"})
 
 
+def check_index_format(manifest: dict[str, Any]) -> None:
+    """ValueError when this version cannot read the index `manifest` describes."""
+    fmt = manifest.get("format")
+    if fmt and fmt not in SUPPORTED_INDEX_FORMATS:
+        raise ValueError(
+            f"Unsupported index format: '{fmt}'. Expected one of: {sorted(SUPPORTED_INDEX_FORMATS)}"
+        )
+
+
 # A JSONL record as read off disk. The files are hand-editable, so values are
 # whatever the file holds -- hence `.get(...) or <default>` throughout.
 Record = dict[str, Any]
@@ -76,9 +88,9 @@ _T = TypeVar("_T")
 Postings = dict[str, list[tuple[int, int]]]
 
 
-def _redact_once(text: str) -> str | None:
+def _redact_once(text: str, path: str) -> str | None:
     """`text` redacted, or None when it holds nothing to redact."""
-    red, n = redact_content(text)
+    red, n = redact_content(text, path=path)
     return red if n else None
 
 
@@ -93,19 +105,21 @@ _redact_small = functools.lru_cache(maxsize=2048)(_redact_once)
 _redact_large = functools.lru_cache(maxsize=32)(_redact_once)
 
 
-def _redact_served(text: str) -> str | None:
+def _redact_served(text: str, path: str = "") -> str | None:
     """`_redact_once`, memoised for texts within the size bounds above."""
     if len(text) <= _SERVED_MEMO_MAX_CHARS:
-        return _redact_small(text)
+        return _redact_small(text, path)
     if len(text) <= _SERVED_MEMO_MAX_LARGE_CHARS:
-        return _redact_large(text)
-    return _redact_once(text)
+        return _redact_large(text, path)
+    return _redact_once(text, path)
 
 
 # Unicode-aware (`[^\W\d]` is a letter or `_`): `数据处理`, `café_ouvert` are identifiers too.
-TOKEN_RE = re.compile(r"[^\W\d]\w+")
+# `\w` leaves out combining marks (Devanagari and Tamil vowel signs), so add them.
+_MARKS = "".join(c for c in map(chr, range(0x300, 0x20000)) if unicodedata.category(c)[0] == "M")
+TOKEN_RE = re.compile(rf"[^\W\d][\w{_MARKS}]+")
 # IDENT_RE permits single-character identifiers (e.g. generic type params).
-IDENT_RE = re.compile(r"[^\W\d]\w*")
+IDENT_RE = re.compile(rf"[^\W\d][\w{_MARKS}]*")
 _QUALIFIED_RE = re.compile(r"(?<!\w)[A-Za-z_]\w*(?:(?:\.|::)[A-Za-z_]\w*)+")
 # An HTTP route named in a question ("GET /users/{uid}"), matched against the
 # `route:<METHOD> <path>` nodes `--framework-edges` writes (derived.py).
@@ -250,6 +264,8 @@ DEFAULT_EDGE_DIRS = {
     "ROUTES_TO": ("in",),
     "INJECTS": ("out",),
     "MODELS": ("out", "in"),
+    # USES_FIXTURE is left out on purpose, like TESTS below: it is test wiring.
+    # Ask for it with `edge_types`.
 }
 DEFAULT_EDGE_TYPES = frozenset(DEFAULT_EDGE_DIRS)
 # Edge types whose `confidence` can fall below 1.0 (an ambiguous name split
@@ -429,7 +445,9 @@ def _shown_by(
     """Which packed chunk shows candidate *c*, or None when none does.
 
     Itself, a whole symbol holding it, a packed class of its file holding it,
-    or a copy of its code (`admitted` maps packed code to its chunk).
+    a method of it that was packed instead (`_fit_pack` then leaves the class
+    out at every budget), or a copy of its code (`admitted` maps packed code to
+    its chunk).
     """
     start, end = c.get("start_line") or 0, c.get("end_line") or 0
     for i, (p, _text) in enumerate(picked):
@@ -453,6 +471,8 @@ def _shown_by(
         code = " ".join((f.get("text") or "").split())
         if len(code) >= MIN_COPY_CHARS and code in admitted:
             return admitted[code]
+        if held := _held_by(f, picked):
+            return min(held)
     return None
 
 
@@ -522,7 +542,7 @@ def read_jsonl(path: Path) -> list[Record]:
     if p.is_symlink():
         raise ValueError(f"Refusing to read symlinked artifact: {p}")
     rows: list[Record] = []
-    with open(p, "rb") as fh:
+    with open(p, "rb", opener=safeio.regular_opener) as fh:
         for lineno, raw in enumerate(_iter_raw_lines(fh, MAX_JSONL_LINE_BYTES, str(path)), 1):
             if len(raw) > MAX_JSONL_LINE_BYTES:
                 raise ValueError(
@@ -533,9 +553,12 @@ def read_jsonl(path: Path) -> list[Record]:
             if not line.strip():
                 continue
             try:
-                rows.append(json.loads(line))
-            except json.JSONDecodeError as e:
+                row = safeio.loads(line)
+            except ValueError as e:
                 raise ValueError(f"{path}: line {lineno} is not valid JSON: {e}") from None
+            if not isinstance(row, dict):
+                raise ValueError(f"{path}: line {lineno} is not a JSON object")
+            rows.append(row)
     return rows
 
 
@@ -666,7 +689,7 @@ def is_lexical_weak(
     return False
 
 
-BM25_FORMAT = "repo2graph/bm25-1"
+BM25_FORMAT = "repo2graph/bm25-2"
 
 
 def write_bm25(
@@ -740,7 +763,7 @@ def read_bm25(
     try:
         from .integrity import MAX_METADATA_BYTES, iter_jsonl_bounded, read_bounded
 
-        meta = json.loads(
+        meta = safeio.loads(
             read_bounded(meta_p, MAX_METADATA_BYTES, what="bm25.meta.json").decode(
                 "utf8", "replace"
             )
@@ -768,6 +791,7 @@ def read_bm25(
             return None
 
         postings: Postings = defaultdict(list)
+        seen = [0] * n  # terms per chunk, checked against `lengths` below
         for _lineno, rec in iter_jsonl_bounded(bm25_p):
             if not isinstance(rec, dict):
                 continue
@@ -783,10 +807,44 @@ def read_bm25(
                 if type(idx) is not int or type(cnt) is not int or not 0 <= idx < n or cnt <= 0:
                     return None
                 pairs.append((idx, cnt))
+                seen[idx] += cnt
             postings[term] = pairs
+        # A file cut at a line boundary, or one whose lines are not postings, parses
+        # cleanly and would answer "no matches". A chunk with no terms has length 1.
+        if any(
+            got != want and (got, want) != (0, 1) for got, want in zip(seen, lengths, strict=True)
+        ):
+            return None
         return postings, list(lengths), float(avgdl)
     except (OSError, ValueError, KeyError, TypeError):
         return None
+
+
+def _is_named(query: str, chunk: Mapping[str, Any]) -> bool:
+    """Does `query` name, exactly, what this container chunk declares?
+
+    A class by its name; a file residual by a `NAME = ...` line in it. Plain
+    lowercase words are not naming anything.
+    """
+    split = chunk.get("split")
+    if isinstance(split, dict) and split.get("part") != 1:
+        return False  # only the first part of a class declares it
+    idents = {
+        t
+        for t in IDENT_RE.findall(query)
+        if t.lower() not in QUERY_STOPWORDS and not (t.isalpha() and t.islower())
+    }
+    if not idents:
+        return False
+    if not idents.isdisjoint(declared_names(chunk)):
+        return True
+    if not str(chunk.get("node_id", "")).startswith("file:"):
+        return False
+    # shortcut: assignment-style constants only, not `#define X` or `const X T =`.
+    decl = r"^(?:(?:export|pub|const|static|final|let|var)\s+)*"
+    names = "|".join(map(re.escape, sorted(idents)))
+    pattern = rf"{decl}(?:{names})\s*(?::[^=\n]+)?=(?!=)"
+    return re.search(pattern, chunk.get("text") or "", re.M) is not None
 
 
 def declared_names(chunk: Mapping[str, Any]) -> set[str]:
@@ -1061,7 +1119,7 @@ class Index:
             why = f" ({self.vectors_unavailable})" if self.vectors_unavailable else ""
             return False, (
                 f"no vectors in the index at {self.dir}{why}: "
-                f"run `repo2graph embed -o {self.dir}` first"
+                f"run `repo2graph embed -o {shell_arg(self.dir)}` first"
             )
         from .embed import dim_of, model_id_of
 
@@ -1071,7 +1129,7 @@ class Index:
             return False, (
                 f"embedding model mismatch: the index was built with "
                 f"{index_model!r} but the active embedder is {query_model!r}; "
-                f"re-run `repo2graph embed -o {self.dir} --model {index_model}` "
+                f"re-run `repo2graph embed -o {shell_arg(self.dir)} --model {index_model}` "
                 f"or query with --no-vectors"
             )
         index_dim = self.vector_meta.get("dim")
@@ -1101,8 +1159,7 @@ class Index:
             if not self._contained(p):
                 continue
             try:
-                with open(p, encoding="utf8", newline="\n") as fh:
-                    return fh.read()
+                return safeio.read_regular(p).decode("utf8")
             except (OSError, UnicodeDecodeError):
                 continue
         return ""
@@ -1112,16 +1169,11 @@ class Index:
         if not self._contained(p):
             return {}
         try:
-            with open(p, encoding="utf8", newline="\n") as fh:
-                data = json.load(fh)
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            data = safeio.loads(safeio.read_regular(p).decode("utf8"))
+        except (OSError, ValueError):
             return {}
         if isinstance(data, dict):
-            fmt = data.get("format")
-            if fmt and fmt not in SUPPORTED_INDEX_FORMATS:
-                raise ValueError(
-                    f"Unsupported index format: '{fmt}'. Expected one of: {sorted(SUPPORTED_INDEX_FORMATS)}"
-                )
+            check_index_format(data)
             return data
         return {}
 
@@ -1158,7 +1210,7 @@ class Index:
         text = c.get("text")
         if not isinstance(text, str) or not text:
             return c
-        red = _redact_served(text)
+        red = _redact_served(text, str(c.get("path") or ""))
         return c if red is None else {**c, "text": red}
 
     def score(self, query: str) -> list[tuple[float, int]]:
@@ -1316,6 +1368,7 @@ class Index:
         query_terms: frozenset[str],
         chunk: Mapping[str, Any],
         *,
+        query: str = "",
         boost_tests: bool = False,
         holds_code_cache: dict[str, bool] | None = None,
     ) -> float:
@@ -1338,12 +1391,15 @@ class Index:
                 holds_code = self._holds_code(chunk)
                 if holds_code_cache is not None:
                     holds_code_cache[nid] = holds_code
+        # The definition the question names exactly is the answer, however bulky.
+        named = is_container and _is_named(query, chunk)
         bulky_container = (
             is_container
             and not holds_code
+            and not named
             and count_tokens(chunk.get("text") or "") > CONTAINER_PENALTY_MIN_TOKENS
         )
-        score = 1.0
+        score = NAME_TERM_BOOST if named else 1.0
         if bulky_container:
             score *= CONTAINER_SEED_PENALTY
         # The name boost is for finding an implementation, so it is withheld from
@@ -1353,6 +1409,7 @@ class Index:
         # the question's words, and 2.0 * TEST_SEED_PENALTY still beats 1.0).
         if (
             query_terms
+            and not named
             and not bulky_container
             and chunk.get("kind") != "alias"
             and (boost_tests or not is_test_path(chunk.get("path") or ""))
@@ -1724,6 +1781,7 @@ class Index:
         min_confidence: float = 1.0,
         edge_dirs: Mapping[str, tuple[str, ...]] | None = None,
         max_results: int | None = None,
+        skip: Callable[[str], bool] | None = None,
     ) -> list[tuple[str, str, str, str]]:
         """Traverse graph outward from seed nodes.
 
@@ -1735,6 +1793,7 @@ class Index:
             min_confidence: Minimum confidence threshold for CALLS and TESTS edges.
             edge_dirs: Direction filter mapping per edge type.
             max_results: Stop once this many neighbours are found (None: no cap).
+            skip: Nodes it accepts are neither returned nor walked through.
 
         Returns:
             List of (dst_node_id, edge_type, direction, src_node_id) tuples.
@@ -1755,7 +1814,7 @@ class Index:
                     break
                 added_for_nid = 0
                 for dst, etype, direction, edge in self.store.neighbours(nid):
-                    if etype not in wanted or dst in seen:
+                    if etype not in wanted or dst in seen or (skip and skip(dst)):
                         continue
                     allowed = dirs.get(etype)
                     if allowed is not None and direction not in allowed:
@@ -1921,7 +1980,7 @@ class Index:
                     continue
                 reach = e.get("reach")
                 tail = f" (reach {reach})" if isinstance(reach, int) else ""
-                lines.append(f"- `{qual}` - {where}{tail}")
+                lines.append(f"- `{qual}` - {md_name(where)}{tail}")
             if len(lines) > 1:
                 parts.append("\n".join(lines))
         return "\n\n".join(parts)
@@ -1933,6 +1992,7 @@ class Index:
     def _demote_containers(
         self,
         ranked: list[tuple[float, int]],
+        query: str = "",
     ) -> list[tuple[float, int]]:
         """Apply container seed penalty to top candidates without disturbing other ranks."""
         head = ranked[:RERANK_CANDIDATES]
@@ -1943,6 +2003,7 @@ class Index:
             if (
                 self.is_container_chunk(c)
                 and count_tokens(c.get("text") or "") >= CONTAINER_PENALTY_MIN_TOKENS
+                and not _is_named(query, c)
             ):
                 s = s * CONTAINER_SEED_PENALTY
             rescored.append((s, i))
@@ -1962,6 +2023,7 @@ class Index:
                     * self._answerability(
                         terms,
                         self.chunks[i],
+                        query=query,
                         boost_tests=boost_tests,
                         holds_code_cache=holds_code_cache,
                     ),
@@ -2067,9 +2129,12 @@ class Index:
         """
         bare = {**c, "text": _without_header(c.get("text") or "")}
         split = c.get("split")
+        parts = self.by_node.get(c.get("node_id", ""), [])
+        if _cut_mid_line(c, parts):
+            of = f"part {split['part']} of {split['of']}, " if isinstance(split, dict) else ""
+            bare["fragment"] = f"{of}cut inside a long line"
         if not isinstance(split, dict) or c.get("type") != "symbol":
             return [bare]
-        parts = self.by_node.get(c["node_id"], [])
         whole = _join_parts(parts)
         if whole is None or len(parts) != split.get("of"):
             return [bare]
@@ -2278,7 +2343,7 @@ class Index:
         # A cross-encoder that ran has already judged answer-shape, but still
         # needs container demotion so large class/file headers do not crowd bodies.
         if reranked:
-            ranked = self._demote_containers(ranked)
+            ranked = self._demote_containers(ranked, query)
         elif rerank_answerability:
             ranked = self._rerank_by_answerability(query, ranked, asks_tests)
         rerank_ms = (time.perf_counter() - t_rerank) * 1000.0
@@ -2424,7 +2489,7 @@ class Index:
             "chunks": chunks,
             "seeds": [c for c in chunks if c["why"] == "seed"],
             "neighbors": [c for c in chunks if c["why"] != "seed"],
-            "truncated": truncated,
+            "truncated": truncated,  # a long-line fragment is marked in its cite; more budget would not help
             "budget_chars": budget_chars,
             "used_chars": len(markdown),
             "tokens_used": measure_tokens(markdown),
@@ -2546,6 +2611,25 @@ def _join_parts(parts: Sequence[Record]) -> str | None:
             return None
         lines[at:] = body
     return "\n".join(lines) if lines else None
+
+
+def _cut_mid_line(chunk: Mapping[str, Any], parts: Sequence[Record]) -> bool:
+    """Does `chunk` show only a piece of a source line the chunker cut in several?"""
+    from .chunks import MAX_CHARS
+
+    # A cut piece fills its part to the ceiling, so it is that part's last line.
+    cut = {
+        p.get("end_line")
+        for p in parts
+        # The chunker records it; an older index leaves it to be read off the length.
+        if p.get("cut_line", True)
+        and len(text := p.get("text") or "") >= MAX_CHARS
+        and len(_without_header(text).removesuffix("\n").rpartition("\n")[2]) >= MAX_CHARS
+    }
+    start, end = chunk.get("start_line"), chunk.get("end_line")
+    if not isinstance(start, int) or not isinstance(end, int):
+        return False
+    return any(isinstance(n, int) and start <= n <= end for n in cut)
 
 
 def _held_by(rec: Record, picked: list[tuple[Record, str]]) -> set[int]:
@@ -2673,15 +2757,27 @@ def _fit_pack(  # noqa: C901 - one pass over seeds, neighbours and fill, in budg
         return picked, fitted_seeds, truncated
     ahead = FILL_NEIGHBOURS if more else len(graph_neighbours)
     missed: list[Record] = []
-    for forms in graph_neighbours[:ahead]:
-        if not any(shown(c) for c in forms) and not take_any(forms):
+
+    def oversized(c: Record) -> bool:
+        # A neighbour is context: one caller bigger than half the budget would
+        # crowd out the answer and every other neighbour, so it is shown compressed.
+        return bounded and measure(_cite_block(c, c.get("text") or "")) > budget // 2
+
+    def neighbour(forms: list[Record]) -> None:
+        if any(shown(c) for c in forms):
+            return
+        # Each form on its own size: the joined body of a split caller may be too
+        # big while its declaring part still fits.
+        if not take_any([c for c in forms if not oversized(c)]):
             missed.append(forms[-1])
+
+    for forms in graph_neighbours[:ahead]:
+        neighbour(forms)
     for forms in more:
         if not any(shown(c) for c in forms):
             take_any(forms)  # cut by the budget: `_omission_tally` counts it omitted
     for forms in graph_neighbours[ahead:]:
-        if not any(shown(c) for c in forms) and not take_any(forms):
-            missed.append(forms[-1])
+        neighbour(forms)
     for c in missed:
         # The compressed view shows one line, so its cite must not claim the
         # whole chunk.
@@ -2865,6 +2961,8 @@ def _cite_block(chunk: Record, text: str) -> str:
             if chunk.get("excerpt_exact")
             else f" [header and first line only, of {span}]"
         )
+    if chunk.get("fragment"):
+        mark += f" [fragment: {chunk['fragment']}]"
     nid = chunk.get("node_id") or chunk.get("id") or ""
     nid_tag = f" [{nid}]" if chunk.get("citation_only") and nid else ""
     if chunk.get("route"):

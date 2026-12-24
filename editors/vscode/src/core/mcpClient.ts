@@ -10,6 +10,7 @@
 // server process.
 
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawnEnv } from "./cli";
 
 export const PROTOCOL_VERSION = "2025-06-18";
 
@@ -103,7 +104,7 @@ export class McpClient implements ToolCaller {
   private constructor(private readonly options: McpClientOptions) {
     this.proc = spawn(options.command, [...options.args], {
       cwd: options.cwd,
-      env: options.env,
+      env: spawnEnv(options.env),
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });

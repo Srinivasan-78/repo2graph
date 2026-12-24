@@ -23,7 +23,10 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
+from . import safeio
 from .export import atomic_write
+from .integrity import hide_userinfo
+from .security import redact_content
 
 # Small (384-dim), CPU-friendly, and the de-facto default for this kind of
 # retrieval; it is also what lands in vectors.meta.json, so the mismatch guard
@@ -271,7 +274,7 @@ def build_vectors(
         part = todo[i : i + step]
         encoded = list(embedder.encode([embed_text(c, view=view) for c in part]))
         if len(encoded) != len(part):
-            raise ValueError(f"embedder returned {len(encoded)} vectors for {len(part)} texts")
+            raise EmbeddingError(f"embedder returned {len(encoded)} vectors for {len(part)} texts")
         for c, raw_vec in zip(part, encoded, strict=True):
             vec = [float(x) for x in raw_vec]
             if dim_truncate > 0 and len(vec) > dim_truncate:
@@ -327,7 +330,7 @@ def write_vectors(
     for cid, _h in keep:
         vec = [float(x) for x in vectors[cid]]
         if len(vec) != dim:
-            raise ValueError(f"chunk {cid} has width {len(vec)}, expected {dim}")
+            raise EmbeddingError(f"chunk {cid} has width {len(vec)}, expected {dim}")
         rows.append(vec)
     meta: dict[str, Any] = {
         "format": VECTORS_FORMAT,
@@ -368,7 +371,7 @@ def load_vectors(path: str | Path) -> tuple[dict[str, list[float]], dict[str, An
         raise ValueError(f"Refusing to load symlinked vectors artifact: {path}")
 
     # Bounded: the sidecar is read before the (also bounded) array.
-    meta = json.loads(
+    meta = safeio.loads(
         read_bounded(meta_path(path), MAX_METADATA_BYTES, what="vectors.meta.json").decode(
             "utf8", "replace"
         )
@@ -437,6 +440,16 @@ def write_ann_index(
 # ----------------------------------------------------------- embedders ----
 
 
+class EmbeddingError(RuntimeError, ValueError):
+    """A model that would not load or encode, or whose vectors do not fit."""
+
+
+def _model_error(what: str, exc: Exception) -> EmbeddingError:
+    """A third-party loading or encoding failure as one line, without credentials."""
+    detail = redact_content(hide_userinfo(f"{type(exc).__name__}: {exc}"))[0]
+    return EmbeddingError(f"{what}: {' '.join(detail.split())[:400]}")
+
+
 class _SentenceTransformerEmbedder:
     """Adapter: sentence-transformers' ndarray output -> plain float lists."""
 
@@ -445,8 +458,11 @@ class _SentenceTransformerEmbedder:
         self.model_id = model_id
 
     def encode(self, texts: Iterable[str]) -> list[list[float]]:
-        encoded = self._model.encode(list(texts))
-        return [[float(x) for x in vec] for vec in encoded]
+        try:
+            encoded = self._model.encode(list(texts))
+            return [[float(x) for x in vec] for vec in encoded]
+        except Exception as exc:  # third-party model: anything can fail
+            raise _model_error(f"could not embed with {self.model_id}", exc) from exc
 
 
 def default_embedder(name: str | None = None) -> _SentenceTransformerEmbedder:
@@ -463,11 +479,14 @@ def default_embedder(name: str | None = None) -> _SentenceTransformerEmbedder:
         raise RuntimeError(
             'embedding needs the optional `rag` extra: pip install "repo2graph[rag]"'
         ) from None
-    st = (
-        SentenceTransformer(repo_id, revision=revision)
-        if revision
-        else SentenceTransformer(repo_id)
-    )
+    try:
+        st = (
+            SentenceTransformer(repo_id, revision=revision)
+            if revision
+            else SentenceTransformer(repo_id)
+        )
+    except Exception as exc:  # offline, misspelled name, corrupt download
+        raise _model_error(f"could not load embedding model {model_id}", exc) from exc
     return _SentenceTransformerEmbedder(st, model_id)
 
 
@@ -504,16 +523,19 @@ def static_embedder(name: str | None = None) -> _StaticEmbedder:
             "static embedding needs the optional `rag-static` extra: "
             'pip install "repo2graph[rag-static]"'
         ) from None
-    if revision:
-        # `from_pretrained` takes no `revision`, so the pin is honoured by
-        # loading a local snapshot of that commit (huggingface_hub ships with
-        # model2vec).
-        from huggingface_hub import snapshot_download
+    try:
+        if revision:
+            # `from_pretrained` takes no `revision`, so the pin is honoured by
+            # loading a local snapshot of that commit (huggingface_hub ships with
+            # model2vec).
+            from huggingface_hub import snapshot_download
 
-        local = snapshot_download(repo_id=repo_id, revision=revision)
-        model = StaticModel.from_pretrained(local)
-    else:
-        model = StaticModel.from_pretrained(repo_id)
+            local = snapshot_download(repo_id=repo_id, revision=revision)
+            model = StaticModel.from_pretrained(local)
+        else:
+            model = StaticModel.from_pretrained(repo_id)
+    except Exception as exc:  # offline, misspelled name, corrupt download
+        raise _model_error(f"could not load embedding model {spec}", exc) from exc
     return _StaticEmbedder(model, f"{STATIC_ID_PREFIX}{spec}")
 
 

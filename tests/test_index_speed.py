@@ -269,3 +269,16 @@ def test_the_cache_reads_as_sqlite_with_every_table(cached):
     finally:
         con.close()
     assert tables == {"nodes", "edges", "chunks", "idents", "postings", "lengths", "meta"}
+
+
+@pytest.mark.parametrize("data", [b"", b"5\n", b"{}\n", b"cut"])
+def test_damaged_postings_are_recomputed_not_read_as_no_matches(out, data):
+    want = Index(out).score("lock")
+    p = artifact_path(out, "bm25.jsonl")
+    if data == b"cut":  # truncated at a line boundary: still valid JSON lines
+        lines = p.read_bytes().splitlines(keepends=True)
+        data = b"".join(lines[: len(lines) // 2])
+    p.write_bytes(data)
+    ids = [c["id"] for c in Index(out).chunks]
+    assert read_bm25(out, ids) is None
+    assert want and Index(out).score("lock") == want

@@ -10,6 +10,7 @@ import shutil
 
 import pytest
 
+from repo2graph import imports, runner_config
 from repo2graph.cli import main
 from repo2graph.graphdiff import find_affected_tests
 from repo2graph.query import Index
@@ -794,6 +795,31 @@ def test_an_uncalled_go_function_value_marks_the_selection_incomplete(tmp_path):
     idx = _build(tmp_path, "v1", files)
     res = find_affected_tests(Index(idx), modified_spans={"core.go": [(4, 4)]})
     assert res["truncated"] is True and "handleAlpha" in res["incomplete_reason"], res
+
+
+@pytest.mark.parametrize(
+    ("edited", "flagged"),
+    [(4, True), (10, True), (15, False)],
+    ids=["display", "generic-bound", "inherent"],
+)
+def test_an_uncalled_rust_trait_method_marks_the_selection_incomplete(tmp_path, edited, flagged):
+    files = {
+        "Cargo.toml": '[package]\nname = "tm"\nversion = "0.1.0"\n',
+        "src/lib.rs": (
+            "pub struct Tag;\nimpl std::fmt::Display for Tag {\n"
+            "    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {\n"
+            '        write!(f, "tag")\n    }\n}\n'
+            "impl<F: for<'a> Fn(&'a str)> outside::Visitor<F> for Tag {\n"
+            "    type Value = u8;\n"
+            "    fn expecting(&self) -> u8 {\n        1\n    }\n}\n"
+            "impl Tag {\n    pub fn size(&self) -> u8 {\n        2\n    }\n}\n"
+        ),
+        "tests/tag.rs": '#[test]\nfn t() {\n    assert_eq!(format!("{}", tm::Tag), "tag");\n}\n',
+    }
+    idx = _build(tmp_path, "v1", files)
+    res = find_affected_tests(Index(idx), modified_spans={"src/lib.rs": [(edited, edited)]})
+    assert ("trait method" in (res.get("incomplete_reason") or "")) is flagged, res
+    assert res["truncated"] or res["affected_tests"] or not flagged
 
 
 def test_every_conditional_export_target_is_a_dependency(tmp_path):
@@ -3079,3 +3105,18 @@ def test_a_module_loaded_by_name_through_importlib_reaches_the_loader_tests(tmp_
         repo_path=tmp_path / "v1" / "repo",
     )
     assert "tests/test_loader.py" in res["affected_tests"], res
+
+
+@pytest.mark.parametrize("depth", [1500, 3000])  # past the walkers' limit, then json's
+def test_deeply_nested_config_json_does_not_crash(tmp_path, depth):
+    nest = "[" * depth + "]" * depth
+    (tmp_path / "package.json").write_text(f'{{"jest": {nest}, "exports": {nest}}}', "utf-8")
+    (tmp_path / "tsconfig.json").write_text(nest, "utf-8")
+
+    assert isinstance(imports.repo_context(tmp_path), dict)
+    jest = runner_config._load_json(tmp_path, "package.json").get("jest")
+    assert list(runner_config._strings(jest)) == []
+    config = runner_config._JsConfig("package.json", tmp_path)
+    assert config.values("rootDir")[0] == []
+    for _, data in imports.package_manifests(tmp_path, ["package.json"]):
+        assert imports._entry_targets("", data["exports"]) == []

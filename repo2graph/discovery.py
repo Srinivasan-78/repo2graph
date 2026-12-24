@@ -12,6 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from . import safeio
 from .events import diagnostic
 from .integrity import run_git
 from .parse import (
@@ -30,19 +31,33 @@ if TYPE_CHECKING:
 def _is_index_dir(d: Path) -> bool:
     """True when `d` is a repo2graph output directory (any build, any -o)."""
     manifest = d / "agent" / "manifest.json"
-    nodes = d / "agent" / "nodes.jsonl"
     try:
-        # A valid index has both manifest.json and nodes.jsonl.
-        # Requiring nodes.jsonl stops a planted agent/manifest.json from dropping subtrees (W20).
-        if not manifest.is_file() or not nodes.is_file() or manifest.stat().st_size > 5_000_000:
+        # A valid index has manifest.json plus nodes.jsonl, or chunks.jsonl when built without jsonl.
+        # Requiring a companion file stops a planted agent/manifest.json from dropping subtrees (W20).
+        has_data = any((d / "agent" / name).is_file() for name in ("nodes.jsonl", "chunks.jsonl"))
+        if not manifest.is_file() or not has_data or manifest.stat().st_size > 5_000_000:
             return False
-        import json
 
-        with open(manifest, encoding="utf8", errors="replace") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError):
+        data = safeio.loads(safeio.read_text(manifest) or "")
+    except (OSError, ValueError, RecursionError):
         return False
     return isinstance(data, dict) and str(data.get("format", "")).startswith(INDEX_MARKER_FORMAT)
+
+
+def _index_owned(rest: Sequence[str]) -> bool:
+    """Whether `rest`, a path below an index directory, is a file a build writes there.
+
+    Anything else beside a marker (planted, or an index copied into a source folder)
+    is the user's file, and is indexed.
+    """
+    from .export import _SECTION_EXTRAS, SECTIONS
+
+    name = rest[-1]
+    if len(rest) == 1:
+        return name in ("local.json", ".gitignore", "index.json") or name.startswith("graph.sqlite")
+    if len(rest) != 2 or rest[0] not in ("agent", "human"):
+        return False
+    return name in SECTIONS or name in _SECTION_EXTRAS or name.endswith(".tmp")
 
 
 def _output_rel_prefix(root: Path, config: BuildConfig) -> tuple[str, ...] | None:
@@ -61,7 +76,6 @@ def _git_files(root: Path) -> list[Path] | None:
     out = run_git(
         root,
         ["ls-files", "-z", "-co", "--exclude-standard"],
-        timeout=60,
         allow_empty=True,
         strip=False,
     )
@@ -79,16 +93,17 @@ def _walk_files(
     unlisted: list[OSError] = []
     files = []
     pruned = 0
-    for dirpath, dirnames, filenames in os.walk(root, onerror=unlisted.append):
+    for dirpath, dirnames, filenames in _walk(os.fspath(root), unlisted):
         dirpath_p = Path(dirpath)
         pruned += sum(1 for d in dirnames if d in skip_set and not d.startswith("."))
         # Exclude skip_dirs and submodules (.git inside subdirectories) so walk matches git discovery (W14).
         # os.path.exists, not Path.exists: before 3.14 the latter raises on a directory
-        # that cannot be searched, where the walk should count it via `onerror` instead.
+        # that cannot be searched, where the walk should count it as unlisted instead.
         dirnames[:] = [
             d
             for d in dirnames
             if d not in skip_set
+            and not os.path.islink(os.path.join(dirpath, d))
             and not _is_dir_link(os.path.join(dirpath, d))
             and not os.path.exists(os.path.join(dirpath, d, ".git"))
             and not os.path.exists(os.path.join(dirpath, d, "pyvenv.cfg"))
@@ -103,14 +118,37 @@ def _walk_files(
     return files
 
 
+def _walk(top: str, unlisted: list[OSError]) -> Iterator[tuple[str, list[str], list[str]]]:
+    """Top-down `os.walk`, on a stack of its own: before 3.12 `os.walk` recurses per
+    level and a tree 1000 deep raised RecursionError. The caller prunes `dirnames`."""
+    stack = [top]
+    while stack:
+        dirpath = stack.pop()
+        dirnames: list[str] = []
+        filenames: list[str] = []
+        try:
+            with os.scandir(dirpath) as entries:
+                for entry in entries:
+                    try:
+                        is_dir = entry.is_dir()
+                    except OSError:
+                        is_dir = False
+                    (dirnames if is_dir else filenames).append(entry.name)
+        except OSError as exc:
+            unlisted.append(exc)
+            continue
+        yield dirpath, dirnames, filenames
+        stack.extend(os.path.join(dirpath, d) for d in reversed(dirnames))
+
+
 def _is_dir_link(path: str) -> bool:
-    """A Windows junction or directory symlink, which the Rust walker never enters.
+    """A Windows junction or directory symlink, which the walk never enters.
 
     os.walk(followlinks=False) skips symlinks but descends junctions, so a
-    junction loop never ends. Rust's `is_symlink` is the name-surrogate bit.
+    junction loop never ends. 0x20000000 is the name-surrogate bit.
     """
     if os.name != "nt":
-        return False  # os.walk already stays out of symlinked directories
+        return False  # the walk already stays out of symlinked directories
     try:
         return bool(getattr(os.lstat(path), "st_reparse_tag", 0) & 0x20000000)
     except OSError:
@@ -264,7 +302,6 @@ def _count_gitignored(root: Path) -> int:
         root,
         # `--directory`: one entry per ignored directory, not per file in it.
         ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"],
-        timeout=60,
         allow_empty=True,
         strip=False,
     )
@@ -350,13 +387,15 @@ def _should_keep_candidate(
             key = "skipped_dotfile" if skip_part.startswith(".") else "skipped_vendor"
             stats[key] += 1
         return False, False
+    # A build's own lock and half-swapped output: not counted, nothing of the user's is missed.
     if abspath.name.startswith(".") and abspath.name.endswith(".r2glock"):
-        if stats is not None:
-            stats["skipped_dotfile"] += 1
         return False, False
     if any(_SWAP_DIR_RE.match(part) for part in rel.parts[:-1]):
-        if stats is not None:
-            stats["skipped_dotfile"] += 1
+        return False, False
+    # Before the secret test: that test counts files, and a file the include never selected is not one.
+    if include_globs and not matches_any(rp, include_globs):
+        return False, False
+    if exclude_globs and matches_any(rp, exclude_globs):
         return False, False
     if not config.include_secrets:
         from .security import _is_secret_path
@@ -374,10 +413,6 @@ def _should_keep_candidate(
                 ):
                     secret_src = True
             return False, secret_src
-    if include_globs and not matches_any(rp, include_globs):
-        return False, False
-    if exclude_globs and matches_any(rp, exclude_globs):
-        return False, False
     return True, False
 
 
@@ -476,16 +511,30 @@ def _say_nothing(message: str) -> None:
 def _drop_linked_out(
     candidates: list[tuple[str, Path]], root: Path, stats: dict[str, Any] | None
 ) -> list[tuple[str, Path]]:
-    """`candidates` without those reached through a directory link out of `root`."""
+    """`candidates` without those reached through a directory link: one out of `root`
+    leaks, and one back into it lists the same files again (a junction loop, many times)."""
     real_root = Path(os.path.realpath(root))
     inside: dict[Path, bool] = {}
+    linked: dict[Path, bool] = {root: False}
+
+    def _linked(folder: Path) -> bool:
+        pending = []
+        while folder not in linked:  # a loop, not recursion: a tree can be 1000 deep
+            pending.append(folder)
+            folder = folder.parent
+        hit = linked[folder]
+        for below in reversed(pending):
+            hit = linked[below] = hit or _is_dir_link(str(below))
+        return hit
+
     kept = []
     for rp, abspath in candidates:
         parent = abspath.parent
         if parent not in inside:
             inside[parent] = Path(os.path.realpath(parent)).is_relative_to(real_root)
         if inside[parent]:
-            kept.append((rp, abspath))
+            if not _linked(parent):  # as the walk, which never enters one
+                kept.append((rp, abspath))
         elif stats is not None:
             stats["skipped_outside"] = stats.get("skipped_outside", 0) + 1
     return kept
@@ -543,7 +592,7 @@ def discover(
             hit = index_dir_cache.get(prefix)
             if hit is None:
                 hit = index_dir_cache[prefix] = _is_index_dir(root.joinpath(*prefix))
-            if hit:
+            if hit and _index_owned(parts[i:]):
                 return True
         return False
 
@@ -637,8 +686,7 @@ def _git_ignores(root_path: Path, target_path: Path) -> bool:
     if not (root_path / ".git").exists():
         return False
     return (
-        run_git(root_path, ["check-ignore", "-q", str(target_path)], timeout=5, allow_empty=True)
-        is not None
+        run_git(root_path, ["check-ignore", "-q", str(target_path)], allow_empty=True) is not None
     )
 
 

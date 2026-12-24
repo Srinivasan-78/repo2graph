@@ -113,15 +113,15 @@ repo2graph build /path/to/project -o .r2g --git-history 200
 | Flag | Default | What it does |
 | --- | --- | --- |
 | `-o`, `--out` | `.r2g` | Where the map is written. |
-| `--formats` | `jsonl,overview,html` | Which artifacts to write. Add `graphml` (Gephi, yEd, NetworkX) or `cypher` (Neo4j, Memgraph) to export the graph; they are the largest files, often half of the index. |
+| `--formats` | `jsonl,overview,html` | Which artifacts to write. Add `graphml` (Gephi, yEd, NetworkX) or `cypher` (Neo4j, Memgraph) to export the graph; they are the largest files, often half of the index. Building into an existing index without `jsonl` is refused (it would delete `nodes.jsonl` and `edges.jsonl`) unless `--force`. |
 | `--include` | none | Glob(s) to keep, e.g. `'**/*.py'`. |
 | `--exclude` | none | Glob(s) to skip, e.g. `'**/test/**'`. Patterns are globs, not gitignore rules: a trailing slash is stripped and a pattern with no `/` left matches a *file name* at any depth, so `--exclude tests/` matches only a file literally named `tests` and still indexes the directory. Spell a directory as `dir/**` (or use `--exclude-dir NAME`). |
 | `--parse-policy` | `best-effort` | AST error handling policy: `best-effort` (log and continue), `warn` (emit stderr warnings), `strict` (fail build on syntax error). |
-| `--parse-timeout` | `10` | Wall-clock budget, in seconds, for one file's parse. A file over it keeps its file node but gets no symbols, is counted as `skipped_parse_timeout` in `stats.json`, and is named in a stderr warning (`--parse-policy strict` fails the build instead). Enforced by killing the parse worker, so it holds even though tree-sitter cannot be interrupted; Linux workers also have their address space capped, and a file that exhausts it or crashes the parser is counted as `skipped_parse_crash`. `0` turns the budget off, and with it a serial build's worker: every file then parses in-process. Deliberately not a `.repo2graph.toml` key: the repository being indexed must not be able to lift it. |
+| `--parse-timeout` | `10` | CPU-time budget, in seconds, for one file's parse, so that a loaded machine drops no more files than an idle one; a parse stuck without using the CPU is stopped after 30 times the budget on the clock (at least 60 s). A file over it keeps its file node but gets no symbols, is counted as `skipped_parse_timeout` in `stats.json`, and is named in a stderr warning (`--parse-policy strict` fails the build instead). Enforced by killing the parse worker, so it holds even though tree-sitter cannot be interrupted; Linux workers also have their address space capped, and a file that exhausts it or crashes the parser is counted as `skipped_parse_crash`. `0` turns the budget off, and with it a serial build's worker: every file then parses in-process. Deliberately not a `.repo2graph.toml` key: the repository being indexed must not be able to lift it. |
 | `--git-history` | `0` | Commits to read for `CO_CHANGE` arrows. Capped at 5000. Not remembered between builds: rebuilding an index that had `CO_CHANGE` edges without it (`--incremental` included) drops them, and says so on stderr. Set `git-history` in the [config file](#config-file) to make it stick. The MCP server's auto-built index reads 200 commits unless the config file says otherwise. |
 | `--git-authors` | off | With `--git-history`, record on each file node who changed it in those commits: `authors: [{"name", "commits"}]`, at most five, most commits first. Display names after `.mailmap`, never email addresses. Off by default because the index is often committed or uploaded, and names are personal data. |
 | `--reference-edges` | off | Also record `READS`/`WRITES` of module-level variables and class fields and `REFERENCES` to types named in annotations, for Python and JS/TS. Module- and class-level assignments become `variable`/`constant`/`field` symbols. Precision limits: docs/architecture.md, *Reference edges*. Also `reference-edges = true` in `.repo2graph.toml`. |
-| `--framework-edges` | off | Also record `ROUTES_TO` from each decorator-declared HTTP route to its handler, `INJECTS` for FastAPI `Depends`/`Security`, and `MODELS` between ORM models, for Python and JS/TS, and `USES_FIXTURE` from a pytest test or fixture to the fixtures it receives. Adds a `route` node per endpoint, named `<METHOD> <path>` with the controller's mount prefix joined on. Decorator-declared routing only (FastAPI, Flask, Starlette, Sanic, NestJS) -- a route registered by a call, like Express `app.get("/x", handler)` or Django `urlpatterns`, gets no edge. Limits: docs/architecture.md, *Framework edges*. Also `framework-edges = true` in `.repo2graph.toml`. |
+| `--framework-edges` | off | Also record `ROUTES_TO` from each decorator-declared HTTP route and Django `urlpatterns` entry to its handler, `INJECTS` for FastAPI `Depends`/`Security`, and `MODELS` between ORM models, for Python and JS/TS, and `USES_FIXTURE` from a pytest test or fixture to the fixtures it receives. Adds a `route` node per endpoint, named `<METHOD> <path>` with the controller's mount prefix joined on. Read from decorators (FastAPI, Flask, Starlette, Sanic, NestJS) and from Django `urlpatterns` (method `ANY`); a route registered by a call, like Express `app.get("/x", handler)`, gets no edge. Limits: docs/architecture.md, *Framework edges*. Also `framework-edges = true` in `.repo2graph.toml`. |
 | `--scip` | unset | Path to a [SCIP](https://github.com/sourcegraph/scip) index (e.g. from `scip-python index` run at the repository root). For the files it covers, each call site and base class it names gets an exact `CALLS`/`INHERITS` edge (`method`/`resolution_kind` `scip`, confidence 1.0) or a `CALLS_EXTERNAL` edge; call sites it does not name, and files it does not cover, keep their name-resolved edges. `stats.json` then reports coverage (`scip_documents`, `scip_files_covered`, `scip_call_sites_resolved`, `scip_call_sites_heuristic`, `scip_calls_ambiguous`, ...). A missing, oversized (over 256 MiB) or malformed index is a warning plus a `scip_index_rejected` event on stderr and `scip_error` in `stats.json`, never a failed build. Never auto-detected: an `index.scip` shipped in a repository is ignored unless asked for. Also `scip = "index.scip"` in the config file (relative to, and confined to, the repository; `build` only — `rag <source-dir>` and the MCP auto-build never read an index). Regenerate the index when the code changes: a stale one only falls back to name resolution where a name no longer sits on the line it recorded. Details: docs/architecture.md, *Exact resolution from SCIP*. |
 | `--cochange-min` | `3` | Minimum co-edits across git history required to emit a `CO_CHANGE` edge. |
 | `--max-files` | `0` (all) | Stop after N files, for very large projects. Source files are kept before docs and config, each in path order. |
@@ -151,7 +151,7 @@ repo2graph build /path/to/project -o .r2g --git-history 200
 | `--secret-keyword` | none | Custom substring keyword for secret file matching (repeatable). |
 | `--secret-dir` | none | Custom directory name for secret directory matching (repeatable). |
 | `--allow-symlink-out` | off | Allow `-o` to point through a symbolic link. Off by default to prevent accidental writes outside the repo tree. |
-| `--force` | off | Allow replacing an existing directory that was not created by repo2graph, or an index built from a different source tree. The directory is replaced whole: every file in it is deleted, not only repo2graph's. Without this flag, build refuses to write into any non-empty directory that does not contain a recognised index, and refuses `-o` pointing at another project's index (its recorded source root still exists and is not this one). A `.git` directory, or anything inside one (a linked worktree's `.git/worktrees/<name>` too), is refused even with `--force`. |
+| `--force` | off | Allow replacing an existing directory that was not created by repo2graph, or an index built from a different source tree. The directory is replaced whole: every file in it is deleted, not only repo2graph's. Without this flag, build refuses to write into any non-empty directory that does not contain a recognised index, and refuses `-o` pointing at another project's index (its recorded source root still exists and is not this one). Your home directory, a parent of it, and a directory containing a `.git` are refused too. A `.git` directory, or anything inside one (a linked worktree's `.git/worktrees/<name>` too), is refused even with `--force`. |
 | `--lock-timeout` | `60` | Seconds to wait for the per-output-directory build lock before failing. Increase this when several CI jobs share the same network-mounted output path. A lock file that cannot be created at all fails immediately instead of waiting out the timeout — a read-only mount, a full disk or a missing parent directory does not clear by itself. The exception is Windows, where a permission error is also what a transient sharing violation raises while OneDrive, an antivirus scanner or the search indexer holds a new index's files open; there it keeps retrying for the full timeout and reports the permission error only once that is spent. |
 | `--debug` | off | Enable debug mode: re-raise unexpected internal errors instead of swallowing them (also controlled via `REPO2GRAPH_DEBUG=1`). |
 
@@ -196,9 +196,11 @@ default `--limit-policy warn`, every cut is recorded in `stats.json`.
 Every build writes `agent/parse.cache.json`: each file's sha256 alongside the
 symbols and imports parsed out of it. With `--incremental`, the next build into
 the same `--out` re-reads every file but only *re-parses* the ones whose hash or
-language changed. The first incremental build after a full one rewrites the index (it has to record
-what it saw). A later incremental build with nothing changed keeps the index as it is
-and reports `"unchanged": true`.
+language changed. An incremental build with nothing changed, including the first one after a
+full build with the same flags, keeps the index as it is and reports `"unchanged": true`.
+Some builds are always redone, because their result can differ with nothing changed: those with
+`--git-history`, `--max-build-seconds`, `--max-memory-mb`, `--include-secrets`,
+`--parse-policy warn`, or a secret policy other than redacting or excluding.
 
 The result is byte-for-byte identical to a full rebuild, and that is a property
 of the design rather than a hope. A file's symbol table depends on its own bytes
@@ -400,7 +402,7 @@ repo2graph rag psf/requests "how are redirects followed"    # download, index, a
 | `--store` | automatic | How the index is read. By default `query` and `rag` use `<index>/graph.sqlite` when it is current, reading only what the question needs, and otherwise load the whole index. `build` and `github` save that cache for larger indexes (not in CI). `sqlite` always uses it, building it on first use; `memory` never does. All three give byte-identical output. The database is a local cache: never published with the index, rebuilt when the artifacts change, and safe to delete. |
 | `--no-expand` | off | Text search only, no arrow walking. |
 | `--expansion` | `rag-default` | Which arrows to walk. `navigation`: calls and imports, both ways. `impact-analysis`: callers, importers, subclasses and co-changed files (co-change links files, so use `--hops 2` or more from a function). `strict`: only edges the resolver was certain of, never git history. `rag-default` is the behaviour with no flag. |
-| `--edge-type` | preset's | Walk only this edge type (`CALLS`, `IMPORTS`, `INHERITS`, `DEFINES`, `CO_CHANGE`, `TESTS`). Repeatable; overrides the preset's types. Each neighbour's `why` says which edge admitted it. |
+| `--edge-type` | preset's | Walk only this edge type: `CALLS`, `CALLS_EXTERNAL`, `CONTAINS`, `DEFINES`, `IMPORTS`, `INHERITS`, `CO_CHANGE`, `TESTS`, or, on an index built with them, `READS`, `WRITES`, `REFERENCES`, `ROUTES_TO`, `INJECTS`, `MODELS`, `USES_FIXTURE`. Repeatable; overrides the preset's types. Each neighbour's `why` says which edge admitted it. |
 | `--format` | `markdown` | `markdown` for the pack, `json` for the pack plus its parts. |
 | `--answer` | off | Send the pack to an LLM and stream the answer. [See the warning](#answer-sends-your-code-elsewhere). |
 | `--model` | provider default | Override the best-effort default model, only with `--answer`. |
@@ -596,6 +598,8 @@ is the whole configuration surface.
 | `NEO4J_USER` / `NEO4J_PASSWORD` | `neo4j` / unset | Credentials for `build --neo4j-uri`. |
 | `REPO2GRAPH_MCP_AUTH_TOKEN` | unset | Bearer token for the MCP SSE transport, equivalent to `--auth-token`. See [docs/mcp.md](mcp.md). |
 | `REPO2GRAPH_ALLOW_INSECURE_OLLAMA` | unset | **A security control, not a convenience.** The guard on `OLLAMA_HOST` refuses cloud instance-metadata, link-local, multicast, unspecified and reserved addresses; loopback and private-range (LAN) hosts are allowed without it. `1` lifts the refusal, allowing `rag --answer` to post your code pack to one of those blocked addresses. Set it only when such a host is genuinely your own Ollama server. Leaving it unset is what keeps a crafted `OLLAMA_HOST` from turning `--answer` into a request against your internal network. |
+| `GITHUB_STEP_SUMMARY` | unset | File `diff --github-step-summary` appends its card to; set by GitHub Actions. |
+| `CI` | unset | When set, `build` and `github` do not save the `graph.sqlite` query cache. |
 | `OLLAMA_HOST` | unset | Where `rag --answer --provider ollama` sends the pack; it is that provider's required credential slot, so there is no default. Must be an `http(s)` URL or `host:port` (a schemeless `127.0.0.1:11434` is accepted and gets `http://`). Plain HTTP to a non-loopback host warns: the code and the answer cross the network unencrypted. |
 | `GITHUB_SERVER_URL` | `https://github.com` | The GitHub host `repo2graph github` and GitHub-spec targets clone from, for GitHub Enterprise. Also scopes which host the token header is attached to, so a token is not sent to github.com when you are pointed at an Enterprise server. |
 | `GITHUB_TOKEN` / `GH_TOKEN` | unset | Credentials for cloning a private repository. Passed to git through `GIT_CONFIG_*` for the configured server only, never written to disk. |
@@ -665,7 +669,9 @@ LLM provider over HTTPS, and streams the grounded answer back to stdout.
 - **Every request is bounded.** 30 s to connect, 300 s between bytes, 600 s and
   8 MiB for the whole stream, 200,000 characters of answer text. A bound that cuts
   an answer short says so on stderr and makes `rag` exit with status 3, so a
-  script cannot mistake a partial answer for a whole one. Provider error bodies
+  script cannot mistake a partial answer for a whole one. The same holds when the
+  provider stops at its own length limit or a filter, sends an error part-way,
+  or the stream ends without saying the answer is finished. Provider error bodies
   are echoed with the key and anything secret-shaped redacted.
 - **Zero SDKs.** All four providers are spoken to with the standard library's
   `urllib`. Nothing extra to install, and nothing extra with an opinion about your
@@ -756,7 +762,7 @@ Example JSON output:
 | `--base-commit COMMIT` | none | Git base commit or ref (e.g. `origin/main`, `HEAD~1`) to diff against |
 | `--pr-mode` | off | Enable PR blast-radius and affected-test analysis mode |
 | `--affected-tests` | off | Output the minimal covering set of test files for the diff |
-| `--affected-tests-max-hops N` | `4` | Reverse-call hops to walk. If the walk is still expanding at the limit the result is marked incomplete rather than returned as if it were whole |
+| `--affected-tests-max-hops N` | `100` | Reverse-call hops to walk. If the walk is still expanding at the limit the result is marked incomplete rather than returned as if it were whole |
 | `--affected-tests-min-confidence F` | `0.0` | Drop `CALLS` edges below this confidence. `0.0` keeps every edge, which is the safe default; raising it narrows the run but can miss a test reached only through an ambiguous call |
 | `--affected-tests-follow-shadowed-builtins` | off | Keep `CALLS` edges into a symbol that shadows a builtin. Off because the call almost always went to the builtin, and following them selects every test that calls e.g. `len()`; turn it on if your code really does define and call its own. Skipped edges are counted in `shadowed_builtin_skipped` and mark the result incomplete, so you can tell when this would have mattered |
 | `--github-step-summary` | off | Append an executive blast-radius card to `$GITHUB_STEP_SUMMARY` |
@@ -783,7 +789,9 @@ you are parsing. Treat `truncated` as "run the full suite" — the subset is a
 speed-up, not a correctness boundary.
 
 Besides the hop limit, `truncated` is set (with a reason in `incomplete_reason`,
-reasons joined by `; `) when:
+reasons joined by `; `) in cases such as these (the list is not exhaustive; custom jest/vitest
+test patterns, module-level values holding an edited function, Rust in-source tests and
+deleted definitions carry their own reasons too):
 
 - **The index is older than the working tree** (`--base-commit`): changed lines are matched to
   the index's symbols, so an added function lies outside every one of them. A warning on stderr
@@ -802,17 +810,31 @@ reasons joined by `; `) when:
 - **Two indexes are compared and either lacks `index.state.json`.** With
   `FROM`/`TO`, a body-only edit (`x + 1` to `x + 2`) changes no node or edge;
   it is found by comparing the per-file sha256 each build records there.
+- **Runner config the graph cannot follow.** A `pytest_plugins` value that is not a literal,
+  a jest/vitest setup file that cannot be read, or a jest `modulePaths` / `moduleDirectories` /
+  `roots` or vite `resolve.alias` with an import left unresolved. Where the config says which
+  tests are affected they are selected: all tests in scope of a changed `pytest_plugins` / `-p`
+  module or setup file (never the setup file itself), and `--doctest-glob` documents importing
+  a changed module.
+  Any other repo file a runner config references (jest/vitest/vite, Playwright, Cypress, mocha,
+  karma, `angular.json` test options, `package.json` test scripts, PHPUnit `bootstrap`,
+  `DJANGO_SETTINGS_MODULE`, CRA `src/setupTests.*`, Angular `src/test.ts`) selects every test under
+  that config's folder when it changes or imports a change. PHPUnit `suffix`, mocha `spec` and
+  Playwright `testMatch` patterns are applied (flagged when one cannot be), and a unittest
+  `load_tests` that reaches the change is flagged.
+- **A build left files out.** With `FROM`/`TO`, neither index hashed a skipped file (binary,
+  vendor, secret, dotfile, over the size limit, or cut by `--include`/`--exclude`), so an edit
+  to one cannot be seen. In both modes, test files cut by those filters are reported.
 
 A change outside every symbol (a constant, an import) is a change to the whole
 module: every symbol in the file is treated as changed, and so is every symbol of
 the non-test files that import it (through re-exporting `__init__.py` / `index.js`
 files). JS/TS tests that load code with CommonJS `require('./x')` are linked to
-it like an `import`, and so is an import through a `paths` alias (`@/lib/x`) in the
-repository's root `tsconfig.json` or `jsconfig.json`. Only that root file is read: an alias
-defined by `extends` or by a package's own config in a monorepo stays unresolved, and a test
-reaching code only through one is missed without a warning, so gate such a repository on the
-full suite. An index of a subdirectory of the git repository reads the
-diff relative to that subdirectory. A reached `conftest.py` hook or helper (not a
+it like an `import`, and so is an import through a `paths` alias (`@/lib/x`) of the importing
+package's `tsconfig.json` or `jsconfig.json`, or the repository's root one, read through its
+`extends` and `references` chain and an Nx `tsconfig.base.json`. An alias still left unresolved is
+matched by path suffix, and the selection is flagged incomplete. An index of a subdirectory of the
+git repository reads the diff relative to that subdirectory. A reached `conftest.py` hook or helper (not a
 fixture) sets `truncated`: it can apply to every test under its directory.
 
 A call with more candidates than `--max-call-candidates` keeps edges to only
@@ -982,8 +1004,10 @@ the single rule that decided it — not a trace of every rule that was checked.
 `<path>` is relative to `-r`/`--repo` (default: the current directory) or
 absolute; `--include`/`--exclude` are each repeatable, one glob per occurrence.
 `-o`/`--out` (default `.r2g`, resolved exactly as `build`'s) names the output
-directory a build would write to: discovery never indexes it, nor any directory
-holding a repo2graph `agent/manifest.json` (an earlier build's index), and
+directory a build would write to: discovery never indexes it, nor the files a build
+writes into any directory holding a repo2graph `agent/manifest.json` next to its
+`nodes.jsonl` or `chunks.jsonl` (an earlier build's index; other files there are
+indexed), and
 `explain-path` reports those as `output_dir` / `index_dir` at step 2 — so
 `explain-path .r2g/agent/nodes.jsonl` says EXCLUDED, as the build behaves. It
 never opens the index, so it does not know the flags the build was run with:
@@ -1179,7 +1203,7 @@ the step.
 | `ref` | `""` | Branch or tag to map, used with `repo`. Blank means the default branch. |
 | `out` | `.r2g` | Where the map is written. |
 | `formats` | `jsonl,overview,html` | Which files to write. Add `graphml` or `cypher` to export the graph to Gephi or Neo4j. |
-| `git-history` | `0` | Commits to read for `CO_CHANGE` arrows. `0` skips it. Needs `fetch-depth: 0`. |
+| `git-history` | `""` | Commits to read for `CO_CHANGE` arrows. `0` skips it. Blank takes `git-history` from the [config file](#config-file), else `0`. Needs `fetch-depth: 0`. |
 | `include` | `""` | Space-separated globs to keep, e.g. `"src/**"`. |
 | `exclude` | `""` | Space-separated globs to skip, e.g. `"**/test/** vendor/**"`. |
 | `query` | `""` | Also pack a cited GraphRAG context for this question. Blank skips it. |
@@ -1199,10 +1223,10 @@ the step.
 | `token` | `""` | Token that can read `repo` when the target is private. Note: cross-repo indexing stores the target repository's graph and chunk excerpts in the caller's workflow artifacts. |
 | `version` | `""` | pip spec to install repo2graph from, e.g. `repo2graph==5.3.0`. Blank installs the action checkout you pinned with `uses:`, which is what every run did before. |
 | `include-secrets` | `false` | Set to `true` to index secret/credential files. By default, sensitive files (.env, keys, certs) are excluded. |
-| `secret-policy` | `redact-match` | Policy for inline content secrets: `redact-match`, `exclude-file`, `warn-only`, `off`. |
-| `incremental` | `false` | Set to `true` to enable incremental graph builds using the parse cache. |
+| `secret-policy` | `""` | Policy for inline content secrets: `redact-match`, `exclude-file`, `warn-only`, `off`. Blank means `redact-match`: a [config file](#config-file) cannot weaken it, only tighten it to `exclude-file`. With `repo`, blank is always `redact-match`. |
+| `incremental` | `false` | Set to `true` to enable incremental graph builds using the parse cache. Ignored, with a notice, when `repo` is set. |
 | `parse-policy` | `best-effort` | Policy for AST parse errors: `best-effort`, `warn`, `strict`. |
-| `max-call-candidates` | `5` | Maximum call edge candidates to retain per ambiguous call site. |
+| `max-call-candidates` | `""` | Maximum call edge candidates to retain per ambiguous call site. Blank takes `max-call-candidates` from the [config file](#config-file), else `5`. |
 | `max-chunks` | `""` | Maximum chunks to build (`0` or blank = no limit). |
 | `max-nodes` | `""` | Maximum graph nodes to retain (`0` or blank = no limit). |
 | `max-total-bytes` | `""` | Maximum total source bytes to index (`0` or blank = no limit). |
@@ -1212,6 +1236,11 @@ the step.
 | `secret-dirs` | `""` | Additional directory names to exclude as secret path (space- or newline-separated). |
 | `pr-summary` | `true` | On a `pull_request` run, add the changed symbols, their callers and the tests that reach them to the job summary. |
 | `smoke-check` | `true` | Fail build if discovery is not `git` or symbol count is 0 (`true` or `false`). |
+
+An input you set is passed to the CLI even when it is the default, so it beats the
+[config file](#config-file). A blank one leaves the config file, then the CLI default, in
+charge, except `secret-policy` (above). `limit-policy` and `parse-policy` have no config-file
+key and are always passed.
 
 ### Pinning the package instead of the checkout
 

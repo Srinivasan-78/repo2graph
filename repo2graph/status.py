@@ -22,6 +22,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from . import safeio
+from .events import shell_arg
 from .export import LOCAL_FILE, SECTIONS, atomic_write
 from .export import path as artifact_path
 from .integrity import (
@@ -101,10 +103,23 @@ def _git_head(repo: Path) -> str | None:
 
 def _read_json(path: Path) -> dict[str, Any]:
     try:
-        data = json.loads(Path(path).read_text(encoding="utf8", errors="replace"))
+        data = safeio.loads(safeio.read_regular(path).decode("utf8", "replace"))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def _parse_cache_format(path: Path) -> int | None:
+    """The `cache_format` of a parse cache, or None when there is none to read."""
+    try:
+        if not path.is_file():
+            return None
+        with open(path, "rb") as fh:
+            head = fh.read(256)  # written with sorted keys, so it comes first
+    except OSError:
+        return None
+    found = re.match(rb'\s*\{\s*"cache_format"\s*:\s*(\d{1,9})\b', head)
+    return int(found[1]) if found else None
 
 
 def _index_root_of(agent_dir: Path) -> Path:
@@ -141,7 +156,7 @@ def stored_remote_source(agent_dir: Path) -> str | None:
 def remote_refresh_command(remote: str, out: Path | str) -> str:
     """The command that rebuilds a remote index: `github owner/repo`, never `build <cwd>`."""
     spec = remote.split(":", 1)[-1].rsplit("@", 1)[0]
-    return f"repo2graph github {spec} -o {out}"
+    return f"repo2graph github {spec} -o {shell_arg(out)}"
 
 
 def remote_freshness(remote: str, agent_dir: Path, out: Path | str) -> Freshness:
@@ -205,7 +220,6 @@ def _check_head(fresh: Freshness, repo: Path, idx_dir: Path) -> list[str] | None
             fresh.indexed_commit,
             fresh.head_commit,
         ],
-        timeout=5,
         allow_empty=True,
         strip=False,
     )
@@ -307,7 +321,7 @@ def indexed_files_changed(repo: Path, agent_dir: Path) -> list[str]:
     that cites depend on, without re-discovery, so `query` never loads the parser."""
     state_file = agent_dir / "index.state.json"
     try:
-        state = json.loads(state_file.read_text(encoding="utf8", errors="replace"))
+        state = safeio.loads(safeio.read_regular(state_file).decode("utf8", "replace"))
         recorded: dict[str, str] = dict(state.get("files") or {})
     except (OSError, ValueError, TypeError, AttributeError):
         return []
@@ -400,7 +414,7 @@ def compute_freshness(repo: Path, idx_dir: Path, agent_dir: Path) -> Freshness:
             fresh, "no index.state.json (built by an older version); file-level check skipped"
         )
     try:
-        state = json.loads(state_file.read_text(encoding="utf8", errors="replace"))
+        state = safeio.loads(safeio.read_regular(state_file).decode("utf8", "replace"))
         if not isinstance(state, dict):
             raise ValueError("not a JSON object")
         recorded: dict[str, str] = dict(state.get("files") or {})
@@ -544,10 +558,10 @@ def index_status(out: Path | str, repo: Path | str | None = None) -> dict[str, A
     manifest_file = agent / "manifest.json"
     if not manifest_file.exists():
         raise FileNotFoundError(
-            f"no repo2graph index at {out}: run `repo2graph build <repo> -o {out}` first"
+            f"no repo2graph index at {out}: run `repo2graph build <repo> -o {shell_arg(out)}` first"
         )
 
-    manifest = json.loads(manifest_file.read_text(encoding="utf8", errors="replace"))
+    manifest = safeio.loads(safeio.read_regular(manifest_file).decode("utf8", "replace"))
     if not isinstance(manifest, dict):
         raise ValueError("manifest.json is not a JSON object")
     stats = _read_json(agent / "stats.json")
@@ -558,6 +572,10 @@ def index_status(out: Path | str, repo: Path | str | None = None) -> dict[str, A
     remote = None
     if repo is not None:
         repo_path = Path(repo)
+        if not repo_path.is_dir():  # else every indexed file reads as removed
+            raise NotADirectoryError(
+                f"repository directory does not exist or is not a directory: {repo}"
+            )
     else:
         local_root = stored_source_root(agent)
         remote = None if local_root else stored_remote_source(agent)
@@ -572,7 +590,31 @@ def index_status(out: Path | str, repo: Path | str | None = None) -> dict[str, A
     else:
         fresh = compute_freshness(repo_path, index_root, agent)
 
+    old_format = _parse_cache_format(agent / "parse.cache.json")
+    from .parse import PARSE_CACHE_FORMAT  # late: `query`/`rag` import this module
+    from .query import check_index_format
+
+    try:
+        check_index_format(manifest)
+    except ValueError as exc:
+        fresh.status = "stale"
+        fresh.reasons.append(f"{exc}; rebuild")
+
+    if old_format is not None and old_format != PARSE_CACHE_FORMAT:
+        fresh.status = "stale"
+        fresh.reasons.append(
+            f"built by a different extractor (parse cache format {old_format}, "
+            f"this version writes {PARSE_CACHE_FORMAT}); rebuild"
+        )
+
     skipped = {key: int(stats.get(key) or 0) for key, _label in _SKIP_LABELS if stats.get(key)}
+    from .integrity import verify_artifacts
+
+    try:
+        # Counts above come from stats.json, so a truncated artifact needs its own check.
+        intact = not verify_artifacts(index_root).errors
+    except (OSError, ValueError, RecursionError):
+        intact = False
     gaps = build_gaps(manifest, stats)
 
     return {
@@ -587,6 +629,7 @@ def index_status(out: Path | str, repo: Path | str | None = None) -> dict[str, A
             "size_human": human_bytes(size_bytes),
             "artifact_files": artifact_count,
             "has_vectors": bool(stats.get("has_vectors")),
+            "intact": intact,
             "incomplete": gaps["incomplete"],
             "limits_hit": gaps["limits_hit"],
         },
@@ -705,6 +748,8 @@ def format_status(report: dict[str, Any]) -> str:
     fresh = report["freshness"]
 
     mark = {"current": "[CURRENT]", "stale": "[STALE]", "unknown": "[UNKNOWN]"}[fresh["status"]]
+    doctor = f"[CORRUPT] run `repo2graph doctor {shell_arg(idx['path'])}`"
+    mark = mark if idx.get("intact", True) else doctor
     if idx.get("incomplete"):
         mark += " [INCOMPLETE]"
     lines = [
@@ -801,23 +846,10 @@ def format_status(report: dict[str, Any]) -> str:
             "Refresh it (only re-parses what changed): re-run the command that built it,",
             "with --incremental added. Keep all its flags (filters, limits, --formats):",
             "dropping one silently widens or reshapes the index.",
-            f"  repo2graph build {_shell_arg(src['path'])} -o {_shell_arg(idx['path'])}"
+            f"  repo2graph build {shell_arg(src['path'])} -o {shell_arg(idx['path'])}"
             " ... --incremental",
         ]
     return "\n".join(lines)
-
-
-def _shell_arg(path: str) -> str:
-    """`path` quoted for pasting into this platform's shell, when it needs it."""
-    if re.fullmatch(r"[\w./\\:+@-]+", path):
-        return path
-    if os.name == "nt":
-        if re.search(r"[$`']", path):  # PowerShell expands these inside "..."
-            return "'" + path.replace("'", "''") + "'"
-        return f'"{path}"'  # cmd and PowerShell both take a double-quoted path
-    import shlex
-
-    return shlex.quote(path)
 
 
 # --- Whether `build --incremental` would write the index that is already there.
@@ -934,7 +966,7 @@ def record(outdir: Path, key: str | None, g: Any, performance: dict[str, Any]) -
     if scip and getattr(g, "scip_digest", None) != _SCIP_DIGEST_OF_KEY.get(key):
         return  # the key hashed one SCIP file, the resolver read another: no reuse
     try:
-        local = json.loads(read_bounded(outdir / LOCAL_FILE, _MAX_LOCAL_BYTES))
+        local = safeio.loads(read_bounded(outdir / LOCAL_FILE, _MAX_LOCAL_BYTES))
         if not isinstance(local, dict):
             return
         local[RECORD] = {
@@ -977,7 +1009,7 @@ def scan_clean(outdir: Path, key: str | None) -> list[str] | None:
     if key is None or is_foreign_index(outdir):
         return None
     try:
-        scan = json.loads(read_bounded(outdir / LOCAL_FILE, _MAX_LOCAL_BYTES))[RECORD]["scan"]
+        scan = safeio.loads(read_bounded(outdir / LOCAL_FILE, _MAX_LOCAL_BYTES))[RECORD]["scan"]
         clean = scan["clean"]
         if hmac.compare_digest(str(scan["seal"]).encode(), _seal(outdir, key, clean).encode()):
             return list(clean)
@@ -999,7 +1031,7 @@ def check(
         return None
     try:
         manifest, performance = _recorded(outdir, key)
-        state = json.loads(_read_regular(artifact_path(outdir, "index.state.json")))
+        state = safeio.loads(safeio.read_regular(artifact_path(outdir, "index.state.json")))
         # Sources before artifacts: usually the ones that changed, and the smaller.
         if not _sources_match(repo, state["files"], manifest["counts"], include, exclude, config):
             return None
@@ -1027,36 +1059,18 @@ def _recorded(outdir: Path, key: str) -> tuple[dict[str, Any], dict[str, Any]]:
     # The marker is keyed to this machine, so a shipped index cannot vouch for itself.
     if is_foreign_index(outdir):
         raise ValueError("foreign index")
-    noted = json.loads(read_bounded(outdir / LOCAL_FILE, _MAX_LOCAL_BYTES))[RECORD]
+    noted = safeio.loads(read_bounded(outdir / LOCAL_FILE, _MAX_LOCAL_BYTES))[RECORD]
     manifest_path = artifact_path(outdir, "manifest.json")
     if noted["key"] != key or noted["manifest"] != compute_file_checksum(manifest_path):
         raise ValueError("another build")
-    manifest = json.loads(manifest_path.read_bytes())
+    manifest = safeio.loads(manifest_path.read_bytes())
     # A status git could not give is not a state to compare against.
     if manifest["source_revision"].get("status_error"):
         raise ValueError("git status unknown")
     return manifest, dict(noted["performance"])
 
 
-def _read_regular(path: Path) -> bytes:
-    """`path` read whole, refusing anything but a regular file.
-
-    Opened without blocking and checked on the descriptor: an idle FIFO at an
-    artifact's name would otherwise park the build inside its lock, and a
-    check on the path alone can be swapped out from under the open.
-    """
-    import stat
-
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ValueError(f"{path} is not a regular file")
-        with os.fdopen(fd, "rb") as fh:
-            fd = -1
-            return fh.read()
-    finally:
-        if fd != -1:
-            os.close(fd)
+_read_regular = safeio.read_regular
 
 
 def _artifacts_intact(outdir: Path, manifest: dict[str, Any]) -> bool:

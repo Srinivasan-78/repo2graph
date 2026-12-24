@@ -7,12 +7,15 @@ The public names are re-exported here as the single import point.
 
 from __future__ import annotations
 
+import json
 import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from .. import safeio
 from ..cache import CACHEABLE_TOOLS, ResultCache, make_key
+from ..events import shell_arg
 from ..export import path as artifact_path
 from ..query import Index
 from .common import (
@@ -28,6 +31,7 @@ from .common import (
     MCP_READ_CONTEXT,
     _build_index,
     _has_index,
+    _path_secret,
     _staleness_note,
     _str,
     build_snapshot,
@@ -35,6 +39,7 @@ from .common import (
     open_index,
     open_index_or_task,
     prepend_note,
+    secret_path,
 )
 from .retrieval import (
     _bool_arg,
@@ -109,9 +114,49 @@ def read_resource(index: Any, uri: str) -> tuple[str, str]:
     if artifact is None:
         return str(dispatch(index, "repo_map", {})), mime
     path = artifact_path(index.dir, artifact)
+
+    def corrupt(why: str) -> ValueError:
+        return ValueError(
+            f"corrupt index at {index.dir}: {artifact} {why}\n"
+            f"rebuild it with `repo2graph build <repo> -o {shell_arg(index.dir)}`"
+        )
+
+    if path.exists() and not path.is_file():
+        raise corrupt("is not a regular file")
     if not path.is_file():
         raise ValueError(f"{uri}: this index has no {artifact}")
-    return path.read_text(encoding="utf8", errors="replace"), mime
+    text = path.read_text(encoding="utf8", errors="replace")
+    if artifact in ("stats.json", "manifest.json"):
+        try:
+            text = _hide_secrets(index, text)
+        except (ValueError, RecursionError) as exc:
+            raise corrupt(f"cannot be read ({exc})") from None
+    return text, mime
+
+
+def _hide_secrets(index: Any, text: str) -> str:
+    """stats.json / manifest.json without the hubs and entry points the server hides.
+
+    Both were written at build time, before the server's --secret-dir/--secret-keyword."""
+    doc = safeio.loads(text)
+    if not isinstance(doc, dict):
+        raise ValueError("is not a JSON object")
+    if isinstance(doc.get("top_hub_nodes"), list):
+        doc["top_hub_nodes"] = [
+            h
+            for h in doc["top_hub_nodes"]
+            # A node the held graph does not have (a rebuild in between) cannot be classified.
+            if isinstance(h, dict)
+            and index.store.has(str(h.get("node_id") or ""))
+            and not _path_secret(index, str(h["node_id"]))
+        ]
+    if isinstance(doc.get("entrypoints"), list):
+        doc["entrypoints"] = [
+            e
+            for e in doc["entrypoints"]
+            if not (isinstance(e, dict) and secret_path(str(e.get("path") or "")))
+        ]
+    return json.dumps(doc, indent=2) + "\n"
 
 
 # name -> (description, [(argument, description, required)], message template)

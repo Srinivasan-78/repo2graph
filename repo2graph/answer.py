@@ -19,8 +19,10 @@ import urllib.request
 from collections.abc import Callable, Iterator
 from typing import Any
 
+from . import safeio
 from .config import render as limitations_block
 from .events import diagnostic
+from .integrity import hide_userinfo
 
 # The endpoint is attacker-choosable (OLLAMA_HOST accepts any http(s) host), so
 # every read off it is bounded. HTTP_TIMEOUT is only a per-read socket timeout,
@@ -266,10 +268,21 @@ def _ollama_base(value: str) -> str:
     base = (value or "").strip()
     if "://" not in base:
         base = "http://" + base
-    parts = urllib.parse.urlsplit(base.rstrip("/"))
     base = base.rstrip("/")
-    if parts.scheme not in ("http", "https") or not parts.netloc:
-        raise SystemExit(f"OLLAMA_HOST must be an http(s) URL or host:port, got {value!r}")
+    # Never echoed: userinfo is a credential.
+    shown = hide_userinfo(value)
+    # An Ollama base URL has no other use for "@", and urllib cannot send userinfo:
+    # it would take `user:password@host` as the host name.
+    if "@" in base:
+        raise SystemExit(f"error: OLLAMA_HOST must not carry credentials, got {shown!r}")
+    try:
+        parts = urllib.parse.urlsplit(base)
+        _ = parts.port  # a malformed port only fails when read
+        valid = parts.scheme in ("http", "https") and bool(parts.netloc)
+    except ValueError:
+        valid = False
+    if not valid:
+        raise SystemExit(f"OLLAMA_HOST must be an http(s) URL or host:port, got {shown!r}")
     hostname = parts.hostname or ""
     if not (os.environ.get("REPO2GRAPH_ALLOW_INSECURE_OLLAMA") == "1"):
         reason = _is_blocked_ssrf_target(hostname)
@@ -281,7 +294,7 @@ def _ollama_base(value: str) -> str:
             )
     if parts.scheme == "http" and not _is_loopback(hostname):
         diagnostic(
-            f"warning: OLLAMA_HOST={value!r} is plain HTTP to a non-loopback host; "
+            f"warning: OLLAMA_HOST={shown!r} is plain HTTP to a non-loopback host; "
             "your code and the answer cross the network unencrypted"
         )
     return base
@@ -374,7 +387,7 @@ def _delta(name: str, raw: bytes) -> str:
     if not line or line == "[DONE]":
         return ""
     try:
-        d = json.loads(line)
+        d = safeio.loads(line)
     except ValueError:
         return ""  # keep-alives and comment lines are not fatal
     try:
@@ -389,6 +402,95 @@ def _delta(name: str, raw: bytes) -> str:
         return d["message"].get("content") or ""
     except (KeyError, IndexError, TypeError, AttributeError):
         return ""
+
+
+#: The finish reasons that mean the model said all it meant to.
+_NORMAL_FINISH = {
+    "openai": ("stop",),
+    "anthropic": ("end_turn", "stop_sequence"),
+    "gemini": ("STOP",),
+    "ollama": ("stop", None),  # older servers send `done` with no reason
+}
+
+
+class _Ending:
+    """How a provider's stream ended, read from the same lines as the text.
+
+    A stream that just stops is indistinguishable from a finished one by its
+    bytes, so only the provider's own end signal and finish reason count.
+    """
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.done = False
+        self.reason: str | None = None
+        self.error = ""
+
+    def feed(self, raw: bytes) -> bool:
+        """Note what `raw` says about the end; True when it carries an error."""
+        line = raw.decode("utf8", "replace").strip()
+        if line.startswith("data:"):
+            line = line[len("data:") :].strip()
+        try:
+            d = safeio.loads(line)
+        except (ValueError, RecursionError):
+            return False
+        if not isinstance(d, dict):
+            return False
+        err = d.get("error")
+        if err:
+            if isinstance(err, dict):
+                err = err.get("message") or err.get("type") or json.dumps(err)
+            self.error = str(err)
+            return True
+        try:
+            if self.name == "openai":
+                reason = d["choices"][0].get("finish_reason")
+                self.done = self.done or reason is not None
+            elif self.name == "anthropic":
+                reason = d["delta"].get("stop_reason") if d.get("type") == "message_delta" else None
+                self.done = self.done or d.get("type") == "message_stop"
+            elif self.name == "gemini":
+                reason = d["candidates"][0].get("finishReason")
+                self.done = self.done or reason is not None
+            else:
+                reason = d.get("done_reason")
+                self.done = self.done or d.get("done") is True
+        except (KeyError, IndexError, TypeError, AttributeError):
+            return False
+        if reason is not None:
+            self.reason = str(reason)
+        return False
+
+    def problem(self) -> str:
+        """Why the answer is not whole, or "" when the provider finished it."""
+        if self.error:
+            return f"sent an error: {self.error}"
+        if self.reason is not None and self.reason not in _NORMAL_FINISH[self.name]:
+            return f"stopped early (finish reason {self.reason!r})"
+        if not self.done or self.reason not in _NORMAL_FINISH[self.name]:
+            return "ended the stream without saying the answer was finished"
+        return ""
+
+
+def _safe_detail(spec: dict[str, str], text: str) -> str:
+    """Server- or library-supplied text, fit to print: no key, no credentials, short."""
+    if spec["env"] != "OLLAMA_HOST" and spec.get("value"):
+        text = text.replace(spec["value"], "[REDACTED:api_key]")
+    from .security import redact_content
+
+    text = redact_content(text)[0]
+    return "".join(c if c.isprintable() else " " for c in text).strip()[:ERROR_SNIPPET]
+
+
+#: What a request or its response can fail with. `HTTPException` (a garbled
+#: status line, a chunked body cut short) is neither an OSError nor a ValueError.
+_REQUEST_ERRORS = (urllib.error.URLError, http.client.HTTPException, OSError, ValueError)
+
+
+def _failure(spec: dict[str, str], exc: BaseException) -> str:
+    what = f"{type(exc).__name__}: {exc}" if isinstance(exc, http.client.HTTPException) else exc
+    return _safe_detail(spec, str(what))
 
 
 def _blocks(resp: Any) -> Iterator[bytes]:
@@ -520,14 +622,10 @@ def _http_error(spec: dict[str, str], exc: Any) -> str:
     try:
         raw = exc.read(ERROR_BODY_BYTES)
         detail = raw.decode("utf8", "replace").strip()[:ERROR_SNIPPET]
-    except (OSError, ValueError, AttributeError, TypeError):
+    except (OSError, ValueError, AttributeError, TypeError, http.client.HTTPException):
         pass
     # Some providers quote the rejected key back in the error body.
-    if spec["env"] != "OLLAMA_HOST" and spec.get("value"):
-        detail = detail.replace(spec["value"], "[REDACTED:api_key]")
-    from .security import redact_content
-
-    detail = redact_content(detail)[0]
+    detail = _safe_detail(spec, detail)
     head = f"{spec['name']} returned HTTP {getattr(exc, 'code', '?')}"
     msg = f"{head}: {detail}" if detail else head
     if spec["env"] == "OLLAMA_HOST" and getattr(exc, "code", None) == 404:
@@ -549,9 +647,9 @@ def _ollama_model_hint(spec: dict[str, str]) -> str:
     try:
         req = urllib.request.Request(_ollama_base(spec["value"]) + "/api/tags", method="GET")
         with _OPENER.open(req, timeout=OLLAMA_TAGS_TIMEOUT) as resp:
-            tags = json.loads(resp.read(ERROR_BODY_BYTES))
+            tags = safeio.loads(resp.read(ERROR_BODY_BYTES))
         names = [str(m["name"]) for m in tags.get("models", []) if isinstance(m, dict)]
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, SystemExit):
+    except (*_REQUEST_ERRORS, KeyError, TypeError, AttributeError, SystemExit):
         return hint
     if not names:
         return hint + " (no models installed: `ollama pull <name>` first)"
@@ -571,7 +669,7 @@ def _empty_answer(spec: dict[str, str], raw_tail: list[bytes]) -> str:
         if line.startswith("data:"):
             line = line[len("data:") :].strip()
         try:
-            d = json.loads(line)
+            d = safeio.loads(line)
         except ValueError:
             continue
         err = d.get("error") if isinstance(d, dict) else None
@@ -580,7 +678,7 @@ def _empty_answer(spec: dict[str, str], raw_tail: list[bytes]) -> str:
         if err:
             missing = spec["env"] == "OLLAMA_HOST" and "not found" in str(err)
             hint = _ollama_model_hint(spec) if missing else ""
-            return f"{spec['name']} returned an error: {err}{hint}"
+            return f"{spec['name']} returned an error: {_safe_detail(spec, str(err))}{hint}"
         msg = d.get("message") if isinstance(d, dict) else None
         if isinstance(msg, dict) and msg.get("thinking"):
             thinking = True
@@ -742,11 +840,14 @@ def stream_answer(
     too_long = False
     raw_tail: list[bytes] = []
     lines: _BoundedLines | None = None
+    ending = _Ending(spec["name"])
+    broken = ""
     # _OPENER is looked up on the module at call time, so a test can swap it.
     try:
         with _OPENER.open(req, timeout=HTTP_TIMEOUT) as resp:
             lines = _BoundedLines(resp, MAX_ANSWER_BYTES, MAX_ANSWER_SECONDS)
             for raw in lines:
+                failed = ending.feed(raw)
                 piece = _delta(spec["name"], raw)
                 if piece:
                     if n_chars + len(piece) > MAX_ANSWER_CHARS:
@@ -760,7 +861,7 @@ def stream_answer(
                         raise _WriterError(exc) from exc
                     if too_long:
                         break
-                elif len(raw_tail) < ERROR_SNIFF_LINES:
+                elif failed or len(raw_tail) < ERROR_SNIFF_LINES:
                     raw_tail.append(raw)
     except _WriterError as werr:
         raise werr.exc from None  # the wrapper is internal; the original is the error
@@ -768,8 +869,10 @@ def stream_answer(
         with exc:
             message = _http_error(spec, exc)
         raise SystemExit(message) from None
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        raise SystemExit(f"{spec['name']} request failed: {exc}") from None
+    except _REQUEST_ERRORS as exc:
+        broken = _failure(spec, exc)
+        if not parts:
+            raise SystemExit(f"{spec['name']} request failed: {broken}") from None
     except KeyboardInterrupt:
         if parts:
             _note_incomplete("interrupted; the answer above is incomplete")
@@ -786,6 +889,14 @@ def stream_answer(
         )
     if not parts:
         raise SystemExit(_empty_answer(spec, raw_tail))
+    # A bound that fired has already said why the answer is short.
+    bounded = too_long or (lines is not None and (lines.truncated or lines.timed_out))
+    problem = f"connection failed: {broken}" if broken else ending.problem()
+    if problem and not bounded:
+        _note_incomplete(
+            f"answer cut off -- {spec['name']} {_safe_detail(spec, problem)}; "
+            "the answer above is incomplete"
+        )
     try:
         write("\n")
         # Computed from the pack that was sent, never asked of the model.
@@ -794,12 +905,12 @@ def stream_answer(
     except (OSError, ValueError):
         pass
     answer = AnswerText("".join(parts))
-    answer.complete = not (too_long or (lines is not None and (lines.truncated or lines.timed_out)))
+    answer.complete = not (bounded or problem)
     return answer
 
 
 class AnswerText(str):
-    """The streamed answer; `complete` is False when a bound cut it short."""
+    """The streamed answer; `complete` is False when it was cut short."""
 
     complete: bool = True
 
@@ -824,20 +935,32 @@ def _complete_prompt(
     _disclose(str(spec["name"]), str(spec["env"]), url, len(user), what)
     parts: list[str] = []
     n_chars = 0
+    ending = _Ending(spec["name"])
+
+    def give_up(why: str) -> str:
+        diagnostic(f"warning: {spec['name']} {why}; the reply was not used")
+        return ""
+
     try:
         with _OPENER.open(req, timeout=HTTP_TIMEOUT) as resp:
             lines = _BoundedLines(resp, MAX_ANSWER_BYTES, MAX_ANSWER_SECONDS)
             for raw in lines:
+                ending.feed(raw)
                 piece = _delta(spec["name"], raw)
                 if piece:
                     if n_chars + len(piece) > MAX_ANSWER_CHARS:
-                        return ""
+                        return give_up("sent too long a reply")
                     n_chars += len(piece)
                     parts.append(piece)
-    except (urllib.error.URLError, urllib.error.HTTPError, OSError, ValueError):
-        return ""
+    except urllib.error.HTTPError as exc:
+        with exc:
+            return give_up(f"request failed: HTTP {exc.code}")
+    except _REQUEST_ERRORS as exc:
+        return give_up(f"request failed: {_failure(spec, exc)}")
     if lines.truncated or lines.timed_out:
-        return ""
+        return give_up("reply ran past its size or time limit")
+    if problem := ending.problem():
+        return give_up(_safe_detail(spec, problem))
     return "".join(parts).strip()
 
 

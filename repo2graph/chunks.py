@@ -3,8 +3,9 @@
 import functools
 import hashlib
 import re
+from bisect import bisect_left
 from collections import Counter, defaultdict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 MAX_CHARS = 4000
@@ -20,22 +21,25 @@ MAX_DEFINES = 40
 
 
 @functools.lru_cache(maxsize=8)
-def _redact(text: str, policy: str) -> tuple[str, int]:
+def _redact(text: str, policy: str, path: str) -> tuple[str, int]:
     # Cached: every symbol on a minified file's one long line has that line as its body,
     # and rescanning it per symbol took minutes.
     from .security import redact_content
 
-    return redact_content(text, policy=policy)
+    return redact_content(text, policy=policy, path=path)
 
 
 def _process_chunk_content(
     text: str, nid: str, path: str, policy: str, g: Any
 ) -> tuple[str | None, int]:
     """Apply secret scanning and redaction policy to chunk text."""
-    from .security import count_hidden_unicode
+    from .security import _file_kind, count_hidden_unicode
 
     clean = getattr(g, "clean_texts", None)
-    if clean is not None and clean.knows("chunk", text):
+    # Clean is per format: a `.py` line that scans clean may not in a `.yml`, nor a
+    # `.csv` one in a `.http`, which read as one kind but have rules of their own.
+    cache = f"chunk:{_file_kind(path)}:{path.rpartition('.')[2].lower()}"
+    if clean is not None and clean.knows(cache, text):
         return text, 0
     hidden = count_hidden_unicode(text)
     if hidden and hasattr(g, "stats"):
@@ -43,25 +47,25 @@ def _process_chunk_content(
     if policy == "exclude-file":
         from .security import scan_content_secrets
 
-        if scan_content_secrets(text):
+        if scan_content_secrets(text, path):
             if hasattr(g, "stats"):
                 g.stats["skipped_secret_chunks"] += 1
             return None, 0
         if clean is not None and not hidden:
-            clean.add("chunk", text)
+            clean.add(cache, text)
         return text, 0
     elif policy == "redact-match":
-        redacted, r_count = _redact(text, policy)
+        redacted, r_count = _redact(text, policy, path)
         if r_count > 0 and hasattr(g, "stats"):
             g.stats["redacted_secret_chunks"] += r_count
         if clean is not None and not hidden and not r_count:
-            clean.add("chunk", text)
+            clean.add(cache, text)
         return redacted, r_count
     elif policy == "warn-only":
         from .events import emit
         from .security import scan_content_secrets
 
-        findings = scan_content_secrets(text)
+        findings = scan_content_secrets(text, path)
         if findings:
             emit(
                 "secret_detected_in_chunk",
@@ -72,6 +76,16 @@ def _process_chunk_content(
             )
         return text, 0
     return text, 0
+
+
+def _scrub_chunk(text: str | None, path: str, policy: str, sources: "_Sources") -> str | None:
+    """`text` without what the file's redaction found elsewhere in it: cut from the file,
+    a literal holding the secret may have nothing left that marks it."""
+    lang = getattr(sources._g, "secret_files", {}).get(path)
+    if text is None or lang is None or policy not in ("redact-match", "exclude-file"):
+        return text
+    scrubbed = sources.scrubber(path, lang)(text)
+    return None if policy == "exclude-file" and scrubbed != text else scrubbed
 
 
 def _lines(src: str) -> list[str]:
@@ -93,6 +107,22 @@ def _keepends_lf(text: str) -> list[str]:
     if parts[-1]:
         lines.append(parts[-1])
     return lines
+
+
+def _long_lines(body: str) -> list[int]:
+    """Offsets of the lines of `body` too long for one part, which the splitter cuts."""
+    if len(body) <= MAX_CHARS:
+        return []
+    return [i for i, ln in enumerate(body.split("\n")) if len(ln.rstrip("\r")) > MAX_CHARS]
+
+
+def _cut_mark(part: str, lo: int, hi: int, long_lines: list[int]) -> dict[str, bool]:
+    """`cut_line` for a part ending in a line that fills it: whether that is only a piece
+    of a source line. A line of exactly `MAX_CHARS` fills a part and is whole."""
+    if len(part.removesuffix("\n").rpartition("\n")[2]) < MAX_CHARS:
+        return {}
+    at = bisect_left(long_lines, lo)
+    return {"cut_line": at < len(long_lines) and long_lines[at] <= hi}
 
 
 def _split(text: str, max_chars: int = MAX_CHARS) -> list[str]:
@@ -227,6 +257,14 @@ class _Sources:
         self._retained: dict[str, int] = {}
         self._retained_chars = 0
         self._split: tuple[str, list[str]] | None = None
+        self._scrubbers: dict[str, Callable[[str], str]] = {}
+
+    def scrubber(self, path: str, lang: str) -> Callable[[str], str]:
+        if path not in self._scrubbers:
+            from .parse import file_scrubber
+
+            self._scrubbers[path] = file_scrubber(self.get(path), lang)
+        return self._scrubbers[path]
 
     def get(self, path: str) -> str:
         if path in self._cache:
@@ -326,6 +364,7 @@ def _symbol_chunks(
     out_edges: dict[str, list[dict[str, Any]]],
     in_edges: dict[str, list[dict[str, Any]]],
     policy: str,
+    sources: _Sources,
 ) -> Iterator[dict[str, Any]]:
     """The chunks of one symbol: its body, split by size, under a graph-context header."""
     from .security import clean_identifier
@@ -386,6 +425,7 @@ def _symbol_chunks(
     # split boundary (e.g. a PEM key) escapes per-slice scanning. Redaction is
     # line-preserving, so citations stay intact.
     proc_body, _ = _process_chunk_content(body, nid, n["path"], policy, g)
+    proc_body = _scrub_chunk(proc_body, n["path"], policy, sources)
     body_spans = _split_spans(proc_body) if proc_body is not None else []
     if len(body_spans) > 1 and all(hi == 0 for _, _, hi in body_spans):
         # One huge line (minified code): a one-line function on it became
@@ -393,6 +433,7 @@ def _symbol_chunks(
         # through the brace that closes its body.
         named = re.compile(rf"(?<![\w$]){re.escape(n['name'])}(?![\w$])")  # `f1`, not `f10`
         body_spans = _own_parts(proc_body or "", body_spans, named) or body_spans[:1]
+    long_lines = _long_lines(proc_body or "")
     for i, (part, lo, hi) in enumerate(body_spans):
         # Clamped to the symbol's own end, in case redaction changed the count.
         p_start = min(n["end_line"], n["start_line"] + lo)
@@ -417,6 +458,7 @@ def _symbol_chunks(
             "callee_edges": callee_edges,
             "base_edges": base_edges,
             "text": "\n".join(header) + "\n" + part,
+            **_cut_mark(part, lo, hi, long_lines),
             # Only on a symbol too large for one chunk (#287).
             **(
                 {"split": {"part": i + 1, "of": len(body_spans), "by": "size"}}
@@ -539,6 +581,7 @@ def _file_chunks(
     spans: list[tuple[int, int]],
     out_edges: dict[str, list[dict[str, Any]]],
     policy: str,
+    sources: _Sources,
 ) -> Iterator[dict[str, Any]]:
     """The chunks of one file: the whole file, or its residual once symbols are cut out."""
     if not src.strip():
@@ -572,6 +615,7 @@ def _file_chunks(
     # Whole-body scan before any split, as for symbols: a heading is repeated in the
     # headers of its sections, so those must be cut from the redacted text.
     proc_body, _ = _process_chunk_content(body, nid, n["path"], policy, g)
+    proc_body = _scrub_chunk(proc_body, n["path"], policy, sources)
     # Only split Markdown by headings when the file exceeds MAX_CHARS so small
     # docs remain a single chunk (preserving golden/compat baselines).
     if (
@@ -587,6 +631,7 @@ def _file_chunks(
                 sec_header = list(header)
                 if sec_path:
                     sec_header.append(f"# section: {sec_path}")
+                long_lines = _long_lines(sec_body)
                 for part, lo, hi in _split_spans(sec_body):
                     md_start = min(sec_end, sec_start + lo)
                     md_end = min(sec_end, sec_start + hi)
@@ -609,11 +654,13 @@ def _file_chunks(
                         "callee_edges": [],
                         "base_edges": [],
                         "text": "\n".join(sec_header) + "\n" + part,
+                        **_cut_mark(part, lo, hi, long_lines),
                     }
                     chunk_idx += 1
             return
 
     body_spans = _split_spans(proc_body) if proc_body is not None else []
+    long_lines = _long_lines(proc_body or "")
     for i, (part, lo, hi) in enumerate(body_spans):
         p_start: int | None
         p_end: int | None
@@ -641,6 +688,7 @@ def _file_chunks(
             "callee_edges": [],
             "base_edges": [],
             "text": "\n".join(header) + "\n" + part,
+            **_cut_mark(part, lo, hi, long_lines),
         }
 
 
@@ -675,7 +723,7 @@ def iter_chunks(
             continue
         lines = sources.lines(n["path"])
         covered[n["path"]].append((n["start_line"], n["end_line"]))
-        for chunk in _symbol_chunks(g, nid, n, lines, out_edges, in_edges, policy):
+        for chunk in _symbol_chunks(g, nid, n, lines, out_edges, in_edges, policy, sources):
             if _chunk_limit_reached(g, yielded, max_chunks):
                 return
             yielded += 1
@@ -694,8 +742,11 @@ def iter_chunks(
         if n["type"] != "file":
             continue
         src = sources.get(n["path"])
+        if lang := getattr(g, "secret_files", {}).get(n["path"]):
+            sources.scrubber(n["path"], lang)
         sources.drop(n["path"])  # nothing else reads this file's text
-        for chunk in _file_chunks(g, nid, n, src, covered.get(n["path"], []), out_edges, policy):
+        kept = covered.get(n["path"], [])
+        for chunk in _file_chunks(g, nid, n, src, kept, out_edges, policy, sources):
             if _chunk_limit_reached(g, yielded, max_chunks):
                 return
             yielded += 1

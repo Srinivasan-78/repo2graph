@@ -12,16 +12,24 @@ import sys
 import threading
 import time
 import weakref
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
+from .. import safeio
 from ..cache import ResultCache
+from ..cli_common import _require_graph_index
 from ..edgemeta import cite as edge_cite
+from ..events import is_debug_mode, reraise_if_debug, shell_arg
 from ..export import path as artifact_path
+from ..indexcheck import DAMAGE_ERRORS, index_damage
+from ..integrity import MAX_METADATA_BYTES, _is_link_like, read_bounded
+from ..lock import BuildLock
 from ..query import Index
 from ..security import _is_secret_path
 from ..tasks import AUTO_BUILD_FORMATS as AUTO_BUILD_FORMATS
 from ..tasks import AUTO_BUILD_GITIGNORE, SECRET_RULES, build_index
+from ..viz import EDGE_TYPES, FRAMEWORK_EDGE_TYPES, REFERENCE_EDGE_TYPES
 
 # --- Guardrail constants, clamping, and token/query bounds for MCP tools.
 
@@ -82,7 +90,8 @@ MCP_MAX_PATHS = 10
 MCP_MAX_PATH_VISITED = 4000
 
 DEFAULT_PATH_EDGE_TYPES = ("CALLS", "DEFINES", "IMPORTS")
-PATH_EDGE_TYPES = frozenset({"CALLS", "DEFINES", "IMPORTS", "INHERITS", "CONTAINS", "CO_CHANGE"})
+# Every edge type a graph can hold, so a new one is followed once it has a description.
+PATH_EDGE_TYPES = frozenset({*EDGE_TYPES, *REFERENCE_EDGE_TYPES, *FRAMEWORK_EDGE_TYPES})
 
 MCP_IMPACT_HOPS = 3
 MCP_MAX_IMPACT_HOPS = 6
@@ -308,7 +317,12 @@ def secret_path(path: str) -> bool:
 
 def _path_secret(index: Index, node_id: str) -> bool:
     node = index.store.node(node_id) or {}
-    return secret_path(node.get("path") or "")
+    path = node.get("path") or ""
+    # A dir node's path is the dir itself: its basename is tested as a name (keywords),
+    # and as a folder over another name (secret directory names).
+    if node_id.startswith("dir:"):
+        return secret_path(path) or secret_path(f"{path}/_")
+    return secret_path(path)
 
 
 def _containing_file(index: Index, node_id: str) -> str | None:
@@ -385,10 +399,25 @@ def _edge_record(
 ) -> dict[str, Any] | None:
     """The `etype` edge between `src` and `dst`, as `src`'s adjacency holds it; with
     `direction`, only that way round (`send` calls `_auth`, and a guess calls `send`)."""
-    for other, other_type, way, record in index.store.neighbours(src):
-        if other == dst and other_type == etype and direction in (None, way):
+    edges = _ADJACENCY.setdefault(index, {})
+    if src not in edges:
+        if len(edges) >= 64:  # one request renders rows of a few sources; keep the memo small
+            edges.clear()
+        by_pair: dict[tuple[str, str], list[tuple[str, dict[str, Any]]]] = {}
+        for other, other_type, way, record in index.store.neighbours(src):
+            by_pair.setdefault((other, other_type), []).append((way, record))
+        edges[src] = by_pair
+    for way, record in edges[src].get((dst, etype), ()):
+        if direction in (None, way):
             return record
     return None
+
+
+# index -> {src: {(dst, type): [(direction, edge)]}}: a hub's adjacency is scanned once,
+# not once per rendered row. Keyed by object: a rebuild opens a new Index.
+_ADJACENCY: weakref.WeakKeyDictionary[
+    Index, dict[str, dict[tuple[str, str], list[tuple[str, dict[str, Any]]]]]
+] = weakref.WeakKeyDictionary()
 
 
 def _node_fields(index: Index, node_id: str) -> dict[str, Any]:
@@ -501,7 +530,6 @@ def _index_mtime(out_path: Path) -> float:
 
 
 def _index_build_id(out_path: Path) -> str | None:
-    import json
     import os
     import stat
 
@@ -517,7 +545,7 @@ def _index_build_id(out_path: Path) -> str | None:
         with os.fdopen(fd, "r", encoding="utf8") as fh:
             if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
                 return None
-            data = json.load(fh)
+            data = safeio.loads(fh.read())
     except (OSError, ValueError):
         return None
     val = data.get("build_id") if isinstance(data, dict) else None
@@ -529,15 +557,73 @@ def _has_index(out_path: Path) -> bool:
     return out_path.exists() and artifact_path(out_path, "chunks.jsonl").is_file()
 
 
-def _load_index(out_path: Path, replaced: Index | None = None) -> Index:
-    """`Index` on the build's sqlite cache when it is current, as `repo2graph query` opens it.
+def _corrupt(out_path: Path, what: object) -> str:
+    """The message for a damaged index, worded as the CLI words it."""
+    return (
+        f"corrupt index at {out_path}: {what}\n"
+        f"rebuild it with `repo2graph build <repo> -o {shell_arg(out_path)}`"
+    )
 
-    Otherwise the JSONL, as before. `replaced` is the instance this one supersedes.
-    """
-    from ..store import SqliteGraphStore, open_graph_store
+
+def damaged_index(out_path: Path) -> str | None:
+    """The corrupt-index message when the files at `out_path` are malformed, else None."""
+    if is_debug_mode():
+        return None
+    problem = index_damage(out_path)
+    return _corrupt(out_path, problem) if problem else None
+
+
+def _manifest_problem(out_path: Path) -> str | None:
+    """Why the manifest cannot be read, or None. A missing or damaged one says
+    nothing about where the index was built, so it is not reported as foreign."""
+    manifest = artifact_path(out_path, "manifest.json")
+    if _is_link_like(manifest):
+        return None  # left to the foreign-index check, which refuses a link
+    if not manifest.exists():
+        return (
+            f"index at {out_path} has no manifest.json: the last build was interrupted "
+            f"and the index may be incomplete; rebuild it with "
+            f"`repo2graph build <repo> -o {shell_arg(out_path)}`"
+        )
+    try:
+        if manifest.is_file():
+            data = safeio.loads(read_bounded(manifest, MAX_METADATA_BYTES, what="manifest.json"))
+            if isinstance(data, dict) and data.get("build_id"):
+                return None
+        return _corrupt(out_path, "manifest.json is not a JSON object with a build_id")
+    except (OSError, ValueError, RecursionError) as exc:
+        return _corrupt(out_path, f"manifest.json is unreadable ({exc})")
+
+
+def _load_index(out_path: Path, replaced: Index | None = None) -> Index:
+    """`_read_index`, with a missing or damaged artifact reported as a ValueError
+    naming the rebuild command: a tool call or resource read can answer with that."""
+    from ..store import SqliteGraphStore
 
     if replaced is not None and isinstance(replaced.store, SqliteGraphStore):
         replaced.store.close()  # Windows cannot replace a graph.sqlite that is still open
+    try:
+        _require_graph_index(out_path)
+    except SystemExit as exc:
+        raise ValueError(str(exc)) from None
+    try:
+        return _read_index(out_path)
+    except (OSError, ValueError) as exc:
+        reraise_if_debug()
+        raise ValueError(_corrupt(out_path, exc)) from None
+    except DAMAGE_ERRORS as exc:  # a record of the wrong shape, or a bug
+        if problem := damaged_index(out_path):
+            raise ValueError(problem) from exc
+        raise
+
+
+def _read_index(out_path: Path) -> Index:
+    """`Index` on the build's sqlite cache when it is current, as `repo2graph query` opens it.
+
+    Otherwise the JSONL, as before.
+    """
+    from ..store import SqliteGraphStore, open_graph_store
+
     store = open_graph_store(out_path, "auto")
     if store is None:
         # Stale (a refresh could not replace it while it was open) or never written.
@@ -558,6 +644,11 @@ def _load_index(out_path: Path, replaced: Index | None = None) -> Index:
     return Index(out_path, store=store)
 
 
+def publishing(out_path: Path) -> bool:
+    """Whether a build holds `out_path`; its swap leaves the index half there for a moment."""
+    return BuildLock(out_path).is_taken()
+
+
 def open_index(
     out: str | Path,
     repo: str | Path | None = None,
@@ -567,10 +658,32 @@ def open_index(
 ) -> Index:
     """Open or build an index for `out`, reusing instances across calls."""
     out_path = Path(out)
+    busy = publishing(out_path)
+    try:
+        return _open_index(out_path, repo, cache, allow_foreign_index)
+    except (SystemExit, ValueError):
+        if not (busy or publishing(out_path)):
+            raise
+    # "foreign", "no manifest" and the like may be the swap itself: look again after it.
+    with suppress(OSError), BuildLock(out_path):
+        pass
+    return _open_index(out_path, repo, cache, allow_foreign_index)
+
+
+def _open_index(
+    out_path: Path,
+    repo: str | Path | None,
+    cache: ResultCache | None,
+    allow_foreign_index: bool,
+) -> Index:
     key = str(out_path.resolve())
 
     with _index_lock(key):
+        if artifact_path(out_path, "chunks.jsonl").is_dir():
+            raise ValueError(_corrupt(out_path, "chunks.jsonl is a directory"))
         if _has_index(out_path) and not allow_foreign_index:
+            if problem := _manifest_problem(out_path):
+                raise ValueError(problem)
             from ..integrity import is_foreign_index
 
             if is_foreign_index(out_path):
@@ -614,8 +727,8 @@ def open_index(
                 # The default layout is <repo>/.r2g, so its parent is the repo to name.
                 source = f'"{out_path.parent}"' if out_path.name == INDEX_DIRNAME else "<repo>"
                 raise SystemExit(
-                    f"error: no repo2graph index found at '{out}'. "
-                    f'Build one first with: repo2graph build {source} -o "{out}"'
+                    f"error: no repo2graph index found at '{out_path}'. "
+                    f'Build one first with: repo2graph build {source} -o "{out_path}"'
                 )
             build_fn = getattr(sys.modules.get("repo2graph.mcp"), "_build_index", _build_index)
             build_fn(Path(repo), out_path)

@@ -151,7 +151,7 @@ def test_setup_launcher_runs_a_source_install_with_this_interpreter(monkeypatch)
     monkeypatch.setattr(cli_build.shutil, "which", lambda name: name)
     monkeypatch.setattr("importlib.util.find_spec", lambda name: object())
     monkeypatch.setattr("importlib.metadata.version", lambda name: "2.3.0")
-    assert cli_build._mcp_launcher() == (sys.executable, ["-m", "repo2graph.mcp"])
+    assert cli_build._mcp_launcher() == (sys.executable, ["-P", "-m", "repo2graph.mcp"])
 
 
 # ---------- #21: setup checks an existing index's freshness ----------

@@ -18,7 +18,8 @@ from .. import __version__
 from ..audit import timer as audit_timer
 from ..cache import DEFAULT_MAX_SIZE, DEFAULT_TTL, ResultCache
 from ..events import diagnostic
-from .common import INDEX_DIRNAME, _has_index, prepend_note
+from ..indexcheck import DAMAGE_ERRORS
+from .common import INDEX_DIRNAME, _has_index, damaged_index, prepend_note, publishing
 from .tools import (
     SERVER_INSTRUCTIONS,
     TOOL_DESCRIPTIONS,
@@ -217,7 +218,11 @@ def run_tool(
             _audit(audit, name, args, elapsed, text=text, error=exc)
             return text
         except Exception as exc:
+            # A record of the wrong shape shows up only when a tool reads it.
+            problem = damaged_index(Path(index_dir)) if isinstance(exc, DAMAGE_ERRORS) else None
             _audit(audit, name, args, elapsed, error=exc)  # the record survives a failing tool
+            if problem:
+                return ToolError(problem)
             raise
     # A refused call (bad path, unknown node) is an error to the audit log too.
     _audit(
@@ -264,9 +269,11 @@ def _dispatch_tool(
     # included: a symbol the old index cannot find may be one the tree just gained.
     if index is None or name not in _STALENESS_NOTED_TOOLS or not isinstance(text, str):
         return text
-    if not _has_index(Path(index_dir)):
+    there = _has_index(Path(index_dir))
+    # A publish renames the old directory away before the new one takes its name.
+    if not there and not publishing(Path(index_dir)) and not _has_index(Path(index_dir)):
         note = GONE_NOTE  # answered from memory; a stale-check against nothing says nothing
-    elif _generation_moved(index, index_dir):
+    elif not there or _generation_moved(index, index_dir):
         note = MOVED_NOTE  # the answer came from an index a refresh has since replaced
         moved_room = _ceil_tokens(MOVED_NOTE) - stale
         if name in _TOKEN_BUDGETED_TOOLS and moved_room > 0 and not isinstance(text, ToolError):
@@ -362,7 +369,7 @@ REFRESHING_NOTE = (
 )
 
 #: Tools that fit their reply to a token budget, and so must pay for its notes.
-_TOKEN_BUDGETED_TOOLS = frozenset({"repo_search", "repo_neighbours"})
+_TOKEN_BUDGETED_TOOLS = frozenset({"repo_search", "repo_neighbours", "repo_read"})
 
 _STALENESS_NOTED_TOOLS = frozenset(
     {
@@ -405,6 +412,11 @@ def run_resource_read(
             text, mime = read_resource(index, uri)
         except ValueError as exc:
             _audit(audit, "resources/read", args, elapsed, error=exc)
+            raise
+        except DAMAGE_ERRORS as exc:
+            _audit(audit, "resources/read", args, elapsed, error=exc)
+            if problem := damaged_index(Path(index_dir)):
+                raise ValueError(problem) from exc
             raise
     _audit(audit, "resources/read", args, elapsed, text=text)
     return text, mime

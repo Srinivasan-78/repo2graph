@@ -4,7 +4,8 @@ Every repository under `examples/` is someone else's copyrighted work. This file
 analyzed, under what license, what was and was not copied out of it, and what attribution each
 license requires. License identifiers below were pulled from each repository's own license file
 (`COPYING`/`LICENSE`) or GitHub's license API on 2026-09-17 — not assumed. The six repositories
-added on 2026-10-11 were checked the same way, from the license files at each recorded commit.
+added on 2026-10-11 were checked the same way, from the license files at each recorded commit. Terraform AWS VPC and nvm, added in December 2026, were checked against
+GitHub's license API and their own license files on 2026-12-22.
 
 ## Why `chunks.jsonl` is not committed
 
@@ -195,3 +196,28 @@ structure, not the expression the repository's license protects.
 - **Generated artifacts committed:** prose only (`README.md`, `overview.md`)
 - **Source code copied:** no
 - **Attribution requirement:** as for Kubernetes (Apache-2.0).
+
+## Terraform AWS VPC
+
+- **Repository:** https://github.com/terraform-aws-modules/terraform-aws-vpc
+- **Organization:** the terraform-aws-modules contributors
+- **License:** Apache-2.0 (declared in the repository's own `LICENSE`)
+- **Analyzed commit:** see `examples/terraform-aws-vpc/README.md`, "Revision"
+- **Purpose of inclusion:** the gallery's Terraform (HCL) and first infrastructure-as-code entry;
+  local `module` sources become import edges, so the graph shows how a VPC's resources are wired
+  from declarations rather than calls
+- **Generated artifacts committed:** prose only (`README.md`, `overview.md`)
+- **Source code copied:** no
+- **Attribution requirement:** as for Kubernetes (Apache-2.0).
+
+## nvm
+
+- **Repository:** https://github.com/nvm-sh/nvm
+- **Organization:** Tim Caswell, Jordan Harband and the nvm contributors
+- **License:** MIT (declared in the repository's own `LICENSE.md`)
+- **Analyzed commit:** see `examples/nvm/README.md`, "Revision"
+- **Purpose of inclusion:** the gallery's Bash entry, indexed whole; shows the Bash extractor on a
+  real codebase rather than only in the unit tests
+- **Generated artifacts committed:** prose only (`README.md`, `overview.md`)
+- **Source code copied:** no
+- **Attribution requirement:** as for React (MIT).

@@ -10,6 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from . import safeio
 from .cli_common import (
     DefaultIndex,
     _effective_exclude,
@@ -19,7 +20,7 @@ from .cli_common import (
     _with_repo_config,
 )
 from .embed import EMBED_BACKENDS
-from .events import diagnostic
+from .events import diagnostic, shell_arg
 from .export import make_path, register_written
 from .export import path as artifact_path
 from .export import rel as artifact_rel
@@ -47,7 +48,15 @@ def _open_index(out: Path, args: argparse.Namespace) -> Index:
     except StoreUnusable as exc:
         raise SystemExit(f"error: cannot use --store at {out}: {exc}") from None
     except (KeyError, ValueError, FileNotFoundError) as exc:
-        raise SystemExit(f"error: corrupt index at {out}: {exc}") from None
+        raise _corrupt_index(out, exc) from None
+
+
+def _corrupt_index(out: Path, exc: Exception) -> SystemExit:
+    """The one error for a damaged index: what broke, and the command that fixes it."""
+    return SystemExit(
+        f"error: corrupt index at {out}: {exc}\n"
+        f"       rebuild it with `repo2graph build <repo> -o {shell_arg(out)}`"
+    )
 
 
 def _retry_without_cache(
@@ -86,7 +95,7 @@ def _resolve_vectors(
     where = out if out is not None else getattr(args, "out", ".r2g")
     if idx.vectors is None:
         raise SystemExit(
-            f"no vectors in the index at {where}: run `repo2graph embed -o {where}` first"
+            f"no vectors in the index at {where}: run `repo2graph embed -o {shell_arg(where)}` first"
         )
     from .embed import make_embedder
 
@@ -255,7 +264,7 @@ def _reusable_index(repo: Path, out: Path, args: argparse.Namespace | None = Non
     # Built by hand, as `setup` treats it: only its owner knows the flags a rebuild must keep.
     diagnostic(
         f"warning: {out} is stale ({', '.join(fresh.reasons)}) and was built by hand, so it "
-        f"is used as it is; refresh it with `repo2graph build {repo} -o {out} --incremental` "
+        f"is used as it is; refresh it with `repo2graph build {shell_arg(repo)} -o {shell_arg(out)} --incremental` "
         "and your usual flags"
     )
     return True
@@ -294,7 +303,7 @@ def _warn_if_stale(out: Path) -> bool:
         diagnostic(
             f"warning: {out} is stale ({len(changed)} indexed file(s) changed, e.g. {changed[0]}): "
             "its line numbers may be off; "
-            f"refresh it with `repo2graph build {root} -o {out} --incremental` and your usual flags"
+            f"refresh it with `repo2graph build {shell_arg(root)} -o {shell_arg(out)} --incremental` and your usual flags"
         )
         return True
     return False
@@ -314,9 +323,17 @@ def _query_index_dir(target: str) -> Path:
     root = _read_json(here / LOCAL_FILE).get("source_root")
     if isinstance(root, str) and Path(root).resolve() == tpath.resolve():
         return here
+    if tpath.name == ".r2g" or not tpath.exists():
+        # The target is where the index should go, not a repository to build.
+        parent = tpath.parent
+        repo = str(parent) if tpath.name == ".r2g" and parent.is_dir() else "."
+        raise SystemExit(
+            f"{target!r} holds no index: build one there with "
+            f"`repo2graph build {shell_arg(repo)} -o {shell_arg(target)}`"
+        )
     raise SystemExit(
-        f"{target!r} holds no index: build it with `repo2graph build {target}`, "
-        f"or run `repo2graph rag {target} <question>`, which builds one"
+        f"{target!r} holds no index: build it with `repo2graph build {shell_arg(target)}`, "
+        f"or run `repo2graph rag {shell_arg(target)} <question>`, which builds one"
     )
 
 
@@ -330,6 +347,7 @@ def _rag_index_dir(args: argparse.Namespace) -> Path:
         return out
     tpath = Path(target)
     if artifact_path(tpath, "manifest.json").exists():
+        _warn_if_stale(tpath)
         return tpath  # already an index: use it as it is, do not rebuild
     if tpath.is_dir():
         from .cli_build import auto_build
@@ -346,15 +364,18 @@ def _rag_index_dir(args: argparse.Namespace) -> Path:
     try:
         parse_spec(target)
     except ValueError:
-        raise SystemExit(f"cannot resolve target {target!r}: {RAG_TARGET_HELP}") from None
+        missing = "" if "://" in target or tpath.exists() else " (path does not exist)"
+        raise SystemExit(f"cannot resolve target {target!r}{missing}: {RAG_TARGET_HELP}") from None
     # `src/app` is a valid owner/repo spelling too. A target written as a path,
     # or whose first component exists here, is a mistyped local path: stop
     # rather than send a clone to github.com with the user's token.
-    if "://" not in target and not target.startswith("git@"):
+    remote = "://" in target or target.startswith("git@")
+    if not remote:
         head = target.split("/", 1)[0]
         if target.startswith((".", "/", "~", "\\")) or "\\" in target or Path(head).exists():
             raise SystemExit(
-                f"{target!r} is not a directory or an index here; refusing to treat it "
+                f"{target!r} is not a directory or an index here"
+                f"{'' if tpath.exists() else ' (path does not exist)'}; refusing to treat it "
                 "as a GitHub repository. For a remote, use https://github.com/owner/repo."
             )
     from .cli_build import _build_lock, _validate_auto_build_out
@@ -363,7 +384,13 @@ def _rag_index_dir(args: argparse.Namespace) -> Path:
     _validate_auto_build_out(out, None)
     diagnostic(f"note: {target!r} is not a local path; fetching it from GitHub")
     with _build_lock(out, args):
-        index_github(target, out, formats="jsonl,overview")
+        try:
+            index_github(target, out, formats="jsonl,overview")
+        except RuntimeError as exc:  # a failed clone: one line, not a traceback
+            why = " ".join(str(exc).split())
+            # `scr/core` is also a valid owner/repo, so a mistyped path only shows up here.
+            missing = "" if remote else f"path {target!r} does not exist, and as a GitHub repo: "
+            raise SystemExit(f"error: {missing}{why}") from None
     return out
 
 
@@ -378,6 +405,8 @@ def _federated(args: argparse.Namespace) -> list[tuple[str, Index]] | None:
         raise SystemExit("error: give either a target or --index, not both")
     from .explain import open_indexes
 
+    for d in dirs:
+        _warn_if_stale(Path(d))
     return open_indexes(dirs)
 
 
@@ -423,6 +452,8 @@ def cmd_rag(args: argparse.Namespace) -> int:
                 extra_secret_dirs=getattr(args, "extra_secret_dirs", None) or None,
                 rerank=_resolve_reranker(args),
                 order="relevance" if getattr(args, "answer", False) else "reading",
+                expansion=getattr(args, "expansion", None),
+                edge_types=getattr(args, "edge_types", None) or None,
             ),
         )
 
@@ -525,7 +556,10 @@ def cmd_embed(args: argparse.Namespace) -> int | None:
     from .query import read_jsonl
 
     out = Path(args.out)
-    chunks = read_jsonl(_require_index(out, "chunks.jsonl"))
+    try:
+        chunks = read_jsonl(_require_index(out, "chunks.jsonl"))
+    except ValueError as exc:
+        raise _corrupt_index(out, exc) from None
     view = getattr(args, "embed_view", "full") or "full"
     quantize = getattr(args, "quantize", "float32") or "float32"
     dim_truncate = int(getattr(args, "dim", 0) or 0)
@@ -569,7 +603,7 @@ def cmd_embed(args: argparse.Namespace) -> int | None:
     try:
         manifest_path = artifact_path(out, "manifest.json")
         if manifest_path.exists():
-            manifest = json.loads(manifest_path.read_text(encoding="utf8", errors="replace"))
+            manifest = safeio.loads(safeio.read_regular(manifest_path).decode("utf8", "replace"))
             if isinstance(manifest, dict):
                 build_id = manifest.get("build_id") or None
     except (OSError, ValueError):
@@ -691,7 +725,7 @@ def verify_rag(
         why = f" ({report['vectors_unavailable']})" if report["vectors_unavailable"] else ""
         return report, (
             f"no vectors in the index at {out}{why}: dense retrieval is not "
-            f"available. Run `repo2graph embed -o {out}` to build them."
+            f"available. Run `repo2graph embed -o {shell_arg(out)}` to build them."
         )
     meta = idx.vector_meta or {}
     report["model_id"] = meta.get("model_id")
@@ -725,7 +759,7 @@ def verify_rag(
         return report, (
             f"{missing} of {report['chunks']} chunks have no vector: a query "
             f"whose BM25 shortlist touches one of them falls back to lexical "
-            f"ranking. Re-run `repo2graph embed -o {out}`."
+            f"ranking. Re-run `repo2graph embed -o {shell_arg(out)}`."
         )
     return report, None
 
@@ -748,7 +782,7 @@ def cmd_verify_rag(args: argparse.Namespace) -> int | None:
     try:
         idx = Index(out)
     except (KeyError, ValueError, FileNotFoundError) as exc:
-        raise SystemExit(f"error: corrupt index at {out}: {exc}") from None
+        raise _corrupt_index(out, exc) from None
     # The embedding model under either spelling, never rag's LLM `--model`.
     model = getattr(args, "embed_model", None) or getattr(args, "model", None)
     report, error = verify_rag(idx, out, model, getattr(args, "embed_backend", None))
@@ -774,7 +808,7 @@ def cmd_map(args: argparse.Namespace) -> int | None:
     try:
         data = write_html(LoadedGraph(out), html, args.viz_nodes)
     except (KeyError, ValueError) as exc:
-        raise SystemExit(f"error: corrupt index at {out}: {exc}") from None
+        raise _corrupt_index(out, exc) from None
     register_written(out, [artifact_rel("graph.html")])
     _emit(
         json.dumps(
@@ -828,15 +862,19 @@ def format_stats_summary(data: dict[str, Any]) -> str:
 
 
 def cmd_stats(args: argparse.Namespace) -> int | None:
-    raw = _require_index(Path(args.out), "stats.json").read_text(encoding="utf8")
+    out = Path(args.out)
+    path = _require_index(out, "stats.json")
+    try:
+        raw = safeio.read_regular(path).decode("utf8")
+        data = safeio.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("stats.json is not a JSON object")
+    except (OSError, ValueError) as exc:
+        raise _corrupt_index(out, exc) from None
     if getattr(args, "json", False) or getattr(args, "format", "json") == "json":
         _emit(raw)
     else:
-        try:
-            data = json.loads(raw)
-            _emit(format_stats_summary(data))
-        except (ValueError, TypeError, KeyError):
-            _emit(raw)
+        _emit(format_stats_summary(data))
     return None
 
 
@@ -844,9 +882,9 @@ def _explain_index_dir(repo: Path, rel: str, out: str | None) -> dict[str, Any] 
     """The rule discover() applies first, which `explain_path` does not model.
 
     A build never indexes its own `-o` directory, nor any directory holding a
-    repo2graph `agent/manifest.json`; checked in discover()'s order.
+    repo2graph `agent/manifest.json`, for the files an index holds; checked in discover()'s order.
     """
-    from .discovery import _is_index_dir, _output_rel_prefix
+    from .discovery import _index_owned, _is_index_dir, _output_rel_prefix
     from .parse import BuildConfig
 
     root = repo.resolve()
@@ -861,7 +899,7 @@ def _explain_index_dir(repo: Path, rel: str, out: str | None) -> dict[str, Any] 
             "precedence_step": 2,
         }
     for i in range(1, len(parts)):
-        if _is_index_dir(root.joinpath(*parts[:i])):
+        if _index_owned(parts[i:]) and _is_index_dir(root.joinpath(*parts[:i])):
             return {
                 "included": False,
                 "rule": "index_dir",
@@ -870,6 +908,14 @@ def _explain_index_dir(repo: Path, rel: str, out: str | None) -> dict[str, Any] 
                 "precedence_step": 2,
             }
     return None
+
+
+def _diff_error(exc: ValueError, *index_dirs: Path | None) -> SystemExit:
+    """`_corrupt_index` for the side whose file leads the message, else the error as it is."""
+    for index_dir in index_dirs:
+        if index_dir and str(exc).startswith(f"{index_dir}{os.sep}"):
+            return _corrupt_index(index_dir, exc)
+    return SystemExit(f"error: {exc}")
 
 
 def cmd_diff(args: argparse.Namespace) -> int | None:
@@ -891,9 +937,7 @@ def cmd_diff(args: argparse.Namespace) -> int | None:
         if getattr(args, "to_dir", None):
             index_dir = Path(args.to_dir)
         elif getattr(args, "from_dir", None):
-            p = Path(args.from_dir)
-            if (p / "agent" / "nodes.jsonl").exists() or (p / "nodes.jsonl").exists():
-                index_dir = p
+            index_dir = Path(args.from_dir)  # a lone index; a mistyped one is an error
         if index_dir is None and getattr(args, "out", None):
             index_dir = Path(args.out)
         if index_dir is None:
@@ -910,6 +954,9 @@ def cmd_diff(args: argparse.Namespace) -> int | None:
             if (getattr(args, "from_dir", None) and getattr(args, "to_dir", None))
             else None
         )
+        if old_idx is not None:  # a mistyped FROM must not read as an incomplete selection
+            _require_index(old_idx, "nodes.jsonl")
+            _require_index(old_idx, "edges.jsonl")
 
         try:
             pr_result = find_affected_tests(
@@ -917,14 +964,14 @@ def cmd_diff(args: argparse.Namespace) -> int | None:
                 base_commit=base_commit,
                 repo_path=repo_path,
                 old_index_dir=old_idx,
-                max_hops=getattr(args, "affected_tests_max_hops", 4),
+                max_hops=getattr(args, "affected_tests_max_hops", 100),
                 min_confidence=getattr(args, "affected_tests_min_confidence", 0.0),
                 follow_shadowed_builtins=getattr(
                     args, "affected_tests_follow_shadowed_builtins", False
                 ),
             )
         except ValueError as exc:
-            raise SystemExit(f"error: {exc}") from None
+            raise _diff_error(exc, index_dir, old_idx) from None
         if stale:  # a selection from an outdated index may miss tests: CI runs everything
             pr_result["truncated"] = True
             pr_result["incomplete_reason"] = "; ".join(
@@ -978,7 +1025,7 @@ def cmd_diff(args: argparse.Namespace) -> int | None:
     try:
         delta = diff_indexes(old, new)
     except ValueError as exc:
-        raise SystemExit(f"error: {exc}") from None
+        raise _diff_error(exc, old, new) from None
     delta["confidence_changed_edges_count"] = len(delta["confidence_changed_edges"])
     if args.format == "json" and not args.include_confidence:
         delta["confidence_changed_edges"] = []
@@ -1075,12 +1122,12 @@ def cmd_index_status(args: argparse.Namespace) -> int:
 
     try:
         report = index_status(Path(args.out), repo=getattr(args, "repo", None))
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, NotADirectoryError) as exc:
         raise SystemExit(f"error: {exc}") from None
     except (OSError, ValueError) as exc:
         raise SystemExit(
             f"error: could not read the index at {args.out}: {exc}\n"
-            f"       check it with `repo2graph doctor {args.out}`"
+            f"       check it with `repo2graph doctor {shell_arg(args.out)}`"
         ) from None
 
     if getattr(args, "json", False):
@@ -1088,6 +1135,8 @@ def cmd_index_status(args: argparse.Namespace) -> int:
     else:
         _emit(format_status(report))
 
+    if not report["index"]["intact"]:
+        return 1
     # Only --check turns a stale index into a failure (a CI gate).
     if getattr(args, "check", False) and report["freshness"]["status"] != "current":
         return 1
@@ -1158,7 +1207,7 @@ def cmd_explain(args: argparse.Namespace) -> int:
     try:
         return _explain(args, outdir)
     except (KeyError, ValueError, FileNotFoundError) as exc:
-        raise SystemExit(f"error: corrupt index at {outdir}: {exc}") from None
+        raise _corrupt_index(outdir, exc) from None
 
 
 def _explain(args: argparse.Namespace, outdir: Path) -> int:

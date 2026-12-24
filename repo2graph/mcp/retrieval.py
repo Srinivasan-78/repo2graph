@@ -6,7 +6,7 @@ import difflib
 import re
 import weakref
 from collections import defaultdict
-from collections.abc import Container, Iterable
+from collections.abc import Callable, Container, Iterable
 from typing import Any
 
 from ..edgemeta import cite as edge_cite
@@ -14,7 +14,6 @@ from ..edgemeta import constructor_class, is_test_path
 from ..query import (
     ALL_EDGE_DIRS,
     CONFIDENCE_GATED_EDGE_TYPES,
-    DEFAULT_EDGE_TYPES,
     QUALNAME_SEP_RE,
     Index,
     _fit_lines,
@@ -272,7 +271,7 @@ def tool_repo_search(
     cut = bool(pack.get("truncated"))
     lines_cut = False
     if count_tokens(text) > room:
-        text = _fit_lines(text, room, count_tokens)
+        text = _fit_cited(text, room, count_tokens)
         cut = lines_cut = True
     if cut and not paged:
         template = SEARCH_CUT if budget < MCP_MAX_BUDGET_TOKENS else SEARCH_CUT_AT_CEILING
@@ -281,7 +280,7 @@ def tool_repo_search(
         # The note is paid for out of the same budget as the text it warns about.
         fit = max(1, room - (len(cut_note) + 3) // 4)
         if count_tokens(text) > fit:
-            text = _fit_lines(text, fit, count_tokens)
+            text = _fit_cited(text, fit, count_tokens)
     text = _say_when_empty(text, pack, paged, budget)
     if not paged:
         return note + text
@@ -439,12 +438,13 @@ def tool_repo_neighbours(
             "repo_neighbours needs a `node_id`: a symbol name, a file path, or an id "
             "(file:<path>, sym:<path>::<qualname>, dir:<path>) from repo_find_symbol."
         )
-    node_id = resolve_node(index, node_id)
+    given, node_id = node_id, resolve_node(index, node_id)
     if isinstance(node_id, ToolError):
         return node_id
     if _path_secret(index, node_id):
         return ToolError("repo_neighbours refuses a secret-excluded node id.")
     note = _defaulted_notes(hops=(hops, 1), limit=(limit, MCP_NEIGHBOUR_LIMIT))
+    note += _first_of_note(index, given, node_id)
     as_json, format_note = _neighbour_format(format)
     note += format_note
     limit = _clamp(limit, MCP_NEIGHBOUR_LIMIT, 1, MCP_MAX_NEIGHBOURS)
@@ -468,28 +468,24 @@ def tool_repo_neighbours(
     rows = _fair_share(groups, limit)
     further: list[tuple[str, str, str, str]] = []
     if depth > 1:
-        # Every counted direct neighbour, sampled or not: none is "further".
-        shown = counted | {row[0] for rows_ in groups.values() for row in rows_}
+        # Every direct neighbour, sampled or not: none is "further".
+        by_dst: dict[str, list[tuple[str, str, str, str]]] = {}
+        for row in _walk_rows(index, node_id, depth, floor):
+            if row[3] != node_id and row[0] != node_id and row[0] not in counted:
+                by_dst.setdefault(row[0], []).append(row)
         # A few edges per node first, for spread; then the rest, so the total is right.
-        for per_hop in (6, MCP_MAX_PAGED_NEIGHBOURS):
-            walk = index.expand(
-                [node_id],
-                hops=depth,
-                edge_types=_NEIGHBOUR_EDGES,
-                per_hop=per_hop,
-                edge_dirs=ALL_EDGE_DIRS,
-                min_confidence=floor,
-                max_results=MCP_MAX_PAGED_NEIGHBOURS + 1,
-            )
-            for row in walk:
-                if (
-                    row[0] != node_id
-                    and row[3] != node_id
-                    and row[0] not in shown
-                    and not _path_secret(index, row[0])
-                ):
-                    shown.add(row[0])
-                    further.append(row)
+        spread = index.expand(
+            [node_id],
+            hops=depth,
+            edge_types=_NEIGHBOUR_EDGES,
+            per_hop=6,
+            edge_dirs=ALL_EDGE_DIRS,
+            min_confidence=floor,
+            max_results=MCP_MAX_PAGED_NEIGHBOURS + 1,
+            skip=lambda nid: _path_secret(index, nid),
+        )
+        for dst in dict.fromkeys([*(row[0] for row in spread), *by_dst]):
+            further += by_dst.pop(dst, [])
         total += len(further)
         rows += further[: max(0, limit - len(rows))]
     if as_json:
@@ -508,7 +504,9 @@ def tool_repo_neighbours(
     return note + "\n".join(lines)
 
 
-_NEIGHBOUR_EDGES = frozenset(DEFAULT_EDGE_TYPES | {"CONTAINS", "CO_CHANGE"})
+# Everything but TESTS, which `_tests_of` lists, and CALLS_EXTERNAL, whose
+# stdlib calls would crowd out the repository's own rows.
+_NEIGHBOUR_EDGES = PATH_EDGE_TYPES - {"TESTS", "CALLS_EXTERNAL"}
 # What a reader asks about first. A function's own nested helpers come last.
 _NEIGHBOUR_ORDER = (
     "CALLS in",
@@ -522,6 +520,58 @@ _NEIGHBOUR_ORDER = (
 )
 
 
+def _links(index: Index, src: str, floor: float) -> dict[str, list[tuple[str, str]]]:
+    """The (edge type, direction) rows each neighbour of `src` gets.
+
+    Its surest link, the reading order only between equals: a 0.2 guess that
+    `_auth` calls `send` must not hide that `send` surely calls `_auth`, and a
+    nested helper that is also called is a callee. Calls both ways get both rows,
+    so "what does it call" is answered for a mutual pair too.
+    """
+    rank = {name: i for i, name in enumerate(_NEIGHBOUR_ORDER)}
+    held: dict[str, dict[tuple[str, str], tuple[float, int]]] = defaultdict(dict)
+    for dst, etype, way, edge in index.store.neighbours(src):
+        conf = _min_confidence(edge.get("confidence", 1.0))
+        if etype in _NEIGHBOUR_EDGES and (
+            conf >= floor or etype not in CONFIDENCE_GATED_EDGE_TYPES
+        ):
+            score = (-conf, rank.get(f"{etype} {way}", 99))
+            keys = held[dst]
+            keys[(etype, way)] = min(score, keys.get((etype, way), score))
+    out: dict[str, list[tuple[str, str]]] = {}
+    both = (("CALLS", "in"), ("CALLS", "out"))
+    for dst, keys in held.items():
+        shown = {min(keys, key=keys.__getitem__)}
+        if all(k in keys for k in both):
+            shown.update(both)
+        out[dst] = sorted(shown, key=keys.__getitem__)
+    return out
+
+
+def _walk_rows(
+    index: Index, node_id: str, hops: int, floor: float
+) -> list[tuple[str, str, str, str]]:
+    """Every row within `hops` of `node_id`, in one deterministic order. Paged and
+    unpaged answers both label their rows from this."""
+    walk = index.expand(
+        [node_id],
+        hops=hops,
+        edge_types=_NEIGHBOUR_EDGES,
+        per_hop=MCP_MAX_PAGED_NEIGHBOURS,
+        edge_dirs=ALL_EDGE_DIRS,
+        min_confidence=floor,
+        max_results=MCP_MAX_PAGED_NEIGHBOURS + 1,
+        skip=lambda nid: _path_secret(index, nid),
+    )
+    links: dict[str, dict[str, list[tuple[str, str]]]] = {}
+    rows = []
+    for dst, found, side, src in walk:
+        if src not in links:
+            links[src] = _links(index, src, floor)
+        rows += [(dst, etype, way, src) for etype, way in links[src].get(dst, [(found, side)])]
+    return rows
+
+
 def _first_hop(
     index: Index, node_id: str, hops: int, floor: float
 ) -> tuple[dict[str, list[tuple[str, str, str, str]]], dict[str, int], set[str]]:
@@ -529,53 +579,40 @@ def _first_hop(
     first; how many each group holds before `expand` samples them; and the ids
     counted, so a deeper walk does not report one of them again as "further"."""
     groups: dict[str, list[tuple[str, str, str, str]]] = {name: [] for name in _NEIGHBOUR_ORDER}
-    # One row per neighbour, under the link a reader asks about first: a nested
-    # helper that is also called is a callee.
-    rank = {name: i for i, name in enumerate(_NEIGHBOUR_ORDER)}
-    best: dict[str, tuple[str, str]] = {}
-    # The surest link wins, the reading order only between equals: a 0.2 guess that
-    # `_auth` calls `send` must not hide that `send` surely calls `_auth`.
-    held_key: dict[str, tuple[float, int]] = {}
+    links = _links(index, node_id, floor)
     # The edge records already read, so ranking below never re-reads the adjacency.
     direct: dict[tuple[str, str, str], dict[str, Any]] = {}
     for dst, etype, way, edge in index.store.neighbours(node_id):
         direct.setdefault((dst, etype, way), edge)
-        conf = _min_confidence(edge.get("confidence", 1.0))
-        if etype in _NEIGHBOUR_EDGES and (
-            conf >= floor or etype not in CONFIDENCE_GATED_EDGE_TYPES
-        ):
-            score = (-conf, rank.get(f"{etype} {way}", 99))
-            if score < held_key.get(dst, (1.0, 100)):
-                best[dst], held_key[dst] = (etype, way), score
     totals: dict[str, int] = {}
     counted: set[str] = set()
-    expanded_dsts: set[str] = set()
-    for dst, etype, way, _ in index.expand(
+    sampled: set[str] = set()
+    for dst, found, side, _ in index.expand(
         [node_id],
         hops=hops,
         edge_types=_NEIGHBOUR_EDGES,
         per_hop=MCP_MAX_PAGED_NEIGHBOURS,
         edge_dirs=ALL_EDGE_DIRS,
         min_confidence=floor,
+        skip=lambda nid: _path_secret(index, nid),
     ):
-        etype, way = best.get(dst, (etype, way))
-        if not _path_secret(index, dst):
-            expanded_dsts.add(dst)
+        sampled.add(dst)
+        for etype, way in links.get(dst, [(found, side)]):
             groups.setdefault(f"{etype} {way}", []).append((dst, etype, way, node_id))
     if hops:
-        for dst, (etype, way) in best.items():
+        for dst, ways in links.items():
             # The seed itself is not its own neighbour (`expand` leaves it out too).
             if dst != node_id and not _path_secret(index, dst):
-                key = f"{etype} {way}"
-                if dst not in expanded_dsts:
-                    groups.setdefault(key, []).append((dst, etype, way, node_id))
-                totals[key] = totals.get(key, 0) + 1
+                for etype, way in ways:
+                    key = f"{etype} {way}"
+                    if dst not in sampled:
+                        groups.setdefault(key, []).append((dst, etype, way, node_id))
+                    totals[key] = totals.get(key, 0) + 1
                 counted.add(dst)
     for dst, way, _ in _tests_of(index, node_id, floor):
         if not _path_secret(index, dst):
             groups.setdefault(f"TESTS {way}", []).append((dst, "TESTS", way, node_id))
             totals[f"TESTS {way}"] = totals.get(f"TESTS {way}", 0) + 1
-            counted.add(dst)
 
     def unsure(row: tuple[str, str, str, str]) -> tuple[float, bool]:
         edge = direct.get((row[0], row[1], row[2])) or {}
@@ -653,15 +690,7 @@ def _paged_neighbours(
         offset = decode_cursor(cursor, "repo_neighbours", digest, identity)
     except CursorError as exc:
         return ToolError(str(exc))
-    walk = index.expand(
-        [node_id],
-        hops=hops,
-        edge_types=frozenset(DEFAULT_EDGE_TYPES | {"CONTAINS", "CO_CHANGE"}),
-        edge_dirs=ALL_EDGE_DIRS,
-        min_confidence=floor,
-        per_hop=MCP_MAX_PAGED_NEIGHBOURS,
-        max_results=MCP_MAX_PAGED_NEIGHBOURS + 1,
-    )
+    walk = _walk_rows(index, node_id, hops, floor)
     walk += [
         (dst, "TESTS", direction, node_id) for dst, direction, _ in _tests_of(index, node_id, floor)
     ]
@@ -846,7 +875,7 @@ def _residual_runs(index: Index, c: dict[str, Any], whole: bool) -> list[dict[st
 
     # Before slicing: a line range could cut a PEM body from the markers that
     # identify it, and the index may have been built with redaction off.
-    text = redact_content(c.get("text") or "")[0]
+    text = redact_content(c.get("text") or "", path=path)[0]
     # A part before the last keeps its final newline: not one more line.
     lines = text.removesuffix("\n").split("\n")
     from ..chunks import CUT_MARKER_RE
@@ -924,7 +953,13 @@ def _split_name(given: str, files: Container[str]) -> tuple[str, str]:
     return "", rest.replace("::", ".")
 
 
-def _fits(node: dict[str, Any], node_id: str, path: str, qual: str) -> bool:
+#: `parse.disambiguate_key`'s suffix on every definition of a name after its first.
+_REDEFINED_RE = re.compile(r"@L\d+(?:~\d+)?")
+
+
+def _fits(
+    node: dict[str, Any], node_id: str, path: str, qual: str, redefined: bool = False
+) -> bool:
     """Whether a node whose name matched is also in `path` and the class `qual` names."""
     if path and node.get("path") != path:
         return False
@@ -932,7 +967,23 @@ def _fits(node: dict[str, Any], node_id: str, path: str, qual: str) -> bool:
         return True
     # The id's own key, so `@L<line>` still tells redefinitions apart.
     key = node_id.removeprefix(f"sym:{node.get('path')}::").replace("::", ".")
+    if redefined and "@L" not in qual:  # a listing: overloads and redefinitions all fit
+        key = _REDEFINED_RE.sub("", key)
     return f".{key}".endswith(f".{qual}")
+
+
+def _first_of_note(index: Index, given: str, node_id: str) -> str:
+    """Says so when a name taken to mean `node_id` has later definitions too."""
+    if given in (node_id, node_id.partition(":")[2]):
+        return ""  # an id, or `path::qualname`: it names that one definition
+    name = (index.store.node(node_id) or {}).get("name") or ""
+    later = [i for i in _aux(index)["exact"].get(name, ()) if i.startswith(f"{node_id}@L")]
+    if not later:
+        return ""
+    return (
+        f"_note: {given[:200]!r} is defined {len(later) + 1} times; this answers for the first, "
+        f"{node_id}. For another, pass its id: {', '.join(later[:3])}._\n\n"
+    )
 
 
 def resolve_node(index: Index, given: str) -> str:
@@ -996,7 +1047,7 @@ def _qualified(index: Index, given: str) -> list[str]:
     name = qual.rpartition(".")[2]
     for tier in (lookup["exact"], lookup["ci"], lookup["last_seg"]):
         ids = tier.get(name.lower() if tier is lookup["ci"] else name, ())
-        found = [i for i in ids if _fits(index.store.node(i) or {}, i, path, qual)]
+        found = [i for i in ids if _fits(index.store.node(i) or {}, i, path, qual, redefined=True)]
         if found:
             return found
     return []
@@ -1075,7 +1126,7 @@ def tool_repo_find_symbol(
     for node_id in candidates:
         node = index.store.node(node_id) or {}
         node_path = node.get("path") or ""
-        if secret_path(node_path):
+        if _path_secret(index, node_id):
             continue
         if kind_filter and not _kind_fits(node, kind_filter):
             continue
@@ -1195,19 +1246,7 @@ def tool_repo_read(
         note += (
             "_note: the index holds only the lines shown; read the file itself for the rest._\n\n"
         )
-    # A body line posing as a cite header is disarmed as `query._cite_block` does,
-    # so neither a client nor `_shrink_last_cite` takes it for a real header.
-    text = "\n\n".join(
-        f"### [cite: {norm}:{lo}-{hi}]\n\n{disarm_cites(body)}" for lo, hi, body in parts
-    )
-
-    # Serve-time redaction, as `Index._served` does for search, and always: the
-    # manifest's policy may describe another generation than the chunks read
-    # (a build can publish between the two reads), so it is not trusted to
-    # say the text is already clean. A redacting build's text is unchanged.
-    from ..security import redact_content
-
-    text, _ = redact_content(text)
+    text = _cited_text(norm, parts)
 
     ceiling = MCP_MAX_READ_CHARS - max(0, reserve_chars)
     if len(note) + len(text) > ceiling:
@@ -1216,25 +1255,70 @@ def tool_repo_read(
             f"ceiling; truncated at a line boundary. Narrow the range._\n\n"
         )
         # The notes count against the ceiling too.
-        text = _shrink_last_cite(_fit_lines(text, ceiling - len(note), len))
+        text = _fit_cited(text, ceiling - len(note), len)
 
     return note + text
 
 
-_READ_CITE_RE = re.compile(r"^### \[cite: (?P<path>.+):(?P<lo>\d+)-(?P<hi>\d+)\]\n\n", re.M)
+def _cited_text(path: str, parts: list[tuple[int, int, str]]) -> str:
+    """The `repo_read` reply for `parts` of `path`: a cite header over each body.
+
+    Serve-time redaction, as `Index._served` does for search, and always: the
+    manifest's policy may describe another generation than the chunks read (a
+    build can publish between the two reads), so it is not trusted to say the
+    text is already clean. A redacting build's text is unchanged.
+
+    Headers are added afterwards: beside one, a path like `password.py:120-124`
+    reads as a `key: value` credential. The path is redacted on its own, and the
+    bodies as one text, so a rule spanning lines or stretches sees all of them.
+    """
+    from ..security import redact_content
+
+    # A body line posing as a cite header is disarmed as `query._cite_block` does,
+    # so neither a client nor `_fit_cited` takes it for a real header.
+    bodies = [disarm_cites(body) for _, _, body in parts]
+    # Redaction keeps every newline, so each body is cut back out by its line count.
+    lines = redact_content("\n\n".join(bodies), path=path)[0].split("\n")
+    shown = redact_content(path)[0]
+    blocks: list[str] = []
+    at = 0
+    for (lo, hi, _), body in zip(parts, bodies, strict=True):
+        n = body.count("\n") + 1
+        blocks.append(f"### [cite: {shown}:{lo}-{hi}]\n\n" + "\n".join(lines[at : at + n]))
+        at += n + 1
+    return "\n\n".join(blocks)
 
 
-def _shrink_last_cite(text: str) -> str:
-    """Make the last citation of a cut `repo_read` reply claim only the lines it still shows."""
-    found = list(_READ_CITE_RE.finditer(text))
-    if not found:
-        return text
+_CITE_HEAD_RE = re.compile(
+    r"^### \[cite: (?P<path>.+):(?P<lo>\d+)-(?P<hi>\d+)\](?P<rest>[^\n]*)$", re.M
+)
+#: Heads that cite a whole symbol while showing only its signature: nothing to shrink.
+_SIGNATURE_HEAD_RE = re.compile(r"\[(?:sym|file):|\[header and first line only")
+#: `chunks.CUT_MARKER`: one shown line standing for the lines up to the number in it.
+_ELIDED_RE = re.compile(r"\.\.\. \(lines \d+-(\d+) cited separately\)")
+
+
+def _fit_cited(text: str, limit: int, measure: Callable[[str], int]) -> str:
+    """`_fit_lines`, with the citation the cut lands in claiming only the lines still shown."""
+    kept = _fit_lines(text, limit, measure)
+    cut_off = text[len(kept) :].lstrip("\n")
+    found = list(_CITE_HEAD_RE.finditer(kept))
+    if not found or not cut_off or cut_off.startswith("### [cite: "):
+        return kept
     last = found[-1]
-    shown = text[last.end() :].rstrip("\n").count("\n") + 1
+    if _SIGNATURE_HEAD_RE.search(last["rest"]):
+        return kept
+    # A `repo_read` head is bare and has a blank line under it; a search head does not.
+    body = kept[last.end() + (1 if last["rest"] else 2) :].rstrip("\n")
+    if not body:
+        return kept[: last.start()].rstrip("\n")
     lo, hi = int(last["lo"]), int(last["hi"])
-    end = min(hi, lo + shown - 1)
-    head = f"### [cite: {last['path']}:{lo}-{end}]\n\n"
-    return text[: last.start()] + head + text[last.end() :]
+    end = lo - 1
+    for line in body.split("\n"):
+        elided = _ELIDED_RE.fullmatch(line.strip())
+        end = int(elided[1]) if elided else end + 1
+    head = f"### [cite: {last['path']}:{lo}-{min(hi, end)}]{last['rest']}"
+    return kept[: last.start()] + head + kept[last.end() :]
 
 
 def _spans_text(chunks: list[dict[str, Any]], most: int = 20) -> str:
@@ -1370,6 +1454,7 @@ def tool_repo_path_between(
     to_id = _str(to_id, MCP_MAX_NODE_ID_CHARS)
     if not from_id.strip() or not to_id.strip():
         return ToolError("repo_path_between needs a non-empty `from_id` and `to_id`.")
+    given = (from_id, to_id)
     from_id, to_id = resolve_node(index, from_id), resolve_node(index, to_id)
     for node_id in (from_id, to_id):
         if isinstance(node_id, ToolError):
@@ -1384,6 +1469,9 @@ def tool_repo_path_between(
     paths_limit = _clamp(max_paths, MCP_PATH_PATHS, 1, MCP_MAX_PATHS)
     wanted, type_note = _clean_edge_types(edge_types)
     note += type_note
+    note += "".join(
+        _first_of_note(index, g, i) for g, i in zip(given, (from_id, to_id), strict=True)
+    )
 
     _dist_f, parents_f, _dist_b, parents_b, meets, truncated = _bidirectional_bfs(
         index, from_id, to_id, wanted, hops, MCP_MAX_PATH_VISITED
@@ -1475,37 +1563,70 @@ def tool_repo_path_between(
     )
 
 
+#: The sections of `repo_blast_radius`: name -> (edge type, followed transitively,
+#: the sections whose nodes it also starts from). Every edge points from the
+#: dependent to what it depends on, so each is walked backwards. DEFINES and
+#: CONTAINS are structure, not dependence; CO_CHANGE has a section of its own.
+_IMPACT_SECTIONS: dict[str, tuple[str, bool, tuple[str, ...]]] = {
+    "callers": ("CALLS", True, ()),
+    "subclasses": ("INHERITS", True, ()),
+    "tests": ("TESTS", False, ()),
+    "fixture_users": ("USES_FIXTURE", True, ("callers", "subclasses")),
+    "injected_by": ("INJECTS", True, ("callers", "subclasses")),
+    "routes": ("ROUTES_TO", False, ("callers",)),
+    "readers": ("READS", False, ()),
+    "writers": ("WRITES", False, ()),
+    "referenced_by": ("REFERENCES", False, ()),
+    "models": ("MODELS", False, ()),
+}
+#: Always in the reply; the others only when they hold something.
+_ALWAYS_SHOWN = ("callers", "subclasses")
+
+#: node id -> (hops from the root, confidence of the weakest edge on the way, the
+#: node it depends through)
+_Reached = dict[str, tuple[int, float, str]]
+
+
 def _reverse_closure(
-    index: Index, seed: str, etype: str, max_hops: int, visited_cap: int
-) -> tuple[dict[str, int], bool]:
-    dist: dict[str, int] = {}
-    seen = {seed}
-    frontier = [seed]
+    index: Index,
+    root: str,
+    etype: str,
+    max_hops: int,
+    visited_cap: int,
+    starts: _Reached | None = None,
+    transitive: bool = True,
+) -> tuple[_Reached, bool]:
+    """What depends, through `etype` edges, on `root` or on any node in `starts`."""
+    reached: _Reached = {}
+    levels: dict[int, dict[str, float]] = defaultdict(dict)
+    levels[0][root] = 1.0
+    for nid, (hop, conf, _via) in (starts or {}).items():
+        levels[hop][nid] = conf
     truncated = False
-    hop = 0
-    while frontier and hop < max_hops:
-        hop += 1
-        nxt: list[str] = []
-        for nid in frontier:
+    for hop in range(max_hops):
+        found: _Reached = {}
+        for nid, so_far in levels.get(hop, {}).items():
             cls = constructor_class(nid, index.store.node) if etype == "CALLS" else None
             # `Client()` is a call edge to `Client`: its callers are the constructor's callers.
             edges = [e for s in ([nid, cls] if cls else [nid]) for e in index.store.neighbours(s)]
-            for dst, et, direction, _edge in edges:
-                if et != etype or direction != "in" or dst in seen:
+            for dst, et, direction, edge in edges:
+                if et != etype or direction != "in" or dst == root or dst in reached:
                     continue
                 if _path_secret(index, dst):
                     continue
-                seen.add(dst)
-                dist[dst] = hop
-                nxt.append(dst)
-                if len(seen) > visited_cap:
-                    truncated = True
-                    nxt = []
-                    break
-            if truncated:
+                conf = min(so_far, _min_confidence(edge.get("confidence", 1.0)))
+                if dst not in found or conf > found[dst][1]:
+                    found[dst] = (hop + 1, conf, nid)
+        for dst, row in found.items():
+            if len(reached) >= visited_cap:
+                truncated = True
                 break
-        frontier = nxt
-    return dist, truncated
+            reached[dst] = row
+            if transitive:
+                levels[hop + 1][dst] = max(row[1], levels[hop + 1].get(dst, 0.0))
+        if truncated:
+            break
+    return reached, truncated
 
 
 def _bool_arg(value: Any) -> bool | None:
@@ -1528,13 +1649,14 @@ def tool_repo_blast_radius(
     node_id = _str(node_id, MCP_MAX_NODE_ID_CHARS)
     if not node_id.strip():
         return ToolError("repo_blast_radius needs a non-empty `node_id`.")
-    node_id = resolve_node(index, node_id)
+    given, node_id = node_id, resolve_node(index, node_id)
     if isinstance(node_id, ToolError):
         return node_id
     if _path_secret(index, node_id):
         return ToolError("repo_blast_radius refuses a secret-excluded node id.")
 
     note = _defaulted_notes(max_hops=(max_hops, MCP_IMPACT_HOPS), limit=(limit, MCP_IMPACT_LIMIT))
+    note += _first_of_note(index, given, node_id)
     hops = _clamp(max_hops, MCP_IMPACT_HOPS, 1, MCP_MAX_IMPACT_HOPS)
     lim = _clamp(limit, MCP_IMPACT_LIMIT, 1, MCP_MAX_NEIGHBOURS)
     want_cochange = True if include_cochange is None else _bool_arg(include_cochange)
@@ -1545,34 +1667,42 @@ def tool_repo_blast_radius(
         )
         want_cochange = True
 
-    def _rows(dist: dict[str, int]) -> list[dict[str, Any]]:
+    def _rows(reached: _Reached, via: bool = False) -> list[dict[str, Any]]:
         rows = []
-        for nid, hop in sorted(dist.items(), key=lambda kv: (kv[1], kv[0]))[:lim]:
+        order = sorted(reached.items(), key=lambda kv: (kv[1][0], -kv[1][1], kv[0]))
+        for nid, (hop, conf, parent) in order[:lim]:
             node = index.store.node(nid) or {}
-            rows.append(
-                {
-                    "node_id": nid,
-                    "path": node.get("path") or "",
-                    "start_line": node.get("start_line"),
-                    "end_line": node.get("end_line"),
-                    "hop": hop,
-                }
-            )
+            row = {
+                "node_id": nid,
+                "path": node.get("path") or "",
+                "start_line": node.get("start_line"),
+                "end_line": node.get("end_line"),
+                "hop": hop,
+                "confidence": conf,
+            }
+            if via:
+                row["via"] = parent
+            rows.append(row)
         return rows
 
-    callers_dist, callers_trunc = _reverse_closure(
-        index, node_id, "CALLS", hops, MCP_MAX_IMPACT_VISITED
-    )
-    subclasses_dist, subclasses_trunc = _reverse_closure(
-        index, node_id, "INHERITS", hops, MCP_MAX_IMPACT_VISITED
-    )
+    sections: dict[str, _Reached] = {}
+    section_trunc = False
+    for name, (etype, transitive, also) in _IMPACT_SECTIONS.items():
+        starts: _Reached = {}
+        for other in also:
+            starts.update(sections[other])
+        sections[name], cut = _reverse_closure(
+            index, node_id, etype, hops, MCP_MAX_IMPACT_VISITED, starts, transitive
+        )
+        section_trunc = section_trunc or cut
+
     file_id = _containing_file(index, node_id)
-    importers_dist: dict[str, int] = {}
-    importers_trunc = False
+    sections["importers"] = {}
     if file_id is not None:
-        importers_dist, importers_trunc = _reverse_closure(
+        sections["importers"], cut = _reverse_closure(
             index, file_id, "IMPORTS", hops, MCP_MAX_IMPACT_VISITED
         )
+        section_trunc = section_trunc or cut
 
     cochange_rows: list[dict[str, Any]] = []
     cochange_paths: set[str] = set()  # every co-edited file, not only the displayed rows
@@ -1589,35 +1719,28 @@ def tool_repo_blast_radius(
                 }
             )
 
-    callers_rows = _rows(callers_dist)
-    subclasses_rows = _rows(subclasses_dist)
-    importers_rows = _rows(importers_dist)
-
-    affected_nodes = set(callers_dist) | set(subclasses_dist) | set(importers_dist)
+    affected_nodes = {nid for reached in sections.values() for nid in reached}
     affected_files = {(index.store.node(nid) or {}).get("path") for nid in affected_nodes}
     affected_files |= cochange_paths
     affected_files.discard(None)
     affected_files.discard("")
 
     truncated = (
-        callers_trunc
-        or subclasses_trunc
-        or importers_trunc
-        or cochange_trunc
-        or len(callers_dist) > lim
-        or len(subclasses_dist) > lim
-        or len(importers_dist) > lim
+        section_trunc or cochange_trunc or any(len(reached) > lim for reached in sections.values())
     )
-    max_hop_reached = max(
-        [0, *callers_dist.values(), *subclasses_dist.values(), *importers_dist.values()]
-    )
+    max_hop_reached = max([0, *(row[0] for r in sections.values() for row in r.values())])
 
+    shown = (*_ALWAYS_SHOWN, "importers")
+    extra = {
+        name: _rows(sections[name], via=True)
+        for name in _IMPACT_SECTIONS
+        if name not in _ALWAYS_SHOWN and sections[name]
+    }
     return note + dumps(
         {
             "node_id": node_id,
-            "callers": callers_rows,
-            "subclasses": subclasses_rows,
-            "importers": importers_rows,
+            **{name: _rows(sections[name]) for name in shown},
+            **extra,
             "cochange": cochange_rows,
             "summary": {
                 "files_affected": len(affected_files),

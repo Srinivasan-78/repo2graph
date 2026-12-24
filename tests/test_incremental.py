@@ -619,3 +619,18 @@ def test_a_language_table_edit_invalidates_the_cache(tmp_path, monkeypatch):
         assert files == {} and reason.startswith("lang_config ")
     finally:
         parse_mod.lang_config_fingerprint.cache_clear()
+
+
+def test_turning_reference_edges_off_discards_the_cache(tmp_path):
+    """An off option leaves no key in the identity; its absence must still invalidate."""
+    repo = write_repo(tmp_path)
+    out = tmp_path / "idx"
+    main(["build", str(repo), "-o", str(out), "--formats", FORMATS, "--reference-edges"])
+    build(repo, out, incremental=True)
+    full = build(repo, tmp_path / "full")
+
+    got, want = snapshot(out), snapshot(full)
+    stats = json.loads(got.pop("stats.json"))
+    assert stats.pop("parse_cache_invalidated") == "reference_edges True -> None"
+    assert stats == json.loads(want.pop("stats.json"))
+    assert got == want

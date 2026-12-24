@@ -16,6 +16,8 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any, TextIO
 
+from . import safeio
+
 DEFAULT_LOCK_TIMEOUT = 60.0
 DEFAULT_STALE_THRESHOLD = 3600.0  # 1 hour
 LOCK_RETRY_INTERVAL = 0.1
@@ -139,6 +141,10 @@ class BuildLock:
         self._fell_back = True
         return True
 
+    def is_taken(self) -> bool:
+        """Whether a lock file is there; a killed build's also counts, until the next one."""
+        return self.lock_file.exists() or self._in_target_lock.exists()
+
     def acquire(self) -> None:
         """Acquire the build lock, retrying until timeout."""
         try:
@@ -166,6 +172,12 @@ class BuildLock:
                 if fh is None and exc.errno == errno.ELOOP:
                     raise LockUnavailableError(
                         f"build lock {self.lock_file} is a symlink; refusing to follow it"
+                    ) from exc
+                # A name the filesystem rejects never becomes openable.
+                if fh is None and exc.errno in (errno.EINVAL, errno.ENAMETOOLONG):
+                    raise LockUnavailableError(
+                        f"cannot create build lock {self.lock_file}: {exc.strerror} "
+                        f"-- is the output directory's name valid?"
                     ) from exc
                 # Not contention: the lock file cannot be created at all.
                 if fh is None and exc.errno in _UNWRITABLE_ERRNOS:
@@ -320,13 +332,10 @@ class BuildLock:
     def _read_holder_metadata(self) -> dict[str, Any]:
         """Read owner metadata from lock file if readable."""
         try:
-            if self.lock_file.exists():
-                text = self.lock_file.read_text(encoding="utf8", errors="replace").strip()
-                if text:
-                    parsed = json.loads(text)
-                    if isinstance(parsed, dict):
-                        return parsed
-        except (OSError, ValueError):
+            parsed = safeio.loads(safeio.read_text(self.lock_file) or "null")
+            if isinstance(parsed, dict):
+                return parsed
+        except ValueError:
             pass
         return {"file": str(self.lock_file)}
 

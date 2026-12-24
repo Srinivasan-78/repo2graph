@@ -21,9 +21,27 @@ lacks. Both are handled here rather than at each call site.
 
 import json
 import os
+import re
 import sys
 from datetime import UTC, datetime
 from typing import Any, TextIO
+
+
+def shell_arg(path: str | os.PathLike[str]) -> str:
+    """`path` quoted for pasting into this platform's shell, when it needs it."""
+    path = str(path)
+    # `~` expands only at the start; Windows short names (RUNNER~1) carry it mid-path.
+    # A backslash separates on Windows; a POSIX shell drops it unless it is quoted.
+    plain = r"[\w./\\:+@~-]+" if os.name == "nt" else r"[\w./:+@~-]+"
+    if re.fullmatch(f"(?!~){plain}", path):
+        return path
+    if os.name == "nt":
+        if re.search(r"[$`']", path):  # PowerShell expands these inside "..."
+            return "'" + path.replace("'", "''") + "'"
+        return f'"{path}"'  # cmd and PowerShell both take a double-quoted path
+    import shlex
+
+    return shlex.quote(path)
 
 
 def is_debug_mode() -> bool:

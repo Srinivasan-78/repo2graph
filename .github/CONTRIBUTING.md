@@ -143,7 +143,7 @@ labelled is under [Issue triage](#issue-triage).
 
 ## Real-world examples and benchmarks
 
-`examples/` holds fourteen public repositories, each analyzed at the commit recorded on its page, and `benchmarks/`
+`examples/` holds fifteen public repositories, each analyzed at the commit recorded on its page, and `benchmarks/`
 holds the machine-readable results those examples' numbers come from — see
 [docs/architecture.md](../docs/architecture.md) for the full pipeline and
 [benchmarks/README.md](../benchmarks/README.md) for what each results file measures. Two things worth knowing before touching either directory:

@@ -6,14 +6,16 @@ import os
 import shutil
 import sys
 import time
+import traceback
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from . import safeio
 from .chunks import iter_chunks
 from .cli_common import PARSE_TIMEOUT_S, _effective_exclude, _emit, _with_repo_config, parse_formats
-from .events import diagnostic
+from .events import diagnostic, shell_arg
 from .export import atomic_write, dump_all, load_parse_cache_report, register_written
 from .export import path as artifact_path
 from .export import rel as artifact_rel
@@ -106,9 +108,7 @@ def auto_build(args: argparse.Namespace, repo: Path, out: Path) -> None:
         from .tasks import AUTO_BUILD_GITIGNORE
 
         ignore = out / ".gitignore"
-        if not ignore.exists() or ignore.read_text(encoding="utf8", errors="replace") in (
-            LOCAL_GITIGNORES
-        ):
+        if not os.path.lexists(ignore) or safeio.read_text(ignore) in (LOCAL_GITIGNORES):
             with atomic_write(ignore, "w", encoding="utf8", newline="\n") as fh:
                 fh.write(AUTO_BUILD_GITIGNORE)
 
@@ -189,6 +189,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     exclude_globs = _effective_exclude(args)
     outdir = _validated_outdir(args, repo_root=repo_path)
     first_build = _check_previous_index(args, repo_path, outdir)
+    _refuse_dropping_jsonl(args, outdir, formats)
     config = _build_config(args, output_dir=str(outdir), scip_index=scip_index)
     # Before the build, so an edit made while it runs is a change the watch sees.
     baseline = (
@@ -240,6 +241,7 @@ def cmd_build(args: argparse.Namespace) -> int:
         # Again under the lock: a build of another tree may have finished into
         # `outdir` since the check above, and would be silently replaced.
         _refuse_foreign_index(args, repo_path, outdir)
+        _refuse_dropping_jsonl(args, outdir, formats)
         g = build(
             repo_path,
             include=args.include,
@@ -314,6 +316,21 @@ def _check_previous_index(args: argparse.Namespace, repo_path: Path, outdir: Pat
     return False
 
 
+def _refuse_dropping_jsonl(args: argparse.Namespace, outdir: Path, formats: set[str]) -> None:
+    """Exit when this build has no jsonl and would remove that of the index in `outdir`."""
+    if (
+        artifact_path(outdir, "manifest.json").is_file()
+        and "jsonl" not in formats
+        and not getattr(args, "force", False)
+        and any(artifact_path(outdir, n).is_file() for n in ("nodes.jsonl", "edges.jsonl"))
+    ):
+        raise SystemExit(
+            f"error: {outdir} holds an index and --formats has no jsonl: this build would "
+            "remove its nodes.jsonl and edges.jsonl, which query, rag and doctor need. "
+            "Add jsonl to --formats, or pass --force"
+        )
+
+
 def _refuse_foreign_index(args: argparse.Namespace, repo_path: Path, outdir: Path) -> None:
     """Exit when `outdir` holds another tree's index and --force was not given."""
     from .export import AGENT_DIR
@@ -382,7 +399,7 @@ def _finish_build(
     ):
         diagnostic(
             f"warning: --git-history found no commits under {repo_path} (not a git "
-            "repository, or a depth-1 clone), so the index has no CO_CHANGE edges"
+            "repository, or a depth-1 clone), so the index has no CO_CHANGE edges or authors"
         )
     if built and stats.get("skipped_unreadable"):
         diagnostic(
@@ -466,12 +483,24 @@ def _watch_and_rebuild(
         f"watching {repo_path} every {interval:g}s; rebuilding {args.watch_quiet:g}s after "
         "the last change (Ctrl-C to stop)"
     )
-    again = argparse.Namespace(**{**vars(args), "watch": False, "incremental": True})
+    again = {**vars(args), "watch": False, "incremental": True}
 
     def rebuild() -> int:
-        rc = cmd_build(again)
+        # Whatever stops one build (a half-saved config file, a root moved away,
+        # a bug in one file's handling) is reported; the next change tries again.
+        try:
+            rc = cmd_build(argparse.Namespace(**again))
+        except SystemExit as exc:
+            if exc.code == 130:  # interrupted, not failed
+                raise KeyboardInterrupt from None
+            rc = _rebuild_failed(str(exc.code).removeprefix("error: "))
+        except Exception as exc:  # noqa: BLE001 - resilience boundary: the watcher outlives a build
+            if os.environ.get("REPO2GRAPH_DEBUG") == "1":
+                traceback.print_exc()
+            rc = _rebuild_failed(f"{type(exc).__name__}: {exc}")
+        else:
+            diagnostic(f"rebuilt {outdir} at {time.strftime('%H:%M:%S')}")
         sys.stdout.flush()  # redirected stdout is block-buffered: the report sat unwritten
-        diagnostic(f"rebuilt {outdir} at {time.strftime('%H:%M:%S')}")
         return rc
 
     sys.stdout.flush()
@@ -485,6 +514,12 @@ def _watch_and_rebuild(
         )
     except KeyboardInterrupt:
         diagnostic("stopped watching")
+
+
+def _rebuild_failed(why: str) -> int:
+    diagnostic(f"error: rebuild failed: {why}")
+    diagnostic("still watching; the next change rebuilds")
+    return 1
 
 
 def _counting_text(
@@ -551,7 +586,7 @@ def _peak_rss_mb() -> float | None:
 
 def cmd_github(args: argparse.Namespace) -> int:
     _require_history_for_authors(args)
-    from .fetch import index_github, parse_spec
+    from .fetch import Refused, index_github, parse_spec
 
     try:
         parse_spec(args.repo)
@@ -586,7 +621,9 @@ def cmd_github(args: argparse.Namespace) -> int:
                 max_chunks=getattr(args, "max_chunks", 0),
                 **_limit_kwargs(args),
             )
-        except RuntimeError as exc:  # a failed clone: a message, not a traceback
+        # A failed clone, refused input or a path that cannot be used: a
+        # message, not a traceback. Any other error is a bug and stays one.
+        except (RuntimeError, Refused, OSError) as exc:
             raise SystemExit(f"error: {exc}") from None
     _emit(json.dumps(meta, indent=2))
     _save_query_cache(outdir)
@@ -632,7 +669,9 @@ def _mcp_launcher() -> tuple[str, list[str]] | None:
             installed = ""
         major = installed.split(".", 1)[0].strip()
         if major.isdigit() and int(major) >= 2:
-            local = (sys.executable, ["-m", "repo2graph.mcp"])
+            # -P: the agent starts it inside the project, whose `mcp/` or `json.py` would
+            # otherwise be imported, and run.
+            local = (sys.executable, ["-P", "-m", "repo2graph.mcp"])
     if local and _runs_from_source():
         return local
     spec = f"repo2graph[mcp]=={__version__}"
@@ -650,22 +689,30 @@ def _add_mcp_server(file: Path, key: str, folder: str, launcher: tuple[str, list
     config: Any = {}
     if file.exists():
         try:
-            config = json.loads(file.read_text(encoding="utf-8-sig").strip() or "{}")
+            config = safeio.loads(file.read_text(encoding="utf-8-sig").strip() or "{}")
         except (OSError, ValueError, RecursionError):
             return "skipped: not plain JSON, so add repo2graph to it by hand"
     servers = config.setdefault(key, {}) if isinstance(config, dict) else None
     if not isinstance(servers, dict):
         return f"skipped: not a JSON object with a {key!r} object, so add repo2graph to it by hand"
+    result = "added"
     if "repo2graph" in servers:
-        return "already has repo2graph"
-    servers["repo2graph"] = {
-        "type": "stdio",
-        "command": launcher[0],
-        "args": [*launcher[1], folder],
-    }
+        entry = servers["repo2graph"]
+        old = entry.get("args") if isinstance(entry, dict) else None
+        if not isinstance(old, list) or old[:2] != ["-m", "repo2graph.mcp"]:
+            return "already has repo2graph"
+        # Written before `-P`: Python would run a `repo2graph/` or `json.py` of the project.
+        entry["args"] = ["-P", *old]
+        result = "updated: the server no longer imports Python files from the project"
+    else:
+        servers["repo2graph"] = {
+            "type": "stdio",
+            "command": launcher[0],
+            "args": [*launcher[1], folder],
+        }
     with atomic_write(file, "w", encoding="utf8", newline="\n") as fh:
         fh.write(json.dumps(config, indent=2, ensure_ascii=False) + "\n")
-    return "added"
+    return result
 
 
 def cmd_setup(args: argparse.Namespace) -> int:
@@ -708,7 +755,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
             # Built by hand: only its owner knows the flags a rebuild must keep.
             verdict = (
                 f"stale ({', '.join(fresh.reasons)}); refresh it with "
-                f"`repo2graph build {root} -o {out} --incremental` and your usual flags"
+                f"`repo2graph build {shell_arg(root)} -o {shell_arg(out)} --incremental` and your usual flags"
             )
     if verdict in ("built", "rebuilt"):
         try:

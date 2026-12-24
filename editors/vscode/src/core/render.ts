@@ -8,6 +8,7 @@
 // each carries an index into the `targets` list the extension kept, so a page
 // can only ask to open something the extension itself listed.
 
+import { EXTRA_IMPACT } from "./neighbourhood";
 import type { CochangeRow, GraphNode, Impact, ImpactRow, Neighbourhood, NeighbourRow } from "./neighbourhood";
 
 /** Where a row navigates: a repo-relative path and a 1-based line. */
@@ -81,7 +82,8 @@ h1 { font-size: 1.1em; margin: 8px 0 2px; word-break: break-all; }
 .sub { opacity: .75; margin: 0 0 6px; word-break: break-all; }
 .note { border-left: 3px solid var(--vscode-editorWarning-foreground); padding: 4px 8px; margin: 6px 0; }
 .row { display: block; width: 100%; text-align: left; background: none; border: none; color: inherit; padding: 2px 4px; cursor: pointer; font: inherit; }
-.row:hover, .row:focus { background: var(--vscode-list-hoverBackground); outline: none; }
+button.row:hover, button.row:focus { background: var(--vscode-list-hoverBackground); outline: none; }
+div.row { cursor: default; }
 .where { opacity: .7; margin-left: 6px; }
 .amb { color: var(--vscode-editorWarning-foreground); margin-left: 6px; }
 .actions { margin: 8px 0; }
@@ -163,8 +165,25 @@ function notesHtml(b: Builder, notes: readonly string[]): void {
   }
 }
 
+/** A row that opens `node`; one with no file (an external module) is plain text. */
+function nodeRow(
+  b: Builder,
+  node: { path: string; start_line: number | null; node_id: string },
+  label: string,
+  detail: string,
+  tail = "",
+): void {
+  const title = `title="${escapeHtml(node.node_id)}"`;
+  const inner = `${escapeHtml(label)}<span class="where">${escapeHtml(detail)}</span>${tail}`;
+  if (!node.path) {
+    b.add(`<div class="row" ${title}>${inner}</div>`);
+    return;
+  }
+  const ref = b.target({ path: node.path, line: lineOf(node), nodeId: node.node_id });
+  b.add(`<button class="row" data-ref="${ref}" ${title}>${inner}</button>`);
+}
+
 function neighbourRow(b: Builder, row: NeighbourRow): void {
-  const ref = b.target({ path: row.path, line: lineOf(row), nodeId: row.node_id });
   const kind = row.kind || row.type || "";
   const ambiguous =
     row.confidence !== null && row.confidence < 1
@@ -173,12 +192,8 @@ function neighbourRow(b: Builder, row: NeighbourRow): void {
         )}">?</span>`
       : "";
   const count = row.edge === "CO_CHANGE" && row.count ? ` (${row.count} commits)` : "";
-  b.add(
-    `<button class="row" data-ref="${ref}" title="${escapeHtml(row.node_id)}">` +
-      `${escapeHtml(displayName(row))}${escapeHtml(count)}` +
-      `<span class="where">${escapeHtml(kind ? `${kind} · ` : "")}${escapeHtml(where(row))}</span>` +
-      `${ambiguous}</button>`,
-  );
+  const detail = `${kind ? `${kind} · ` : ""}${where(row) || "external"}`;
+  nodeRow(b, row, `${displayName(row)}${count}`, detail, ambiguous);
 }
 
 function cochangeRows(b: Builder, rows: readonly CochangeRow[]): void {
@@ -193,8 +208,12 @@ function cochangeRows(b: Builder, rows: readonly CochangeRow[]): void {
 
 function renderNeighbourhood(b: Builder, model: Neighbourhood, elapsedMs?: number): void {
   const node = model.node;
-  const ref = b.target({ path: node.path, line: lineOf(node), nodeId: node.node_id });
-  b.add(`<h1><button class="row" data-ref="${ref}">${escapeHtml(displayName(node))}</button></h1>`);
+  if (node.path) {
+    const ref = b.target({ path: node.path, line: lineOf(node), nodeId: node.node_id });
+    b.add(`<h1><button class="row" data-ref="${ref}">${escapeHtml(displayName(node))}</button></h1>`);
+  } else {
+    b.add(`<h1>${escapeHtml(displayName(node))}</h1>`);
+  }
   b.add(
     `<p class="sub">${escapeHtml([node.kind || node.type, where(node)].filter(Boolean).join(" · "))}` +
       (node.end_line && node.start_line ? escapeHtml(`-${node.end_line}`) : "") +
@@ -242,11 +261,7 @@ function impactSection(b: Builder, label: string, rows: readonly ImpactRow[]): v
     b.add('<p class="empty">none</p>');
   }
   for (const row of rows) {
-    const ref = b.target({ path: row.path, line: lineOf(row), nodeId: row.node_id });
-    b.add(
-      `<button class="row" data-ref="${ref}" title="${escapeHtml(row.node_id)}">${escapeHtml(row.node_id.replace(/^(sym|file):/, ""))}` +
-        `<span class="where">${escapeHtml(`hop ${row.hop} · ${where(row)}`)}</span></button>`,
-    );
+    nodeRow(b, row, row.node_id.replace(/^(sym|file):/, ""), `hop ${row.hop} · ${where(row) || "external"}`);
   }
 }
 
@@ -263,6 +278,12 @@ function renderImpact(b: Builder, node: GraphNode, impact: Impact): void {
   impactSection(b, "Callers", impact.callers);
   impactSection(b, "Subclasses", impact.subclasses);
   impactSection(b, "Importers", impact.importers);
+  for (const [key, label] of EXTRA_IMPACT) {
+    const rows = impact[key];
+    if (rows) {
+      impactSection(b, label, rows);
+    }
+  }
   b.add(`<h2>Co-changed files (${impact.cochange.length})</h2>`);
   cochangeRows(
     b,

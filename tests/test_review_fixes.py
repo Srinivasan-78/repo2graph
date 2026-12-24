@@ -9,13 +9,14 @@ import subprocess
 import time
 
 import pytest
+from conftest import assert_linear
 
 import repo2graph.export as export
 from repo2graph import cli, fetch
 from repo2graph.chunks import iter_chunks
 from repo2graph.config import ConfigError
 from repo2graph.config import load as load_config
-from repo2graph.discovery import matches_any
+from repo2graph.discovery import discover, matches_any
 from repo2graph.doctor import check_artifact_integrity, check_permissions
 from repo2graph.export import dump_all
 from repo2graph.graph import build
@@ -168,13 +169,14 @@ def test_an_attribute_typed_by_itself_does_not_crash_the_build(tmp_path, name, b
 
 
 def test_a_name_reassigned_from_itself_parses_in_linear_time():
-    steps = "    df = df.step(1)\n" * 400
     mutual = "".join(f"    v{i} = v{j}\n" for i in range(8) for j in range(8))
-    src = f"def f(df):\n{steps}    df.done()\n\n\ndef g():\n{mutual}    v0.run()\n"
-    started = time.perf_counter()
-    parsed = parse_source(src.encode(), "python")
-    assert time.perf_counter() - started < 5
-    assert {s.name for s in parsed.symbols} == {"f", "g"}
+
+    def run(n):
+        steps = "    df = df.step(1)\n" * n
+        src = f"def f(df):\n{steps}    df.done()\n\n\ndef g():\n{mutual}    v0.run()\n"
+        assert {s.name for s in parse_source(src.encode(), "python").symbols} == {"f", "g"}
+
+    assert_linear(run, 400)
 
 
 def test_a_long_chain_of_or_keeps_its_file(tmp_path):
@@ -253,11 +255,9 @@ def test_a_linked_directory_does_not_bring_in_files_from_outside(tmp_path, git):
     assert "file:m.py" in g.nodes and "file:pkg/x.py" not in g.nodes
 
 
-@pytest.mark.parametrize("text", ["a." * 100_000 + " ://", "eyJ-" * 50_000], ids=["url", "jwt"])
-def test_secret_patterns_stay_linear(text):
-    started = time.perf_counter()
-    scan_content_secrets(text)
-    assert time.perf_counter() - started < 10
+@pytest.mark.parametrize(("unit", "tail"), [("a.", " ://"), ("eyJ-", "")], ids=["url", "jwt"])
+def test_secret_patterns_stay_linear(unit, tail):
+    assert_linear(lambda n: scan_content_secrets(unit * (n // len(unit)) + tail), 200_000)
 
 
 @pytest.mark.parametrize("marker", ['"caf\\u00e9"', "[" * 5000 + "]" * 5000])
@@ -326,23 +326,24 @@ def test_resolving_receivers_is_bounded(tmp_path):
     }
     files |= {f"m{i}.py": f"from m{i + 1} import x\n" for i in range(n)}
     files["use.py"] = "from m0 import x\n\n\ndef go():\n    x.run()\n"
-    started = time.perf_counter()
+    started = time.process_time()  # CPU: the limit is for a chain walked exponentially
     out = _index(tmp_path, files)
-    assert time.perf_counter() - started < 30
+    assert time.process_time() - started < 30
     assert "sym:use.py::go" in Index(out).nodes
 
 
 def test_a_name_rebound_thousands_of_times_is_not_rescanned():
-    src = "def f():\n" + "    x = q()\n    x.f()\n" * 8000
-    started = time.perf_counter()
-    parse_source(src.encode(), "python")
-    assert time.perf_counter() - started < 8
+    assert_linear(
+        lambda n: parse_source(("def f():\n" + "    x = q()\n    x.f()\n" * n).encode(), "python"),
+        8000,
+    )
 
 
 def test_repeated_directory_wildcards_do_not_backtrack():
-    started = time.perf_counter()
-    assert not matches_any("a/" * 35 + "a", ["**/" * 12 + "b"])
-    assert time.perf_counter() - started < 1
+    def run(n):
+        assert not matches_any("a/" * n + "a", ["**/" * 12 + "b"])
+
+    assert_linear(run, 35)
 
 
 @pytest.mark.parametrize(
@@ -377,3 +378,11 @@ def test_doctor_does_not_write_through_a_planted_link(tmp_path):
         pytest.skip("cannot create a symlink here")
     assert check_permissions(target).status == "ok"
     assert victim.read_text(encoding="utf8") == "precious"
+
+
+def test_a_junction_loop_in_a_git_tree_lists_each_file_once(tmp_path):
+    (tmp_path / "a.py").write_text("A = 1\n", encoding="utf8")
+    if subprocess.run(["git", "-C", str(tmp_path), "init", "-q"], capture_output=True).returncode:
+        pytest.skip("git unavailable")
+    _link_dir(tmp_path / "loop", tmp_path)
+    assert [rel for rel, _ in discover(tmp_path) if rel.endswith(".py")] == ["a.py"]

@@ -29,11 +29,15 @@ from .query import (
 def _resolve(idx: Index, given: str) -> str | None:
     """The node id `given` names (an id, `path::qualname`, a name or a path), as the
     MCP tools resolve it; None when it names nothing or several things."""
-    from .mcp.retrieval import resolve_node
+    from .mcp.retrieval import _first_of_note, resolve_node
     from .mcp.schemas import ToolError
 
     found = resolve_node(idx, given)
-    return None if isinstance(found, ToolError) else found
+    if isinstance(found, ToolError):
+        return None
+    if note := _first_of_note(idx, given, found):
+        diagnostic(note.strip().strip("_"))
+    return found
 
 
 def _unresolved(idx: Index, given: str) -> str:
@@ -295,15 +299,19 @@ def format_explain_edge(data: dict[str, Any]) -> str:
 
     src_node = data.get("src_node")
     if src_node:
-        lines.append(
-            f"Source location:      {src_node.get('path', 'unknown')}:{src_node.get('start_line', '?')}-{src_node.get('end_line', '?')}"
-        )
+        lines.append(f"Source location:      {_location(src_node, 'unknown')}")
     dst_node = data.get("dst_node")
     if dst_node:
-        lines.append(
-            f"Destination location: {dst_node.get('path', 'unknown')}:{dst_node.get('start_line', '?')}-{dst_node.get('end_line', '?')}"
-        )
+        lines.append(f"Destination location: {_location(dst_node, 'unknown')}")
     return "\n".join(lines) + "\n"
+
+
+def _location(node: dict[str, Any], missing: str) -> str:
+    """`path:start-end`, or the path alone for a node with no lines (a file)."""
+    path = str(node.get("path", missing))
+    if node.get("start_line") is None:
+        return path
+    return f"{path}:{node['start_line']}-{node.get('end_line', '?')}"
 
 
 def format_explain_node(data: dict[str, Any]) -> str:
@@ -321,7 +329,7 @@ def format_explain_node(data: dict[str, Any]) -> str:
         f"  Name:       {n.get('name')}",
         f"  Qualname:   {n.get('qualname', n.get('name'))}",
         f"  Kind:       {n.get('kind', 'n/a')}",
-        f"  Location:   {n.get('path', 'n/a')}:{n.get('start_line', '?')}-{n.get('end_line', '?')}",
+        f"  Location:   {_location(n, 'n/a')}",
         f"  Language:   {n.get('lang', 'n/a')}",
     ]
     if n.get("signature"):

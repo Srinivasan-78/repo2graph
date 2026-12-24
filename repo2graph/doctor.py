@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import safeio
+
 
 @dataclass
 class CheckResult:
@@ -490,7 +492,17 @@ def run_doctor(path: str | Path = ".") -> DoctorReport:
     report.checks.append(check_git(target_path))
     report.checks.append(check_tree_sitter())
     report.checks.append(check_mcp_server())
-    report.checks.append(check_permissions(target_path))
+    # check_permissions creates what is missing, so a typo'd path would pass it.
+    report.checks.append(
+        check_permissions(target_path)
+        if target_path.exists()
+        else CheckResult(
+            "Permissions",
+            "fail",
+            f"{target_path} does not exist",
+            remediation="Check the path passed to `repo2graph doctor`.",
+        )
+    )
     report.checks.append(check_artifact_integrity(target_path))
     return report
 
@@ -676,8 +688,8 @@ def _edge_quality(out: Path) -> dict[str, Any]:
                 if not line.strip():
                     continue
                 try:
-                    e = json.loads(line)
-                except (json.JSONDecodeError, RecursionError):
+                    e = safeio.loads(line)
+                except ValueError:
                     continue  # a damaged (or absurdly nested) record is not the report's end
                 if not isinstance(e, dict):
                     continue
