@@ -4,11 +4,14 @@ value, reflection. The one test calls `run`, which reaches the edited body only 
 
 from __future__ import annotations
 
+import inspect
+
 import pytest
 from conftest import assert_linear
 from test_cr7_tw import _affected
 
 from repo2graph import graphdiff, parse
+from repo2graph.cli import main
 
 FOO_H = """\
 #pragma once
@@ -1096,7 +1099,7 @@ def test_lines_with_finds_what_splitting_every_line_finds():
     ],
 )
 def test_the_c_patterns_stay_linear(unit):
-    call = graphdiff._call_re(["work"], in_c=True)
+    call = graphdiff._call_re(("work",), in_c=True)
     module = graphdiff
     for rx in (
         *(module._C_ALIAS_RE, module._C_DEFINE_RE, module._C_NO_CODE_RE, call),
@@ -1139,7 +1142,7 @@ def test_a_header_whose_only_cpp_sign_is_the_base_of_an_exported_struct_is_cpp()
 )
 def test_a_c_prototype_in_any_form_is_no_call(prototype):
     code = graphdiff._without_declarations(prototype, "a.h", ("Work",))
-    assert not graphdiff._value_line(graphdiff._call_re(["Work"], in_c=True), code, ("Work",))
+    assert not graphdiff._value_line(graphdiff._call_re(("Work",), in_c=True), code, ("Work",))
 
 
 @pytest.mark.parametrize(
@@ -1159,7 +1162,7 @@ def test_a_c_prototype_in_any_form_is_no_call(prototype):
 )
 def test_a_c_call_at_load_time_in_any_form_is_a_call(statement):
     code = graphdiff._without_declarations(statement, "a.cc", ("Work",))
-    assert graphdiff._value_line(graphdiff._call_re(["Work"], in_c=True), code, ("Work",))
+    assert graphdiff._value_line(graphdiff._call_re(("Work",), in_c=True), code, ("Work",))
 
 
 UNIT = "add_executable(unit_tests tests/unit.cc src/lib.cc)\n"
@@ -1194,6 +1197,11 @@ UNIT = "add_executable(unit_tests tests/unit.cc src/lib.cc)\n"
             False,
         ),
         ("add_executable(app src/main.cc)\n# add_test(NAME cli COMMAND app)", False),
+        (
+            "add_executable(app src/main.cc)\nset(PYTHON_EXECUTABLE ${Python3_EXECUTABLE})\n"
+            "add_test(NAME format COMMAND ${PYTHON_EXECUTABLE} tools/check_format.py)",
+            False,
+        ),
         # They run the program.
         ("add_executable(app src/main.cc)\nadd_test(NAME cli COMMAND app --help)", True),
         (
@@ -1209,6 +1217,21 @@ UNIT = "add_executable(unit_tests tests/unit.cc src/lib.cc)\n"
         ("set(APP app)\nadd_executable(${APP} src/main.cc)\nadd_test(NAME cli COMMAND app)", True),
         (
             "if(WIN32)\nset(APP a)\nelse()\nset(APP b)\nendif()\nadd_executable(b src/main.cc)\nadd_test(c ${APP})",
+            True,
+        ),
+        # A source list or a program some other line fills.
+        (
+            "set(SRCS lib.cc)\nlist(APPEND SRCS main.cc)\nadd_executable(app ${SRCS})\nadd_test(c app)",
+            True,
+        ),
+        (
+            "add_executable(app src/main.cc)\nset(APP_EXECUTABLE $<TARGET_FILE:app>)\n"
+            "add_test(NAME cli COMMAND ${APP_EXECUTABLE} --version)",
+            True,
+        ),
+        (
+            "add_executable(app src/main.cc)\nset(APP_EXECUTABLE $<TARGET_FILE:app>)\n"
+            "set(RUN_EXECUTABLE ${APP_EXECUTABLE})\nadd_test(NAME cli COMMAND ${RUN_EXECUTABLE} -v)",
             True,
         ),
         (
@@ -1273,3 +1296,48 @@ def test_reading_build_files_stays_linear(tmp_path, unit):
         graphdiff._build_tests(tmp_path, ["meson.build"], {"main.c"})
 
     assert_linear(read, 1500)
+
+
+@pytest.mark.parametrize(
+    ("program", "runs"),
+    [("inspector", True), ("fastest", True), ("app_tests", False), ("test_app", False)],
+)
+def test_a_makefile_test_of_a_program_whose_name_holds_spec_is_found(tmp_path, program, runs):
+    (tmp_path / "Makefile").write_text(f"check: {program}\n\t./{program} -v\n", encoding="utf-8")
+    assert bool(graphdiff._build_tests(tmp_path, ["Makefile"], {"main.c"})) is runs
+
+
+def test_every_cache_of_file_contents_is_cleared_between_runs(tmp_path):
+    """The MCP server asks again in the same process, after the files changed."""
+    path = tmp_path / "a.py"
+    caches = [f for f in vars(graphdiff).values() if hasattr(f, "cache_clear")]
+    of_files = [f for f in caches if "root" in inspect.signature(f).parameters]
+    assert len(of_files) >= 10
+    path.write_text("from b import work\n", encoding="utf-8")
+    assert graphdiff._imported_names(tmp_path, "a.py") == {"from", "b", "import", "work"}
+    main(["build", str(tmp_path), "-o", str(tmp_path / "idx"), "--formats", "jsonl"])
+    graphdiff.find_affected_tests(tmp_path / "idx", modified_files=[], repo_path=tmp_path)
+    assert all(f.cache_info().misses == f.cache_info().currsize for f in of_files)
+    path.write_text("from b import other\n", encoding="utf-8")
+    graphdiff.find_affected_tests(tmp_path / "idx", modified_files=[], repo_path=tmp_path)
+    assert graphdiff._imported_names(tmp_path, "a.py") == {"from", "b", "import", "other"}
+
+
+def test_a_changed_import_is_seen_by_the_next_run_in_the_same_process(tmp_path):
+    files = {
+        "app/__init__.py": "",
+        "app/model.py": "def build():\n    return 1  # OLD\n",
+        "app/barrel.py": "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n"
+        "    from app.model import build\n",
+        "tests/helper.py": "import app.barrel\n",
+        "tests/test_helper.py": "import helper\n\n\ndef test_it():\n    assert helper.app\n",
+    }
+    first = _affected(tmp_path / "one", files, "app/model.py", "OLD", "NEW")
+    assert first["affected_tests"] == []
+    root = tmp_path / "one/repo"
+    (root / "app/barrel.py").write_text("from app.model import build\n", encoding="utf-8")
+    main(["build", str(root), "-o", str(tmp_path / "idx"), "--formats", "jsonl"])
+    again = graphdiff.find_affected_tests(
+        tmp_path / "idx", modified_spans={"app/model.py": [(2, 2)]}, repo_path=root
+    )
+    assert again["affected_tests"] == ["tests/test_helper.py"]

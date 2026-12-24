@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import re
+import time
 
 import pytest
 from conftest import assert_linear
 
-from repo2graph import graph, imports, parse, runner_config
+from repo2graph import graph, graphdiff, imports, parse, runner_config
 from repo2graph.parse import _C_MACRO_RES, parse_source
 
 
@@ -35,15 +36,20 @@ def test_a_kotlin_delegate_body_is_still_parsed():
     assert "A" in {s.name for s in parse_source(source, "kotlin").symbols}
 
 
-def test_the_scaling_check_fails_on_quadratic_work():
-    def quadratic(n):
-        total = 0
-        for i in range(n):
-            for j in range(n):
-                total += i ^ j
+def test_the_scaling_check_fails_on_quadratic_work(monkeypatch):
+    # A clock of its own: one 1/64 s step of the real one on Windows decided this test.
+    clock = [0.0]
+    monkeypatch.setattr(time, "process_time", lambda: clock[0])
 
+    def work(power):
+        def run(n):
+            clock[0] += (n / 4000) ** power
+
+        return run
+
+    assert_linear(work(1), 4000)
     with pytest.raises(AssertionError):
-        assert_linear(quadratic, 4000)
+        assert_linear(work(2), 4000)
 
 
 # Each was quadratic on its input: a fresh scan to the end from every start.
@@ -52,6 +58,11 @@ SLOW_PATTERNS = {
     "rust-literal": (parse._RUST_LITERAL_RE, "", '"\\'),
     "js-string": (parse._JS_STRING_OR_COMMENT_RE, "", '"\\'),
     "js-text": (graph._JS_TEXT_OR_COMMENT_RE, "", '"\\'),
+    "js-template": (imports._JS_CODE_OR_COMMENT_RE, "", "`\\"),
+    "js-regex": (imports._JS_CODE_OR_COMMENT_RE, "", "=/a"),
+    "js-regex-class": (imports._JS_CODE_OR_COMMENT_RE, "", "=/["),
+    "js-load": (imports._JS_LOAD_RE, "", "require( "),
+    "value-regex-class": (graphdiff._NO_CODE_RES["//"], "", "=/["),
     "jsonc-string": (imports._JSONC_RE, "", '"\\'),
     "jsonc-comment": (imports._JSONC_RE, "", "/* "),
     "js-comment": (parse._JS_COMMENT_RE, "", "/* "),

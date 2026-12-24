@@ -8,7 +8,7 @@ import pytest
 from conftest import assert_linear
 from test_cr7_tw import _affected
 
-from repo2graph.graphdiff import _function_value_line, _value_line, _value_ref_re
+from repo2graph.graphdiff import _function_value_line, _TestWalk, _value_line, _value_ref_re
 
 #: extension -> lines that use function `work` as a value.
 USES = {
@@ -40,6 +40,7 @@ USES = {
         "const g = work satisfies Fn;",
         "return work.call(null, x);",
         "const o = { cb: work };",
+        "x.map(foo?.work);",
     ],
     "cc": [
         "Fn f = x ? work : spare;",
@@ -103,6 +104,8 @@ METHOD_USES = {
         "val f = work _",
         "  case 1 => work",
         "List(x).map(Foo.work)",
+        "def all: List[Int] = List(1).map(work)",
+        "def pick: Int => Int = work",
     ],
     "rb": [
         "[x].map(&Foo.method(:work))",
@@ -302,6 +305,20 @@ def test_a_local_or_a_field_of_the_same_name_is_no_value(ext, code, bound):
 
 
 WORK_PY = _python("def run(x):\n    return x\n")
+WORK_TS = "export function work(x) {\n  return x; // OLD\n}\n\nexport function spare(x) {\n  return x;\n}\n"
+OTHER_TS = "import { work } from './foo';\n\nexport function other() {\n  return work(2);\n}\n"
+
+
+def _typescript(run: str, foo: str = WORK_TS, other: str = OTHER_TS) -> dict[str, str]:
+    test = "import {{ {0} }} from '../src/{0}';\n\ntest('{0}', () => {{\n  {0}(1);\n}});\n"
+    return {
+        "package.json": '{"name": "a", "devDependencies": {"vitest": "1"}}',
+        "src/foo.ts": foo,
+        "src/other.ts": other,
+        "src/run.ts": run,
+        "test/other.test.ts": test.format("other"),
+        "test/run.test.ts": test.format("run"),
+    }
 
 
 @pytest.mark.parametrize(
@@ -352,17 +369,128 @@ def test_a_python_method_or_alias_held_as_a_value_selects_its_test(tmp_path, foo
     ids=["instance", "default-export"],
 )
 def test_a_js_method_or_default_export_held_as_a_value_selects_its_test(tmp_path, foo, other, run):
-    test = "import {{ {0} }} from '../src/{0}';\n\ntest('{0}', () => {{\n  {0}(1);\n}});\n"
-    files = {
-        "package.json": '{"name": "a", "devDependencies": {"vitest": "1"}}',
-        "src/foo.ts": foo,
-        "src/other.ts": other,
-        "src/run.ts": run,
-        "test/other.test.ts": test.format("other"),
-        "test/run.test.ts": test.format("run"),
-    }
+    result = _affected(tmp_path, _typescript(run, foo, other), "src/foo.ts", "OLD", "NEW")
+    assert result["affected_tests"] == ["test/other.test.ts", "test/run.test.ts"]
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        "import { work } from './foo';\n\nfunction apply(f, x) {\n  return f(x);\n}\n\n"
+        "export const run = x => apply(work, x);\n",
+        "import * as foo from './foo';\n\nfunction apply(lib, x) {\n  return [x].map(lib.work)[0];\n}\n\n"
+        "export function run(x) {\n  return apply(foo, x);\n}\n",
+        "import {\n  spare,\n  // the helpers below don't tree-shake\n  work,\n} from './foo';\n\n"
+        "export function run(x) {\n  return [x].map(work)[0];\n}\n",
+        "import { work } from './barrel';\n\nexport function run(x) {\n  return [x].map(work)[0];\n}\n",
+        "import { work } from './foo';\n\nexport function run(x) {\n"
+        "  return String(x).split(/\\//).map(work)[0];\n}\n",
+        "import { work } from './foo';\n\nexport function run(x) {\n"
+        '  return String(x).replace(/"/g, work);\n}\n',
+        "import { work } from './foo';\n\nexport function run(x) {\n  const total = x;\n"
+        "  return total! / [x].map(work)[0] / 100;\n}\n",
+        "import * as foo from './foo';\n\nclass Store {\n  run(x) {\n    return [x].map(this.work)[0];\n  }\n}\n\n"
+        "Object.assign(Store.prototype, foo);\n\nexport function run(x) {\n  return new Store().run(x);\n}\n",
+        "import * as actions from './foo';\n\nfunction Bar(props) {\n  return on(props.work);\n}\n\n"
+        "export function run(x) {\n  return Bar({ ...actions, x });\n}\n",
+        "import { work } from './foo';\n\nexport function run(x) {\n"
+        "  return <p>{x} / <button onClick={work}>{x}</button></p>;\n}\n",
+    ],
+    ids=[
+        "bare-arrow",
+        "module-passed-on",
+        "quote-in-import",
+        "barrel",
+        "slash-regex",
+        "quote-regex",
+        "division",
+        "module-mixed-in",
+        "module-spread",
+        "jsx-slash",
+    ],
+)
+def test_a_ts_function_held_in_any_form_selects_its_test(tmp_path, run):
+    files = {**_typescript(run), "src/barrel.ts": "export {\n  work,\n  spare,\n} from './foo';\n"}
+    if "<p>" in run:
+        files["src/run.tsx"] = files.pop("src/run.ts")
     result = _affected(tmp_path, files, "src/foo.ts", "OLD", "NEW")
     assert result["affected_tests"] == ["test/other.test.ts", "test/run.test.ts"]
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        "from app import foo\n\n\ndef apply(mod, x):\n    return list(map(mod.work, [x]))[0]\n\n\n"
+        "def run(x):\n    return apply(foo, x)\n",
+        "from app import foo\n\n\nclass R:\n    def __init__(self):\n        self.impl = foo\n\n"
+        "    def go(self, x):\n        return list(map(self.impl.work, [x]))[0]\n\n\n"
+        "def run(x):\n    return R().go(x)\n",
+        "from app.foo import (\n    spare,  # padding (legacy)\n    work,\n)\n\n\n"
+        "def run(x):\n    return list(map(work, [x]))[0]\n",
+        "import app.foo as f\n\n\ndef apply(mod, x):\n    return list(map(mod.work, [x]))[0]\n\n\n"
+        "def run(x):\n    return apply(f, x)\n",
+        "from app import (\n    foo as f,\n)\n\n\ndef apply(mod, x):\n    return list(map(mod.work, [x]))[0]\n\n\n"
+        "def run(x):\n    return apply(f, x)\n",
+    ],
+    ids=["module-parameter", "module-field", "bracket-in-import", "module-alias", "alias-in-list"],
+)
+def test_a_python_function_held_in_any_form_selects_its_test(tmp_path, run):
+    result = _affected(tmp_path, _python(run), "app/foo.py", "OLD", "NEW")
+    assert result["affected_tests"] == ["tests/test_other.py", "tests/test_run.py"]
+
+
+@pytest.mark.parametrize("names", ["work, spare", "\n  work,\n  spare,\n"])
+def test_a_re_export_is_no_use_of_the_function(tmp_path, names):
+    run = "import { unrelated } from './util';\n\nexport function run(x) {\n  return unrelated(x);\n}\n"
+    util = f"export {{{names}}} from './foo';\n\nexport function unrelated(x) {{\n  return x;\n}}\n"
+    files = {**_typescript(run), "src/util.ts": util}
+    result = _affected(tmp_path, files, "src/foo.ts", "OLD", "NEW")
+    assert result["affected_tests"] == ["test/other.test.ts"]
+
+
+def test_a_field_named_like_a_function_of_a_held_module_is_no_use_of_it(tmp_path):
+    run = (
+        "from app import foo\n\n\nclass R:\n    def __init__(self, x):\n        self.work = x\n\n"
+        "    def go(self):\n        return str(self.work)\n\n\ndef run(x):\n    return R(x).go()\n"
+    )
+    result = _affected(tmp_path, _python(run), "app/foo.py", "OLD", "NEW")
+    assert result["affected_tests"] == ["tests/test_other.py"]
+
+
+def test_a_go_function_with_a_short_name_held_through_its_package_selects_its_test(tmp_path):
+    def test(name: str) -> str:
+        return (
+            f'package {name.lower()}\n\nimport "testing"\n\n'
+            f"func Test{name}(t *testing.T) {{\n\t{name}(1)\n}}\n"
+        )
+
+    files = {
+        "go.mod": "module a\n",
+        "foo/foo.go": "package foo\n\nfunc Up(x int) int {\n\treturn x // OLD\n}\n",
+        "other/other.go": 'package other\n\nimport "a/foo"\n\nfunc Other(x int) int {\n\treturn foo.Up(x)\n}\n',
+        "run/run.go": 'package run\n\nimport "a/foo"\n\nfunc apply(f func(int) int, x int) int {\n\treturn f(x)\n}\n\n'
+        "func Run(x int) int {\n\treturn apply(foo.Up, x)\n}\n",
+        "other/other_test.go": test("Other"),
+        "run/run_test.go": test("Run"),
+    }
+    result = _affected(tmp_path, files, "foo/foo.go", "OLD", "NEW")
+    assert result["affected_tests"] == ["other/other_test.go", "run/run_test.go"]
+
+
+def _walk(root, chunks: dict[str, list[dict[str, str]]]) -> _TestWalk:
+    walk = _TestWalk.__new__(_TestWalk)
+    walk.root, walk.by_path, walk._held_words = root, chunks, {}
+    return walk
+
+
+def test_a_call_and_an_import_need_no_pattern(tmp_path):
+    """A pattern for each function and file made one edit of this repository take 8 seconds."""
+    (tmp_path / "a.py").write_text(
+        "from b import work, held\n# work\nx = work(1)\ny = [held]\n", encoding="utf8"
+    )
+    walk = _walk(tmp_path, {})
+    assert walk.may_hold("a.py", ("held",))
+    assert not walk.may_hold("a.py", ("work",))
 
 
 @pytest.mark.parametrize(
@@ -437,3 +565,11 @@ def test_a_rust_serde_default_selects_the_tests_that_read_the_type(tmp_path):
 @pytest.mark.parametrize("ext", ["py", "ts", "go", "cc", "cs", "rs"])
 def test_reading_a_function_for_a_value_stays_linear(ext, unit):
     assert_linear(lambda n: _held(ext, f"def run({unit * n}work"), 20_000)
+
+
+@pytest.mark.parametrize(("unit", "end"), [("x", "("), ("\n", "x"), (" ", "x"), ("import ", "x")])
+def test_looking_for_a_held_name_stays_linear(tmp_path, unit, end):
+    def look(n: int) -> None:
+        _walk(tmp_path, {"a.js": [{"text": unit * n + end}]}).may_hold("a.js", ("work",))
+
+    assert_linear(look, 20_000)

@@ -19,6 +19,7 @@ from .parse import (
     _JS_STRING_OR_COMMENT_RE,
     JAVA_IMPORT_RE,
     JS_ATTRIBUTES_RE,
+    JS_REGEX_LITERAL,
     PHP_INCLUDE_RE,
     PY_FROM_IMPORT_RE,
     PY_IMPORT_RE,
@@ -120,7 +121,10 @@ def import_targets(raw: str, lang: str) -> list[str]:
             return [module]
         return [p.strip().split(" as ")[0].strip() for p in m.group(3).split(",") if p.strip()]
     if lang in ("javascript", "typescript", "tsx"):
-        raw = JS_ATTRIBUTES_RE.sub("", raw)
+        raw = JS_ATTRIBUTES_RE.sub("", _js_uncomment(raw))  # `{ a, // don't` opens no string
+        # `module.exports = {a: require("./a"), b: "text"}`: all it loads, and no other string.
+        if not re.match(r"\s*(?:import|export)\b", raw) and (loads := _JS_LOAD_RE.findall(raw)):
+            return list(dict.fromkeys(loads))
     if lang == "ruby":
         raw_stripped = raw.strip()
         m = _IMPORT_RE["ruby"].search(raw_stripped)
@@ -161,7 +165,7 @@ def import_targets(raw: str, lang: str) -> list[str]:
     if key == "js" and re.match(r"export\b", raw.lstrip()):
         # Only `export ... from "x"` names a module: `export default function f()`
         # is kept for its export, and its body's string literals are not imports.
-        code = _js_uncomment(raw).lstrip()
+        code = raw.lstrip()
         m = _JS_EXPORT_RE.match(code)
         q = rx.search(code, m.end("src")) if m is not None and m["src"] else None
         return [q.group(1)] if q else []
@@ -1043,11 +1047,20 @@ _FUNC_KINDS = frozenset({"function", "method", "signature"})
 # `export {...} [from]`. Any other declares what its own file defines.
 
 
+# Kept (group 1): a regex, a template and what `_JS_STRING_OR_COMMENT_RE` keeps.
+_JS_CODE_OR_COMMENT_RE = re.compile(
+    rf"({JS_REGEX_LITERAL}|`(?:\\.|[^`\\])*(?:`|\\?\Z))|{_JS_STRING_OR_COMMENT_RE.pattern}", re.S
+)
+
+
 def _js_uncomment(code: str) -> str:
-    """Drop JS comments, keeping string literals: `"./a//b"` is not a comment."""
-    return _JS_STRING_OR_COMMENT_RE.sub(lambda m: m[1] or " ", code)
+    r"""Drop JS comments, keeping literals: `"./a//b"` and `/^https:\/\//` hold no comment."""
+    return _JS_CODE_OR_COMMENT_RE.sub(lambda m: m[1] or m[2] or " ", code)
 
 
+_JS_LOAD_RE = re.compile(
+    r"""(?:(?<![\w$.])|(?<=\.\.\.))(?:require|import)\s*\(\s*['"]([^'"\n]+)['"]"""
+)
 _REQUIRE = r"""(?<![\w$.])require\(\s*['"]([^'"\n]+)['"]\s*\)"""
 _CJS_REQUIRE_RE = re.compile(
     rf"(?:\b(?:const|let|var|import)\s+|^[ \t]*)([\w$]+)[ \t]*=\s*{_REQUIRE}(?![ \t]*[.(\[])", re.M

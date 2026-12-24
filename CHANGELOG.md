@@ -185,6 +185,10 @@ makes keeping it current a release-blocking step rather than a good intention.
 - Java, Kotlin and Scala imports no longer bring a same-named nested type into reach, and `this.m()`
   next to `m()` links the base's `m`, not another class's. A Java method named like its class is
   linked.
+- An apostrophe in a comment between the names of a JavaScript or TypeScript import
+  (`// don't ...`) no longer links the import to a module that does not exist.
+- A CommonJS barrel (`module.exports = {a: require('./a'), ...}`) is linked to every module it loads,
+  not only to the first four, and a comment, template or regex in it no longer hides one.
 - Swift `.x()` is no longer read as `self.x()`, and is a guess when it names an instance method;
   `.init(..)` is a guess unless it is `self = .init(..)`.
 - A C++ member below a `friend class` line is no friend function, a Go call on the type that declares

@@ -29,6 +29,7 @@ import subprocess
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from functools import cached_property, lru_cache, partial
+from inspect import signature
 from itertools import islice
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -43,6 +44,7 @@ from .edgemeta import (
 from .export import AGENT_DIR, atomic_write, make_path, md_name
 from .export import path as artifact_path
 from .graph import Graph
+from .parse import JS_REGEX_LITERAL
 from .query import read_jsonl
 from .security import MAX_QUALNAME_CHARS, clean_identifier
 
@@ -1874,10 +1876,10 @@ def _python_imports(root: Any, importer: str) -> list[tuple[set[str], bool]]:
         guard = isinstance(node, ast.If) and (
             getattr(node.test, "id", getattr(node.test, "attr", "")) == "TYPE_CHECKING"
         )
-        for field, value in ast.iter_fields(node):
-            for child in value if isinstance(value, list) else [value]:
-                if isinstance(child, ast.AST):
-                    todo.append((child, typed or (guard and field == "body")))
+        for field in ("body", "orelse", "finalbody", "handlers", "cases"):  # no expression imports
+            inner = getattr(node, field, None)
+            if isinstance(inner, list):
+                todo += [(x, typed or (guard and field == "body")) for x in inner]
     return found
 
 
@@ -2124,7 +2126,8 @@ def _go_init_tests(index: Any, walk: _TestWalk, spans: Any) -> set[str]:
 #: Languages whose files share a namespace with no import naming each other.
 _NAMESPACE_EXTS = frozenset({"cs", "go", "java", "kt", "kts", "scala", "swift"})
 #: Where a one-line def's body starts: after `)`, a return type, and `{` or `=`.
-_DEF_BODY_RE = re.compile(r"\)[^(){}=\n]*?(?:\{|=(?![=>]))")
+#: Scala also `def all: List[Int] = xs.map(work)`.
+_DEF_BODY_RE = re.compile(r"\)[^(){}=\n]*?(?:\{|=(?![=>]))|^(?:=>|[^(){}=\n])*=(?![=>])")
 #: A function given as a parameter's default or injected dependency, `{0}` its name.
 _DEFAULT_USE = (
     r"=[ \t]*(?:[\w.]*[\[({{][^\])}}]*?(?<![\w$.]))?&?(?:[\w$]*(?:\.|::))*{0}[ \t]*[,)\]}}]"
@@ -2140,16 +2143,31 @@ _IMPORT_LINE_RE = re.compile(
     r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:#include\b|using\b(?!\s*\(|\s+[\w.<>?]+\s+\w+\s*=)"
     r"|(?:import|from|use|require|package)\b(?!\.|\s*[(=:,)\]]))"
 )
-#: An import whose names stand on lines of their own.
+#: The names of a Python import over several lines: a `)` in a comment ends none.
+_PY_NAMES = r"\((?:#[^\n]*\n|[^)#])*\)"
+#: A line of either kind, in a whole text.
+_NO_USE_LINE_RE = re.compile(
+    rf"(?m)(?:{_COMMENT_LINE_RE.pattern}|{_IMPORT_LINE_RE.pattern}).*".replace(
+        r"^\s*", r"^[^\S\n]*"
+    )
+)
+_WORD_RE = re.compile(r"\w+")
+_UNCALLED_WORD_RE = re.compile(r"\b\w+(?![\w(])")
+#: An import whose names stand on lines of their own, or a JS re-export: who imports that is
+#: walked itself. `export { work as run } from` stays: its importers never say `work`.
 _IMPORT_LIST_RE = re.compile(
-    r"(?m)^[ \t]*(?:from[ \t]+[\w.]+[ \t]+import[ \t]*\([^)]*\)"
-    r"|(?:pub(?:\([^)\n]*\))?[ \t]+)?use[ \t][^;{(\n]*\{[^;]*;|import\b[^\n;{(=]*\{[^}]*\})"
+    rf"(?m)^[ \t]*(?:from[ \t]+[\w.]+[ \t]+import[ \t]*{_PY_NAMES}"
+    r"|(?:pub(?:\([^)\n]*\))?[ \t]+)?use[ \t][^;{(\n]*\{[^;]*;|import\b[^\n;{(=]*\{[^}]*\}"
+    r"|export\s*(?:type\s*)?\{(?![^}]*\bas\b)[^}]*\}\s*from\b)"
 )
 _STRING = r"\"(?:\\.|[^\"\\])*(?:\"|$)"
-#: The strings and the comment of one line, `#` or `//` its mark. Rust's `'a` is no string.
+#: The strings and the comment of one line, `#` or `//` its mark. Rust's `'a` is no string,
+#: nor the JS regex `/^https:\/\//` a comment or the `"` in `/"/g` the start of a string.
 _NO_CODE_RES = {
     "#": re.compile(rf"{_STRING}|'(?:\\.|[^'\\])*'|(?:^|(?<=\s))#.*"),
-    "//": re.compile(rf"{_STRING}|'(?:\\.|[^'\\])*'|(?<!:)//.*|/\*.*?(?:\*/|$)"),
+    "//": re.compile(
+        rf"{JS_REGEX_LITERAL}|{_STRING}|'(?:\\.|[^'\\])*'|(?<![:\\])//.*|(?<!\\)/\*.*?(?:\*/|$)"
+    ),
     ".rs": re.compile(rf"{_STRING}|'(?:\\.[^']*|[^'\\])'|//.*|/\*.*?(?:\*/|$)"),
 }
 
@@ -2173,13 +2191,13 @@ def _imported_names(root: Any, path: str) -> frozenset[str] | None:
 
 
 _PY_BINDS_RE = re.compile(
-    r"(?m)(?:^|[:;])[ \t]*(?:from[ \t]+[\w.]+[ \t]+import[ \t]*(?:\([^)]*\)|(?:[^\n\\]|\\\r?\n)*)"
+    rf"(?m)(?:^|[:;])[ \t]*(?:from[ \t]+[\w.]+[ \t]+import[ \t]*(?:{_PY_NAMES}|(?:[^\n\\]|\\\r?\n)*)"
     r"|import[ \t](?:[^\n\\]|\\\r?\n)*)"
     r"|^[ \t]*\w+[ \t]*=[^\n]*\b(?:import_\w+|__import__|importorskip|lazy\w*)\b"
 )
 #: `import x, {y} from`, `export {x} from`, `const {x} = require(..)`, `const {x} = foo`.
 _JS_BINDS_RE = re.compile(
-    r"\bimport\b[^'\"();=]{0,2000}|\bexport\s*(?:type\s*)?\{[^{}]*\}"
+    r"\bimport\b(?://[^\n]*\n|/\*[\s\S]{0,2000}?\*/|[^'\"();=/]){0,2000}|\bexport\s*(?:type\s*)?\{[^{}]*\}"
     r"|\b(?:const|let|var)\s*(?:\{[^{}=]*\}\s*=|[\w$]+\s*=\s*(?:await\s+)?(?:require|import)\b)"
 )
 
@@ -2203,12 +2221,44 @@ def _go_package_names(root: Any, path: str, user: str) -> tuple[str, ...]:
     return tuple(sorted(found))
 
 
+def _js_specifier(path: str) -> str:
+    """How an import of JS/TS file `path` names it."""
+    stem = path.rpartition("/")[2].partition(".")[0]
+    stem = re.escape(path.split("/")[-2] if stem == "index" and "/" in path else stem)
+    return rf"['\"][^'\"\n]*(?<![\w-]){stem}(?:/index)?(?:\.\w+)?['\"]"
+
+
+@lru_cache(maxsize=16384)
+def _holds_module(root: Any, user: str, path: str) -> bool:
+    """Whether `user` imports the whole module `path` and passes it on (`apply(foo, x)`,
+    `self.impl = foo`, `{...foo}`): any `mod.work` there may then be its `work`."""
+    src = _source(root, user) or ""
+    found: set[str] = set()
+    if user.endswith(".py"):
+        file = path.removesuffix("/__init__.py") + ".py" if path.endswith("/__init__.py") else path
+        stem = file.rpartition("/")[2].removesuffix(".py")
+        if _imports_module(root, user, file) or stem in (_imported_names(root, user) or ()):
+            dotted = rf"\bimport[ \t]+(?:\w+\.)+{re.escape(stem)}[ \t]+as[ \t]+(\w+)"
+            found = {stem, *_import_aliases(root, user, stem), *re.findall(dotted, src)}
+    else:
+        module = _js_specifier(path)
+        held = (
+            rf"\bimport\s+(?:\*\s*as\s+)?([\w$]+)\s*(?:,\s*(?:\{{[^{{}}]*\}}|\*\s*as\s+([\w$]+))\s*)?"
+            rf"from\s*{module}|(?<![\w$.])([\w$]+)\s*=\s*(?:await\s+)?(?:require|import)\(\s*{module}"
+        )
+        found = {x for names in re.findall(held, src) for x in names if x}
+    if not found:
+        return False
+    alt = "|".join(map(re.escape, sorted(found)))
+    # Not `foo.work`, `foo = ..`, the `'./foo'` of its import or a `"foo"`.
+    passed = rf"(?<![\w$/\"'])(?:{alt})(?![\w$\"'])(?!\s*(?:\??\.(?!\.)|\(|=(?!=)))"
+    return bool(re.search(passed, _NO_USE_LINE_RE.sub("", _without_import_lists(src))))
+
+
 @lru_cache(maxsize=16384)
 def _default_names(root: Any, path: str, user: str) -> tuple[str, ...]:
     """What JS/TS file `user` calls the default export of `path`."""
-    stem = path.rpartition("/")[2].partition(".")[0]
-    stem = re.escape(path.split("/")[-2] if stem == "index" and "/" in path else stem)
-    module = rf"['\"][^'\"\n]*(?<![\w-]){stem}(?:/index)?(?:\.\w+)?['\"]"
+    module = _js_specifier(path)
     found = re.findall(
         rf"\bimport\s+([\w$]+)\s*(?:,\s*\{{[^{{}}]*\}}\s*)?from\s*{module}"
         rf"|\b(?:const|let|var)\s+([\w$]+)\s*=\s*(?:await\s+)?require\(\s*{module}",
@@ -2360,7 +2410,7 @@ def _value_ref(
         ref = bare  # `xs.map(price)`; `item.price` is a property
     else:
         # `fmt`, or through its module: `fmt.fmt_lower`, `fmt::shout`
-        dot = "::" if path.endswith((*_C_EXTS, ".rs", ".php")) else r"(?:\.|::)"
+        dot = "::" if path.endswith((*_C_EXTS, ".rs", ".php")) else r"(?:\??\.|::)"
         ref = rf"(?<![\w$.:])(?:[A-Za-z_$][\w$]*{dot}){{0,4}}{n}"
         if path.endswith(".php"):  # `array_map('fmt', $xs)`; `$xs['fmt']` is a key
             ref += rf"|(?<![\w)\]]\[)[\"']\\?(?:\w+\\)*{n}[\"']"
@@ -2782,7 +2832,8 @@ def _value_hits(
 ) -> Iterator[tuple[str, str]]:
     """The code lines of `text` with a value use, and the use: not an import, a def, a
     comment or inside a string. Every match of `rx` holds one of `names`; in Python and
-    JS/TS it starts at one of `bound`, the names the file imports, where these are known."""
+    JS/TS it starts at one of `bound`, the names the file imports, where these are known. A
+    "." in `bound` lets in every `x.work`: the file passes the module itself on."""
     if not any(map(text.__contains__, names)):
         return
     mark = path[path.rfind(".") :] if path.endswith(".rs") else "//"
@@ -2795,7 +2846,7 @@ def _value_hits(
             # A one-line body counts: Kotlin `fun f() = xs.map(::g)`, Swift `{ return h(g) }`.
             if (body := _DEF_BODY_RE.search(ln)) is None:
                 continue
-            start = body.end()
+            start = body.end() - 1  # its `{` or `=` stands before `work` in `= work`
         spans = [m.span() for m in dead.finditer(ln)]
         for m in rx.finditer(ln, start):
             at = m.start()
@@ -2804,7 +2855,12 @@ def _value_hits(
             ):  # but in `f"{map(work, xs)}"`
                 continue
             first = _FIRST_NAME_RE.search(m[0]) if bound is not None else None
-            if bound is None or first is None or first[1] in bound:
+            if (
+                bound is None
+                or first is None
+                or first[1] in bound
+                or ("." in bound and "." in first[0])
+            ):
                 yield ln, m[0]
 
 
@@ -2837,10 +2893,12 @@ def _parameters(text: str, name: str, path: str) -> str:
     and results; of `const run = useMemo((x) => {`, that of the callback."""
     at = -1
     while name and (at := text.find(name, at + 1)) >= 0:
-        start = text.rfind("\n", 0, at) + 1
-        begin = _TO_PARAMETERS_RE.match(text, at + len(name))
-        before = text[start:at]
-        if begin and not re.search(r"[\w$.]\Z", before) and not _NO_HEADER_RE.match(before):
+        before = text[text.rfind("\n", 0, at) + 1 : at]
+        if re.search(r"[\w$.]\Z", before) or _NO_HEADER_RE.match(before):
+            continue
+        if bare := _BARE_ARROW_RE.match(text, at + len(name)):
+            return bare[1]
+        if begin := _TO_PARAMETERS_RE.match(text, at + len(name)):
             break
     else:
         return ""
@@ -2858,6 +2916,10 @@ def _parameters(text: str, name: str, path: str) -> str:
     return before + head if path.endswith(".go") else head
 
 
+#: `const run = x => apply(work, x)`, its parameter without parentheses.
+_BARE_ARROW_RE = re.compile(
+    r"[ \t]*(?::[^=\n]*)?(?:=(?!>)|:)[ \t]*(?:async[ \t]+)?([A-Za-z_$][\w$]*)[ \t]*=>"
+)
 _TO_PARAMETERS_RE = re.compile(r"(?![\w$])[^(){}\n]*(?=\()")
 #: Before a function's name: a comment, a decorator, or code that calls it.
 _NO_HEADER_RE = re.compile(r"[ \t]*(?:[#*@]|//|/\*)")
@@ -2885,7 +2947,7 @@ def _local_re(name: str, ext: str) -> re.Pattern[str]:
     ]
     if ext == ".py":
         ways += [
-            rf"\bfor[ \t]+[\w, \t()*]*{n}[\w, \t()*]*\bin\b",
+            rf"\bfor[ \t]+[\w, \t()*]{{0,80}}{n}[\w, \t()*]{{0,80}}\bin\b",
             rf"^[ \t]*(?:with|except)\b[^\n]*\bas[ \t]+\(?{n}",
             rf"^[ \t]*(?:\w+,[ \t]*)*{n}[\w, \t]*=(?!=)(?![^\n]*,[ \t]*$)(?![ \t]*{n})",
         ]
@@ -3016,11 +3078,13 @@ def _value_users(
             names = names_of(f)  # every use regex holds one of these literally
             # `mod x;` is no import edge: the rest of the crate must name the module.
             module = None if f in scope else _rust_module(path)
-            if go_fn:
+            if path.endswith(".go") and node.get("kind") == "function":
                 through = _go_package_names(root, path, f)
-            rx = _value_ref_re(node, local=f in family, module=module, through=through)
-            bare = walk.bare_uses(node) if bare is None else bare
-            rxs = [*([rx] if rx else []), *bare, *_named_uses(node, names[1:])]
+            rxs: list[re.Pattern[str]] = []
+            if walk.may_hold(f, names):
+                rx = _value_ref_re(node, local=f in family, module=module, through=through)
+                bare = walk.bare_uses(node) if bare is None else bare
+                rxs = [*([rx] if rx else []), *bare, *_named_uses(node, names[1:])]
             out |= _file_value_users(index, walk, node, f, names, rxs, root)
     return out
 
@@ -3034,14 +3098,25 @@ def _file_value_users(
     rxs: list[re.Pattern[str]],
     root: Any,
 ) -> set[str]:
-    """What in file `f` uses `node`, called one of `names` there, as `rxs` read it."""
+    """What in file `f` uses `node`, called one of `names` there, as `rxs` read it: none when
+    the file only calls it."""
     out: set[str] = set()
     path = str(node.get("path") or "").replace("\\", "/")
+    if not walk.main_words(f).isdisjoint(names):
+        walk.started.add(f)
+    # Module code using it: a small file has no chunk for that, and a module-level
+    # call (`FLAGS = load_flags()`) leaves no edge.
+    code = walk.module_code(root, f)
+    at_module_level = any((x if rxs else f"{x}(") in code for x in names)
+    if not rxs and not at_module_level:
+        return out
     bound = _imported_names(root, f) if node.get("kind") == "function" else None
     if bound is not None and f == path:
         bound |= {names[0]}
+    elif bound is not None and _holds_module(root, f, path):
+        bound |= {"."}
     line = _line_finder(rxs, names, f, bound)
-    for c in walk.by_path.get(f, ()) if walk.names_in(f, names) else ():
+    for c in walk.by_path.get(f, ()) if rxs and walk.names_in(f, names) else ():
         user = c.get("node_id")
         if not user or user == node["id"] or (user in walk.visited and user[:5] != "file:"):
             continue
@@ -3062,15 +3137,10 @@ def _file_value_users(
             if f.endswith(".rs") and walk._is_class(str(user)):
                 # `#[serde(default = "work")]` runs where the type is read.
                 out |= walk.type_users(str(user), any_mention=True)
-    if not walk.main_words(f).isdisjoint(names):
-        walk.started.add(f)
-    # Module code using it: a small file has no chunk for that, and a module-level
-    # call (`FLAGS = load_flags()`) leaves no edge.
-    code = walk.module_code(root, f)
-    if not any(x in code for x in names):
+    if not at_module_level:
         return out
     code = _without_declarations(code, f, names)
-    regexes = [*rxs, _call_re([*names], in_c=f.endswith(_C_EXTS))]
+    regexes = [*rxs, _call_re(names, in_c=f.endswith(_C_EXTS))]
     hits = (_value_line(r, code, names, f, bound) for r in regexes)
     if (ln := next(filter(None, hits), None)) is not None:
         out.add(f"file:{f}")
@@ -3210,6 +3280,8 @@ def _alias_readers(index: Any, walk: _TestWalk, nid: str, root: Any) -> set[str]
     if node.get("kind") != "class" or not str(node.get("path") or "").endswith(".py"):
         return set()
     code, _ = _class_level_code(_body(root, node), str(node.get("path") or ""))
+    if name not in code:
+        return set()
     rx = re.compile(rf"(?<![\w.]){re.escape(name)}\b(?![ \t]*[=:(])")
     out: set[str] = set()
     target: list[str] = []
@@ -3355,7 +3427,8 @@ def _imports_module(root: Any, importer: str, path: str) -> bool:
     )
 
 
-def _call_re(names: list[str], in_c: bool = False) -> re.Pattern[str]:
+@lru_cache(maxsize=4096)
+def _call_re(names: tuple[str, ...], in_c: bool = False) -> re.Pattern[str]:
     """A call of any of `names`, bare or through a module: `load_flags()`, `app.cfg.load()`;
     in C, through anything: `reg.add(1)`, `Reg::get().add(1)`, `conv<int>(1)`."""
     alt = "|".join(map(re.escape, names))
@@ -3369,9 +3442,11 @@ def _without_declarations(code: str, path: str, names: tuple[str, ...]) -> str:
     interface, a C or C++ prototype. A literal argument makes it a call."""
     if path.endswith(".go"):  # `type Shape interface{ Area() float64 }`
         return re.sub(r"\binterface\s*\{[^{}]*\}", "interface{}", code)
+    if not path.endswith(_C_EXTS):
+        return code
     alt = "|".join(map(re.escape, names))
     rx = re.compile(rf"(?<![\w$])(?:{alt})(?=(?:{_C_TEMPLATE})?[ \t]*\((?![ \t]*[\d\"']))")
-    if not path.endswith(_C_EXTS) or not rx.search(code):
+    if not rx.search(code):
         return code
 
     def blank(m: re.Match[str]) -> str:
@@ -3419,7 +3494,7 @@ def _dependency_users(
         return set()
     rx = re.compile(_CLASS_DEPENDS.format(re.escape(name)))
     out: set[str] = set()
-    call = _call_re([name])
+    call = _call_re((name,))
     for f in _value_scope(index, walk, by_path, path):
         for c in by_path.get(f, ()):
             user = c.get("node_id")
@@ -4010,6 +4085,7 @@ class _TestWalk:
         self.holder_lines: dict[str, set[str]] = defaultdict(set)
         self._main_words: dict[str, frozenset[str]] = {}
         self._file_words: dict[str, frozenset[str]] = {}
+        self._held_words: dict[str, frozenset[str]] = {}
         self.started: set[str] = (
             set()
         )  # Python files that, run as a program, use a reached function
@@ -4125,10 +4201,26 @@ class _TestWalk:
     def mentions(self, path: str, name: str) -> bool:
         """Whether `path` says `name` at all: most files do not, and this costs one lookup."""
         if (words := self._file_words.get(path)) is None:
-            self.names_in(path, ())
-            words = _words(self.root, path) | {*re.findall(r"\w+", self._file_texts[path])}
+            words = _words(self.root, path).union(*map(_WORD_RE.findall, self._unsourced(path)))
             self._file_words[path] = words
         return name in words if name.isidentifier() else self.names_in(path, (name,))
+
+    def _unsourced(self, path: str) -> list[str]:
+        """The code of the chunks of `path` that its file does not hold: redacted, or changed
+        since the index was built."""
+        src = _source(self.root, path) or ""
+        chunks = (_code_of(str(c.get("text") or "")) for c in self.by_path.get(path, ()))
+        return [text for text in chunks if text not in src]
+
+    def may_hold(self, path: str, names: tuple[str, ...]) -> bool:
+        """Whether a line of `path` that is no import says one of `names` without calling it.
+        Most files that name a function only import and call it: they need no pattern."""
+        if (words := self._held_words.get(path)) is None:
+            texts = (_source(self.root, path) or "", *self._unsourced(path))
+            code = (_NO_USE_LINE_RE.sub("", _without_import_lists(text)) for text in texts)
+            words = frozenset().union(*map(_UNCALLED_WORD_RE.findall, code))
+            self._held_words[path] = words
+        return any(x in words or not x.isidentifier() for x in names)
 
     def record_test_path(self, path: str) -> None:
         parent, _, base = path.rpartition("/")
@@ -4276,7 +4368,8 @@ class _TestWalk:
     def main_words(self, path: str) -> frozenset[str]:
         """The words of a Python file's `if __name__ == "__main__":`, which only running it runs."""
         if (words := self._main_words.get(path)) is None:
-            runs = path.endswith(".py") and not self._test_like(path)
+            runs = "__main__" in (_source(self.root, path) or "") and path.endswith(".py")
+            runs = runs and not self._test_like(path)
             guard = _MAIN_GUARD_RE.search(_module_code(self.root, path)) if runs else None
             words = frozenset(re.findall(r"\w+", guard[0])) if guard else frozenset()
             self._main_words[path] = words
@@ -5085,7 +5178,7 @@ _BUILD_NAME_RE = re.compile(r"\bproject\s*\(\s*\"?([\w.+-]+)", re.I)
 _BUILD_SET_RE = re.compile(r"\bset\s*\(\s*(\w+)\s([^()]*)\)", re.I)
 #: A program or folder of the tests' own: `unit_tests`, `AppTest`; not `inspector`.
 _BUILD_SUPPORT_RE = re.compile(
-    r"(?<![A-Za-z])(?i:(?:unit|run)?(?:tests?|testing|specs?|e2e))(?![a-z])"
+    r"(?<![A-Za-z])(?i:test\w*|[a-z]+tests|unittest|runtest|specs?|e2e)(?![a-z])"
     r"|(?<=[a-z])(?:Tests?|Specs?)(?![a-z])"
 )
 #: `check: app` then `./app < in | diff - out`, in a Makefile, and the programs that runs.
@@ -5105,7 +5198,7 @@ def _build_tests(root: Any, files: list[str], mains: set[str]) -> list[str]:
         if base in ("makefile", "gnumakefile") or base.endswith(".mk"):
             for recipe in _MAKE_TEST_RE.findall(_source(root, f) or ""):
                 if any(
-                    not _TEST_SUPPORT_RE.search(a or b) for a, b in _MAKE_RUN_RE.findall(recipe)
+                    not _BUILD_SUPPORT_RE.search(a or b) for a, b in _MAKE_RUN_RE.findall(recipe)
                 ):
                     found.append(f)
         elif base in ("cmakelists.txt", "meson.build") or base.endswith(".cmake"):
@@ -5124,25 +5217,37 @@ def _build_tests(root: Any, files: list[str], mains: set[str]) -> list[str]:
     shared = settings(*texts.values())
     programs: dict[str, list[str]] = defaultdict(list)  # name -> sources, not of the tests
     names: set[str] = set()
+    commands: list[tuple[str, str]] = []  # (build file, what a test runs)
     for f, text in texts.items():
-        for var, value in {**shared, **settings(text)}.items():
-            text = text.replace(f"${{{var}}}", value)
-        texts[f] = text
+        known = {**shared, **settings(text)}
+
+        def plain(words: str, known: dict[str, str] = known) -> str:
+            for var, value in known.items():
+                words = words.replace(f"${{{var}}}", value)
+            return words
+
+        # The sources keep their variables: `list(APPEND SRCS main.cc)` may add to one.
         for name, sources, meson, more in _BUILD_PROGRAM_RE.findall(text):
-            names.add(name or meson)
-            if not _BUILD_SUPPORT_RE.search(f"{f} {name}{meson}"):
-                programs[name or meson].append(sources + more)
+            name = plain(name or meson)
+            names.add(name)
+            if not _BUILD_SUPPORT_RE.search(f"{f} {name}"):
+                programs[name].append(sources + more)
+        commands += [(f, plain(command)) for command in _BUILD_TEST_RE.findall(text)]
     tested: dict[str, str] = {}  # a word of a test's command -> its build file
     # Who runs a program named by a variable, or one no build file here names.
     hidden = unnamed = ""
-    for f, text in texts.items():
-        for command in _BUILD_TEST_RE.findall(text):
-            words = _build_command(command)
-            tested.update((w, f) for w in words)
-            if words and words[0] not in names:
-                unnamed = f
-                if any(w[0] == "$" and w not in names for w in words):
-                    hidden = f
+    set_here = [x for text in texts.values() for x in _BUILD_SET_RE.findall(text)]
+    ours = {var for var, _ in set_here}
+    # `set(PYTHON_EXECUTABLE ${Python3_EXECUTABLE})` renames a found tool, no program of ours.
+    tool = re.compile(r"[\s\"']*\$\{(\w+_EXECUTABLE)\}")
+    ours = {v for v, value in set_here if not (m := tool.match(value)) or m[1] in ours}
+    for f, command in commands:
+        words = _build_command(command, ours)
+        tested.update((w, f) for w in words)
+        if words and words[0] not in names:
+            unnamed = f
+            if any(w[0] == "$" and w not in names for w in words):
+                hidden = f
     for name, parts in programs.items():
         by = tested.get(name) or hidden or (unnamed if "$" in name else "")
         sources = " ".join(parts)
@@ -5153,16 +5258,21 @@ def _build_tests(root: Any, files: list[str], mains: set[str]) -> list[str]:
     return found + [f for f in scripts if _starts_program(root, f)]
 
 
-def _build_command(arguments: str) -> list[str]:
+def _build_command(arguments: str, ours: set[str]) -> list[str]:
     """What an `add_test` or Meson `test` runs, the program first: `$<TARGET_FILE:app>` and
-    `${BIN}/app` as `app`. A folder or a found tool (`${Python3_EXECUTABLE}`) is no program."""
+    `${BIN}/app` as `app`. A folder or a found tool (`${Python3_EXECUTABLE}`, not one of the
+    variables `ours` that a build file sets) is no program."""
     _, new_form, command = arguments.partition("COMMAND")
     if new_form:
         command = re.split(r"\b(?:WORKING_DIRECTORY|CONFIGURATIONS)\b", command)[0]
     else:  # after the test's name
         command = re.sub(r"\A\s*(?:'[^']*'|\"[^\"]*\"|\S+)", "", arguments)
     command = re.sub(r"\$<TARGET_FILE\w*:([^<>]*)>", r" \1 ", command)
-    command = re.sub(r"\$\{(?:CMAKE_\w*|\w+_(?:DIR|EXECUTABLE))\}", "", command)
+    command = re.sub(
+        r"\$\{(?:CMAKE_\w*|\w+_DIR|(\w+_EXECUTABLE))\}",
+        lambda m: m[0] if m[1] in ours else "",
+        command,
+    )
     words = (w.rpartition("/")[2] for w in re.split(r"[\s\"',;()\[\]]+", command))
     return [w for w in words if w and w[0] != "-"]
 
@@ -5180,6 +5290,7 @@ def _program_reasons(index: Any, walk: _TestWalk, reached: set[str], root: Any) 
         module = Path(path).parent.name if path.endswith("/__init__.py") else Path(path).stem
         if name.lower() == "main" or (
             path.endswith(".py")
+            and name in scripts  # a compiled pattern for each reached name took seconds
             and re.search(rf"\b{re.escape(module)}\s*:\s*{re.escape(name)}\b", scripts)
         ):
             if not walk._test_like(path):
@@ -5237,7 +5348,7 @@ def _named_by(index: Any, walk: _TestWalk, node: Record, words: tuple[str, ...])
     in_c = node.get("lang") in _C_LANGS
     langs = _C_LANGS if in_c else (node.get("lang"),)
     first, last = node.get("start_line") or 0, node.get("end_line") or 0
-    uses = [_call_re([name], in_c=in_c), _value_ref_re(node, local=True), *walk.bare_uses(node)]
+    uses = [_call_re((name,), in_c=in_c), _value_ref_re(node, local=True), *walk.bare_uses(node)]
 
     def used_in(code: str) -> bool:
         code = _without_declarations(code, walk._path_of(nid), (name,))
@@ -5692,16 +5803,8 @@ def find_affected_tests(
     from .query import Index
     from .runner_config import config_reasons, custom_tests
 
-    _source.cache_clear()  # the files may have changed since the last run
-    _words.cache_clear()
-    _exports_an_import.cache_clear()
-    _type_only_import.cache_clear()
-    _import_aliases.cache_clear()
-    _alias_map.cache_clear()
-    _imports_module.cache_clear()
-    _class_level_code.cache_clear()
-    _code_of.cache_clear()
-    _module_code.cache_clear()
+    for cached in _FILE_CACHES:  # the files may have changed since the last run
+        cached.cache_clear()
     index = index_or_dir if isinstance(index_or_dir, Index) else Index(index_or_dir)
     spans = _spans_to_check(
         index, base_commit, repo_path, modified_files, modified_spans, old_index_dir
@@ -6179,3 +6282,12 @@ def write_changelog(
     with atomic_write(target, "w", encoding="utf8", newline="\n") as fh:
         fh.write(text)
     return target
+
+
+#: The caches of what files say: those keyed by a checkout's `root`, or by a file's text, which
+#: only take memory.
+_FILE_CACHES = [
+    f
+    for f in list(globals().values())
+    if hasattr(f, "cache_clear") and {"root", "text", "chunk_text"} & {*signature(f).parameters}
+]
