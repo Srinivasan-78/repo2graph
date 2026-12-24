@@ -61,6 +61,13 @@ makes keeping it current a release-blocking step rather than a good intention.
   incomplete: tests written as blocks have no edge.
 - A change that reaches a program's `main` or a Python console script marks the selection incomplete
   when tests start programs (`Command::new`, `exec.Command`, `subprocess`), because no edge links them.
+- Affected tests follow code that runs without a visible call: C++ objects built by a declaration, a
+  member or a conversion, C++ operators, `&Class::method`, `typedef` names, Java `Foo::new` and
+  `Class.forName`, C# `new()`, Kotlin infix and extension references, PHP callable arrays and Scala
+  implicits. Compared with the real test coverage of leveldb (744 functions), 85 edits used to miss a
+  needed test without a warning; none do now. A macro, a free operator or other code the graph
+  cannot link marks the selection incomplete.
+- C++ `struct LIB_EXPORT Foo {` is indexed as a struct, not as a function.
 - A CommonJS export of a function under its own name (`module.exports = {a}`, `exports.a = a`) no
   longer marks the selection incomplete, and `diff` is faster on large repositories.
 - `diff --affected-tests` marks the selection incomplete when it reaches a Rust trait method that has
