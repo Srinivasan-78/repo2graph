@@ -1,12 +1,13 @@
 # Real-world repository examples
 
-Thirteen public repositories, each analyzed by `repo2graph` at a pinned commit, with the exact
-reproduction command for every one. This is evidence, not a demo: every number below came from an
+Fifteen public repositories, each analyzed by `repo2graph` at the commit recorded on its page, with the
+reproduction command for every one (the command follows the branch named in `repositories.yaml`,
+so it reaches that source only if the branch has not moved). This is evidence, not a demo: every number below came from an
 actual run recorded in [`../benchmarks/results.json`](../benchmarks/results.json), never typed in
 by hand.
 
 Each example records the repo2graph version that produced it, next to the upstream commit it
-indexed. A pinned commit fixes the *source* but not the *analyser*, and call resolution does change
+indexed. A recorded commit fixes the *source* but not the *analyser*, and call resolution does change
 between versions. The gallery was generated in two batches, and figures are directly comparable
 only within one:
 
@@ -23,7 +24,7 @@ only within one:
   compare to the six far better than to the 2.2.0 five, but not exactly: #480 changed the parse
   budget in between, which can move what a large file contributes.
 
-`python scripts/generate_examples.py --all` regenerates all thirteen with one version, which is what
+`python scripts/generate_examples.py --all` regenerates all fifteen with one version, which is what
 makes them one batch again.
 
 The registry that drives generation is [`repositories.yaml`](repositories.yaml); the generator is
@@ -31,7 +32,7 @@ The registry that drives generation is [`repositories.yaml`](repositories.yaml);
 [`../docs/architecture.md`](../docs/architecture.md) for how the pipeline works and
 [`ATTRIBUTIONS.md`](ATTRIBUTIONS.md) for what is and is not committed from each repository.
 
-## The thirteen repositories
+## The fifteen repositories
 
 | Repository | Language(s) | Scope | Files | Nodes | Edges | repo2graph | Example |
 |---|---|---|---:|---:|---:|---|---|
@@ -48,12 +49,15 @@ The registry that drives generation is [`repositories.yaml`](repositories.yaml);
 | [Jekyll](https://github.com/jekyll/jekyll) | Ruby | full repository, with git history | 771 | 2,888 | 10,403 | 3.0.0+ | [examples/jekyll](jekyll/) |
 | [Rails](https://github.com/rails/rails) | Ruby | scoped (`actionpack`, `activerecord`, `activesupport`, `railties` — `lib/` only) | 1,276 | 18,774 | 99,912 | 3.0.0+ | [examples/rails](rails/) |
 | [Spring Framework](https://github.com/spring-projects/spring-framework) | Java | scoped (bean container and web stack, production source) | 2,121 | 27,469 | 136,027 | 3.0.0+ | [examples/spring-framework](spring-framework/) |
+| [Terraform AWS VPC](https://github.com/terraform-aws-modules/terraform-aws-vpc) | HCL | full repository | 111 | 2,076 | 4,857 | 5.3.0 | [examples/terraform-aws-vpc](terraform-aws-vpc/) |
+| [nvm](https://github.com/nvm-sh/nvm) | Bash | full repository | 675 | 1,029 | 1,949 | 5.3.0 | [examples/nvm](nvm/) |
 
 `3.0.0+` is the second batch above: `develop` at `23bf953`, not the 3.0.0 release.
 
 "Full repository" means no `--include`/`--exclude` narrowing — every file `repo2graph` would index
-on a plain `repo2graph build`. The five full-repository entries — Django, FastAPI, Gin, ripgrep and
-Jekyll — are cloned 300 commits deep and mine the last 200 for `CO_CHANGE` edges. "Scoped" means
+on a plain `repo2graph build`. Six entries are full-repository. Django, FastAPI, Gin, ripgrep and
+Jekyll are cloned 300 commits deep and mine the last 200 for `CO_CHANGE` edges; Terraform AWS VPC is a
+one-commit clone with no `CO_CHANGE` edges. "Scoped" means
 only the listed subtrees were cloned and indexed, from a one-commit clone with no history and
 therefore no `CO_CHANGE` edges; see each repository's own README.md, "Why this scope," for the
 reasoning.
@@ -61,7 +65,7 @@ reasoning.
 ## Read React's page before quoting it
 
 React's source is JavaScript with Flow type annotations, and repo2graph parses `.js` with the plain
-JavaScript grammar, which has no Flow support. At the pinned commit, 241 of the 386 parsed files
+JavaScript grammar, which has no Flow support. At the recorded commit, 241 of the 386 parsed files
 report parse errors. A hand count on two reconciler files shows what that costs: of 234 top-level
 `function` declarations in `ReactFiberWorkLoop.js` and `ReactFiberHooks.js`, 101 were indexed as
 functions (94 of 125, and 7 of 109) — `renderWithHooks`, the entry point for rendering a function
@@ -69,7 +73,7 @@ component, is not among them. The React graph is a lower bound on the code's rea
 It is in the gallery because a Flow codebase is a common case and this is the honest picture of it
 today — not as a showcase.
 
-## Why these thirteen
+## Why these fifteen
 
 The first five were chosen for architectural variety, not popularity: a large single-language
 monorepo (Kubernetes), a genuinely multi-language repository where Python calls into C++
@@ -106,7 +110,7 @@ Two files, both prose. The generator writes a full artifact set beside them — 
 committed: it was about 28 MB of generated binary and boilerplate that every clone of this
 repository had to carry, and it was dropped in `4e96b628`. Run the generator yourself (below) if you
 want the graphs; nothing about them is secret, only large. Each example's own `README.md` carries the
-numbers and the pinned commit, which is what the tables here and in `../benchmarks/results.json`
+numbers and the recorded commit, which is what the tables here and in `../benchmarks/results.json`
 are checked against.
 
 ## Reproduce any of these

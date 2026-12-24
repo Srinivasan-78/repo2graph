@@ -13,13 +13,14 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from .. import safeio
 from ..cache import CACHEABLE_TOOLS, ResultCache, make_key
+from ..events import shell_arg
 from ..export import path as artifact_path
 from ..query import Index
 from .common import (
     BUDGET_DEFAULTED,
     EMPTY_RESULT,
-    JSON_COMPACT,
     MCP_FIND_LIMIT,
     MCP_IMPACT_HOPS,
     MCP_IMPACT_LIMIT,
@@ -29,12 +30,19 @@ from .common import (
     MCP_PATH_PATHS,
     MCP_READ_CONTEXT,
     _build_index,
+    _has_index,
+    _path_secret,
     _staleness_note,
     _str,
+    build_snapshot,
+    dumps,
     open_index,
     open_index_or_task,
+    prepend_note,
+    secret_path,
 )
 from .retrieval import (
+    _bool_arg,
     tool_repo_blast_radius,
     tool_repo_find_symbol,
     tool_repo_map,
@@ -83,8 +91,10 @@ RESOURCES: dict[str, tuple[str | None, str, str]] = {
 def list_resources(index_dir: str | Path) -> list[dict[str, str]]:
     """The resources this index can serve, as {uri, name, description, mime_type}."""
     out = []
+    # Before the first build every resource is listed: the build writes them all.
+    built = _has_index(Path(index_dir))
     for name, (artifact, mime, desc) in RESOURCES.items():
-        if artifact is not None and not artifact_path(index_dir, artifact).is_file():
+        if built and artifact is not None and not artifact_path(index_dir, artifact).is_file():
             continue
         out.append({"uri": URI_PREFIX + name, "name": name, "description": desc, "mime_type": mime})
     return out
@@ -104,9 +114,49 @@ def read_resource(index: Any, uri: str) -> tuple[str, str]:
     if artifact is None:
         return str(dispatch(index, "repo_map", {})), mime
     path = artifact_path(index.dir, artifact)
+
+    def corrupt(why: str) -> ValueError:
+        return ValueError(
+            f"corrupt index at {index.dir}: {artifact} {why}\n"
+            f"rebuild it with `repo2graph build <repo> -o {shell_arg(index.dir)}`"
+        )
+
+    if path.exists() and not path.is_file():
+        raise corrupt("is not a regular file")
     if not path.is_file():
         raise ValueError(f"{uri}: this index has no {artifact}")
-    return path.read_text(encoding="utf8", errors="replace"), mime
+    text = path.read_text(encoding="utf8", errors="replace")
+    if artifact in ("stats.json", "manifest.json"):
+        try:
+            text = _hide_secrets(index, text)
+        except (ValueError, RecursionError) as exc:
+            raise corrupt(f"cannot be read ({exc})") from None
+    return text, mime
+
+
+def _hide_secrets(index: Any, text: str) -> str:
+    """stats.json / manifest.json without the hubs and entry points the server hides.
+
+    Both were written at build time, before the server's --secret-dir/--secret-keyword."""
+    doc = safeio.loads(text)
+    if not isinstance(doc, dict):
+        raise ValueError("is not a JSON object")
+    if isinstance(doc.get("top_hub_nodes"), list):
+        doc["top_hub_nodes"] = [
+            h
+            for h in doc["top_hub_nodes"]
+            # A node the held graph does not have (a rebuild in between) cannot be classified.
+            if isinstance(h, dict)
+            and index.store.has(str(h.get("node_id") or ""))
+            and not _path_secret(index, str(h["node_id"]))
+        ]
+    if isinstance(doc.get("entrypoints"), list):
+        doc["entrypoints"] = [
+            e
+            for e in doc["entrypoints"]
+            if not (isinstance(e, dict) and secret_path(str(e.get("path") or "")))
+        ]
+    return json.dumps(doc, indent=2) + "\n"
 
 
 # name -> (description, [(argument, description, required)], message template)
@@ -201,54 +251,105 @@ __all__ = [
 def tool_cache_stats(cache: ResultCache | None) -> str:
     """Return cache metrics as JSON."""
     if cache is None:
-        return json.dumps(
-            {"enabled": False, "hits": 0, "misses": 0, "size": 0, "max_size": 0, "ttl_s": 0},
-            separators=JSON_COMPACT,
+        return dumps(
+            {"enabled": False, "hits": 0, "misses": 0, "size": 0, "max_size": 0, "ttl_s": 0}
         )
-    return json.dumps(cache.stats(), separators=JSON_COMPACT)
+    return dumps(cache.stats())
 
 
 def tool_build_status(tasks: Any, task_id: str) -> str:
     """Return status of a background build task as JSON."""
     task_id = _str(task_id, MCP_MAX_TASK_ID_CHARS)
+    # Echoed back in full only when short: a long id is the caller's own text.
+    shown = task_id if len(task_id) <= 64 else task_id[:61] + "..."
     if tasks is None:
         return ToolError(
-            json.dumps(
+            dumps(
                 {
+                    "task_id": shown,
+                    "status": "unknown",
                     "error": "this server builds synchronously; there are no build "
                     "tasks to report. Start it with --async-build to use "
                     "repo_build_status.",
-                },
-                separators=JSON_COMPACT,
+                }
             )
         )
     if not task_id.strip():
         return ToolError(
-            json.dumps(
+            dumps(
                 {
                     "task_id": "",
                     "status": "unknown",
                     "error": "repo_build_status needs a `task_id`: the id a tool call "
                     "returned when it started a background build.",
-                },
-                separators=JSON_COMPACT,
+                }
             )
         )
     task = tasks.get(task_id)
     if task is None:
         return ToolError(
-            json.dumps(
+            dumps(
                 {
-                    "task_id": task_id,
+                    "task_id": shown,
                     "status": "unknown",
-                    "error": f"no build task with id {task_id!r}. Ids are issued by the "
-                    f"tool call that starts a build and do not survive a "
-                    f"server restart.",
-                },
-                separators=JSON_COMPACT,
+                    "error": "no build task with that id. Ids are issued by the "
+                    "tool call that starts a build and do not survive a "
+                    "server restart.",
+                }
             )
         )
-    return json.dumps(task.snapshot(), separators=JSON_COMPACT)
+    return dumps(build_snapshot(task))
+
+
+# Arguments whose handler already notes a bad value, or refuses it outright.
+# Arguments whose handler writes its own note (or accepts the shape) instead.
+_SELF_CHECKED = frozenset(
+    {
+        ("repo_neighbours", "format"),
+        ("repo_blast_radius", "include_cochange"),  # notes the default it used
+        ("repo_path_between", "edge_types"),  # one string is a one-type list
+    }
+)
+# String arguments a handler drops, rather than coerces, when given another type.
+_DROPPED_IF_NOT_STR = frozenset({("repo_search", "path_prefix"), ("repo_search", "lang")})
+
+
+def _arg_notes(name: str, args: dict[str, Any]) -> str:
+    """`_note:` lines for arguments the tool ignored or could not use as sent.
+
+    Integers are left to the handlers (`_defaulted_notes`), as is `cursor`,
+    which a handler refuses with an error instead.
+    """
+    schema: dict[str, Any] = TOOL_SCHEMAS.get(name, {})
+    props: dict[str, Any] = schema.get("properties", {})
+    notes = []
+    unknown = [str(k) for k in args if k not in props]
+    if unknown:
+        takes = ", ".join(props) or "no arguments"
+        notes.append(
+            f"ignored unknown argument(s) {', '.join(unknown[:5])[:200]}; {name} takes {takes}"
+        )
+    for key, spec in props.items():
+        value = args.get(key)
+        if value is None or key == "cursor" or (name, key) in _SELF_CHECKED:
+            continue
+        shown = repr(value)[:40]
+        kind = spec.get("type")
+        if kind == "string" and not isinstance(value, str):
+            if (name, key) in _DROPPED_IF_NOT_STR:
+                notes.append(f"{key}={shown} is not a string; ignored it")
+            else:
+                notes.append(f"{key}={shown} is not a string; read it as {str(value)[:40]!r}")
+        elif kind == "string" and "enum" in spec and value not in spec["enum"]:
+            choices = ", ".join(spec["enum"])
+            notes.append(f"{key}={shown} is not one of {choices}; used {spec['enum'][0]}")
+        elif kind == "number" and (isinstance(value, bool) or not isinstance(value, (int, float))):
+            notes.append(f"{key}={shown} is not a number; used the default")
+        elif kind == "boolean" and _bool_arg(value) is None:  # "false" is read as False
+            notes.append(f"{key}={shown} is not true or false; used the default")
+        elif kind == "array" and not isinstance(value, list):
+            notes.append(f"{key}={shown} is not a list; used the default")
+    return "".join(f"_note: {n}._\n\n" for n in notes)
 
 
 def dispatch(
@@ -257,9 +358,29 @@ def dispatch(
     arguments: dict[str, Any] | None,
     cache: ResultCache | None = None,
     tasks: Any = None,
+    reserve_tokens: int = 0,
 ) -> str:
-    """Route tool call by name to its corresponding handler."""
-    args = arguments or {}
+    """Route tool call by name to its corresponding handler.
+
+    `reserve_tokens` is held back by the token-budgeted tools (`repo_search`,
+    paged `repo_neighbours`) for notes the caller will prepend.
+    """
+    args = arguments if isinstance(arguments, dict) else {}
+    note = _arg_notes(name, args) if name in TOOL_SCHEMAS else ""
+    # The argument notes lead the reply too, so they come out of its budget.
+    reserve = reserve_tokens + (len(note) + 3) // 4
+    result = _dispatch(index, name, args, cache, tasks, reserve)
+    return prepend_note(note, result) if note else result
+
+
+def _dispatch(
+    index: Index | None,
+    name: str,
+    args: dict[str, Any],
+    cache: ResultCache | None,
+    tasks: Any,
+    reserve_tokens: int,
+) -> str:
     if name == "repo_build_status":
         return tool_build_status(tasks, str(args.get("task_id") or ""))
     if name == "repo_cache_stats":
@@ -273,7 +394,8 @@ def dispatch(
 
     key = None
     if cache is not None and name in CACHEABLE_TOOLS and not paging:
-        key = make_key(name, args)
+        # A reply sized under one reserve must not be served under another.
+        key = make_key(name, {**args, "\x00reserve": reserve_tokens} if reserve_tokens else args)
         hit = cache.get(key)
         if hit is not None:
             return str(hit)
@@ -307,6 +429,9 @@ def dispatch(
             hops=args.get("hops", 1),
             budget_tokens=args.get("budget_tokens"),
             **paging,
+            # Passed only when the server has notes to pay for (an incomplete or
+            # stale index), so a patched handler is called as before otherwise.
+            **({"reserve_tokens": reserve_tokens} if reserve_tokens else {}),
             **{k: args[k] for k in ("repo_map", "detail", "path_prefix", "lang") if k in args},
             # `neighbours` / `max_neighbours` are deliberately not forwarded nor
             # advertised: citation mode measured worse than the default.
@@ -322,6 +447,7 @@ def dispatch(
             min_confidence=args.get("min_confidence", 0.0),
             **paging,
             **fmt,
+            **({"reserve_tokens": reserve_tokens} if reserve_tokens else {}),
         )
     elif name == "repo_find_symbol":
         # Likewise `path` and `line` (#400).
@@ -341,6 +467,7 @@ def dispatch(
             start_line=args.get("start_line", 1),
             end_line=args.get("end_line"),
             context=args.get("context", MCP_READ_CONTEXT),
+            reserve_chars=reserve_tokens * 4,
         )
     elif name == "repo_path_between":
         result = tool_repo_path_between(

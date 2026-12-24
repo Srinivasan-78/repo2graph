@@ -19,6 +19,8 @@ import json
 import os
 import re
 import sys
+import time
+import zlib
 from pathlib import Path
 
 # Before anything imports argparse-driven code. Python 3.14 colourises its own
@@ -188,6 +190,28 @@ def write_big_repo(root: Path) -> Path:
         with open(pkg / f"mod{n}.py", "w", encoding="utf8", newline="\n") as fh:
             fh.write(_big_module(n))
     return repo
+
+
+def _checkout_index_state() -> dict[str, int]:
+    return {
+        str(p.relative_to(REPO_ROOT)): p.stat().st_mtime_ns
+        for p in (REPO_ROOT / ".r2g").rglob("*")
+        if p.is_file()
+    }
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _checkout_index_untouched():
+    """Fail the run if any test wrote into the checkout's own `.r2g`.
+
+    A cwd-relative `-o .r2g` without `monkeypatch.chdir(tmp_path)` silently
+    replaced the developer's real index with a one-file fixture.
+    """
+    before = _checkout_index_state()
+    yield
+    assert _checkout_index_state() == before, (
+        "a test wrote into the checkout's .r2g; chdir to tmp_path first"
+    )
 
 
 @pytest.fixture(scope="session")
@@ -439,3 +463,42 @@ def no_ambient_git_config(monkeypatch):
     for key in list(os.environ):
         if key == "GIT_CONFIG_COUNT" or key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")):
             monkeypatch.delenv(key, raising=False)
+
+
+def assert_linear(run, n, floor=0.25):
+    """`run(size)` must not grow faster than its size, judged in CPU seconds at `n // 4`
+    and `n`: linear work costs 4x as much at four times the size, quadratic work 16x. A
+    wall-clock limit instead fails on a loaded or slow machine. `run` should build its
+    input from `size`; a run under `floor` is too short to judge and too short to matter.
+    A reading over the limit is taken again: the best of three is free of a busy machine's
+    noise, and work that really is quadratic stays over it. Windows counts CPU time in
+    steps of 1/64 s, so a short reading can be one step too low."""
+
+    def cpu(size):
+        start = time.process_time()
+        run(size)
+        return time.process_time() - start
+
+    small, large = cpu(n // 4), cpu(n)
+    for _ in range(2):
+        if large < floor or large < 10 * (small + 1 / 64):
+            break
+        small, large = min(small, cpu(n // 4)), min(large, cpu(n))
+    assert large < floor or large < 10 * (small + 1 / 64), (
+        f"{small:.3f}s at {n // 4}, {large:.3f}s at {n}"
+    )
+
+
+def in_part(test_id, part):
+    """Whether a test belongs to part `2/3` of the suite: each test is in exactly one."""
+    this, parts = map(int, part.split("/"))
+    assert 1 <= this <= parts, part
+    return zlib.crc32(test_id.encode()) % parts == this - 1
+
+
+def pytest_collection_modifyitems(config, items):
+    """`R2G_TEST_PART=2/3` runs a third of the suite: CI splits it over several machines."""
+    if part := os.environ.get("R2G_TEST_PART"):
+        others = [item for item in items if not in_part(item.nodeid, part)]
+        items[:] = [item for item in items if in_part(item.nodeid, part)]
+        config.hook.pytest_deselected(items=others)

@@ -22,7 +22,7 @@ The gallery's Ruby entry: a widely used static site generator, and small enough 
 
 ## Why this scope
 
-The full repository at the pinned commit was indexed — no `--include`/`--exclude` narrowing.
+The full repository at the recorded commit was indexed — no `--include`/`--exclude` narrowing.
 
 ## Repository statistics
 

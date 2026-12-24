@@ -4,13 +4,16 @@ FROM python:3.14-slim@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638
 
 WORKDIR /build
 
-# Create virtual environment
+# uv only exports the lock; it stays in this stage, outside the venv that ships.
+RUN pip install --no-cache-dir "uv==0.12.15"
 RUN python -m venv /opt/venv
-ENV PATH="/opt/venv/bin:$PATH"
 
-# `.[mcp]` only: `rag` pulls in torch+CUDA, which the default image should not carry.
+# `mcp` only: `rag` pulls in torch+CUDA, which the default image should not carry.
+# Every dependency comes from uv.lock, hash-checked, so the image runs what CI tests.
 COPY . .
-RUN pip install --no-cache-dir ".[mcp]"
+RUN uv export --locked --no-emit-project --extra mcp -o /tmp/requirements.txt \
+    && /opt/venv/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements.txt \
+    && /opt/venv/bin/pip install --no-cache-dir --no-deps .
 
 # Stage 2: Runtime
 FROM python:3.14-slim@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58

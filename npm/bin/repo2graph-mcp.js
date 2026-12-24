@@ -8,17 +8,18 @@
 // prints goes to stderr.
 //
 // Resolution order, matching docs/mcp.md:
-//   1. `uvx --from "repo2graph[mcp]" repo2graph-mcp <args>`
+//   1. `uvx --from PACKAGE_SPEC repo2graph-mcp <args>` (this release, pinned)
 //   2. `repo2graph-mcp` already on PATH
 //   3. `python -P -m repo2graph.mcp`, when pip installed it off PATH
-//   4. `pipx run --spec "repo2graph[mcp]" repo2graph-mcp <args>`
+//   4. `pipx run --spec PACKAGE_SPEC repo2graph-mcp <args>`
 //   5. otherwise print install instructions and exit 1; never install anything.
 
 const { spawn, spawnSync } = require("node:child_process");
 const path = require("node:path");
 const fs = require("node:fs");
 
-const PACKAGE_SPEC = "repo2graph[mcp]";
+// Pinned to this package's own version; scripts/version_surfaces.py bumps it.
+const PACKAGE_SPEC = "repo2graph[mcp]==5.3.0";
 const CONSOLE_SCRIPT = "repo2graph-mcp";
 
 // npx, pnpm, bunx and `npm install -g` put this launcher on PATH under the

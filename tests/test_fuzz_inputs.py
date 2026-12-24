@@ -139,3 +139,22 @@ def test_a_forged_cursor_is_refused_cleanly(cursor):
         return
     # Only the empty cursor (and None) is accepted without a signature.
     assert offset == 0 and cursor in (None, "")
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf", "0.05"])
+def test_a_non_finite_or_tiny_max_file_mb_is_an_argparse_error(value, tmp_path, capsys):
+    from repo2graph.cli import main
+
+    with pytest.raises(SystemExit) as exc:
+        main(["build", str(tmp_path), "-o", str(tmp_path / "o"), f"--max-file-mb={value}"])
+    assert exc.value.code == 2
+    assert "--max-file-mb must be" in capsys.readouterr().err
+
+
+def test_repo_config_max_file_mb_must_be_finite():
+    from repo2graph.config import _max_file_mb
+
+    for bad in (float("inf"), float("nan"), 0.05, True):
+        with pytest.raises(TypeError, match="finite number"):
+            _max_file_mb(bad)
+    assert _max_file_mb(2) == 2.0

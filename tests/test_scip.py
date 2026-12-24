@@ -883,3 +883,34 @@ def test_the_flag_beats_the_config_key(tmp_path, capsys):
     (repo / ".repo2graph.toml").write_text('scip = "missing.scip"\n', encoding="utf8")
     stats = stats_of(cli_build(repo, tmp_path / "out", "--scip", str(FIXTURE_INDEX)))
     assert "scip_error" not in stats and stats["scip_files_covered"] == 5
+
+
+def test_an_interface_member_signature_is_never_a_scip_target(tmp_path):
+    """A `method_signature` is left unmapped, so the heuristics decide the call."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    source = (
+        "interface Shape {\n"  # 1
+        "  area(): number;\n"  # 2
+        "}\n"  # 3
+        "export function go(s: Shape): number {\n"  # 4
+        "  return s.area();\n"  # 5
+        "}\n"
+    )
+    (repo / "m.ts").write_text(source, encoding="utf8", newline="\n")
+    area = sym("m", "Shape#area().")
+    scip = tmp_path / "index.scip"
+    scip.write_bytes(
+        index(
+            document(
+                "m.ts",
+                occurrence(1, 2, 6, area, DEF),
+                occurrence(3, 16, 18, sym("m", "go()."), DEF),
+                occurrence(4, 11, 15, area),
+                language="typescript",
+            )
+        )
+    )
+    out = cli_build(repo, tmp_path / "out", "--scip", str(scip))
+    (call,) = [e for e in edges_of(out) if e["type"].startswith("CALLS")]
+    assert call["method"] != "scip", call

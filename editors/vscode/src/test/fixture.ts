@@ -97,6 +97,7 @@ export function buildFixture(): Fixture {
     root,
     repo,
     index,
-    cleanup: () => fs.rmSync(root, { recursive: true, force: true }),
+    // Retries: Windows can hold a just-exited server's files open for a moment.
+    cleanup: () => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }),
   };
 }

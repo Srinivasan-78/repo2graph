@@ -2165,7 +2165,7 @@ rag-static = [
 
 [package.metadata]
 requires-dist = [
-    { name = "argcomplete", marker = "extra == 'completion'", specifier = ">=3.0" },
+    { name = "argcomplete", marker = "extra == 'completion'", specifier = ">=3.3" },
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.170.32,<7" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=2.3.0,<3.0" },
     { name = "model2vec", marker = "extra == 'rag-static'", specifier = ">=0.10,<1.0" },

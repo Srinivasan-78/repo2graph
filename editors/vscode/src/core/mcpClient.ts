@@ -10,6 +10,7 @@
 // server process.
 
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawnEnv } from "./cli";
 
 export const PROTOCOL_VERSION = "2025-06-18";
 
@@ -72,8 +73,12 @@ interface Pending {
 const MAX_LINE_CHARS = 64 * 1024 * 1024;
 const MAX_STDERR_CHARS = 16 * 1024;
 
+/** How long dispose() waits after SIGTERM before SIGKILL. */
+const DISPOSE_GRACE_MS = 2000;
+
 export class McpClient implements ToolCaller {
   private readonly proc: ChildProcessWithoutNullStreams;
+  private readonly exited: Promise<void>;
   private readonly pending = new Map<number, Pending>();
   private readonly exitListeners: Array<(error: McpClosedError) => void> = [];
   private nextId = 1;
@@ -90,7 +95,7 @@ export class McpClient implements ToolCaller {
     try {
       await client.initialize(options);
     } catch (error) {
-      client.dispose();
+      await client.dispose();
       throw error;
     }
     return client;
@@ -99,9 +104,13 @@ export class McpClient implements ToolCaller {
   private constructor(private readonly options: McpClientOptions) {
     this.proc = spawn(options.command, [...options.args], {
       cwd: options.cwd,
-      env: options.env,
+      env: spawnEnv(options.env),
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
+    });
+    this.exited = new Promise((resolve) => {
+      this.proc.once("close", () => resolve());
+      this.proc.once("error", () => resolve());
     });
     this.proc.stdout.setEncoding("utf8");
     this.proc.stderr.setEncoding("utf8");
@@ -164,10 +173,13 @@ export class McpClient implements ToolCaller {
     };
   }
 
-  /** Stop the server. Pending calls fail with McpClosedError. */
-  dispose(): void {
+  /**
+   * Stop the server. Pending calls fail with McpClosedError. Resolves once the
+   * process has exited: on Windows its files stay locked until then.
+   */
+  dispose(): Promise<void> {
     if (this.disposed) {
-      return;
+      return this.exited;
     }
     this.disposed = true;
     this.close("the client was disposed");
@@ -178,7 +190,16 @@ export class McpClient implements ToolCaller {
     }
     if (this.proc.exitCode === null && this.proc.signalCode === null) {
       this.proc.kill();
+      // A server that ignores SIGTERM must not hold shutdown (and a start()
+      // error behind it) forever: escalate, then stop waiting.
+      const force = setTimeout(() => this.proc.kill("SIGKILL"), DISPOSE_GRACE_MS);
+      const giveUp = new Promise<void>((resolve) =>
+        setTimeout(resolve, 2 * DISPOSE_GRACE_MS).unref(),
+      );
+      void this.exited.then(() => clearTimeout(force));
+      return Promise.race([this.exited, giveUp]);
     }
+    return this.exited;
   }
 
   private async initialize(options: McpClientOptions): Promise<void> {

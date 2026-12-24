@@ -73,6 +73,12 @@ def confidence_report(pack: dict[str, Any] | None) -> dict[str, Any]:
 
     budget = pack.get("budget_chars") or 0
     used = pack.get("used_chars") or 0
+    # A token budget, when given, is the one that governed the pack. Packs say
+    # so in `budget_unit`; an older pack dict without it is inferred.
+    unit = pack.get("budget_unit")
+    tokens = unit == "tokens" if unit else bool(pack.get("tokens_budget"))
+    limit = (pack.get("tokens_budget") or 0) if tokens else budget
+    spent = (pack.get("tokens_used") or 0) if tokens else used
     return {
         "blocks": len(chunks),
         "files": len(files),
@@ -82,7 +88,11 @@ def confidence_report(pack: dict[str, Any] | None) -> dict[str, Any]:
         "truncated": bool(pack.get("truncated")),
         "used_chars": used,
         "budget_chars": budget,
-        "budget_used_pct": round(100 * used / budget) if budget else None,
+        "omitted_chunk_count": pack.get("omitted_chunk_count") or 0,
+        "budget_unit": "tokens" if tokens else "characters",
+        "budget_used": spent,
+        "budget_limit": limit,
+        "budget_used_pct": round(100 * spent / limit) if limit else None,
         "cited_files": files,
         "limits": list(STANDING_LIMITS),
     }
@@ -128,17 +138,37 @@ def render(pack: dict[str, Any] | None, *, heading: str = "Confidence and limita
             "be the one that actually runs)."
         )
 
+    # A limit of 0 is no limit: say so rather than "of 0 tokens".
+    unit = r["budget_unit"]
+    spent = (
+        f"{r['budget_used']} of {r['budget_limit']} {unit}"
+        if r["budget_limit"]
+        else f"{r['budget_used']} {unit} (no budget limit)"
+    )
+    flag = "--budget-tokens" if unit == "tokens" else "--budget"
     if r["truncated"]:
         lines.append(
-            f"- **The context was truncated** at {r['used_chars']} of {r['budget_chars']} "
-            "characters. Relevant code may have been cut before the model saw it, so an "
+            f"- **The context was truncated** at {spent}. Relevant code may have been cut before the model saw it, so an "
             "absence in this answer is not evidence of absence in the repository. "
-            "Re-run with a larger `--budget` to check."
+            f"Re-run with a larger `{flag}` to check."
+        )
+    elif r["omitted_chunk_count"] and r["budget_limit"]:
+        lines.append(
+            f"- **{r['omitted_chunk_count']} lower-ranked candidate chunk(s) were left out** "
+            f"for space ({spent} used). "
+            "The direct matches all fit, but related code may be missing; re-run with a "
+            f"larger `{flag}` to include it."
+        )
+    elif r["omitted_chunk_count"]:
+        # No budget limit, so not for space: a larger --budget would not help.
+        lines.append(
+            f"- **{r['omitted_chunk_count']} candidate chunk(s) were left out** although no "
+            "budget limit applied, so related code may be missing."
         )
     elif r["budget_used_pct"] is not None:
         lines.append(
             f"- The context fit within budget ({r['budget_used_pct']}% of "
-            f"{r['budget_chars']} characters), so nothing was cut for space."
+            f"{r['budget_limit']} {r['budget_unit']}), so nothing was cut for space."
         )
 
     for limit in r["limits"]:
@@ -407,8 +437,8 @@ def _viz_nodes(v: Any) -> int | None:
 
 
 def _max_file_mb(v: Any) -> float:
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not v >= 0.1:
-        raise TypeError("expected a number >= 0.1")
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0.1 <= v < float("inf"):
+        raise TypeError("expected a finite number >= 0.1")
     return float(v)
 
 

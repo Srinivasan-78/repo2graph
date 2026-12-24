@@ -200,3 +200,124 @@ def test_cite_fidelity_holds_for_other_languages(tmp_path: Path, name: str, sour
         assert first.rstrip("\r") == cited.rstrip("\r"), (
             f"{c['id']} cites {c['path']}:{c['start_line']} but begins {first!r}"
         )
+
+
+# --------------------------------------------------------------------------
+# The pack itself: what an agent reads under `### [cite: p:a-b]` must be lines
+# a..b. Two leaks broke it: a decorated method's `# decorated by:` header stayed
+# in the body, and a file's leftover text read as contiguous lines under a cite
+# that spanned the symbols cut out of it.
+# --------------------------------------------------------------------------
+
+_MIXED_PY = '''"""Environment helpers for the checkout flow."""
+import os
+
+CHECKOUT_LIMIT = 1
+
+
+class Checkout:
+    """Checkout flow."""
+
+    @property
+    def total(self):
+        """Checkout total."""
+        return CHECKOUT_LIMIT
+
+
+def checkout_helper():
+    return os.getcwd()
+
+
+CHECKOUT_TAIL = "checkout end of file text"
+'''
+
+
+def test_every_pack_block_shows_the_lines_it_cites(tmp_path: Path) -> None:
+    import re
+
+    index = _read_index(tmp_path, "env.py", _MIXED_PY)
+    source = _MIXED_PY.split("\n")
+    pack = index.pack_context("checkout total helper environment tail", k=8)["markdown"]
+    blocks = re.findall(r"### \[cite: env\.py:(\d+)-(\d+)\][^\n]*\n(.*?)(?=\n### |\Z)", pack, re.S)
+    assert len(blocks) >= 2, pack
+    for a, b, body in blocks:
+        cited = source[int(a) - 1 : int(b)]
+        shown = [ln for ln in body.rstrip("\n").split("\n") if ln.strip()]
+        assert not any(ln.startswith("# decorated by") for ln in shown), body
+        pos = 0
+        for ln in shown:
+            if ln.startswith("... (lines "):
+                continue
+            assert ln in cited[pos:], f"{ln!r} not in env.py:{a}-{b} in order\n{body}"
+            pos = cited.index(ln, pos) + 1
+
+
+def test_a_cp1252_file_is_quoted_as_written(tmp_path: Path) -> None:
+    from repo2graph.chunks import _decode_source
+
+    raw = 'def f():\n    return "naïve €"\n'.encode("cp1252")
+    assert _decode_source(raw) == 'def f():\n    return "naïve €"\n'
+    assert _decode_source("ü ok".encode()) == "ü ok"  # UTF-8 still wins
+    # UTF-8 with one stray byte keeps its UTF-8 text rather than turning to mojibake.
+    assert _decode_source("é ok \xff".encode()[:-2] + b"\xff").startswith("é ok")
+
+
+def test_a_function_on_a_minified_line_is_one_chunk_not_hundreds(tmp_path: Path) -> None:
+    chunks, _ = _chunks_for(tmp_path, "big.js", "var a=1;" * 20000 + "function bigfn(){return a}")
+    mine = [c for c in chunks if c.get("qualname") == "bigfn"]
+    assert len(mine) == 1 and "function bigfn" in mine[0]["text"]
+
+
+def test_repo_read_serves_module_lines_between_cut_symbols(tmp_path: Path) -> None:
+    """flask: `repo_read app.py 1-10` refused, the cut markers miscounting the residual."""
+    from repo2graph.mcp.retrieval import tool_repo_read
+
+    index = _read_index(tmp_path, "env.py", _MIXED_PY)
+    got = _served_lines(tool_repo_read(index, "env.py", 1, 4, context=0))
+    assert got[:2] == ['"""Environment helpers for the checkout flow."""', "import os"], got
+    tail = _served_lines(tool_repo_read(index, "env.py", 20, 20, context=0))
+    assert tail == ['CHECKOUT_TAIL = "checkout end of file text"'], tail
+
+
+def test_a_short_name_on_a_minified_line_matches_whole_words_only(tmp_path: Path) -> None:
+    src = "".join(f"function f{i}(a){{return a+{i}}}" for i in range(400))
+    chunks, _ = _chunks_for(tmp_path, "b.js", src)
+    assert len([c for c in chunks if c.get("qualname") == "f1"]) == 1
+
+
+def test_repo_read_serves_a_residual_split_into_parts(tmp_path: Path) -> None:
+    """flask `cli.py` 1-15: every residual part but the last kept its final newline,
+    which counted as one more line, so the part was refused."""
+    from repo2graph.mcp.retrieval import tool_repo_read
+
+    consts = "\n".join(f"CONST_{i} = 'value number {i} {_PAD}'" for i in range(120))
+    source = f"import os\n{consts}\n\n\ndef tail():\n    return os.sep\n"
+    index = _read_index(tmp_path, "big.py", source)
+    parts = [c for c in index.chunks if c.get("type") == "file_residual"]
+    assert len(parts) > 1, "fixture must split, or this proves nothing"
+    want = source.split("\n")
+    for lineno in (1, 2, 40, 80, 121):
+        got = _served_lines(tool_repo_read(index, "big.py", lineno, lineno, context=0))
+        assert got == [want[lineno - 1]], (lineno, got)
+
+
+def test_a_crlf_file_chunk_has_no_stray_carriage_returns(tmp_path: Path) -> None:
+    (tmp_path / "notes.md").write_bytes(b"# Notes\r\n\r\nfirst line\r\nsecond line\r\n")
+    chunks = list(build_chunks(build(tmp_path, git_history=0), tmp_path))
+    assert chunks and not any("\r" in c["text"] for c in chunks)
+
+
+def test_a_cut_repo_read_cites_only_the_lines_it_shows(tmp_path: Path) -> None:
+    import re
+
+    from repo2graph.mcp.retrieval import tool_repo_read
+
+    body = "\n".join(f"    v{i} = {i}  # {_PAD}" for i in range(400))
+    source = f"def long_function():\n{body}\n    return 0\n"
+    index = _read_index(tmp_path, "m.py", source)
+    out = tool_repo_read(index, "m.py", 1, 402, context=0)
+    assert "truncated" in out, "fixture must hit the ceiling, or this proves nothing"
+    last = list(re.finditer(r"### \[cite: m\.py:(\d+)-(\d+)\]\n\n", out))[-1]
+    shown = out[last.end() :].rstrip("\n").split("\n")
+    assert int(last[2]) - int(last[1]) + 1 == len(shown)
+    assert shown == source.split("\n")[int(last[1]) - 1 : int(last[2])]

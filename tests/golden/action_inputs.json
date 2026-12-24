@@ -15,8 +15,8 @@
     "required": "false"
   },
   "formats": {
-    "default": "jsonl,graphml,cypher,overview,html",
-    "description": "Comma list: jsonl,graphml,cypher,overview,html",
+    "default": "jsonl,overview,html",
+    "description": "Comma list of jsonl,graphml,cypher,overview,html (graphml and cypher are opt-in exports)",
     "required": "false"
   },
   "git-history": {

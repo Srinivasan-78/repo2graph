@@ -7,7 +7,12 @@ from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
 from .bindings import VALUE_KINDS
-from .edgemeta import METHOD_CALL_GRAPH, counts_as_call, is_test_path
+from .edgemeta import (
+    METHOD_CALL_GRAPH,
+    counts_as_call,
+    is_test_path,
+    same_name_constructor,
+)
 from .edgemeta import evidence as make_evidence
 from .parse import ParsedFile, symbol_key, symbol_parent_key
 
@@ -89,13 +94,30 @@ ENTRY_KINDS = ("function", "method")
 SCORED_ENTRYPOINTS = 200  # exact reach is a BFS each, so only rank the busiest
 
 
+def _built_constructors(g: Graph, called: set[str]) -> set[str]:
+    """Constructors of a called class: `new X()` is an edge to `X`, never to `X.X`."""
+    # shortcut: a C++ out-of-line `X::X` is matched to its header's class by name alone.
+    cpp = {
+        n.get("name")
+        for c in called
+        if (n := g.nodes.get(c, {})).get("lang") == "cpp" and n.get("kind") in ("class", "struct")
+    }
+    out = set()
+    for nid, n in g.nodes.items():
+        name = same_name_constructor(n)
+        if name and (nid.rpartition(".")[0] in called or (n.get("lang") == "cpp" and name in cpp)):
+            out.add(nid)
+    return out
+
+
 def mark_entrypoints(g: Graph) -> None:
     """Flag the call-graph roots: symbols nothing else in the repo calls.
 
-    Those are the doors into a codebase — CLI commands, request handlers, test
-    bodies, public API — and they are where a reader tracing a flow has to
-    start. A symbol nested inside a function is skipped: an uncalled closure is
-    dead weight, not a door. `reach` (how many symbols the root can reach
+    Those are the doors into a codebase — CLI commands, request handlers,
+    public API — and they are where a reader tracing a flow has to start. A
+    symbol nested inside a function is skipped: an uncalled closure is dead
+    weight, not a door. Test code is skipped too: the runner calls every test
+    and fixture, so all of them would be "roots" and drown the real doors. `reach` (how many symbols the root can reach
     through CALLS) is filled in for the busiest roots only, so ranking them
     stays cheap on a big repo.
     """
@@ -115,6 +137,7 @@ def mark_entrypoints(g: Graph) -> None:
             if e["src"] != e["dst"] and counts_as_call(e):
                 called.add(e["dst"])
             out[e["src"]].append(e["dst"])
+    called |= _built_constructors(g, called)
     nested = {
         e["dst"]
         for e in g.edges
@@ -127,6 +150,7 @@ def mark_entrypoints(g: Graph) -> None:
         and n.get("kind") in ENTRY_KINDS
         and nid not in called
         and nid not in nested
+        and not is_test_path(n.get("path", ""))
     ]
     for nid in roots:
         g.nodes[nid]["entrypoint"] = True
@@ -260,8 +284,8 @@ def add_framework_edges(
 
     Three different resolution problems, deliberately not forced into one shape:
 
-    * **`ROUTES_TO`** needs no name resolution at all. The handler is the
-      decorated symbol, so the edge is exact and carries confidence 1.0. What
+    * **`ROUTES_TO`** from a decorator needs no name resolution at all. The handler
+      is the decorated symbol, so the edge is exact and carries confidence 1.0. What
       it does need is a *node* for the route, because the thing an agent asks
       about ("what serves `POST /orders`?") is the endpoint, and no endpoint
       existed in the graph before. One `route` node per method-and-path,
@@ -420,6 +444,10 @@ def add_url_pattern_edges(
 def _add_route(
     g: Graph, rel: str, sid: str, fact: dict[str, Any], full: str, how: str = "decorator"
 ) -> None:
+    # A token in a URL path reaches every export through the id: redact it first.
+    from .graph import _redact_metadata
+
+    full = _redact_metadata(full, g)
     rid = f"route:{fact['method']} {full}"
     g.add_node(
         rid,
@@ -429,6 +457,9 @@ def _add_route(
         route_path=full,
         framework_decorator=fact["decorator"],
         path=rel,
+        # The declaring line (decorator or urlpattern entry), so the route cites.
+        start_line=fact.get("line"),
+        end_line=fact.get("line"),
     )
     g.add_edge(
         rid,

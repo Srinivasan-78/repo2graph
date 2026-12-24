@@ -93,7 +93,8 @@ def source_commit(root: Path = ROOT) -> dict:
     def _git(*args: str) -> str | None:
         try:
             res = subprocess.run(
-                ["git", "-C", str(root), *args],
+                # --no-optional-locks: a timeout kill mid-refresh must not leave .git/index.lock
+                ["git", "--no-optional-locks", "-C", str(root), *args],
                 capture_output=True,
                 stdin=subprocess.DEVNULL,
                 timeout=10,

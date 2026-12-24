@@ -42,6 +42,15 @@ export function indexPresent(indexDir: string): boolean {
   );
 }
 
+/** When the index was last written (builds write the manifest last); 0 if unreadable. */
+export function indexStamp(indexDir: string): number {
+  try {
+    return fs.statSync(nodePath.join(indexDir, "agent", "manifest.json")).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
 export function graphHtmlPath(indexDir: string): string {
   return nodePath.join(indexDir, "human", "graph.html");
 }

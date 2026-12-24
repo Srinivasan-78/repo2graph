@@ -343,9 +343,8 @@ def test_architecture_module_reference_names_every_module():
     and `watch.py`, every one added in #477-#481, eight of them appearing
     nowhere in the file at all (#486).
 
-    Completeness is what is gated, not the `Lines` column: a test on the exact
-    counts would make every PR that touches a module edit the doc too, and the
-    table's own preamble calls the sizes "a rough guide ... not a target".
+    Completeness is what is gated: the table carries no line counts, which would
+    go stale with every change to a module.
     """
     doc = ARCHITECTURE_PATH.read_text(encoding="utf-8")
     pkg = REPO_ROOT / "repo2graph"
@@ -551,7 +550,7 @@ def test_cli_doc_tables_cover_every_flag_of_the_retrieval_commands():
         assert flag in explain, flag
 
 
-def test_build_reports_the_resolved_absolute_out_path(tmp_path, capsys):
+def test_build_reports_the_resolved_absolute_out_path(tmp_path, monkeypatch, capsys):
     """`build` reports the resolved index path, not the `-o` argument verbatim.
 
     A relative `out` in the report sends a reader looking in whichever directory
@@ -570,6 +569,8 @@ def test_build_reports_the_resolved_absolute_out_path(tmp_path, capsys):
         "def go():\n    return TITLE\n",
         encoding="utf-8",
     )
+    # A relative `-o` resolves against the cwd: never let that be the checkout.
+    monkeypatch.chdir(tmp_path)
     assert main(["build", str(repo), "-o", ".r2g"]) == 0
     report = json.loads(capsys.readouterr().out)
     assert Path(report["out"]).is_absolute(), report["out"]
@@ -715,3 +716,20 @@ def test_security_md_names_exactly_the_servers_tools():
     text = (REPO_ROOT / ".github" / "SECURITY.md").read_text(encoding="utf8")
     named = set(re.findall(r"`(repo_[a-z_]+)`", text))
     assert named <= set(TOOL_DESCRIPTIONS), named - set(TOOL_DESCRIPTIONS)
+
+
+def test_cli_doc_lists_every_edge_type_rag_accepts():
+    from repo2graph.cli import RAG_EDGE_TYPES
+
+    text = (REPO_ROOT / "docs" / "cli.md").read_text(encoding="utf-8")
+    row = next(line for line in text.splitlines() if line.startswith("| `--edge-type` |"))
+    assert [t for t in RAG_EDGE_TYPES if f"`{t}`" not in row] == []
+
+
+def test_architecture_doc_names_every_resolution_kind():
+    from repo2graph import imports
+
+    kinds = {v for k, v in vars(imports).items() if k.startswith("KIND_")}
+    kinds |= {"param", "usefixtures", "autouse"}  # on USES_FIXTURE edges
+    text = ARCHITECTURE_PATH.read_text(encoding="utf-8")
+    assert sorted(k for k in kinds if f"`{k}`" not in text) == []

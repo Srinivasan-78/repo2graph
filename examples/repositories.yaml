@@ -12,7 +12,7 @@
 # authoritative record of what was actually indexed — `sparse_paths` is only
 # a bandwidth optimization and must be a superset of `include`.
 #
-# scope: full   -> the whole repository at the pinned commit was indexed.
+# scope: full   -> the whole repository at the recorded commit was indexed.
 # scope: scoped -> only the listed subtrees were indexed; see each repo's
 #                  README.md "Why this scope" section for the reasoning.
 # `git_history` > 0 requires a clone deep enough to carry that many commits
@@ -447,3 +447,51 @@ repositories:
       - "Where is a web request dispatched to a handler method?"
       - "How is an annotated configuration class turned into bean definitions?"
       - "What resolves the arguments of a handler method?"
+
+
+  - id: terraform-aws-vpc
+    name: Terraform AWS VPC
+    url: https://github.com/terraform-aws-modules/terraform-aws-vpc
+    ref: master
+    clone_depth: 1
+    git_history: 0
+    scope: full
+    sparse_paths: null
+    include: null
+    exclude: []
+    max_files: 0
+    language_focus: [hcl]
+    category: [infrastructure-as-code, terraform, single-language]
+    why: >
+     The gallery's first Terraform (HCL) entry, and the first infrastructure-as-code repository — HCL blocks are named by their Terraform address, and local `module` sources become import edges, so the graph shows how a VPC, its subnets, NAT gateways, route tables and VPC endpoints are wired together from declarations rather than calls.
+    queries:
+      - "How is the VPC CIDR block defined and used?"
+      - "How do NAT gateways connect private subnets to the internet?"
+      - "How are route tables associated with subnets?"
+      - "How are VPC endpoints wired into the VPC?"
+
+  - id: nvm
+    name: nvm
+    url: https://github.com/nvm-sh/nvm
+    ref: master
+    clone_depth: 1
+    git_history: 0
+    scope: full
+    sparse_paths: null
+    include: null
+    exclude: []
+    max_files: 0
+    language_focus: [bash]
+    category: [shell, single-language, small]
+    why: >
+      A Bash project of moderate size: nvm is a single sourced shell script
+      plus install and test helpers, with no compiled code. It is the
+      repository in the set that repo2graph parses as Bash, so the examples
+      show the Bash extractor on a real codebase rather than only in the
+      unit tests. The whole repository is small enough to index at once, so
+      it uses full scope.
+    queries:
+      - "How does nvm switch the active Node.js version in the current shell?"
+      - "Which functions does nvm install call to download and unpack a release?"
+      - "Where does nvm read and resolve aliases and .nvmrc files?"
+      - "What calls nvm_ls_remote to list available versions?"

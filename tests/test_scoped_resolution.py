@@ -525,7 +525,7 @@ def test_a_methods_own_name_is_never_bound_confidently(tmp_path: Path):
         for e in g.edges
         if e["type"] == "CALLS" and e["src"] == "sym:r.py::Report.to_dict"
     }
-    assert got == {("sym:r.py::Item.to_dict", "same_file", 1.0)}
+    assert got == {("sym:r.py::Item.to_dict", "same_file", 0.5)}  # `c` is untyped
 
 
 def test_method_recursion_survives_a_same_named_sibling(tmp_path: Path):
@@ -899,7 +899,7 @@ def test_resolve_import_multilanguage_heuristics():
     # super::
     assert (
         graph_mod.resolve_import(
-            "super::config", "src/models/user.rs", "rust", rust_files, rust_ctx
+            "super::super::config", "src/models/user.rs", "rust", rust_files, rust_ctx
         )
         == "src/config.rs"
     )
@@ -1146,9 +1146,9 @@ def test_self_and_bare_calls_keep_full_confidence(tmp_path: Path):
     assert "untyped_receiver" not in by_src["sym:store.py::run"]
 
 
-def test_domain_method_on_untyped_receiver_is_unaffected(tmp_path: Path):
-    """Only builtin-collection names are demoted: `svc.create_order()` still
-    resolves at full confidence, because no builtin type has that method."""
+def test_domain_method_on_untyped_receiver_is_a_guess(tmp_path: Path):
+    """`svc.create_order()` on an untyped `svc` is matched by name alone: kept,
+    but a guess, whether or not a builtin type has that method."""
     (tmp_path / "svc.py").write_text(
         "class OrderService:\n    def create_order(self):\n        return 1\n",
         encoding="utf8",
@@ -1159,8 +1159,8 @@ def test_domain_method_on_untyped_receiver_is_unaffected(tmp_path: Path):
     )
     g = build(tmp_path)
     (edge,) = _calls_to(g, "OrderService.create_order")
-    assert edge["confidence"] == 1.0
-    assert "untyped_receiver" not in edge
+    assert edge["confidence"] == 0.5
+    assert edge["ambiguous"] is True
 
 
 def test_repo_map_ignores_low_confidence_callers(tmp_path: Path):
@@ -1346,7 +1346,8 @@ def test_kotlin_swift_receivers(lang, src, caller, self_head, tail, head):
         (
             {
                 "A.cs": "class Bag { public void Add(int x){} }\n"
-                "class A { void F(System.Collections.Generic.List<int> l){ l.Add(1); } }\n"
+                # `var`: the receiver's type is unknown, so the guess is kept and demoted
+                "class A { void F(){ var l = Make(); l.Add(1); } }\n"
             },
             "sym:A.cs::A.F",
             "sym:A.cs::Bag.Add",
@@ -1377,14 +1378,14 @@ def test_low_confidence_calls_do_not_count_for_hotspots_or_entrypoints(tmp_path:
         _write(
             tmp_path,
             {
-                "views.py": "def get(request):\n    return 1\n",
+                "views.py": "class View:\n    def get(self, request):\n        return 1\n",
                 "util.py": "".join(f"def f{i}(d):\n    return d.get({i})\n\n" for i in range(4)),
             },
         )
     )
-    assert set(_call_edges(g, "sym:util.py::f0")) == {"sym:views.py::get"}  # guess kept
-    assert "sym:views.py::get" not in _indegree(g.edges)
-    assert g.nodes["sym:views.py::get"].get("entrypoint") is True
+    assert set(_call_edges(g, "sym:util.py::f0")) == {"sym:views.py::View.get"}  # guess kept
+    assert "sym:views.py::View.get" not in _indegree(g.edges)
+    assert g.nodes["sym:views.py::View.get"].get("entrypoint") is True
 
 
 def test_untyped_receiver_count_in_stats_text_and_manifest(tmp_path: Path):

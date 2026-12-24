@@ -10,16 +10,20 @@ from __future__ import annotations
 import argparse
 import hashlib
 import hmac
+import io
 import json
 import os
+import re
 import sys
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
+from . import safeio
+from .events import shell_arg
 from .export import LOCAL_FILE, SECTIONS, atomic_write
 from .export import path as artifact_path
 from .integrity import (
@@ -31,7 +35,9 @@ from .integrity import (
     read_bounded,
     run_git,
 )
-from .parse import BuildConfig
+
+if TYPE_CHECKING:  # `query`/`rag` read freshness and must not load the parser
+    from .parse import BuildConfig
 
 # Past this many recorded files the file-level check is skipped (and said
 # so); the commit comparison still runs.
@@ -97,10 +103,23 @@ def _git_head(repo: Path) -> str | None:
 
 def _read_json(path: Path) -> dict[str, Any]:
     try:
-        data = json.loads(Path(path).read_text(encoding="utf8", errors="replace"))
+        data = safeio.loads(safeio.read_regular(path).decode("utf8", "replace"))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def _parse_cache_format(path: Path) -> int | None:
+    """The `cache_format` of a parse cache, or None when there is none to read."""
+    try:
+        if not path.is_file():
+            return None
+        with open(path, "rb") as fh:
+            head = fh.read(256)  # written with sorted keys, so it comes first
+    except OSError:
+        return None
+    found = re.match(rb'\s*\{\s*"cache_format"\s*:\s*(\d{1,9})\b', head)
+    return int(found[1]) if found else None
 
 
 def _index_root_of(agent_dir: Path) -> Path:
@@ -137,7 +156,7 @@ def stored_remote_source(agent_dir: Path) -> str | None:
 def remote_refresh_command(remote: str, out: Path | str) -> str:
     """The command that rebuilds a remote index: `github owner/repo`, never `build <cwd>`."""
     spec = remote.split(":", 1)[-1].rsplit("@", 1)[0]
-    return f"repo2graph github {spec} -o {out}"
+    return f"repo2graph github {spec} -o {shell_arg(out)}"
 
 
 def remote_freshness(remote: str, agent_dir: Path, out: Path | str) -> Freshness:
@@ -170,40 +189,96 @@ def _under(rel: str, prefix: str) -> bool:
     return bool(prefix) and (rel == prefix or rel.startswith(prefix + "/"))
 
 
-def _check_head(fresh: Freshness, repo: Path, idx_dir: Path) -> None:
+_HEAD_MOVED = "HEAD moved since the build"
+
+
+def _check_head(fresh: Freshness, repo: Path, idx_dir: Path) -> list[str] | None:
     """Signal 1: the indexed commit against HEAD.
 
     A HEAD that moved only to commit the index's own artifacts is a note, not staleness.
+    Returns the source paths the commits changed, relative to `repo`, when HEAD
+    moved and git could list them; None otherwise.
     """
     fresh.head_commit = _git_head(repo)
     if not fresh.head_commit:
         fresh.notes.append("not a git repository (commit comparison skipped)")
-        return
+        return None
     if not fresh.indexed_commit or fresh.indexed_commit == fresh.head_commit:
-        return
-    source_changed = True
+        return None
+    # --relative: paths relative to (and limited to) `repo`, which may be a
+    # subdirectory of the checkout; the index's own paths are relative to it too.
     diff_out = run_git(
         repo,
-        ["diff", "--name-only", fresh.indexed_commit, fresh.head_commit],
-        timeout=5,
+        # --no-renames: a rename lists both ends, so a path re-created after a
+        # `git mv` is still compared.
+        [
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--relative",
+            "-z",
+            fresh.indexed_commit,
+            fresh.head_commit,
+        ],
         allow_empty=True,
+        strip=False,
     )
+    changed = None
     if diff_out is not None:
         prefix = _index_prefix(idx_dir, repo)
-        changed = (line.strip() for line in diff_out.splitlines())
-        source_changed = any(rel and not _under(rel, prefix) for rel in changed)
-    if source_changed:
+        changed = [rel for rel in diff_out.split("\0") if rel and not _under(rel, prefix)]
+    if changed is None or changed:
         fresh.commit_moved = True
-        fresh.reasons.append("HEAD moved since the build")
+        fresh.reasons.append(_HEAD_MOVED)
     else:
         fresh.notes.append(
-            f"HEAD moved ({fresh.indexed_commit[:8]}..{fresh.head_commit[:8]}) only to commit index artifacts"
+            f"HEAD moved ({fresh.indexed_commit[:8]}..{fresh.head_commit[:8]}) "
+            "only to commit index artifacts or files outside the indexed tree"
         )
+    return changed
 
 
-def _rediscover(repo: Path, filters: dict[str, Any]) -> set[str]:
-    """The paths discovery finds now, under the filters the build recorded."""
+def _settle_head(
+    fresh: Freshness,
+    repo: Path,
+    changed: list[str],
+    recorded: dict[str, str],
+    indexable: set[str],
+) -> None:
+    """Withdraw "HEAD moved" when no path the commits changed differs from the index.
+
+    Committing edits that were already indexed moves HEAD but changes nothing
+    the index holds; a path neither recorded nor discoverable was never in it.
+    """
+
+    def differs(rel: str) -> bool:
+        if rel not in recorded:
+            return rel in indexable
+        if rel not in indexable:
+            return True  # reported as removed
+        try:
+            return _sha256(repo / rel) != recorded[rel]
+        except (OSError, ValueError):
+            return True
+
+    if any(differs(rel) for rel in changed):
+        return
+    fresh.commit_moved = False
+    fresh.reasons.remove(_HEAD_MOVED)
+    fresh.notes.append(
+        f"HEAD moved ({str(fresh.indexed_commit)[:8]}..{str(fresh.head_commit)[:8]}) "
+        "but every file it changed still matches the index"
+    )
+
+
+def _rediscover(repo: Path, filters: dict[str, Any], out_dir: Path) -> set[str]:
+    """The paths discovery finds now, under the filters the build recorded.
+
+    `out_dir` is excluded before the caps, as the build excluded it: its files
+    would otherwise take slots in --max-files / --max-bytes.
+    """
     from .discovery import discover
+    from .graph import byte_budget_prefix
     from .parse import BuildConfig
 
     size_limit: dict[str, Any] = {}
@@ -211,6 +286,7 @@ def _rediscover(repo: Path, filters: dict[str, Any]) -> set[str]:
     if max_bytes > 0:
         size_limit["max_file_bytes"] = max_bytes
     config = BuildConfig(
+        output_dir=str(out_dir),
         include_vendor=bool(filters.get("include_vendor")),
         include_secrets=bool(filters.get("include_secrets")),
         chunk_large_files=bool(filters.get("chunk_large_files")),
@@ -219,15 +295,43 @@ def _rediscover(repo: Path, filters: dict[str, Any]) -> set[str]:
         extra_secret_dirs=list(filters.get("extra_secret_dirs") or []),
         **size_limit,
     )
-    return {
-        rel
-        for rel, _abs in discover(
+    found = list(
+        discover(
             repo,
             include_globs=filters.get("include") or None,
             exclude_globs=filters.get("exclude") or None,
             config=config,
         )
-    }
+    )
+    # The build's --max-files / --max-bytes, as it applied them: a file they
+    # cut is not new, and a rebuild would cut it again.
+    max_files = int(filters.get("max_files") or 0)
+    if max_files > 0:
+        from .graph import first_files
+
+        found = first_files(found, max_files)
+    max_bytes = int(filters.get("max_bytes") or 0)
+    if max_bytes > 0:
+        found = byte_budget_prefix(found, max_bytes)[0]
+    return {rel for rel, _abs in found}
+
+
+def indexed_files_changed(repo: Path, agent_dir: Path) -> list[str]:
+    """Indexed files edited or gone since the build: the half of `compute_freshness`
+    that cites depend on, without re-discovery, so `query` never loads the parser."""
+    state_file = agent_dir / "index.state.json"
+    try:
+        state = safeio.loads(safeio.read_regular(state_file).decode("utf8", "replace"))
+        recorded: dict[str, str] = dict(state.get("files") or {})
+    except (OSError, ValueError, TypeError, AttributeError):
+        return []
+    if not all(isinstance(k, str) for k in recorded):
+        return []  # malformed state (`[[1, "x"]]`): no freshness, never a crashed query
+    if len(recorded) > MAX_FRESHNESS_FILES:
+        return []
+    present = {rel for rel in recorded if (repo / rel).is_file()}
+    cutoff = _sources_read_after(agent_dir, state_file)
+    return _modified(repo, recorded, present, cutoff) + sorted(set(recorded) - present)
 
 
 def _modified(repo: Path, recorded: dict[str, str], present: set[str], cutoff: float) -> list[str]:
@@ -250,6 +354,23 @@ def _modified(repo: Path, recorded: dict[str, str], present: set[str], cutoff: f
     return modified
 
 
+def _sources_read_after(agent_dir: Path, state_file: Path) -> float:
+    """When the build began reading sources: an edit after it may not be indexed.
+
+    Not the manifest's mtime: `map`, `embed` and the changelog rewrite it later,
+    which hid every edit made in between. An index without the recorded time
+    (older, or shipped without its machine-local `local.json`) falls back to
+    `index.state.json`, which only a build writes.
+    """
+    started = _read_json(_index_root_of(agent_dir) / LOCAL_FILE).get("sources_read_after")
+    if isinstance(started, (int, float)) and not isinstance(started, bool):
+        return float(started)
+    try:
+        return state_file.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
 def _inconclusive(fresh: Freshness, note: str) -> Freshness:
     """Stop after signal 1: stale if it already said so, else unknown."""
     fresh.notes.append(note)
@@ -265,7 +386,7 @@ def compute_freshness(repo: Path, idx_dir: Path, agent_dir: Path) -> Freshness:
     1. The commit recorded in `manifest.json` against the tree's `HEAD`.
     2. The file set discovery finds now against the one `index.state.json`
        recorded -- a set difference over paths, no file reads.
-    3. A real sha256 for each file whose mtime is newer than `manifest.json`.
+    3. A real sha256 for each file whose mtime is newer than the build's start.
        The mtime only chooses what to hash, so a fresh clone (every mtime
        rewritten) does not read as stale; an edit that preserves the mtime is
        missed, which is why signal 1 exists and `--incremental` re-hashes all.
@@ -279,7 +400,7 @@ def compute_freshness(repo: Path, idx_dir: Path, agent_dir: Path) -> Freshness:
     fresh.indexed_commit = str(revision.get("commit") or "") or None
     fresh.built_dirty = bool(revision.get("dirty"))
 
-    _check_head(fresh, repo, idx_dir)
+    head_changed = _check_head(fresh, repo, idx_dir)
     if revision.get("status_error"):
         fresh.notes.append(
             "git status failed or timed out when the index was built (dirty state unknown)"
@@ -293,7 +414,7 @@ def compute_freshness(repo: Path, idx_dir: Path, agent_dir: Path) -> Freshness:
             fresh, "no index.state.json (built by an older version); file-level check skipped"
         )
     try:
-        state = json.loads(state_file.read_text(encoding="utf8", errors="replace"))
+        state = safeio.loads(safeio.read_regular(state_file).decode("utf8", "replace"))
         if not isinstance(state, dict):
             raise ValueError("not a JSON object")
         recorded: dict[str, str] = dict(state.get("files") or {})
@@ -319,7 +440,7 @@ def compute_freshness(repo: Path, idx_dir: Path, agent_dir: Path) -> Freshness:
             "comparing against defaults, so any --exclude may show as added files"
         )
     try:
-        current = _rediscover(repo, filters or {})
+        current = _rediscover(repo, filters or {}, idx_dir)
     except (OSError, ValueError) as exc:
         return _inconclusive(
             fresh, f"could not re-discover the source tree ({exc}); file check skipped"
@@ -334,11 +455,9 @@ def compute_freshness(repo: Path, idx_dir: Path, agent_dir: Path) -> Freshness:
     fresh.files_checked = len(recorded)
     fresh.added = sorted(current - set(recorded))
     fresh.removed = sorted(set(recorded) - current)
-    try:
-        cutoff = manifest_file.stat().st_mtime
-    except OSError:
-        cutoff = 0.0
-    fresh.modified = _modified(repo, recorded, current, cutoff)
+    fresh.modified = _modified(repo, recorded, current, _sources_read_after(agent_dir, state_file))
+    if head_changed:
+        _settle_head(fresh, repo, head_changed, recorded, current)
 
     for label, items in (
         ("added", fresh.added),
@@ -379,7 +498,8 @@ def human_bytes(n: int) -> str:
 
 
 # stats.json key -> label: export._SKIP_STAT_LABELS's categories, reordered
-# "most likely to surprise you first".
+# "most likely to surprise you first". Parse timeouts and crashes keep their
+# file node, so they are reported under Parsing instead.
 _SKIP_LABELS: tuple[tuple[str, str], ...] = (
     ("skipped_gitignore", "ignored by .gitignore"),
     ("skipped_vendor", "vendor/build directories"),
@@ -391,9 +511,34 @@ _SKIP_LABELS: tuple[tuple[str, str], ...] = (
     ("skipped_lfs", "Git LFS pointer files"),
     ("skipped_case_collision", "case collisions"),
     ("skipped_unreadable", "unreadable/inaccessible files"),
+    ("skipped_unreadable_dir", "directories that could not be listed (files inside uncounted)"),
+    ("skipped_vendor_dir", "vendor/build directories the walk pruned (files inside uncounted)"),
+    ("skipped_not_regular", "symlinks and submodule entries"),
+    ("skipped_outside", "reached through a directory link out of the repo"),
     ("skipped_undecodable_path", "non-UTF-8 filenames"),
     ("skipped_unsafe_path", "filenames with control or hidden characters"),
 )
+# Skip counters that are not a count of files the index lacks: a subset of
+# another row, or directories. Shown, but kept out of `skipped_total`.
+_NOT_IN_SKIPPED_TOTAL = frozenset(
+    {"skipped_secret_dir_source", "skipped_unreadable_dir", "skipped_vendor_dir"}
+)
+
+
+def build_gaps(manifest: dict[str, Any], counts: dict[str, Any]) -> dict[str, Any]:
+    """What the build left out of the graph: the resource limits it hit (the
+    manifest's `incomplete`, as `integrity` reads it) and the files it kept
+    without symbols because their parse timed out or crashed."""
+    limits = manifest.get("limits_hit")
+    limits = dict(limits) if isinstance(limits, dict) else {}
+    return {
+        "incomplete": bool(
+            manifest.get("incomplete") or manifest.get("complete") is False or limits
+        ),
+        "limits_hit": limits,
+        "files_parse_timeout": int(counts.get("skipped_parse_timeout") or 0),
+        "files_parse_crash": int(counts.get("skipped_parse_crash") or 0),
+    }
 
 
 def index_status(out: Path | str, repo: Path | str | None = None) -> dict[str, Any]:
@@ -413,10 +558,10 @@ def index_status(out: Path | str, repo: Path | str | None = None) -> dict[str, A
     manifest_file = agent / "manifest.json"
     if not manifest_file.exists():
         raise FileNotFoundError(
-            f"no repo2graph index at {out}: run `repo2graph build <repo> -o {out}` first"
+            f"no repo2graph index at {out}: run `repo2graph build <repo> -o {shell_arg(out)}` first"
         )
 
-    manifest = json.loads(manifest_file.read_text(encoding="utf8", errors="replace"))
+    manifest = safeio.loads(safeio.read_regular(manifest_file).decode("utf8", "replace"))
     if not isinstance(manifest, dict):
         raise ValueError("manifest.json is not a JSON object")
     stats = _read_json(agent / "stats.json")
@@ -427,6 +572,10 @@ def index_status(out: Path | str, repo: Path | str | None = None) -> dict[str, A
     remote = None
     if repo is not None:
         repo_path = Path(repo)
+        if not repo_path.is_dir():  # else every indexed file reads as removed
+            raise NotADirectoryError(
+                f"repository directory does not exist or is not a directory: {repo}"
+            )
     else:
         local_root = stored_source_root(agent)
         remote = None if local_root else stored_remote_source(agent)
@@ -441,7 +590,32 @@ def index_status(out: Path | str, repo: Path | str | None = None) -> dict[str, A
     else:
         fresh = compute_freshness(repo_path, index_root, agent)
 
+    old_format = _parse_cache_format(agent / "parse.cache.json")
+    from .parse import PARSE_CACHE_FORMAT  # late: `query`/`rag` import this module
+    from .query import check_index_format
+
+    try:
+        check_index_format(manifest)
+    except ValueError as exc:
+        fresh.status = "stale"
+        fresh.reasons.append(f"{exc}; rebuild")
+
+    if old_format is not None and old_format != PARSE_CACHE_FORMAT:
+        fresh.status = "stale"
+        fresh.reasons.append(
+            f"built by a different extractor (parse cache format {old_format}, "
+            f"this version writes {PARSE_CACHE_FORMAT}); rebuild"
+        )
+
     skipped = {key: int(stats.get(key) or 0) for key, _label in _SKIP_LABELS if stats.get(key)}
+    from .integrity import verify_artifacts
+
+    try:
+        # Counts above come from stats.json, so a truncated artifact needs its own check.
+        intact = not verify_artifacts(index_root).errors
+    except (OSError, ValueError, RecursionError):
+        intact = False
+    gaps = build_gaps(manifest, stats)
 
     return {
         "index": {
@@ -455,6 +629,9 @@ def index_status(out: Path | str, repo: Path | str | None = None) -> dict[str, A
             "size_human": human_bytes(size_bytes),
             "artifact_files": artifact_count,
             "has_vectors": bool(stats.get("has_vectors")),
+            "intact": intact,
+            "incomplete": gaps["incomplete"],
+            "limits_hit": gaps["limits_hit"],
         },
         "source": {
             "repo": manifest.get("repo"),
@@ -476,7 +653,12 @@ def index_status(out: Path | str, repo: Path | str | None = None) -> dict[str, A
             "remote": remote,
         },
         "contents": {
-            "files_discovered": int(stats.get("files") or 0),
+            # Before --max-files / --max-bytes cut any: those are discovered too.
+            "files_discovered": int(stats.get("files") or 0)
+            + sum(
+                int(gaps["limits_hit"].get(k) or 0)
+                for k in ("files_dropped_over_max_files", "files_dropped_over_max_bytes")
+            ),
             "files_parsed": int(stats.get("parsed") or 0),
             "nodes": int(stats.get("nodes") or 0),
             "edges": int(stats.get("edges") or 0),
@@ -498,12 +680,14 @@ def index_status(out: Path | str, repo: Path | str | None = None) -> dict[str, A
         "discovery": {
             "mode": stats.get("discovery"),
             "skipped": skipped,
-            "skipped_total": sum(skipped.values()),
+            "skipped_total": sum(v for k, v in skipped.items() if k not in _NOT_IN_SKIPPED_TOTAL),
         },
         "parsing": {
             "parse_errors": int(stats.get("parse_errors") or 0),
             "files_with_parse_errors": int(stats.get("files_with_parse_errors") or 0),
             "cpp_fallback_files": int(stats.get("cpp_fallback_files") or 0),
+            "files_parse_timeout": gaps["files_parse_timeout"],
+            "files_parse_crash": gaps["files_parse_crash"],
         },
         "freshness": fresh.to_dict(),
     }
@@ -534,6 +718,26 @@ def format_age(seconds: int | None) -> str:
     return f"{seconds // 86400}d ago"
 
 
+def _parsing_lines(par: dict[str, Any]) -> list[str]:
+    lines = []
+    if par["files_with_parse_errors"]:
+        lines.append(
+            f"  parse errors   {par['parse_errors']} error(s) in "
+            f"{par['files_with_parse_errors']} file(s)"
+        )
+    else:
+        lines.append("  parse errors   none")
+    no_symbols = par.get("files_parse_timeout", 0) + par.get("files_parse_crash", 0)
+    if no_symbols:
+        lines.append(
+            f"  no symbols     {no_symbols} file(s) indexed bare: "
+            f"{par['files_parse_timeout']} parse timeout(s), {par['files_parse_crash']} crash(es)"
+        )
+    if par["cpp_fallback_files"]:
+        lines.append(f"  cpp fallback   {par['cpp_fallback_files']} file(s)")
+    return lines
+
+
 def format_status(report: dict[str, Any]) -> str:
     """The human rendering. `--json` prints `index_status()` instead."""
     idx = report["index"]
@@ -544,6 +748,10 @@ def format_status(report: dict[str, Any]) -> str:
     fresh = report["freshness"]
 
     mark = {"current": "[CURRENT]", "stale": "[STALE]", "unknown": "[UNKNOWN]"}[fresh["status"]]
+    doctor = f"[CORRUPT] run `repo2graph doctor {shell_arg(idx['path'])}`"
+    mark = mark if idx.get("intact", True) else doctor
+    if idx.get("incomplete"):
+        mark += " [INCOMPLETE]"
     lines = [
         f"repo2graph index-status  {mark}",
         "=" * 62,
@@ -579,6 +787,11 @@ def format_status(report: dict[str, Any]) -> str:
         f"  size           {idx['size_human']} across {idx['artifact_files']} artifact file(s)",
         f"  tool version   {idx['tool_version'] or 'unknown'}",
         f"  dense vectors  {'yes' if idx['has_vectors'] else 'no (BM25 only)'}",
+    ]
+    if idx.get("incomplete"):
+        limits = ", ".join(f"{k}={v}" for k, v in sorted(idx["limits_hit"].items()))
+        lines.append(f"  complete       no: the build hit a limit ({limits or 'unrecorded'})")
+    lines += [
         "",
         "Contents",
         f"  files          {con['files_parsed']} parsed of {con['files_discovered']} discovered",
@@ -610,16 +823,7 @@ def format_status(report: dict[str, Any]) -> str:
     else:
         lines.append("  skipped        nothing")
 
-    lines += ["", "Parsing"]
-    if par["files_with_parse_errors"]:
-        lines.append(
-            f"  parse errors   {par['parse_errors']} error(s) in "
-            f"{par['files_with_parse_errors']} file(s)"
-        )
-    else:
-        lines.append("  parse errors   none")
-    if par["cpp_fallback_files"]:
-        lines.append(f"  cpp fallback   {par['cpp_fallback_files']} file(s)")
+    lines += ["", "Parsing", *_parsing_lines(par)]
 
     lines += ["", "Freshness"]
     if fresh["status"] == "current":
@@ -639,8 +843,11 @@ def format_status(report: dict[str, Any]) -> str:
     if fresh["status"] == "stale":
         lines += [
             "",
-            "Refresh it (only re-parses what changed):",
-            f"  repo2graph build {src['path']} -o {idx['path']} --incremental",
+            "Refresh it (only re-parses what changed): re-run the command that built it,",
+            "with --incremental added. Keep all its flags (filters, limits, --formats):",
+            "dropping one silently widens or reshapes the index.",
+            f"  repo2graph build {shell_arg(src['path'])} -o {shell_arg(idx['path'])}"
+            " ... --incremental",
         ]
     return "\n".join(lines)
 
@@ -649,8 +856,10 @@ def format_status(report: dict[str, Any]) -> str:
 
 #: The key in `local.json` that `record` writes.
 RECORD = "unchanged_check"
-_MAX_LOCAL_BYTES = 1 << 20
-_MAX_CLEAN_TEXTS = 20_000  # about 800 kB of local.json, which must stay under that
+_MAX_LOCAL_BYTES = 8 << 20
+# Clean-text digests kept for the next build: ~44 bytes each in local.json, so
+# at most ~4.4 MB on disk and ~12 MB held while a build reads them (~6 ms to parse).
+_MAX_CLEAN_TEXTS = 100_000
 
 # Flags that cannot change an artifact. Every other flag, including one added
 # later and not listed here, is part of the key. `repo` and `out` go in resolved.
@@ -713,7 +922,6 @@ def build_key(
     if _ineligible(args, config):
         return None
     from . import __version__
-    from ._native import get_rust_core
     from .imports import repo_context
     from .parse import PARSE_CACHE_FORMAT, parse_cache_identity
 
@@ -724,7 +932,6 @@ def build_key(
             __version__,
             sys.version,
             _code_fingerprint(),
-            get_rust_core() is not None,
             sorted((k, v) for k, v in os.environ.items() if k.startswith("REPO2GRAPH_")),
             str(repo.resolve()),
             str(outdir.resolve()),
@@ -759,7 +966,7 @@ def record(outdir: Path, key: str | None, g: Any, performance: dict[str, Any]) -
     if scip and getattr(g, "scip_digest", None) != _SCIP_DIGEST_OF_KEY.get(key):
         return  # the key hashed one SCIP file, the resolver read another: no reuse
     try:
-        local = json.loads(read_bounded(outdir / LOCAL_FILE, _MAX_LOCAL_BYTES))
+        local = safeio.loads(read_bounded(outdir / LOCAL_FILE, _MAX_LOCAL_BYTES))
         if not isinstance(local, dict):
             return
         local[RECORD] = {
@@ -767,9 +974,9 @@ def record(outdir: Path, key: str | None, g: Any, performance: dict[str, Any]) -
             "manifest": compute_file_checksum(artifact_path(outdir, "manifest.json")),
             "performance": performance,
         }
-        clean = sorted(g.clean_texts.digests)
-        if len(clean) <= _MAX_CLEAN_TEXTS:
-            local[RECORD]["scan"] = {"clean": clean, "seal": _seal(outdir, key, clean)}
+        # Over the cap, a subset rather than none: a missing digest only means a rescan.
+        clean = sorted(g.clean_texts.digests)[:_MAX_CLEAN_TEXTS]
+        local[RECORD]["scan"] = {"clean": clean, "seal": _seal(outdir, key, clean)}
         with atomic_write(outdir / LOCAL_FILE, "w", encoding="utf8", newline="\n") as fh:
             fh.write(json.dumps(local, indent=2) + "\n")
     except (OSError, ValueError):
@@ -802,7 +1009,7 @@ def scan_clean(outdir: Path, key: str | None) -> list[str] | None:
     if key is None or is_foreign_index(outdir):
         return None
     try:
-        scan = json.loads(read_bounded(outdir / LOCAL_FILE, _MAX_LOCAL_BYTES))[RECORD]["scan"]
+        scan = safeio.loads(read_bounded(outdir / LOCAL_FILE, _MAX_LOCAL_BYTES))[RECORD]["scan"]
         clean = scan["clean"]
         if hmac.compare_digest(str(scan["seal"]).encode(), _seal(outdir, key, clean).encode()):
             return list(clean)
@@ -824,7 +1031,7 @@ def check(
         return None
     try:
         manifest, performance = _recorded(outdir, key)
-        state = json.loads(_read_regular(artifact_path(outdir, "index.state.json")))
+        state = safeio.loads(safeio.read_regular(artifact_path(outdir, "index.state.json")))
         # Sources before artifacts: usually the ones that changed, and the smaller.
         if not _sources_match(repo, state["files"], manifest["counts"], include, exclude, config):
             return None
@@ -852,36 +1059,18 @@ def _recorded(outdir: Path, key: str) -> tuple[dict[str, Any], dict[str, Any]]:
     # The marker is keyed to this machine, so a shipped index cannot vouch for itself.
     if is_foreign_index(outdir):
         raise ValueError("foreign index")
-    noted = json.loads(read_bounded(outdir / LOCAL_FILE, _MAX_LOCAL_BYTES))[RECORD]
+    noted = safeio.loads(read_bounded(outdir / LOCAL_FILE, _MAX_LOCAL_BYTES))[RECORD]
     manifest_path = artifact_path(outdir, "manifest.json")
     if noted["key"] != key or noted["manifest"] != compute_file_checksum(manifest_path):
         raise ValueError("another build")
-    manifest = json.loads(manifest_path.read_bytes())
+    manifest = safeio.loads(manifest_path.read_bytes())
     # A status git could not give is not a state to compare against.
     if manifest["source_revision"].get("status_error"):
         raise ValueError("git status unknown")
     return manifest, dict(noted["performance"])
 
 
-def _read_regular(path: Path) -> bytes:
-    """`path` read whole, refusing anything but a regular file.
-
-    Opened without blocking and checked on the descriptor: an idle FIFO at an
-    artifact's name would otherwise park the build inside its lock, and a
-    check on the path alone can be swapped out from under the open.
-    """
-    import stat
-
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ValueError(f"{path} is not a regular file")
-        with os.fdopen(fd, "rb") as fh:
-            fd = -1
-            return fh.read()
-    finally:
-        if fd != -1:
-            os.close(fd)
+_read_regular = safeio.read_regular
 
 
 def _artifacts_intact(outdir: Path, manifest: dict[str, Any]) -> bool:
@@ -931,4 +1120,5 @@ def _sha256(path: Path) -> str:
     from .graph import _safe_open
 
     with _safe_open(path) as fh:
-        return hashlib.file_digest(fh, "sha256").hexdigest()  # type: ignore[arg-type]
+        # cast: typeshed's overloads moved between mypy 2.4 and 2.5; the handle is a buffered reader.
+        return hashlib.file_digest(cast("io.BufferedReader", fh), "sha256").hexdigest()

@@ -13,7 +13,7 @@ def repo(tmp_path):
     repo_dir.mkdir()
 
     (repo_dir / "main.py").write_text("""\
-import lib_imported
+from lib_imported import import_func
 
 def call_unique():
     unique_func()

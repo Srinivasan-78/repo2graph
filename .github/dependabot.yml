@@ -3,6 +3,8 @@ updates:
   # pip: resolved from pyproject.toml at the repo root, extras included.
   - package-ecosystem: "pip"
     directory: "/"
+    # PRs land on develop with everything else; main only takes promotions.
+    target-branch: "develop"
     schedule:
       interval: "weekly"
       day: "monday"
@@ -22,6 +24,8 @@ updates:
   # Keeps the pinned action SHAs and their tag comments current.
   - package-ecosystem: "github-actions"
     directory: "/"
+    # PRs land on develop with everything else; main only takes promotions.
+    target-branch: "develop"
     schedule:
       interval: "weekly"
       day: "monday"
@@ -38,6 +42,8 @@ updates:
     directories:
       - "/npm"
       - "/editors/vscode"
+    # PRs land on develop with everything else; main only takes promotions.
+    target-branch: "develop"
     schedule:
       interval: "weekly"
       day: "monday"
@@ -55,6 +61,8 @@ updates:
   # The Dockerfile's tag-pinned base image.
   - package-ecosystem: "docker"
     directory: "/"
+    # PRs land on develop with everything else; main only takes promotions.
+    target-branch: "develop"
     schedule:
       interval: "weekly"
       day: "monday"

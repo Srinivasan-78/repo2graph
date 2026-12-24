@@ -30,7 +30,7 @@
   "build": {
     "--exclude": {
       "choices": null,
-      "class": "_StoreAction",
+      "class": "_ExtendAction",
       "default": "None",
       "dest": "exclude",
       "nargs": "'*'",
@@ -43,7 +43,7 @@
     "--formats": {
       "choices": null,
       "class": "_StoreAction",
-      "default": "'jsonl,graphml,cypher,overview,html'",
+      "default": "'jsonl,overview,html'",
       "dest": "formats",
       "nargs": "None",
       "options": [
@@ -79,7 +79,7 @@
     },
     "--include": {
       "choices": null,
-      "class": "_StoreAction",
+      "class": "_ExtendAction",
       "default": "None",
       "dest": "include",
       "nargs": "'*'",
@@ -265,7 +265,7 @@
     },
     "--exclude": {
       "choices": null,
-      "class": "_StoreAction",
+      "class": "_ExtendAction",
       "default": "None",
       "dest": "exclude",
       "nargs": "'*'",
@@ -278,7 +278,7 @@
     "--formats": {
       "choices": null,
       "class": "_StoreAction",
-      "default": "'jsonl,graphml,cypher,overview,html'",
+      "default": "'jsonl,overview,html'",
       "dest": "formats",
       "nargs": "None",
       "options": [
@@ -314,7 +314,7 @@
     },
     "--include": {
       "choices": null,
-      "class": "_StoreAction",
+      "class": "_ExtendAction",
       "default": "None",
       "dest": "include",
       "nargs": "'*'",
@@ -435,7 +435,7 @@
     },
     "--exclude": {
       "choices": null,
-      "class": "_StoreAction",
+      "class": "_ExtendAction",
       "default": "None",
       "dest": "exclude",
       "nargs": "'*'",
@@ -448,7 +448,7 @@
     "--formats": {
       "choices": null,
       "class": "_StoreAction",
-      "default": "'jsonl,graphml,cypher,overview,html'",
+      "default": "'jsonl,overview,html'",
       "dest": "formats",
       "nargs": "None",
       "options": [
@@ -484,7 +484,7 @@
     },
     "--include": {
       "choices": null,
-      "class": "_StoreAction",
+      "class": "_ExtendAction",
       "default": "None",
       "dest": "include",
       "nargs": "'*'",

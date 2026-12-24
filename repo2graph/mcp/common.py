@@ -12,15 +12,24 @@ import sys
 import threading
 import time
 import weakref
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
+from .. import safeio
 from ..cache import ResultCache
+from ..cli_common import _require_graph_index
 from ..edgemeta import cite as edge_cite
+from ..events import is_debug_mode, reraise_if_debug, shell_arg
 from ..export import path as artifact_path
+from ..indexcheck import DAMAGE_ERRORS, index_damage
+from ..integrity import MAX_METADATA_BYTES, _is_link_like, read_bounded
+from ..lock import BuildLock
 from ..query import Index
+from ..security import _is_secret_path
 from ..tasks import AUTO_BUILD_FORMATS as AUTO_BUILD_FORMATS
 from ..tasks import AUTO_BUILD_GITIGNORE, SECRET_RULES, build_index
+from ..viz import EDGE_TYPES, FRAMEWORK_EDGE_TYPES, REFERENCE_EDGE_TYPES
 
 # --- Guardrail constants, clamping, and token/query bounds for MCP tools.
 
@@ -32,6 +41,27 @@ INDEX_DIRNAME = ".r2g"
 JSON_COMPACT = (",", ":")
 MCP_BUDGET_TOKENS = 6000
 MCP_MAX_BUDGET_TOKENS = 12000
+# Room for every note a reply can carry plus the "no content fit" message, so
+# no reply is ever longer than the budget it used.
+MCP_MIN_BUDGET_TOKENS = 256
+# Budgets are counted at 4 characters a token, which under-counts code against
+# real tokenizers (12,000 heuristic measured 12,584 cl100k); packs are filled to
+# budget / (1 + margin) so a cl100k count stays under the advertised ceiling.
+MCP_TOKEN_MARGIN = 0.2
+
+
+def dumps(obj: Any) -> str:
+    """Compact JSON for a reply; non-ASCII stays as is (escapes cost tokens)."""
+    return json.dumps(obj, separators=JSON_COMPACT, ensure_ascii=False)
+
+
+def rel_path(value: Any, max_chars: int = 2000) -> str:
+    """A client-supplied repo-relative path in the index's form: `/`, no leading `./`."""
+    text = _str(value, max_chars).strip().replace("\\", "/")
+    while text.startswith("./"):
+        text = text[2:]
+    return text
+
 
 MCP_NEIGHBOUR_LIMIT = 20
 MCP_MAX_NEIGHBOURS = 50
@@ -60,7 +90,8 @@ MCP_MAX_PATHS = 10
 MCP_MAX_PATH_VISITED = 4000
 
 DEFAULT_PATH_EDGE_TYPES = ("CALLS", "DEFINES", "IMPORTS")
-PATH_EDGE_TYPES = frozenset({"CALLS", "DEFINES", "IMPORTS", "INHERITS", "CONTAINS", "CO_CHANGE"})
+# Every edge type a graph can hold, so a new one is followed once it has a description.
+PATH_EDGE_TYPES = frozenset({*EDGE_TYPES, *REFERENCE_EDGE_TYPES, *FRAMEWORK_EDGE_TYPES})
 
 MCP_IMPACT_HOPS = 3
 MCP_MAX_IMPACT_HOPS = 6
@@ -71,6 +102,10 @@ EMPTY_RESULT = (
     "no content fit in a {budget}-token budget: nothing matched, "
     "or the budget was too small to render a single line. Retry "
     "with a broader query or budget_tokens up to {ceiling}."
+)
+
+BUDGET_RAISED = (
+    "_note: budget_tokens={given} is below the minimum; used {floor} (max {ceiling})._\n\n"
 )
 
 BUDGET_DEFAULTED = (
@@ -236,6 +271,20 @@ def decode_cursor(cursor: Any, tool: str, digest: str, identity: str) -> int:
     return offset
 
 
+def prepend_note(note: str, result: str) -> str:
+    """`note + result`, keeping an error an error and a page's cursor."""
+    from .schemas import ToolError
+
+    if isinstance(result, ToolError):
+        return ToolError(note + result)
+    cursor = getattr(result, "next_cursor", None)
+    if not cursor:
+        return note + result
+    out = PagedText(note + result)
+    out.next_cursor = cursor
+    return out
+
+
 def with_next_cursor(text: str, next_cursor: str | None) -> PagedText:
     """Append the continuation line (when there is one) and attach the cursor."""
     out = PagedText(f"{text}\n\n{NEXT_CURSOR_PREFIX}{next_cursor}" if next_cursor else text)
@@ -253,9 +302,27 @@ STALENESS_TTL: dict[str, float] = {"seconds": 0.0}
 _STALENESS_MEMO: weakref.WeakKeyDictionary[Index, tuple[float, str]] = weakref.WeakKeyDictionary()
 
 
+def secret_path(path: str) -> bool:
+    """A path the server must not show: the built-in rules plus `--secret-*` ones.
+
+    The extra rules are checked here, not only at build time: a prebuilt index
+    (a CI artifact, one built before the flag) was not filtered by them.
+    """
+    return _is_secret_path(
+        path,
+        extra_keywords=SECRET_RULES["keywords"] or None,
+        extra_dirs=SECRET_RULES["dirs"] or None,
+    )
+
+
 def _path_secret(index: Index, node_id: str) -> bool:
     node = index.store.node(node_id) or {}
-    return index._is_secret_path(node.get("path") or "")
+    path = node.get("path") or ""
+    # A dir node's path is the dir itself: its basename is tested as a name (keywords),
+    # and as a folder over another name (secret directory names).
+    if node_id.startswith("dir:"):
+        return secret_path(path) or secret_path(f"{path}/_")
+    return secret_path(path)
 
 
 def _containing_file(index: Index, node_id: str) -> str | None:
@@ -327,12 +394,30 @@ def _compute_staleness_note(index: Index) -> str:
     )
 
 
-def _edge_record(index: Index, src: str, dst: str, etype: str) -> dict[str, Any] | None:
-    """The `etype` edge between `src` and `dst`, as `src`'s adjacency holds it."""
-    for other, other_type, _direction, record in index.store.neighbours(src):
-        if other == dst and other_type == etype:
+def _edge_record(
+    index: Index, src: str, dst: str, etype: str, direction: str | None = None
+) -> dict[str, Any] | None:
+    """The `etype` edge between `src` and `dst`, as `src`'s adjacency holds it; with
+    `direction`, only that way round (`send` calls `_auth`, and a guess calls `send`)."""
+    edges = _ADJACENCY.setdefault(index, {})
+    if src not in edges:
+        if len(edges) >= 64:  # one request renders rows of a few sources; keep the memo small
+            edges.clear()
+        by_pair: dict[tuple[str, str], list[tuple[str, dict[str, Any]]]] = {}
+        for other, other_type, way, record in index.store.neighbours(src):
+            by_pair.setdefault((other, other_type), []).append((way, record))
+        edges[src] = by_pair
+    for way, record in edges[src].get((dst, etype), ()):
+        if direction in (None, way):
             return record
     return None
+
+
+# index -> {src: {(dst, type): [(direction, edge)]}}: a hub's adjacency is scanned once,
+# not once per rendered row. Keyed by object: a rebuild opens a new Index.
+_ADJACENCY: weakref.WeakKeyDictionary[
+    Index, dict[str, dict[tuple[str, str], list[tuple[str, dict[str, Any]]]]]
+] = weakref.WeakKeyDictionary()
 
 
 def _node_fields(index: Index, node_id: str) -> dict[str, Any]:
@@ -362,8 +447,8 @@ def _cochange_pairs(index: Index, file_id: str) -> list[tuple[str, dict[str, Any
     return pairs
 
 
-def _edge_note(index: Index, src: str, dst: str, etype: str) -> str:
-    edge = _edge_record(index, src, dst, etype)
+def _edge_note(index: Index, src: str, dst: str, etype: str, direction: str | None = None) -> str:
+    edge = _edge_record(index, src, dst, etype, direction)
     if edge is None:
         return ""
 
@@ -398,6 +483,7 @@ __all__ = [
     "_build_index",
     "open_index",
     "open_index_or_task",
+    "secret_path",
 ]
 
 _INDEXES: dict[str, Index] = {}
@@ -444,7 +530,6 @@ def _index_mtime(out_path: Path) -> float:
 
 
 def _index_build_id(out_path: Path) -> str | None:
-    import json
     import os
     import stat
 
@@ -460,7 +545,7 @@ def _index_build_id(out_path: Path) -> str | None:
         with os.fdopen(fd, "r", encoding="utf8") as fh:
             if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
                 return None
-            data = json.load(fh)
+            data = safeio.loads(fh.read())
     except (OSError, ValueError):
         return None
     val = data.get("build_id") if isinstance(data, dict) else None
@@ -472,6 +557,98 @@ def _has_index(out_path: Path) -> bool:
     return out_path.exists() and artifact_path(out_path, "chunks.jsonl").is_file()
 
 
+def _corrupt(out_path: Path, what: object) -> str:
+    """The message for a damaged index, worded as the CLI words it."""
+    return (
+        f"corrupt index at {out_path}: {what}\n"
+        f"rebuild it with `repo2graph build <repo> -o {shell_arg(out_path)}`"
+    )
+
+
+def damaged_index(out_path: Path) -> str | None:
+    """The corrupt-index message when the files at `out_path` are malformed, else None."""
+    if is_debug_mode():
+        return None
+    problem = index_damage(out_path)
+    return _corrupt(out_path, problem) if problem else None
+
+
+def _manifest_problem(out_path: Path) -> str | None:
+    """Why the manifest cannot be read, or None. A missing or damaged one says
+    nothing about where the index was built, so it is not reported as foreign."""
+    manifest = artifact_path(out_path, "manifest.json")
+    if _is_link_like(manifest):
+        return None  # left to the foreign-index check, which refuses a link
+    if not manifest.exists():
+        return (
+            f"index at {out_path} has no manifest.json: the last build was interrupted "
+            f"and the index may be incomplete; rebuild it with "
+            f"`repo2graph build <repo> -o {shell_arg(out_path)}`"
+        )
+    try:
+        if manifest.is_file():
+            data = safeio.loads(read_bounded(manifest, MAX_METADATA_BYTES, what="manifest.json"))
+            if isinstance(data, dict) and data.get("build_id"):
+                return None
+        return _corrupt(out_path, "manifest.json is not a JSON object with a build_id")
+    except (OSError, ValueError, RecursionError) as exc:
+        return _corrupt(out_path, f"manifest.json is unreadable ({exc})")
+
+
+def _load_index(out_path: Path, replaced: Index | None = None) -> Index:
+    """`_read_index`, with a missing or damaged artifact reported as a ValueError
+    naming the rebuild command: a tool call or resource read can answer with that."""
+    from ..store import SqliteGraphStore
+
+    if replaced is not None and isinstance(replaced.store, SqliteGraphStore):
+        replaced.store.close()  # Windows cannot replace a graph.sqlite that is still open
+    try:
+        _require_graph_index(out_path)
+    except SystemExit as exc:
+        raise ValueError(str(exc)) from None
+    try:
+        return _read_index(out_path)
+    except (OSError, ValueError) as exc:
+        reraise_if_debug()
+        raise ValueError(_corrupt(out_path, exc)) from None
+    except DAMAGE_ERRORS as exc:  # a record of the wrong shape, or a bug
+        if problem := damaged_index(out_path):
+            raise ValueError(problem) from exc
+        raise
+
+
+def _read_index(out_path: Path) -> Index:
+    """`Index` on the build's sqlite cache when it is current, as `repo2graph query` opens it.
+
+    Otherwise the JSONL, as before.
+    """
+    from ..store import SqliteGraphStore, open_graph_store
+
+    store = open_graph_store(out_path, "auto")
+    if store is None:
+        # Stale (a refresh could not replace it while it was open) or never written.
+        from ..cli_build import _save_query_cache  # here: it loads the parser
+
+        _save_query_cache(out_path)
+        store = open_graph_store(out_path, "auto")
+    for _ in range(3):
+        idx = Index(out_path, store=store)
+        # A refresh published between opening the store and reading the manifest leaves
+        # the old store's graph under the new manifest: reopen until they agree.
+        if not isinstance(store, SqliteGraphStore):
+            return idx
+        if (store.meta("build_id") or None) == (idx.manifest.get("build_id") or None):
+            return idx
+        store.close()
+        store = open_graph_store(out_path, "auto")
+    return Index(out_path, store=store)
+
+
+def publishing(out_path: Path) -> bool:
+    """Whether a build holds `out_path`; its swap leaves the index half there for a moment."""
+    return BuildLock(out_path).is_taken()
+
+
 def open_index(
     out: str | Path,
     repo: str | Path | None = None,
@@ -481,10 +658,32 @@ def open_index(
 ) -> Index:
     """Open or build an index for `out`, reusing instances across calls."""
     out_path = Path(out)
+    busy = publishing(out_path)
+    try:
+        return _open_index(out_path, repo, cache, allow_foreign_index)
+    except (SystemExit, ValueError):
+        if not (busy or publishing(out_path)):
+            raise
+    # "foreign", "no manifest" and the like may be the swap itself: look again after it.
+    with suppress(OSError), BuildLock(out_path):
+        pass
+    return _open_index(out_path, repo, cache, allow_foreign_index)
+
+
+def _open_index(
+    out_path: Path,
+    repo: str | Path | None,
+    cache: ResultCache | None,
+    allow_foreign_index: bool,
+) -> Index:
     key = str(out_path.resolve())
 
     with _index_lock(key):
+        if artifact_path(out_path, "chunks.jsonl").is_dir():
+            raise ValueError(_corrupt(out_path, "chunks.jsonl is a directory"))
         if _has_index(out_path) and not allow_foreign_index:
+            if problem := _manifest_problem(out_path):
+                raise ValueError(problem)
             from ..integrity import is_foreign_index
 
             if is_foreign_index(out_path):
@@ -510,7 +709,8 @@ def open_index(
         if index is not None and _has_index(out_path):
             if cache is not None:
                 cache.clear()
-            index = _INDEXES[key] = Index(out_path)
+            del _INDEXES[key]  # its store is closed below, so it must not be served again
+            index = _INDEXES[key] = _load_index(out_path, index)
             _INDEX_MTIMES[key] = current_mtime
             _INDEX_BUILD_IDS[key] = current_build_id
             if repo is not None:
@@ -524,9 +724,11 @@ def open_index(
 
         if not _has_index(out_path):
             if repo is None:
+                # The default layout is <repo>/.r2g, so its parent is the repo to name.
+                source = f'"{out_path.parent}"' if out_path.name == INDEX_DIRNAME else "<repo>"
                 raise SystemExit(
-                    f"error: no repo2graph index found at '{out}'. "
-                    f"Build one first with: repo2graph build <path> -o {out}"
+                    f"error: no repo2graph index found at '{out_path}'. "
+                    f'Build one first with: repo2graph build {source} -o "{out_path}"'
                 )
             build_fn = getattr(sys.modules.get("repo2graph.mcp"), "_build_index", _build_index)
             build_fn(Path(repo), out_path)
@@ -534,13 +736,40 @@ def open_index(
                 cache.clear()
             current_mtime = _index_mtime(out_path)
             current_build_id = _index_build_id(out_path)
-        index = _INDEXES[key] = Index(out_path)
+        index = _INDEXES[key] = _load_index(out_path)
         _INDEX_MTIMES[key] = current_mtime
         _INDEX_BUILD_IDS[key] = current_build_id
         if repo is not None:
             index.repo_root = Path(repo).resolve()
         _bind_cache(cache, key, index)
         return index
+
+
+OVERRUN_MESSAGE = (
+    "the index for this repository is still being built, {overrun_s}s past its "
+    "estimate (the last phase, writing the index, can take a while). Call "
+    "repo_build_status with task_id {task_id!r} to check."
+)
+
+
+def build_snapshot(task: Any) -> dict[str, Any]:
+    """A build task's status, saying so once it runs past its estimate.
+
+    The estimate pins a late build at 99% with eta 0; `eta_s` becomes null and
+    `overrun_s` counts the seconds past it, so a client can tell slow from stuck.
+    """
+    snap: dict[str, Any] = dict(task.snapshot())
+    snap.setdefault("overrun_s", None)
+    elapsed = getattr(task, "_elapsed", None)
+    if snap.get("status") == "building" and callable(elapsed):
+        try:
+            over = float(elapsed()) - float(getattr(task, "estimated_s", 0) or 0)
+        except (TypeError, ValueError):
+            over = 0.0
+        if over > 0:
+            snap["eta_s"] = None
+            snap["overrun_s"] = round(over)
+    return snap
 
 
 def open_index_or_task(
@@ -563,7 +792,10 @@ def open_index_or_task(
         task = tasks.start(repo, out_path)
 
     if task.status == BUILDING:
-        return None, BUILDING_MESSAGE.format(**task.snapshot())
+        snap = build_snapshot(task)
+        if snap.get("overrun_s") is not None:
+            return None, OVERRUN_MESSAGE.format(**snap)
+        return None, BUILDING_MESSAGE.format(**snap)
     if task.status == FAILED:
         return None, FAILED_MESSAGE.format(error=task.error)
     if cache is not None:

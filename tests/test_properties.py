@@ -32,7 +32,6 @@ loaded CI runner is not a performance regression.
 from __future__ import annotations
 
 import posixpath
-import sys
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -632,27 +631,6 @@ def test_explain_path_verdict_is_idempotent_on_its_own_output(parts, property_ro
     assert first["relative_path"] == second["relative_path"]
 
 
-@pytest.mark.xfail(
-    sys.platform == "win32",
-    strict=True,
-    reason=(
-        "Real defect, found by this property, left unfixed deliberately. "
-        "`parse.explain_path` normalizes only the *parent* of the target "
-        "(`target_path.parent.resolve() / target_path.name`), so a trailing "
-        "`..` survives into `rel_str` and every later rule -- the secret-file "
-        "refusal included -- is matched against the literal string. On Windows "
-        "the Win32 API normalizes `..` lexically before the stat, so "
-        "`target_path.exists()` succeeds against the *different* file the path "
-        "collapses to. Minimal repro, with a root holding a `.env`: "
-        "explain_path(root, '.env') -> included=False, rule='secret_file'; "
-        "explain_path(root, '.env/src/..') -> included=True, rule='included'. "
-        "`repo2graph explain-path` therefore reports a credential file as "
-        "indexable. Not reachable on POSIX, where stat is physical and "
-        "'.env/src' is ENOTDIR, which is why the xfail is Windows-only and "
-        "strict -- an xpass here means the normalization was fixed and this "
-        "marker must come off."
-    ),
-)
 @given(
     excluded=st.sampled_from([".env", "id_rsa", "key.pem"]),
     filler=st.sampled_from(["src", "pkg", "anything"]),

@@ -215,14 +215,21 @@ def test_a_failed_refresh_is_reported_and_does_not_retry_at_once(
 
 @pytest.fixture(autouse=True)
 def _uvx(monkeypatch):
-    """Whatever this machine has installed, `setup` finds uvx."""
+    """Whatever this machine has installed, `setup` finds uvx.
+
+    And runs as a PyPI install would: a source checkout's own setup now
+    points agents at this interpreter, never at PyPI's different copy.
+    """
     monkeypatch.setattr("repo2graph.cli_build.shutil.which", lambda name: name)
+    monkeypatch.setattr("repo2graph.cli_build._runs_from_source", lambda: False)
 
 
 @pytest.mark.parametrize(
     "found, command", [({"uvx", "pipx"}, "uvx"), ({"pipx"}, "pipx"), (set(), sys.executable)]
 )
 def test_setup_uses_a_command_that_exists(project, monkeypatch, found, command):
+    if not found:
+        pytest.importorskip("mcp")  # the python fallback needs the SDK in this interpreter
     monkeypatch.setattr(
         "repo2graph.cli_build.shutil.which", lambda name: name if name in found else None
     )
@@ -277,9 +284,17 @@ def test_setup_keeps_what_a_config_file_already_holds(project):
 @pytest.mark.parametrize("text", ["{ // a comment\n}", "[]", '{"mcpServers": []}', "[" * 5000])
 def test_setup_leaves_a_config_it_cannot_read_alone(project, text, capsys):
     (project / ".mcp.json").write_text(text)
-    assert cli.main(["setup", str(project)]) == 0
+    assert cli.main(["setup", str(project)]) == 1  # no agent connected: not a success
     assert (project / ".mcp.json").read_text() == text
-    assert "by hand" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "by hand" in out and "Restart your agent" not in out
+
+
+@pytest.mark.parametrize("text", ["", " \n"])
+def test_setup_fills_an_empty_config(project, text):
+    (project / ".mcp.json").write_text(text)
+    assert cli.main(["setup", str(project)]) == 0
+    assert "repo2graph" in json.loads((project / ".mcp.json").read_text())["mcpServers"]
 
 
 def test_setup_does_not_write_through_a_link(project, tmp_path):

@@ -123,6 +123,7 @@ def test_rag_json_differs_only_by_the_two_token_keys(mini_index, capsys):
         "omitted_chunk_count",
         "token_count_method",
         "token_safety_margin",
+        "budget_unit",
     }, added
     assert not set(baseline) - set(payload), set(baseline) - set(payload)
     for key in baseline:
@@ -364,7 +365,10 @@ def test_action_inputs_and_outputs_keep_their_baseline_contract():
     missing = set(base_inputs) - set(inputs)
     assert not missing, missing
     for name, spec in base_inputs.items():
-        assert inputs[name].get("default") == spec.get("default"), name
+        # `git-history` went from "0" to blank so that a typed 0 can be told from
+        # an unset input; unset still means no history without a config file.
+        expected = "" if name == "git-history" else spec.get("default")
+        assert inputs[name].get("default") == expected, name
         assert inputs[name].get("required") == spec.get("required"), name
 
     assert set(outputs) >= set(base_outputs), set(base_outputs) - set(outputs)
@@ -388,7 +392,7 @@ def test_new_action_inputs_default_to_baseline_behaviour():
         "query-budget-tokens": "",
         "incremental": "false",
         "parse-policy": "best-effort",
-        "max-call-candidates": "5",
+        "max-call-candidates": "",  # blank: the CLI's 5, or the repo config's
     }
     for name, expected in off_defaults.items():
         if name in inputs:
@@ -1455,10 +1459,14 @@ def test_embed_backend_casing_picks_the_right_extra(tmp_path, backend):
     )
     head, sep, _ = body.partition('repo2graph "${args[@]}"')
     assert sep, body
+    lookup = (
+        """python -I -c 'from importlib.metadata import version; print(version("repo2graph"))'"""
+    )
+    assert lookup in head  # isolated: a checkout's repo2graph/ must not shadow the install
     script = (
-        head.replace(
-            'pip install -q "model2vec>=0.10,<1.0" "numpy>=1.24"', "echo PIP:model2vec"
-        ).replace('pip install -q "sentence-transformers>=3.0" "numpy>=1.24"', "echo PIP:torch")
+        head.replace(lookup, "echo 0.0.0")
+        .replace('pip install -q "repo2graph[rag-static]==$ver"', "echo PIP:model2vec")
+        .replace('pip install -q "repo2graph[rag]==$ver"', "echo PIP:torch")
         + 'printf "ARGV:%s\n" "${args[*]}"\n'
     )
     step = tmp_path / "step.sh"
