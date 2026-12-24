@@ -40,6 +40,7 @@ USES = {
         "const g = work satisfies Fn;",
         "return work.call(null, x);",
         "const o = { cb: work };",
+        "x.map(foo?.work);",
     ],
     "cc": [
         "Fn f = x ? work : spare;",
@@ -392,6 +393,8 @@ def test_a_js_method_or_default_export_held_as_a_value_selects_its_test(tmp_path
         "Object.assign(Store.prototype, foo);\n\nexport function run(x) {\n  return new Store().run(x);\n}\n",
         "import * as actions from './foo';\n\nfunction Bar(props) {\n  return on(props.work);\n}\n\n"
         "export function run(x) {\n  return Bar({ ...actions, x });\n}\n",
+        "import { work } from './foo';\n\nexport function run(x) {\n"
+        "  return <p>{x} / <button onClick={work}>{x}</button></p>;\n}\n",
     ],
     ids=[
         "bare-arrow",
@@ -403,10 +406,13 @@ def test_a_js_method_or_default_export_held_as_a_value_selects_its_test(tmp_path
         "division",
         "module-mixed-in",
         "module-spread",
+        "jsx-slash",
     ],
 )
 def test_a_ts_function_held_in_any_form_selects_its_test(tmp_path, run):
     files = {**_typescript(run), "src/barrel.ts": "export {\n  work,\n  spare,\n} from './foo';\n"}
+    if "<p>" in run:
+        files["src/run.tsx"] = files.pop("src/run.ts")
     result = _affected(tmp_path, files, "src/foo.ts", "OLD", "NEW")
     assert result["affected_tests"] == ["test/other.test.ts", "test/run.test.ts"]
 
@@ -421,8 +427,12 @@ def test_a_ts_function_held_in_any_form_selects_its_test(tmp_path, run):
         "def run(x):\n    return R().go(x)\n",
         "from app.foo import (\n    spare,  # padding (legacy)\n    work,\n)\n\n\n"
         "def run(x):\n    return list(map(work, [x]))[0]\n",
+        "import app.foo as f\n\n\ndef apply(mod, x):\n    return list(map(mod.work, [x]))[0]\n\n\n"
+        "def run(x):\n    return apply(f, x)\n",
+        "from app import (\n    foo as f,\n)\n\n\ndef apply(mod, x):\n    return list(map(mod.work, [x]))[0]\n\n\n"
+        "def run(x):\n    return apply(f, x)\n",
     ],
-    ids=["module-parameter", "module-field", "bracket-in-import"],
+    ids=["module-parameter", "module-field", "bracket-in-import", "module-alias", "alias-in-list"],
 )
 def test_a_python_function_held_in_any_form_selects_its_test(tmp_path, run):
     result = _affected(tmp_path, _python(run), "app/foo.py", "OLD", "NEW")

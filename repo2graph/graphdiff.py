@@ -2237,8 +2237,9 @@ def _holds_module(root: Any, user: str, path: str) -> bool:
     if user.endswith(".py"):
         file = path.removesuffix("/__init__.py") + ".py" if path.endswith("/__init__.py") else path
         stem = file.rpartition("/")[2].removesuffix(".py")
-        if _imports_module(root, user, file):
-            found = {stem, *_import_aliases(root, user, stem)}
+        if _imports_module(root, user, file) or stem in (_imported_names(root, user) or ()):
+            dotted = rf"\bimport[ \t]+(?:\w+\.)+{re.escape(stem)}[ \t]+as[ \t]+(\w+)"
+            found = {stem, *_import_aliases(root, user, stem), *re.findall(dotted, src)}
     else:
         module = _js_specifier(path)
         held = (
@@ -2409,7 +2410,7 @@ def _value_ref(
         ref = bare  # `xs.map(price)`; `item.price` is a property
     else:
         # `fmt`, or through its module: `fmt.fmt_lower`, `fmt::shout`
-        dot = "::" if path.endswith((*_C_EXTS, ".rs", ".php")) else r"(?:\.|::)"
+        dot = "::" if path.endswith((*_C_EXTS, ".rs", ".php")) else r"(?:\??\.|::)"
         ref = rf"(?<![\w$.:])(?:[A-Za-z_$][\w$]*{dot}){{0,4}}{n}"
         if path.endswith(".php"):  # `array_map('fmt', $xs)`; `$xs['fmt']` is a key
             ref += rf"|(?<![\w)\]]\[)[\"']\\?(?:\w+\\)*{n}[\"']"

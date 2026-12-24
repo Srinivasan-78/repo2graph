@@ -2284,7 +2284,7 @@ _JS_STRING_OR_COMMENT_RE = re.compile(
 # A JS regex literal, told from a division by what stands before it: `!/"/.test(x)`, not the
 # TS `total! / n`. Capped, so that many unclosed ones do not each read the whole line.
 JS_REGEX_LITERAL = (
-    r"(?:(?<=[(,=:\[&|?{};])|(?<==>)|(?<=(?<![\w$)\]])!))[ \t]*/(?![/*])"
+    r"(?:(?<=[(,=:\[&|?])|(?<==>)|(?<=(?<![\w$)\]])!))[ \t]*/(?![/*])"
     r"(?:\\.|\[(?:\\.|[^\]\\\n]){0,100}\]|[^/\\\[\n]){1,300}/"
 )
 # An unclosed `{` takes the rest (group 2 empty), so no later `{` rescans it.
@@ -2838,7 +2838,7 @@ _CJS_EXPORT_TARGETS = ("exports", "module.exports")
 
 
 def _cjs_forwarding(src: bytes, call: Node) -> str | None:
-    """The raw import text for a `require()` a CommonJS barrel forwards, else None:
+    """What a CommonJS barrel assigns the `require()` it forwards to, else None:
     `module.exports = {...require('./x'), own}`, `{ w: require('./x').w }`,
     `module.exports = require('./x')`, `exports.x = require('./x')`,
     `Object.assign(module.exports, require('./x'))`, and
@@ -2857,7 +2857,7 @@ def _cjs_forwarding(src: bytes, call: Node) -> str | None:
             and first is not None
             and _text(src, first) in _CJS_EXPORT_TARGETS
         ):
-            return _text(src, up.parent).strip()
+            return "module.exports"
         return None
     elif up is not None and up.type == "variable_declarator":
         name = up.child_by_field_name("name")
@@ -2866,14 +2866,14 @@ def _cjs_forwarding(src: bytes, call: Node) -> str | None:
             and name.type == "identifier"
             and _exported_later(src, _text(src, name))
         ):
-            return "module.exports = " + _text(src, call).strip()
+            return "module.exports"
         return None
     if up is None or up.type != "assignment_expression":
         return None
     left = up.child_by_field_name("left")
     lhs = _text(src, left) if left is not None else ""
     if lhs in _CJS_EXPORT_TARGETS or lhs.startswith(("exports.", "module.exports.")):
-        return _text(src, up).strip()
+        return lhs
     return None
 
 
@@ -2922,10 +2922,6 @@ def _exported_later(src: bytes, name: str) -> bool:
     )
 
 
-#: The characters of an import statement that the artifact stores.
-_IMPORT_CAP = 300
-
-
 def _import_statement(
     src: bytes, node: Node, lang: str, import_types: set[str], owner: Symbol | None
 ) -> str:
@@ -2954,11 +2950,8 @@ def _import_statement(
                 if name.type == "object_pattern":  # `const { add } = require('./math')`
                     return _text(src, decl).strip()
             if is_require and (forward := _cjs_forwarding(src, node)) is not None:
-                if len(forward) <= _IMPORT_CAP:
-                    return forward
-                # `_cap_import` would cut the modules at the end of a long barrel.
-                head = re.match(r"(?:module\.)?exports[\w.]*", forward)
-                return f"{head[0] if head else 'module.exports'} = {_text(src, node).strip()}"
+                # This `require` alone: `_cap_import` would cut the last ones of a long barrel.
+                return f"{forward} = {_text(src, node).strip()}"
             if is_require and (bound := _require_member(src, node)):
                 return bound
             return _text(src, node).strip()
@@ -3583,7 +3576,7 @@ _JS_FROM_TAIL_RE = re.compile(
 def _cap_import(raw: str, lang: str) -> str:
     """An import statement cut to the artifact's size, keeping what names its target."""
     # A grouped Rust `use` names a file per item: a short cut would drop edges.
-    cap = 4000 if lang == "rust" else _IMPORT_CAP
+    cap = 4000 if lang == "rust" else 300
     if len(raw) > cap and lang in ("javascript", "typescript", "tsx"):
         if tail := _JS_FROM_TAIL_RE.search(raw, len(raw) - 260):
             return raw[: cap - len(tail[0])] + tail[0]
@@ -3804,7 +3797,7 @@ class ChunkedParsedFile(ParsedFile):
 # Also in 39: values holding the other quote, cmd `set "K=v"` and `curl -u` passwords are redacted
 # in literals; what redacting a whole file finds leaves every parsed string, and `has_secrets`
 # marks a file whose chunks are scrubbed; HCL block names take no strings from a block's body.
-# Also in 39: each `require` of a `module.exports = {..}` over 300 characters is an import of its own.
+# Also in 39: each `require` of a `module.exports = {..}` is an import of its own.
 PARSE_CACHE_FORMAT = 39  # 39: `struct LIB_EXPORT X {` is a struct, not a function; a header whose only C++ sign is a struct base or a virtual member is C++; a C/C++ file that does not parse is also tried without its `#if` lines; a chained `a.x = a.y = function` answers to both names; TypeScript `{ type Foo }` and `import type Foo from` bind `Foo`; a JS `var x = require(m).y` is an import of `y`; a JS import attribute (`with {..}`) names no module; also constructors are marked, no CR in signatures and docstrings, Ruby block parameters bind in their block, route paths keep their quotes, no call name that is source text, HCL docstrings no longer cross an earlier attribute, shadowed and function-local-import receivers, Ruby super, no names from exported bodies, a long JS/TS import keeps its `from`, the line of a symbol's name when below its first line; Scala `new X()` is a call of `X`, Kotlin `import a.b as c` records its alias, PHP calls and JS `new` record a namespaced name as written, C# `a?.M()` records its receiver, Swift `.x()` is marked an implicit member (not after `self =`), a JS chain alias equal to its own name is dropped, line-based redaction rules for config, data and document files, `local` on a call of a declared local (compiled languages), Rust turbofish qualifiers inside macros, redaction of C array secrets, Jenkins parameter and Jinja defaults, SDK SecureString, wrapped kubernetes_secret maps, secrets passed by position (password fields, hash, HMAC and account calls), vendor-prefixed tokens, pairs, paren-less calls, decorated literals, comparisons, annotations, column defaults and getter bodies; 38: redaction of dotted and XML qualified keys, kubernetes_secret maps, camelCase flags, more secret-store commands, commented JWT calls; 37: redaction of qualified key names, #define, Terraform secret blocks, JWT calls, secret-manager commands, test Stripe keys, DSN passwords with @; 36: redaction of any secret-named flag, XML name/value attributes, Windows setters, pipes into secret stores, more escapes; 35: structural secret redaction (defaults, YAML subtrees, escaped tokens); 34: Kotlin `object : X by y() {}` reparse; 33: Rust lifetimes are no literal when redacting; 32: C++ `new X()` is a call of `X`; 31: C macro end_line; 30: string literals emptied in receiver heads, bases and other call facts; tokens inside names redacted; 29: preprocessor-blanked reparse (Swift/C# #if, C/C++ export macros), no keyword names; 28: default exports, TS ambient, PHP ?->, Ruby bare calls/DSL, @overload; 27: review round 3 (Swift extension kind; Rust generic impl names, type/union/macro_rules; C macros, `a::b` namespaces; Go/TS/Rust method signatures; Go func vars; Scala type/given); 26: route paths redacted, more secret rules; 25: review round 2 extraction (C/C++ operators, includes, typedefs; C# ctors, enums, members; PHP traits, enums, grouped use, include; Ruby mixins; Bash source; Swift init, protocols, modules; Java/Kotlin/Scala imports, annotations, Scala defs, Lua assigned functions); 24: 23's restriction undone (it dropped `got.extend` and zod's `inst._zod.parse`); 23: JS member-assignment functions only at top level or on a prototype; 22: JS functions wrapped in as/satisfies/!/memo()/forwardRef() are symbols; 21: JS member-assignment functions, C type uses not symbols; 20: CJS forwarding via member, pair, variable; 19: CommonJS barrels forward their require(); 18: redacted receiver heads; 17: destructured require(); 16: a function defined in a type is kind "method"; 15: CommonJS require()
 
 

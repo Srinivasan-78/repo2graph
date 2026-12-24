@@ -216,9 +216,19 @@ def test_module_exports_loads_what_it_requires_and_nothing_else(member):
     assert import_targets(raw, "javascript") == ["./work", "./util"]
 
 
-@pytest.mark.parametrize("member", ["{0}: require('./{0}'),", "...require('./{0}'),"])
-def test_a_commonjs_barrel_links_every_module_it_loads(tmp_path, member):
-    names = [f"m{i}" for i in range(12)]
+@pytest.mark.parametrize(
+    "member",
+    [
+        "{0}: require('./{0}'),",
+        "...require('./{0}'),",
+        "u{0}: (b) => `${{b ? `${{b}}/*` : '*'}}`, {0}: require('./{0}'),",
+        "q{0}(s) {{ return /^https?:\\/\\//.test(s); }}, {0}: require('./{0}'),",
+        "{0}: require('./{0}').{0}, // don't remove, was: require('./gone')",
+    ],
+)
+@pytest.mark.parametrize("count", [2, 12])
+def test_a_commonjs_barrel_links_every_module_it_loads(tmp_path, member, count):
+    names = [f"m{i}" for i in range(count)]
     for name in names:
         (tmp_path / f"{name}.js").write_text(f"exports.{name} = 1;\n", encoding="utf-8")
     body = "\n  ".join(member.format(name) for name in names)
