@@ -63,6 +63,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 - `diff --affected-tests` follows a call named like a builtin (`get`, `read`, `open`) in Java, Kotlin,
   PHP, Ruby, C++ and the other languages the builtin list is not from, instead of skipping it and
   marking the answer incomplete.
+- `diff --affected-tests` selects a test that starts a script of the repository by its path
+  (`path.join(dir, './fixtures/pm')`) when an edit reaches that script or what it imports.
 - The MCP audit log and event log no longer keep a password that is only part of a value, such as a
   command line or an `Authorization` header in a question. Old logs may hold some.
 - The build lock file no longer holds the command line: `github --token` left the token in plain text

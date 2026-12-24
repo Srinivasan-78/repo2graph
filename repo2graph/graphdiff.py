@@ -5913,7 +5913,7 @@ def find_affected_tests(
     `incomplete_reason` says why; a CI caller should then run the full suite.
     """
     from .query import Index
-    from .runner_config import config_reasons, custom_tests
+    from .runner_config import config_reasons, custom_tests, spawn_links
 
     for cached in _FILE_CACHES:  # the files may have changed since the last run
         cached.cache_clear()
@@ -5931,6 +5931,7 @@ def find_affected_tests(
     walk.pytest_relaxed = bool(
         pytest_python_files(repo_path or index.repo_root)
     ) and _uses_pytest_relaxed(repo_path or index.repo_root)
+    spawn_links(index, walk, walk.root)  # once what counts as a test is settled
     for rel_path in spans:
         rel_norm = rel_path.replace("\\", "/")
         # Data under `tests/` is no test to start: it falls to the untraceable files.

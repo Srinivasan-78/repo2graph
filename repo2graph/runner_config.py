@@ -27,9 +27,12 @@ from .graphdiff import (
     _JUNIT_RE,
     _JVM_TEST_CLASS_RE,
     _JVM_TEST_SET_RE,
+    _TEST_SUPPORT_RE,
     _addopts_args,
+    _looks_like_code,
     _repo_files,
     _source,
+    _starts_program,
     _TestWalk,
     pytest_options,
 )
@@ -57,6 +60,7 @@ _DIR_KEYS = frozenset(
 # Not after a `\`: in `"\"\"\"..` with no closer, each quote rescanned the rest.
 _STRING_RE = re.compile(r"""(?<!\\)(['"`])((?:\\.|(?!\1)[^\\\n])*)\1""")
 _STR = r"""(?:'[^'\n]*'|"[^"\n]*")"""
+_QUOTED = r"""(?:'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`[^`\\\n]*`)"""
 #: Ways a config spells a path beside itself.
 _PATH_CALL_RE = re.compile(
     r"(?<![\w.])(?:path\.)?(?:resolve|join)\(\s*(?:__dirname|import\.meta\.dirname)\s*"
@@ -95,6 +99,59 @@ def config_reasons(index: Any, walk: _TestWalk, spans: Any, root: Any) -> list[s
     if any(p.endswith(_JS_SOURCE_EXTS) for p in reached):
         reasons += _js_configs(index, walk, changed, reached, files, root)
     return reasons
+
+
+#: Strings side by side, as `path.join(dir, 'fixtures', 'pm')` or pathlib take them.
+_PATH_RUN_RE = re.compile(rf"{_QUOTED}(?:\s*[,/+]\s*{_QUOTED})*")
+#: A folder only running knows, at the start of a path: `${dir}/x`, `{HERE}/x`, `$dir/x`.
+_VAR_DIR_RE = re.compile(r"^(?:\$?\{[^{}]*\}|\$\w+)/")
+
+
+def spawn_links(index: Any, walk: _TestWalk, root: Any) -> None:
+    """A test that starts `fixtures/pm` rests on it and on what it imports, with no import
+    edge to say so: add one for each script a process-starting test names by path."""
+    files = {str(n.get("path") or "").replace("\\", "/") for n in index.nodes.values()}
+    imports: dict[str, set[str]] = defaultdict(set)
+    for e in index.edges:
+        src, dst = str(e.get("src")), str(e.get("dst"))
+        if e.get("type") == "IMPORTS" and src[:5] == dst[:5] == "file:":
+            imports[src[5:]].add(dst[5:])
+    test_side = {
+        f
+        for f in files
+        if _looks_like_code(f) and (walk._test_like(f) or _TEST_SUPPORT_RE.search(f))
+    }
+    starting = {f for f in test_side if _starts_program(root, f)}
+    for test in sorted(test_side):
+        if not (
+            walk._test_like(test) and (test in starting or imports.get(test, set()) & starting)
+        ):
+            continue
+        folders = [posixpath.dirname(test)]  # where the script may be named from
+        while folders[-1]:
+            folders.append(posixpath.dirname(folders[-1]))
+        targets: set[str] = set()
+        for run in _PATH_RUN_RE.findall(_source(root, test) or ""):
+            parts = [s[1] for s in _STRING_RE.findall(run)]
+            for named in dict.fromkeys(("/".join(parts), *parts)):
+                named = _VAR_DIR_RE.sub("", named)
+                script = next((p for f in folders if (p := _JsConfig.join(f, named)) in files), "")
+                if not script or script == test or script in targets:
+                    continue
+                source = _source(root, script) or ""
+                bare = not posixpath.splitext(script)[1]
+                if not (_looks_like_code(script) or (bare and source.startswith("#!"))):
+                    continue
+                targets |= {script} | imports.get(script, set())
+                if bare:  # not parsed, so the graph holds none of its imports
+                    here = [posixpath.dirname(script)]
+                    found = (
+                        _resolve(v, here, files, True) for v in _LOCAL_IMPORT_RE.findall(source)
+                    )
+                    targets |= {f for f in found if f}
+        for dst in sorted(targets - {test}):
+            edge = {"type": "IMPORTS", "src": f"file:{test}", "dst": f"file:{dst}"}
+            walk.reverse_edges[edge["dst"]].append(edge)
 
 
 def _plain_paths(text: str) -> str:

@@ -173,3 +173,58 @@ def test_python_get_is_still_skipped_and_said_so(tmp_path):
     )
     assert res["affected_tests"] == []
     assert res["truncated"] and "builtin" in res["incomplete_reason"]
+
+
+# --- a test that starts a script rests on what the script imports
+
+
+def _spawned(tmp_path, spelling, starts="execFile('node', [pm])"):
+    files = {
+        "lib/cmd.js": "function help() {\n  return 1;\n}\nmodule.exports = { help };\n",
+        "index.js": "const { help } = require('./lib/cmd.js');\nexports.help = help;\n",
+        "tests/fixtures/pm": (
+            "#!/usr/bin/env node\nconst { help } = require('../../index.js');\nhelp();\n"
+        ),
+        "tests/sub.test.js": (
+            "const path = require('path');\nconst { execFile } = require('child_process');\n"
+            f"const pm = {spelling};\ntest('runs', () => {starts});\n"
+        ),
+    }
+    return _affected(tmp_path, files, "lib/cmd.js", "return 1", "return 2")
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        "path.join(__dirname, './fixtures/pm')",
+        "path.join(import.meta.dirname, 'fixtures', 'pm')",
+        "`${__dirname}/fixtures/pm`",
+        "'tests/fixtures/pm'",
+    ],
+)
+def test_a_started_script_links_its_test_to_what_it_imports(tmp_path, spelling):
+    assert _spawned(tmp_path, spelling)["affected_tests"] == ["tests/sub.test.js"]
+
+
+def test_naming_a_script_without_starting_a_program_links_nothing(tmp_path):
+    files = {
+        "lib/cmd.js": "function help() {\n  return 1;\n}\nmodule.exports = { help };\n",
+        "scripts/pm.js": "const { help } = require('../lib/cmd.js');\nhelp();\n",
+        "tests/read.test.js": "test('reads', () => read('../scripts/pm.js'));\n",
+    }
+    res = _affected(tmp_path, files, "lib/cmd.js", "return 1", "return 2")
+    assert res["affected_tests"] == []
+
+
+def test_a_started_python_script_links_its_test(tmp_path):
+    files = {
+        "lib.py": "def f():\n    return 1\n",
+        "scripts/run.py": "from lib import f\n\nf()\n",
+        "tests/test_cli.py": (
+            "import subprocess\nimport sys\nfrom pathlib import Path\n\n\ndef test_run():\n"
+            '    script = Path(__file__).parent.parent / "scripts" / "run.py"\n'
+            "    subprocess.run([sys.executable, str(script)], check=True)\n"
+        ),
+    }
+    res = _affected(tmp_path, files, "lib.py", "return 1", "return 2")
+    assert res["affected_tests"] == ["tests/test_cli.py"]
