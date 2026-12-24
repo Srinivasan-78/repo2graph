@@ -4089,12 +4089,28 @@ class _CallResolver:
             leaves = {path.rpartition("::")[2] for path in paths}
             if len(paths) < len(sites) or not all(leaf[:1].islower() for leaf in leaves):
                 return set()
-            return {
+            out = {
                 c
                 for c in cands
                 if self.g.nodes[c].get("kind") == "method"
                 and _owner_name(self.g.nodes[c]) not in leaves
             }
+            # `server::run()` beside a `run` of this file: the named module's, when it has one.
+            if any(
+                _owner_name(self.g.nodes[c]) in leaves
+                or any(_in_module(str(self.g.nodes[c].get("path")), leaf) for leaf in leaves)
+                for c in cands
+                if c not in out
+            ):
+                out |= {
+                    c
+                    for c in cands
+                    if self.g.nodes[c].get("path") == rel
+                    and self.g.nodes[c].get("kind") == "function"
+                    and _owner_name(self.g.nodes[c]) not in leaves
+                    and not any(_in_module(rel, leaf) for leaf in leaves)
+                }
+            return out
         if (
             self.parsed[rel].lang not in ("java", "csharp")
             or not sites

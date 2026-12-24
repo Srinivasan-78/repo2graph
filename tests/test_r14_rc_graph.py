@@ -214,3 +214,11 @@ def test_rust_std_path_call_never_binds_a_repo_function(tmp_path: Path, body: st
         "src/util.rs": "pub fn read() {}\npub fn stdout() {}\n",
     }
     assert calls(tmp_path, files) == set()
+
+
+def test_rust_module_path_call_skips_a_same_file_namesake(tmp_path: Path) -> None:
+    files = {
+        "src/lib.rs": "mod store;\npub fn open() {}\npub fn start() { store::open() }\n",
+        "src/store.rs": "pub fn open() {}\n",
+    }
+    assert calls(tmp_path, files) == {("src/lib.rs", "src/store.rs::open", 1.0)}
