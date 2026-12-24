@@ -793,7 +793,7 @@ made that you have since built again yourself.
 
 Beyond that, the server does not watch the filesystem. It compares the index
 against the working tree (per-file sha256 from `index.state.json`, same signal
-`repo2graph index-status`/`doctor` use) and prepends a `_note:` line when they
+`repo2graph index-status` uses) and prepends a `_note:` line when they
 have diverged -- `repo_map` and the six tools listed under
 [Notes lead a reply](#notes-lead-a-reply-in-every-format) -- but that check
 only *runs* when one of them is called, and `--staleness-ttl` can reuse its
