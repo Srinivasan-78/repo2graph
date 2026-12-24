@@ -253,6 +253,7 @@ ABANDONED_WITHIN_S = 120
 
 def test_supervisor_names_the_item_that_hung_or_died_and_keeps_order(monkeypatch):
     monkeypatch.setattr(parsepool, "WALL_BACKSTOP_MIN_S", 2.0)  # the sleeper uses no CPU
+    monkeypatch.setattr(parsepool, "WALL_BACKSTOP_FACTOR", 10.0)
     items = [("ok", 0), ("sleep", HUNG_S), ("ok", 2), ("exit", 0), ("ok", 4), ("ok", 5)]
     started = time.monotonic()
     got = supervised_map(_work, items, 2, 0.5, _init)

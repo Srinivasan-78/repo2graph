@@ -203,7 +203,9 @@ def test_a_timeout_is_still_a_silent_return(tmp_path, monkeypatch):
     started: list = []
 
     def popen(cmd, **kwargs):
-        proc = real_popen([sys.executable, str(script)], **kwargs)
+        if "log" not in cmd:  # any other git call would wait for a timeout of its own
+            return real_popen(cmd, **kwargs)
+        proc = real_popen([sys._base_executable, str(script)], **kwargs)
         started.append(proc)
         return proc
 
