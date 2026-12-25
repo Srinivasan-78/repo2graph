@@ -137,6 +137,7 @@ jobs:
       # The release pull request runs one test job, not all of them: it changes only the
       # version (.github/scripts/test_jobs.py). So the code must have passed all of them
       # already, as this commit or as the branch it merged, if the merge changed no file.
+      # (For `main`. A pull request into develop runs fewer, so a release from there had fewer.)
       - name: Check the release branch has passed CI
         env:
           GH_TOKEN: ${{ github.token }}
@@ -146,11 +147,13 @@ jobs:
             sha=$(git rev-parse -q --verify "$commit^{commit}") || continue
             git diff --quiet "$sha" HEAD || continue
             results=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?check_name=CI%20gate" \
-              --jq '.check_runs[] | select(.app.slug == "github-actions") | .conclusion // .status' | sort -u)
+              --jq '.check_runs[] | select(.app.slug == "github-actions" and .conclusion != "skipped")
+                | .conclusion // .status' | sort -u)
             echo "CI gate at $sha: ${results:-no run}"
-            if [ "$results" = "success" ]; then
-              exit 0
-            fi
+            case "$results" in
+              success) exit 0 ;;
+              *failure* | *cancelled* | *timed_out*) break ;;
+            esac
           done
           echo "::error::'CI gate' has not passed on the commit to release. Wait for it, or rerun its failed jobs, then run Publish again."
           exit 1
@@ -222,8 +225,10 @@ jobs:
           # changes would be overwritten".
           git checkout -- "${release_files[@]}"
 
-          # Create PR if not already existing
-          pr_url=$(gh pr list --head "$branch" --base "$RELEASE_BASE" --json url -q '.[0].url' || true)
+          # Create PR if not already existing. `--head` also finds a fork's branch of that name,
+          # and merging that one would publish a stranger's code.
+          pr_url=$(gh pr list --head "$branch" --base "$RELEASE_BASE" --limit 1000 \
+            --json url,isCrossRepository -q 'map(select(.isCrossRepository | not))[0].url // empty')
           if [ -z "$pr_url" ]; then
             pr_url=$(gh pr create \
               --title "chore(release): bump version to $version" \
@@ -235,12 +240,8 @@ jobs:
             echo "Existing Release PR found: $pr_url"
           fi
 
-          # Try to enable auto-merge if repo settings permit
-          gh pr merge "$pr_url" --auto --squash || true
-
-          # Auto-merge left on would merge the bump, with no tag, whenever the checks pass later.
+          # No auto-merge: when this run stops, it would still merge the bump, with no tag.
           give_up() {
-            gh pr merge "$pr_url" --disable-auto || true
             echo "::error::$1 Fix it, then run Publish again."
             exit 1
           }
@@ -260,7 +261,8 @@ jobs:
               merged=true
               break
             fi
-            if [ "$status" = "CLEAN" ] || [ "$status" = "HAS_HOOKS" ]; then
+            # UNSTABLE: every required check passed, another one has not.
+            if [ "$status" = "CLEAN" ] || [ "$status" = "HAS_HOOKS" ] || [ "$status" = "UNSTABLE" ]; then
               if gh pr merge "$pr_url" --squash --delete-branch; then
                 merged=true
                 break
@@ -284,7 +286,7 @@ jobs:
           fi
 
           # MERGED is not proof of green, so do not tag on the strength of it.
-          # The loop above only ever merges on CLEAN/HAS_HOOKS, but it also
+          # The loop above only merges once GitHub allows it, but it also
           # accepts `state == MERGED` however that happened -- and anyone
           # holding ruleset bypass can merge the release PR by hand while its
           # required checks are red.

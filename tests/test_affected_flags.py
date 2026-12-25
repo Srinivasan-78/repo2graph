@@ -175,13 +175,13 @@ def test_python_get_is_still_skipped_but_for_a_test_that_may_load_it(tmp_path):
         "def test_get(x):\n    x.get()\n",
     )
     assert res["shadowed_builtin_skipped"] and not res["truncated"]
-    assert res["affected_tests"] == ["tests/test_far.py"]
+    assert res["affected_tests"] == ["tests/test_far.py", "tests/test_get.py"]
 
 
 # --- a test that starts a script rests on what the script imports
 
 
-def _spawned(tmp_path, spelling, starts="execFile('node', [pm])"):
+def _spawned(tmp_path, spelling):
     files = {
         "lib/cmd.js": "function help() {\n  return 1;\n}\nmodule.exports = { help };\n",
         "index.js": "const { help } = require('./lib/cmd.js');\nexports.help = help;\n",
@@ -190,7 +190,7 @@ def _spawned(tmp_path, spelling, starts="execFile('node', [pm])"):
         ),
         "tests/sub.test.js": (
             "const path = require('path');\nconst { execFile } = require('child_process');\n"
-            f"const pm = {spelling};\ntest('runs', () => {starts});\n"
+            f"const pm = {spelling};\ntest('runs', () => execFile('node', [pm]));\n"
         ),
     }
     return _affected(tmp_path, files, "lib/cmd.js", "return 1", "return 2")
@@ -209,14 +209,15 @@ def test_a_started_script_links_its_test_to_what_it_imports(tmp_path, spelling):
     assert _spawned(tmp_path, spelling)["affected_tests"] == ["tests/sub.test.js"]
 
 
-def test_naming_a_script_without_starting_a_program_links_nothing(tmp_path):
+def test_a_test_that_only_names_a_script_may_load_it(tmp_path):
     files = {
         "lib/cmd.js": "function help() {\n  return 1;\n}\nmodule.exports = { help };\n",
         "scripts/pm.js": "const { help } = require('../lib/cmd.js');\nhelp();\n",
-        "tests/read.test.js": "const fs = require('fs');\ntest('reads', () => fs.readFileSync('scripts/pm.js'));\n",
+        "lib/util.js": "module.exports = (f) => f;\n",
+        "tests/read.test.js": "const f = require('../lib/util');\ntest('reads', () => f('scripts/pm.js'));\n",
     }
     res = _affected(tmp_path, files, "lib/cmd.js", "return 1", "return 2")
-    assert res["affected_tests"] == []
+    assert res["affected_tests"] == ["tests/read.test.js"]
 
 
 def test_a_started_python_script_links_its_test(tmp_path):
@@ -283,7 +284,9 @@ def _setup(tmp_path, config, extra=None):
         "src/flag.ts": "export function on() {\n  return 1;\n}\n",
         "setup.ts": "import { on } from './src/flag';\non();\n",
         "compiled/a.test.ts": "import { it } from 'vitest';\nit('a', () => {});\n",
-        "plain/b.test.ts": "import { it } from 'vitest';\nit('b', () => {});\n",
+        "src/util.ts": "export const u = 1;\n",
+        "package.json": '{"devDependencies": {"vitest": "2"}}\n',
+        "plain/b.test.ts": "import { it } from 'vitest';\nimport { u } from '../src/util';\nit('b', () => u);\n",
         "vitest.config.ts": config,
         **(extra or {}),
     }

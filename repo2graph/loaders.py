@@ -13,25 +13,39 @@ from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from functools import cached_property
 
-from .graphdiff import _JS_ALIAS_RE, _JS_SOURCE_EXTS, _source, _TestWalk
+from .graphdiff import _JS_ALIAS_RE, _JS_SOURCE_EXTS, _source, _starts_program, _TestWalk
 from .runner_config import _NODE_BUILTINS, _declared_packages, _load_json, _resolve
 
 _JS_EXTS = (*_JS_SOURCE_EXTS, ".vue", ".svelte")
 _PY_EXTS = (".py", ".pyi")
 #: A file of another language may be loaded in ways not known here.
 _KNOWN_EXTS = (*_PY_EXTS, ".go", *_JS_EXTS)
-#: Code that loads a module by a name it computes.
+#: Code that loads, reads or starts a file by a name it computes.
 _PY_COMPUTED_RE = re.compile(
-    r"\b(?:import_module|__import__|run_module|run_path|spec_from_file_location)\(\s*(?!['\"])"
-    r"|\b(?:exec|entry_points)\("
+    r"\b(?:import_module|__import__|run_module|run_path)\b"
+    r"(?:\(\s*(?!(['\"])[^'\"\n]*\1\s*[,)])| as\b|\s*[,)])"
+    r"|\b(?:exec|entry_points|spec_from_file_location|\w+FileLoader|iter_modules|walk_packages"
+    r"|(?:pickle|joblib)\.loads?|Unpickler)\("
 )
+_PY_DOCTEST_IMPORT_RE = re.compile(r">>> *(?:from|import) ")
 _JS_COMPUTED_RE = re.compile(
-    r"\b(?:require|import)\(\s*(?!['\"])[^)\s]|\bimport\.meta\.glob|\brequire\.context\b"
+    r"\b(?:require|import)(?:Actual|Mock)?\(\s*"
+    r"(?!(?:/\*[^*]*\*/\s*)*(['\"`])[^'\"`\n$]*\1\s*[,)])[^)\s]"
+    r"|\bimport\.meta\.(?:glob|url|dirname|filename)|\brequire\.context\b|\bcreateRequire\("
+    r"|\b__(?:dir|file)name\b|\bprocess\.cwd\(|\breaddir(?:Sync)?\(|\bglob(?:Sync|by)?\("
+    r"|\bcommandDir\(|\beval\(|\bnew Function\(|\brunIn\w*Context\("
 )
-_JS_TEST_RE = re.compile(r"\b(?:describe|it|test|suite)(?:\.\w+)*\(")
+#: A build step that adds imports the source does not show.
+_JS_AUTO_IMPORTS = frozenset(("unplugin-auto-import", "unplugin-vue-components", "nuxt"))
+#: A test of a server that something else started.
+_SERVER_RE = re.compile(
+    r"\b(?:puppeteer|playwright|selenium|webdriver\w*|testcafe|nightwatch|cypress)\b"
+    r"|//(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d",
+    re.I,
+)
 _JS_METHOD_CALL_RE = re.compile(r"\.\s*([A-Za-z_$][\w$]*)\s*(?:<[^<>()\n]*>)?\(")
-_PY_STRING_RE = re.compile(r"['\"](\.?\w+(?:[./:]\w+)*)['\"]")
-_JS_PATH_RE = re.compile(r"['\"`](\.{1,2}/[^'\"`\n$*]+)['\"`]")
+_PY_STRING_RE = re.compile(r"['\"]\.*(\w+(?:[./:]\w+)*)['\"]")
+_JS_PATH_RE = re.compile(r"['\"`]((?:\.{1,2}/)*)([\w@.-]+(?:/[\w@.-]+)*)['\"`]")
 #: Django loads the apps and URL modules its settings list, for tests that import none of them.
 _DJANGO_RE = re.compile(r"\b(?:INSTALLED_APPS|ROOT_URLCONF|urlpatterns)\b")
 #: Where a package may name itself a pytest plugin (`pytest11`), loaded for every test.
@@ -68,8 +82,10 @@ class Loaders:
     @cached_property
     def _reaching(self) -> frozenset[str] | None:
         root = self.walk.root
-        plugin = any("pytest11" in (_source(root, f) or "") for f in _PACKAGING)
-        return None if root is None or plugin else self.loading(self.edited)
+        hidden = any("pytest11" in (_source(root, f) or "") for f in _PACKAGING) or (
+            any(f.endswith(_JS_EXTS) for f in self.edited) and _JS_AUTO_IMPORTS & self._declared
+        )
+        return None if root is None or hidden else self.loading(self.edited)
 
     def callers(self) -> set[str]:
         """The JS/TS tests left out that call a reached function by its name and may load it.
@@ -109,17 +125,41 @@ class Loaders:
         """The tests that may load one of `files`; None where that cannot be told."""
         if not all(f.endswith(_KNOWN_EXTS) and "__mocks__/" not in f for f in files):
             return None
-        importers, anything, nearby = self._imports
-        seen = {*files, *anything}
-        seen |= {f for f in nearby if any(p.startswith(_folder(f)) for p in files)}
+        return self.tests & self._spread(files | self._anything) | self._doctests
+
+    @cached_property
+    def _doctests(self) -> set[str]:
+        """Documents and modules run as doc tests that may load anything, but only as such."""
+        return self.walk.docs | {
+            f
+            for f in self.tests
+            if self.walk.doctests(f)
+            and _PY_DOCTEST_IMPORT_RE.search(_source(self.walk.root, f) or "")
+        }
+
+    @cached_property
+    def _anything(self) -> set[str]:
+        """The files that may load anything. A test that loads no code of the repository is
+        one: it reaches what it tests in some other way."""
+        walk = self.walk
+        code = {
+            f
+            for f in self.files - {*walk.config_loaded}
+            if f.endswith(_KNOWN_EXTS) and not (walk._test_like(f) or walk.collects(f))
+        }
+        return self._imports[1] | (self.tests - self._spread(code))
+
+    def _spread(self, files: Iterable[str]) -> set[str]:
+        """`files` and what loads them, over any number of steps."""
+        importers = self._imports[0]
+        seen = {*files}
         queue = [*seen]
         while queue:
             f = queue.pop()
             more = set(importers.get(f, ()))
             if f in self.walk.config_loaded:
-                if (only := self.walk.config_loaded[f]) is None:
-                    return self.tests
-                more |= only
+                only = self.walk.config_loaded[f]
+                more |= self.tests if only is None else only
             if posixpath.basename(f) in ("__init__.py", "conftest.py"):
                 # Runs before any module, or any test, below its folder.
                 more |= {p for p in self.files if p.endswith(_PY_EXTS) and p.startswith(_folder(f))}
@@ -127,7 +167,11 @@ class Loaders:
                 more |= self._go_packages[_folder(f)]
             queue += more - seen
             seen |= more
-        return self.tests & seen
+        return seen
+
+    @cached_property
+    def _go_mod(self) -> bool:
+        return any(posixpath.basename(f) == "go.mod" for f in self.files)
 
     @cached_property
     def _go_packages(self) -> dict[str, set[str]]:
@@ -138,20 +182,16 @@ class Loaders:
         return out
 
     @cached_property
-    def _imports(self) -> tuple[dict[str, set[str]], set[str], set[str]]:
-        """(file -> the files that load it, those that may load anything, those that may load
-        anything in their own folder)."""
+    def _imports(self) -> tuple[dict[str, set[str]], set[str]]:
+        """(file -> the files that load it, those that may load anything)."""
         walk = self.walk
         importers: dict[str, set[str]] = defaultdict(set)
-        anything = set(walk.starts_unknown | walk.docs)
-        nearby: set[str] = set()
-        importing: set[str] = set()
+        anything: set[str] = set()
         for dst, edges in walk.reverse_edges.items():
             for e in edges:
                 if e.get("type") != "IMPORTS":
                     continue
                 src = str(e.get("src") or "").removeprefix("file:")
-                importing.add(src)
                 if dst.startswith("file:"):
                     importers[dst[5:]].add(src)
                 elif (named := self._unresolved(src, str(e.get("target") or ""))) is None:
@@ -161,30 +201,31 @@ class Loaders:
                         importers[f].add(src)
         for f in self.files:
             test = walk._test_like(f)
-            if (text := _source(walk.root, f)) is None:
+            text = _source(walk.root, f)
+            if text and f.endswith(_PY_EXTS) and _DJANGO_RE.search(text):
+                anything |= {t for t in self.tests if t.endswith(".py")}
+            if (
+                text is None
+                or (test and _SERVER_RE.search(text))
+                or (f.endswith(_KNOWN_EXTS) and _starts_program(walk.root, f))
+                or (f.endswith(_PY_EXTS) and _PY_COMPUTED_RE.search(text))
+                or (f.endswith(_JS_EXTS) and _JS_COMPUTED_RE.search(text))
+            ):
                 anything.add(f)
-                continue
-            if f.endswith(_PY_EXTS):
-                computed = bool(_PY_COMPUTED_RE.search(text))
-                if _DJANGO_RE.search(text):
-                    anything |= {t for t in self.tests if t.endswith(".py")}
+            elif f.endswith(_PY_EXTS):
                 for name in set(_PY_STRING_RE.findall(text)):
-                    if test or "." in name:
-                        for target in self._python_files(re.split(r"[./:]", name)):
-                            importers[target].add(f)
+                    for target in self._python_files(re.split(r"[./:]", name)):
+                        importers[target].add(f)
             elif f.endswith(_JS_EXTS):
-                computed = bool(_JS_COMPUTED_RE.search(text))
-                for path in set(_JS_PATH_RE.findall(text)):
-                    if found := _resolve(path, [posixpath.dirname(f)], self.files, True):
+                for up, path in set(_JS_PATH_RE.findall(text)):
+                    if up and (
+                        found := _resolve(up + path, [posixpath.dirname(f)], self.files, True)
+                    ):
                         importers[found].add(f)
-                if f not in importing and _JS_TEST_RE.search(text):
-                    # Its page or its bundle loads the code.
-                    anything.add(f)
-            else:
-                continue
-            if computed:
-                (anything if test else nearby).add(f)
-        return importers, anything, nearby
+                    elif "/" in path or path.endswith(_JS_EXTS):  # from the folder it runs in
+                        for target in self._by_tail["js"].get(_js_stem(path), ()):
+                            importers[target].add(f)
+        return importers, anything
 
     def _unresolved(self, src: str, target: str) -> Iterable[str] | None:
         """The files an import the graph did not resolve may name; None if any."""
@@ -193,7 +234,8 @@ class Loaders:
         if src.endswith(".go"):
             parts = target.split("/")
             tails = ("/".join(parts[i:]) + "/" for i in range(len(parts)))
-            return next((self._go_packages[t] for t in tails if t in self._go_packages), ())
+            unknown = None if "." in parts[0] and not self._go_mod else ()
+            return next((self._go_packages[t] for t in tails if t in self._go_packages), unknown)
         if not src.endswith(_JS_EXTS) or _ASSET_RE.search(target):
             return ()
         if target.startswith("."):
@@ -202,11 +244,15 @@ class Loaders:
         package = "/".join(parts[: 2 if target.startswith("@") else 1])
         if package in self._own_packages:
             return {f for f in self.files if f.startswith(self._own_packages[package])}
-        if ":" in target or target in _NODE_BUILTINS or package in self._declared:
+        if (
+            target.startswith(("node:", "bun:", "npm:", "jsr:", "http:", "https:"))
+            or target in _NODE_BUILTINS
+            or package in self._declared
+        ):
             return ()
+        # Else the name is an alias some configuration gives a file.
         alias = _JS_ALIAS_RE.match(target)
-        found = self._by_tail["js"].get(_js_stem(alias[2] if alias else target))
-        return found or (None if alias else ())
+        return self._by_tail["js"].get(_js_stem(alias[2])) if alias else None
 
     def _python_files(self, parts: list[str]) -> Iterable[str]:
         """The files a dotted name may mean: `pkg.mod.attr` is `pkg/mod.py`."""

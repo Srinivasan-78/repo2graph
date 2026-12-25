@@ -355,7 +355,7 @@ def test_resolve_import_javascript_relative():
 
 def test_resolve_import_go_uses_module_path():
     files = {"go.mod", "cmd/app/main.go", "internal/store/store.go"}
-    ctx = dict(path_index(files), go_module="example.com/m")
+    ctx = dict(path_index(files), go_modules={"example.com/m": ""})
     assert (
         resolve_import("example.com/m/internal/store", "cmd/app/main.go", "go", files, ctx)
         == "internal/store/store.go"

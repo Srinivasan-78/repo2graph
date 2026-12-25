@@ -1707,7 +1707,8 @@ def test_a_class_call_cycle_and_framework_entry_points_do_not_end_the_walk(tmp_p
         ),
         "app/api.py": "from app.nodes import build\n\n\ndef size():\n    return len(build())\n",
         "tests/test_api.py": "from app.api import size\n\n\ndef test_s():\n    assert size()\n",
-        "tests/test_other.py": "def test_x():\n    pass\n",
+        "other.py": "def f():\n    return 1\n",
+        "tests/test_other.py": "import other\n\n\ndef test_x():\n    other.f()\n",
     }
     assert _affected(tmp_path / "c", cycle, "app/nodes.py", 9) == {"tests/test_api.py"}
     blueprint = {
@@ -1725,7 +1726,8 @@ def test_a_class_call_cycle_and_framework_entry_points_do_not_end_the_walk(tmp_p
             "from app import create_app\n\n\ndef test_d():\n"
             "    assert create_app().test_client().get('/hello/x')\n"
         ),
-        "tests/test_other.py": "def test_x():\n    pass\n",
+        "other.py": "def f():\n    return 1\n",
+        "tests/test_other.py": "import other\n\n\ndef test_x():\n    other.f()\n",
     }
     idx = _build(tmp_path / "b", "v1", blueprint)
     res = find_affected_tests(Index(idx), modified_spans={"app/helpers.py": [(2, 2)]})
@@ -1804,7 +1806,8 @@ def test_defaults_depends_rust_paths_and_blueprint_packages_reach_their_tests(tm
             "from app import create_app\n\n\ndef test_i():\n"
             "    assert create_app().test_client().get('/')\n"
         ),
-        "tests/test_other.py": "def test_x():\n    pass\n",
+        "other.py": "def f():\n    return 1\n",
+        "tests/test_other.py": "import other\n\n\ndef test_x():\n    other.f()\n",
     }
     assert _affected(tmp_path / "b", blueprint, "app/helpers.py", 2) == {"tests/test_app.py"}
 
@@ -1823,7 +1826,8 @@ def test_a_unit_tested_handler_still_reaches_its_framework_path_tests(tmp_path):
         ),
         "tests/test_email.py": "from app.tasks import send_email\n\n\ndef test_e():\n    send_email('a')\n",
         "tests/test_signup.py": "from app.services import signup\n\n\ndef test_s():\n    signup('a')\n",
-        "tests/test_other.py": "def test_x():\n    pass\n",
+        "other.py": "def f():\n    return 1\n",
+        "tests/test_other.py": "import other\n\n\ndef test_x():\n    other.f()\n",
     }
     assert _affected(tmp_path / "c", celery, "app/tasks.py", 6) == {
         "tests/test_email.py",
@@ -1845,7 +1849,8 @@ def test_a_class_given_to_fastapi_depends_reaches_the_app_tests(tmp_path):
             "app = FastAPI()\napp.include_router(router)\n"
         ),
         "tests/test_items.py": ("from app.main import app\n\n\ndef test_p():\n    assert app\n"),
-        "tests/test_other.py": "def test_x():\n    pass\n",
+        "other.py": "def f():\n    return 1\n",
+        "tests/test_other.py": "import other\n\n\ndef test_x():\n    other.f()\n",
     }
     assert _affected(tmp_path / "f", fastapi, "app/deps.py", 3) == {"tests/test_items.py"}
 
@@ -1880,7 +1885,8 @@ def test_a_module_level_call_or_instance_reaches_the_importers_tests(tmp_path):
         ),
         "app/svc.py": "from app.db import flag\n\n\ndef on(n):\n    return flag(n)\n",
         "tests/test_svc.py": "from app.svc import on\n\n\ndef test_on():\n    assert on('A')\n",
-        "tests/test_other.py": "def test_x():\n    pass\n",
+        "other.py": "def f():\n    return 1\n",
+        "tests/test_other.py": "import other\n\n\ndef test_x():\n    other.f()\n",
     }
     assert _affected_in_checkout(tmp_path / "f", files, "app/config.py", 2) == {"tests/test_svc.py"}
     assert _affected_in_checkout(tmp_path / "c", files, "app/client.py", 3) == {"tests/test_svc.py"}
@@ -1899,7 +1905,8 @@ def test_a_fastapi_annotated_alias_of_a_class_dependency_is_followed(tmp_path):
             "@app.get('/items')\ndef items(p: PagerDep):\n    return p.size\n"
         ),
         "tests/test_items.py": "from app.main import app\n\n\ndef test_i():\n    assert app\n",
-        "tests/test_other.py": "def test_x():\n    pass\n",
+        "other.py": "def f():\n    return 1\n",
+        "tests/test_other.py": "import other\n\n\ndef test_x():\n    other.f()\n",
     }
     assert _affected_in_checkout(tmp_path, files, "app/deps.py", 7) == {"tests/test_items.py"}
 
@@ -1921,7 +1928,8 @@ def test_a_handler_with_code_callers_still_reaches_its_framework_tests(tmp_path)
         "tests/test_cli.py": "from proj.cli import main\n\n\ndef test_c():\n    main()\n",
         "tests/test_api.py": "from proj.views import signup\n\n\ndef test_a():\n    signup(1)\n",
         "tests/test_m1.py": "from proj.m1 import f1\n\n\ndef test_m():\n    f1('A')\n",
-        "tests/test_apart.py": "def test_a():\n    assert 1\n",
+        "other.py": "def f():\n    return 1\n",
+        "tests/test_apart.py": "import other\n\n\ndef test_x():\n    other.f()\n",
     }
     assert _affected_in_checkout(tmp_path, files, "proj/tasks.py", 6) == {
         "tests/test_cli.py",
@@ -1939,7 +1947,8 @@ def test_value_uses_through_an_import_alias_are_followed(tmp_path):
             "    return list(map(norm, xs))\n"
         ),
         "tests/test_svc.py": "from app.svc import clean\n\n\ndef test_c():\n    assert clean([' a'])\n",
-        "tests/test_other.py": "def test_x():\n    pass\n",
+        "other.py": "def f():\n    return 1\n",
+        "tests/test_other.py": "import other\n\n\ndef test_x():\n    other.f()\n",
     }
     assert _affected_in_checkout(tmp_path, files, "app/util.py", 2) == {"tests/test_svc.py"}
 
@@ -1960,7 +1969,8 @@ def test_a_registrar_imported_under_an_alias_or_through_a_barrel_still_registers
             "def get_app():\n    app = FastAPI()\n    app.include_router(items_router)\n    return app\n"
         ),
         "tests/test_api.py": test,
-        "tests/test_other.py": "def test_x():\n    pass\n",
+        "other.py": "def f():\n    return 1\n",
+        "tests/test_other.py": "import other\n\n\ndef test_x():\n    other.f()\n",
     }
     assert _affected_in_checkout(tmp_path / "a", alias, "app/items.py", 8) == {"tests/test_api.py"}
     barrel = dict(alias)
@@ -1984,7 +1994,8 @@ def test_readers_of_a_module_level_value_reach_their_callers_through_a_package(t
             "from .loader import load\n\nCONFIG = load()\n\n\ndef port():\n    return CONFIG['port']\n"
         ),
         "tests/test_p.py": "from pkg import port\n\n\ndef test_p():\n    assert port()\n",
-        "tests/test_other.py": "def test_x():\n    pass\n",
+        "other.py": "def f():\n    return 1\n",
+        "tests/test_other.py": "import other\n\n\ndef test_x():\n    other.f()\n",
     }
     assert _affected_in_checkout(tmp_path, files, "pkg/loader.py", 2) == {"tests/test_p.py"}
 
@@ -2001,6 +2012,7 @@ def test_a_go_package_var_built_by_the_edited_function_reaches_its_readers_tests
             'package server\n\nimport "testing"\n\nfunc TestGet(t *testing.T) {\n'
             "\tif Get() != 1 {\n\t\tt.Fatal()\n\t}\n}\n"
         ),
+        "other/o.go": "package other\n",
         "other/o_test.go": 'package other\n\nimport "testing"\n\nfunc TestO(t *testing.T) {}\n',
     }
     assert _affected_in_checkout(tmp_path, files, "server/client.go", 6) == {

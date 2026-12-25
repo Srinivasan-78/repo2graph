@@ -44,14 +44,14 @@ def test_jobs(base: str, changed: list[str], release: bool = False) -> list[dict
     ]
 
 
-def git(*args: str) -> str:
-    return subprocess.run(["git", *args], check=True, capture_output=True, encoding="utf-8").stdout
+def git(*args: str) -> bytes:
+    return subprocess.run(["git", *args], check=True, capture_output=True).stdout
 
 
 def changed_files() -> list[str]:
     """The files that differ from the checkout's first parent: for a pull request, whose
     checkout is its merge commit, from the base. Both names of a moved one."""
-    out = git("diff", "--name-only", "--no-renames", "-z", "HEAD^1", "HEAD")
+    out = git("diff", "--name-only", "--no-renames", "-z", "HEAD^1", "HEAD").decode()
     return [name for name in out.split("\0") if name]
 
 
@@ -61,14 +61,21 @@ def is_release(changed: list[str]) -> bool:
         return False
     try:
         files = {
-            path: [git("show", f"{commit}:{path}") for commit in ("HEAD^1", "HEAD")]
+            path: [git("show", f"{commit}:{path}").split(b"\n") for commit in ("HEAD^1", "HEAD")]
             for path in changed
             if not DOCS.fullmatch(path)
         }
-    except (subprocess.CalledProcessError, UnicodeDecodeError):
-        return False  # added, deleted or no text
-    old, new = (tomllib.loads(text)["project"]["version"] for text in files["pyproject.toml"])
-    return old != new and all(a.replace(old, new) == b for a, b in files.values())
+    except subprocess.CalledProcessError:
+        return False  # added or deleted
+    old, new = (
+        tomllib.loads(b"\n".join(lines).decode())["project"]["version"].encode()
+        for lines in files["pyproject.toml"]
+    )
+    # By line: uv.lock may hold a dependency at the old version, which stays.
+    return old != new and all(
+        len(a) == len(b) and all(y in (x, x.replace(old, new)) for x, y in zip(a, b, strict=True))
+        for a, b in files.values()
+    )
 
 
 if __name__ == "__main__":

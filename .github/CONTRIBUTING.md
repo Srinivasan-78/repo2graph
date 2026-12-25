@@ -1026,7 +1026,7 @@ therefore publishes nothing.** There is one route, and it is the one below.
      `v<version>`. The bump changes only the version, so CI tests it on one Linux machine, not on
      all systems (`.github/scripts/test_jobs.py`). The code itself must have passed them all: the
      workflow stops at the start if `CI gate` is not green on `main`. If a check of the pull
-     request fails, it stops at once, says which, and turns auto-merge off. Fix it and run it again.
+     request fails, it stops at once and says which, and nothing is merged. Fix it and run it again.
    - Builds wheels/sdist and publishes to PyPI via Trusted Publishing.
    - Waits for PyPI CDN and publishes `server.json` to the MCP Registry.
    - Creates the GitHub Release with changelog notes and advances the floating `vN` tag.

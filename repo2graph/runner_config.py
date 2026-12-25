@@ -123,7 +123,6 @@ def spawn_links(index: Any, walk: _TestWalk, root: Any) -> None:
         if _looks_like_code(f) and (walk._test_like(f) or _TEST_SUPPORT_RE.search(f))
     }
     starting = {f for f in test_side if _starts_program(root, f)}
-    walk.starts_unknown |= starting
     for test in sorted(test_side):
         if not (
             walk._test_like(test) and (test in starting or imports.get(test, set()) & starting)
@@ -151,8 +150,6 @@ def spawn_links(index: Any, walk: _TestWalk, root: Any) -> None:
                         _resolve(v, here, files, True) for v in _LOCAL_IMPORT_RE.findall(source)
                     )
                     targets |= {f for f in found if f}
-        if targets:
-            walk.starts_unknown.discard(test)
         for dst in sorted(targets - {test}):
             edge = {"type": "IMPORTS", "src": f"file:{test}", "dst": f"file:{dst}"}
             walk.reverse_edges[edge["dst"]].append(edge)

@@ -2004,6 +2004,8 @@ def _go_value_names(walk: _TestWalk, names: set[str]) -> set[str]:
     return out
 
 
+#: C code, or another package, runs the function: `//export onData`, `//go:linkname f`.
+_GO_EXPORT_RE = re.compile(r"(?m)^//(?:export|go:linkname)[ \t]+(\w+)")
 _GO_FUNC_NAME_RE = re.compile(r"(?m)^func\s*(?:\([^)\n]*\)\s*)?\w+")
 _GO_USE_RE = re.compile(r"(\.[ \t]*)?\b([A-Za-z_]\w*)\b(?=([ \t]*[(\[])?)")
 
@@ -2021,13 +2023,16 @@ def _go_named(walk: _TestWalk, path: str) -> tuple[set[str], set[str]]:
         for e in walk.reverse_edges.get(f"file:{p}", ())
         if e.get("type") == "IMPORTS"
     }
+    if not any(posixpath.basename(p) == "go.mod" for p in walk.by_path):
+        users = {p for p in walk.by_path if p.endswith(".go")} - own  # imports are guesses
     named, held = walk.go_named[folder] = set(), set()
     for f in own | users:
         source = _source(walk.root, f)
+        named.update(_GO_EXPORT_RE.findall(source or ""))
         texts = [str(c.get("text") or "") for c in walk.by_path.get(f, ())]
         code = _without_comments("go", "\n".join(texts) if source is None else source)
         for dot, name, call in _GO_USE_RE.findall(_GO_FUNC_NAME_RE.sub("func", code)):
-            if f in users or not dot:
+            if f in users or not dot or f.endswith("_test.go"):  # `package x_test` says `x.F`
                 named.add(name)
                 if not call:
                     held.add(name)
@@ -4208,10 +4213,9 @@ class _TestWalk:
         }
         self.pytest_relaxed = False  # set by `find_affected_tests`
         # For `Loaders`: the files a runner's configuration loads for every test, the documents
-        # it runs as doc tests, and the test code that starts a program nothing here names.
+        # it runs as doc tests.
         self.config_loaded: dict[str, set[str] | None] = {}
         self.docs: set[str] = set()
-        self.starts_unknown: set[str] = set()
         self.has_public_defs = {
             str(n.get("path") or "").replace("\\", "/")
             for n in index.nodes.values()
@@ -5735,11 +5739,13 @@ _PY_DEF_RE = re.compile(r"\bdef (\w+)\(([^)]*)\)")
 
 def _fixture_users(walk: _TestWalk, conftests: Iterable[str]) -> set[str]:
     """The test files a reached fixture may serve: those that say its name or that of one built
-    on it, and every one below the conftest for a hook or an `autouse` fixture."""
+    on it, that ask for one by a computed name, and every one below the conftest for a hook or
+    an `autouse` fixture."""
     texts = {
-        p: _source(walk.root, p) or ""
+        p: text
         for p in walk.by_path
-        if p.endswith(".py") and walk._test_like(p)
+        if p.endswith(".py")
+        and (((text := _source(walk.root, p) or "") and "fixture" in text) or walk._test_like(p))
     }
     said = {p: frozenset(_WORD_RE.findall(text)) for p, text in texts.items()}
     names = {walk._name(n) for n in walk.visited if walk._path_of(n) in conftests}
@@ -5754,7 +5760,9 @@ def _fixture_users(walk: _TestWalk, conftests: Iterable[str]) -> set[str]:
     everywhere = {
         p.removesuffix("conftest.py") if p.endswith("conftest.py") else ""
         for p, words in said.items()
-        if (hook and p in conftests) or ("autouse" in words and names & words)
+        if (hook and p in conftests)
+        or ("autouse" in words and names & words)
+        or ("getfixturevalue" in words and p.endswith("conftest.py"))
     }
     if names & {*_WORD_RE.findall(str(pytest_options(walk.root).get("usefixtures", "")))}:
         everywhere.add("")
@@ -5763,7 +5771,7 @@ def _fixture_users(walk: _TestWalk, conftests: Iterable[str]) -> set[str]:
         for p, words in said.items()
         if p not in conftests
         and not p.endswith("conftest.py")
-        and (names & words or p.startswith(tuple(everywhere)))
+        and (names & words or "getfixturevalue" in words or p.startswith(tuple(everywhere)))
     }
 
 

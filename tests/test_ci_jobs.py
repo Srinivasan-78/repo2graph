@@ -74,6 +74,7 @@ def test_only_documentation_runs_one_job():
         ("pull_request", "main", {"CHANGELOG.md": "# 5.4.0\n"}, 1),
         ("pull_request", "main", {"pkg/__init__.py": '__version__ = "5.4.0"\nx = 1\n'}, 16),
         ("pull_request", "main", {"pkg/new.py": "x = 1\n"}, 16),
+        ("pull_request", "main", {"pkg/__init__.py": '__version__ = "5.4.0"\r\n'}, 16),
         ("pull_request", "main", {"pyproject.toml": '[project]\nversion = "5.3.0"\nx = 1\n'}, 16),
     ],
 )
@@ -84,15 +85,17 @@ def test_a_commit_that_changes_only_the_version_runs_one_job(tmp_path, event, ba
     def commit(files):
         for name, text in files.items():
             (tmp_path / name).parent.mkdir(exist_ok=True)
-            (tmp_path / name).write_text(text, encoding="utf-8")
+            (tmp_path / name).write_bytes(text.encode())
         for args in (["add", "-A"], ["commit", "-qm", "x"]):
             subprocess.run(["git", *who, *args], cwd=tmp_path, check=True)
 
     who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+    who += ["-c", "core.autocrlf=false"]
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     bumped = {
         "pyproject.toml": '[project]\nversion = "{}"\n',
         "pkg/__init__.py": '__version__ = "{}"\n',
+        "uv.lock": 'name = "attrs"\nversion = "25.3.0"\nname = "pkg"\nversion = "{}"\n',
     }
     commit({name: text.format("5.3.0") for name, text in bumped.items()})
     commit({name: text.format("5.4.0") for name, text in bumped.items()} | change)
@@ -127,7 +130,8 @@ sleep() { SECONDS=$((SECONDS + $1)); }
 gh() {
   echo "gh $*" >> "$LOG"
   case "$*" in
-    "pr list"*) echo https://example.invalid/pull/1 ;;
+    "pr list"*) local call="$*"; jq -r "${call##* -q }" <<< "$PRS" ;;
+    "pr create"*) echo https://example.invalid/pull/2 ;;
     "pr view"*) echo "$PR" ;;
     *"--json name,bucket"*) echo "$FAILED" ;;
     *"/sha-of-HEAD^{commit}/"*) printf "$HEAD_GATE" ;;
@@ -151,6 +155,7 @@ def run_release_step(tmp_path, name, **answers):
     env = {
         "SAME_FILES": "yes",
         "PR": "",
+        "PRS": '[{"url": "https://example.invalid/pull/1", "isCrossRepository": false}]',
         "FAILED": "",
         "HEAD_GATE": "",
         "MERGED_GATE": "",
@@ -204,8 +209,18 @@ def test_a_release_that_cannot_merge_stops_with_a_reason(tmp_path, pr, failed, m
     assert code == 1 and message in out
     asked = calls.count("gh pr view")
     assert asked == 1 if failed or "BEHIND" in pr else 100 < asked <= 160
-    assert "--disable-auto" in calls  # or a later green check merges the bump, with no tag
-    assert "refs/tags" not in calls
+    # Nor may auto-merge do it, when a check passes after this run has ended.
+    assert "refs/tags" not in calls and "gh pr merge" not in calls
+
+
+@needs_bash
+@pytest.mark.parametrize("fork, merged", [("false", 1), ("true", 2)])
+def test_a_release_never_merges_a_fork_with_a_branch_of_that_name(tmp_path, fork, merged):
+    prs = f'[{{"url": "https://example.invalid/pull/1", "isCrossRepository": {fork}}}]'
+    name = "Prepare release version and tag"
+    code, out, calls, _ = run_release_step(tmp_path, name, PR="OPEN UNSTABLE", PRS=prs)
+    assert code == 0, out
+    assert re.findall(r"gh pr merge \S+/(\d)", calls) == [str(merged)]
 
 
 @needs_bash
@@ -215,7 +230,8 @@ def test_a_release_that_cannot_merge_stops_with_a_reason(tmp_path, pr, failed, m
         ({"HEAD_GATE": "success"}, 0),
         ({"HEAD_GATE": "in_progress", "MERGED_GATE": "success"}, 0),
         ({"HEAD_GATE": "in_progress", "MERGED_GATE": "success", "SAME_FILES": "no"}, 1),
-        ({"HEAD_GATE": "failure", "MERGED_GATE": "failure\\nsuccess"}, 1),
+        ({"HEAD_GATE": "failure", "MERGED_GATE": "success"}, 1),
+        ({"MERGED_GATE": "failure\\nsuccess"}, 1),
         ({}, 1),
     ],
 )
