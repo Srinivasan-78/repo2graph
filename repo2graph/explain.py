@@ -16,6 +16,7 @@ from .query import (
     ALL_EDGE_DIRS,
     RETRIEVE_BUDGET_CHARS,
     Index,
+    _secret_filter,
     strip_question_frame,
     tokenize,
 )
@@ -140,10 +141,8 @@ def explain_retrieval(
 ) -> dict[str, Any]:
     """Trace query tokenization, seed ranking, graph expansion, and final chunk selection.
 
-    Every step must reproduce `Index.retrieve`'s, whose chunks it explains: the
-    seed loop stops on `budget_chars` (measured on the served, redacted text) as
-    well as on `k`, seeds stay in score order (a reordered frontier is a
-    different walk), and expansion passes `ALL_EDGE_DIRS`.
+    The seeds and chunks are the ones `Index.retrieve` returns, and expansion
+    passes `ALL_EDGE_DIRS` as it does.
 
     `exclude_secrets` defaults to True, as at query time, so the trace never
     names a secret-looking path the answer would not show.
@@ -151,44 +150,19 @@ def explain_retrieval(
     idx = Index(outdir)
     # The terms score() ranks by: the question's frame ("where is") is not one.
     query_terms = tokenize(strip_question_frame(query))
-
-    def _secret_path(path: str) -> bool:
-        return exclude_secrets and idx._is_secret_path(
-            path, extra_keywords=extra_secret_keywords, extra_dirs=extra_secret_dirs
-        )
+    secret = _secret_filter(exclude_secrets, extra_secret_keywords, extra_secret_dirs)
 
     hidden = 0
-    scored = idx.score(query)
-    seed_chunks = scored[: k * 3]
-
     seeds_info = []
-    seen_seed_nodes: set[str] = set()
-    primary_seeds: list[str] = []
-    used = 0
-    seeding = True
-    for rank, (score, chunk_idx) in enumerate(seed_chunks, 1):
+    for rank, (score, chunk_idx) in enumerate(idx.score(query)[: k * 3], 1):
         c = idx.chunks[chunk_idx]
         nid = c["node_id"]
-        if _secret_path(c.get("path") or (idx.store.node(nid) or {}).get("path") or ""):
+        if secret and secret(c.get("path") or (idx.store.node(nid) or {}).get("path") or ""):
             hidden += 1
             continue
         text = (c.get("text") or "").lower()
         qual = (c.get("qualname") or "").lower()
         matched = [t for t in query_terms if t in text or t in qual]
-        # retrieve() measures the served text, which redaction can lengthen.
-        chunk_len = len((idx._served(c) if exclude_secrets else c).get("text") or "")
-        is_primary = False
-        if seeding and nid not in seen_seed_nodes:
-            if primary_seeds and used + chunk_len > budget_chars:
-                seeding = False
-            else:
-                is_primary = True
-                seen_seed_nodes.add(nid)
-                primary_seeds.append(nid)
-                used += chunk_len
-                if len(primary_seeds) >= k or used >= budget_chars:
-                    seeding = False
-
         seeds_info.append(
             {
                 "rank": rank,
@@ -198,31 +172,7 @@ def explain_retrieval(
                 "node_name": c.get("name"),
                 "qualname": c.get("qualname"),
                 "matched_terms": sorted(set(matched)),
-                "selected_as_seed": is_primary,
-            }
-        )
-
-    expansion_order = idx.expand(
-        primary_seeds,
-        hops=hops,
-        min_confidence=0.0 if min_confidence is None else min_confidence,
-        edge_dirs=ALL_EDGE_DIRS,
-    )
-
-    expansion_steps = []
-    for dst, etype, direction, src in expansion_order:
-        dst_node = idx.store.node(dst) or {}
-        if _secret_path(dst_node.get("path") or ""):
-            hidden += 1
-            continue
-        expansion_steps.append(
-            {
-                "from_node": src,
-                "to_node": dst,
-                "edge_type": etype,
-                "direction": direction,
-                "destination_name": dst_node.get("name", dst),
-                "destination_kind": dst_node.get("kind"),
+                "selected_as_seed": False,
             }
         )
 
@@ -236,6 +186,38 @@ def explain_retrieval(
         extra_secret_keywords=extra_secret_keywords,
         extra_secret_dirs=extra_secret_dirs,
     )
+    primary_seeds = [c["node_id"] for c in retrieved_chunks if c["why"] == "lexical"]
+    if budget_chars <= 0:  # the trace shows one seed here, though retrieve() takes them all
+        del primary_seeds[1:]
+    seen_seed_nodes = set(primary_seeds)
+    unmarked = set(primary_seeds)
+    for s in seeds_info:  # a seed is its node's first listed chunk
+        s["selected_as_seed"] = s["node_id"] in unmarked
+        unmarked.discard(s["node_id"])
+
+    expansion_order = idx.expand(
+        primary_seeds,
+        hops=hops,
+        min_confidence=0.0 if min_confidence is None else min_confidence,
+        edge_dirs=ALL_EDGE_DIRS,
+    )
+
+    expansion_steps = []
+    for dst, etype, direction, src in expansion_order:
+        dst_node = idx.store.node(dst) or {}
+        if secret and secret(dst_node.get("path") or ""):
+            hidden += 1
+            continue
+        expansion_steps.append(
+            {
+                "from_node": src,
+                "to_node": dst,
+                "edge_type": etype,
+                "direction": direction,
+                "destination_name": dst_node.get("name", dst),
+                "destination_kind": dst_node.get("kind"),
+            }
+        )
 
     final_chunks = []
     for rank, c in enumerate(retrieved_chunks, 1):
