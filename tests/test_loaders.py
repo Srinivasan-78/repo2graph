@@ -2,11 +2,12 @@
 load the code it is in. One case per way a test loads a file without an import of it."""
 
 import json
+from types import SimpleNamespace
 
 import pytest
 from test_cr13_affected import _affected
 
-from repo2graph.graphdiff import find_affected_tests
+from repo2graph.graphdiff import _TestWalk, find_affected_tests
 from repo2graph.query import Index
 
 FAR = "tests/test_far.py"
@@ -86,17 +87,52 @@ def test_a_test_that_cannot_load_the_edit_leaves_the_answer_complete(tmp_path):
             + "from selenium import webdriver\n\n\ndef test_far():\n    webdriver.Firefox()\n"
         },
         {FAR: "import requests\n\n\ndef test_far(url):\n    requests.get(url)\n"},
+        {FAR: UTIL + "\n\ndef test_far(util, name):\n    util.resolve_name(name)\n"},
     ],
     ids="package-init helper conftest computed run-module patched-by-name subprocess "
     "dotted-name django pytest-option pytest-option-computed pytest-plugin half-literal renamed-loader "
     "file-loader relative-name loader-in-another-folder star-import program-in-code browser "
-    "loads-nothing".split(),
+    "loads-nothing resolve-name".split(),
 )
 def test_a_test_that_may_load_the_edit_keeps_the_warning(tmp_path, extra):
     res = _py(tmp_path, extra)
     assert res["truncated"] or FAR in res["affected_tests"], res
     if FAR not in res["affected_tests"]:
         assert "implicitly" in res["incomplete_reason"]
+
+
+def test_a_limit_on_a_set_up_file_grows_with_each_configuration():
+    walk = SimpleNamespace(config_loaded={})
+    for only, together in (({"a"}, {"a"}), ({"b"}, {"a", "b"}), (None, None), ({"a"}, None)):
+        _TestWalk.loaded_by_config(walk, "setup.js", only)
+        assert walk.config_loaded == {"setup.js": together}
+
+
+def test_a_document_run_as_a_test_may_load_the_edit(tmp_path):
+    files = {  # the plug-in gives every test some code of the repository
+        "pytest.ini": "[pytest]\naddopts = -p lib.plug --doctest-glob=*.md\n",
+        "lib/plug.py": "import lib.other\n",
+        "lib/other.py": "",
+        "lib/util.py": "from . import name\n\n\ndef twice(x):\n    return x * 2\n",
+        "docs/use.md": ">>> import lib.util\n>>> lib.util.twice(1)\n2\n",
+    }
+    assert "docs/use.md" in _py(tmp_path, files)["affected_tests"]
+
+
+@pytest.mark.parametrize(
+    ("edit", "far"),
+    [
+        ("lib/name.py", {"test/far.test.js": "require('../dist/x').go();\n"}),
+        (
+            "lib/fmt.js",
+            {"x/x_test.go": 'package x\n\nimport "example.com/y"\n\nvar _ = y.Get()\n'},
+        ),
+    ],
+    ids=("python", "javascript"),
+)
+def test_an_import_nothing_binds_is_not_of_another_language(tmp_path, edit, far):
+    files = {"lib/name.py": "def f():\n    return 1\n", "lib/fmt.js": JS["lib/fmt.js"], **far}
+    assert _affected(tmp_path, files, edit, "return 1", "return 2")["affected_tests"] == []
 
 
 def test_a_module_whose_doc_test_imports_the_edit_is_selected(tmp_path):
@@ -152,8 +188,13 @@ def test_a_js_test_that_cannot_load_the_edit_leaves_the_answer_complete(tmp_path
         {JS_FAR: "const m = require('shout');\nit('far', () => { m.go(); });\n"},
         {JS_FAR: "import m from '@/lib/missing';\nit('far', () => { m.go(); });\n"},
         {
+            "package.json": '{"devDependencies": {"proxyquire": "2"}}',
             JS_FAR: JS_UTIL
-            + "const p = require('proxyquire');\nit('far', () => { p('../lib/reg', {}); });\n"
+            + "const p = require('proxyquire');\nit('far', () => { p('../lib/reg', {}); });\n",
+        },
+        {
+            "package.json": '{"name": "shout", "dependencies": {"shout": "link:."}}',
+            JS_FAR: JS_UTIL + "const m = require('shout');\nit('far', () => { m.go(); });\n",
         },
         {JS_FAR: "it('far', () => { window.shout.go(); });\n"},
         {
@@ -194,7 +235,7 @@ def test_a_js_test_that_cannot_load_the_edit_leaves_the_answer_complete(tmp_path
             ),
         },
     ],
-    ids="helper computed build-output own-name alias proxyquire page subprocess mocharc mocharc-computed "
+    ids="helper computed build-output own-name alias proxyquire own-name-declared page subprocess mocharc mocharc-computed "
     "half-literal loader-in-another-folder own-location plain-alias path-from-the-root browser "
     "loads-nothing auto-import harness two-programs".split(),
 )
@@ -319,8 +360,15 @@ def test_go_interface_method_selects_only_the_tests_of_code_that_loads_it(
             },
             True,
         ),
+        (
+            {
+                "app.py": "import shadow\n\n\ndef two():\n    return 2\n",
+                "tests/test_app.py": "from app import two\n\n\ndef test_a():\n    assert two()\n",
+            },
+            False,
+        ),
     ],
-    ids="cannot-load loads loads-and-hides".split(),
+    ids="cannot-load loads loads-and-hides loaded-by-another-test".split(),
 )
 def test_a_call_taken_for_a_builtin_is_a_doubt_only_where_it_can_be_ours(tmp_path, extra, flagged):
     files = {"shadow.py": "def len(x):\n    return 42\n"}
@@ -341,13 +389,16 @@ def test_a_call_taken_for_a_builtin_is_a_doubt_only_where_it_can_be_ours(tmp_pat
         ("def test_far():\n    assert 1\n", "", False),
         ("def test_far(request):\n    request.getfixturevalue('conn')\n", "", True),
         ("def test_far(request):\n    request.getfixturevalue('named')\n", '(name="named")', True),
+        ("def test_far(named):\n    assert named\n", '(name="named")', True),
         ("def test_far():\n    assert 1\n", "(autouse=True)", True),
+        ("def test_far(session):\n    assert session\n", "", True),
         ("def test_far(request):\n    request.getfixturevalue('session')\n", "", True),
         ("def test_far(request, n):\n    request.getfixturevalue(n)\n", "", True),
         ("def test_far(from_plugin):\n    assert from_plugin\n", "", True),
         ("def test_far(any_conn):\n    assert any_conn\n", "", True),
     ],
-    ids="apart by-name renamed autouse built-on-it computed plugin asked-for-in-conftest".split(),
+    ids="apart by-name renamed renamed-argument autouse argument-built-on-it built-on-it computed "
+    "plugin asked-for-in-conftest".split(),
 )
 def test_a_fixture_is_a_doubt_only_for_tests_that_may_receive_it(tmp_path, far, conftest, flagged):
     files = {
@@ -466,7 +517,9 @@ def test_a_go_function_only_an_external_test_package_passes_on(tmp_path, module)
             "func TestA(t *testing.T) {\n\trun(x.Get)\n}\n"
         ),
     }
+    files["far/far.go"] = "package far\n"
+    files["far/far_test.go"] = files["a_test.go"].replace("x_test", "far", 1)
     if module:
         files["go.mod"] = f"module {module}\n"
     res = _affected(tmp_path, files, "a.go", "return 1", "return 2")
-    assert res["affected_tests"] == ["a_test.go"]
+    assert res["affected_tests"] == ["a_test.go", "far/far_test.go"]

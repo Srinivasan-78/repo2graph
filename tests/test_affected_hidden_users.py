@@ -8,7 +8,10 @@ FMT = "function up(t) {\n  return 1;\n}\nmodule.exports = { up };\n"
 NEAR = "const { up } = require('../lib/fmt');\nit('near', () => up('x'));\n"
 TABLE = "export const handlers = {\n  %s\n};\n"
 GO_NEAR = 'package a\n\nimport "testing"\n\nfunc TestA(t *testing.T) {\n\t_ = %s\n}\n'
-GO_FAR = 'package c\n\nimport (\n\t"testing"\n\n\t"x/b"\n)\n\nfunc TestC(t *testing.T) {\n\t_ = b.Run()\n}\n'
+GO_FAR = {
+    "c/c.go": 'package c\n\nimport "x/b"\n\nfunc Run() int {\n\treturn b.Run()\n}\n',
+    "c/c_test.go": 'package c\n\nimport "testing"\n\nfunc TestC(t *testing.T) {\n\t_ = Run()\n}\n',
+}
 GO_USER = 'package b\n\nimport "x/a"\n\nfunc Run() int {\n\treturn call(%s)\n}\n'
 OTHER = "tests/test_other.py"
 
@@ -32,6 +35,15 @@ def test_a_js_test_no_import_edge_leads_to_is_selected(tmp_path, files):
     base = {"package.json": '{"scripts": {"test": "mocha"}}', "lib/fmt.js": FMT}
     res = _affected(tmp_path, base | {"test/near.test.js": NEAR} | files, "lib/fmt.js", "1", "2")
     assert {far, "test/near.test.js"} <= {*res["affected_tests"]}, res
+
+
+def test_the_only_test_may_be_called_test_js(tmp_path):
+    files = {
+        "package.json": '{"name": "x", "scripts": {"test": "ava"}}',
+        "index.js": "module.exports = () => 1;\n",
+        "test.js": "const f = require('.');\nit('t', () => { f(); });\n",
+    }
+    assert _affected(tmp_path, files, "index.js", "1", "2")["affected_tests"] == ["test.js"]
 
 
 def test_a_tool_named_like_a_test_is_no_test(tmp_path):
@@ -98,7 +110,7 @@ def test_a_go_use_that_is_no_call_reaches_its_tests(tmp_path, code, near, user):
         "a/a.go": code,
         "a/a_test.go": GO_NEAR % near,
         "b/b.go": user,
-        "c/c_test.go": GO_FAR,
+        **GO_FAR,
     }
     if "Run" not in user:
         files["b/run.go"] = "package b\n\nfunc Run() int {\n\treturn limit\n}\n"
@@ -106,23 +118,63 @@ def test_a_go_use_that_is_no_call_reaches_its_tests(tmp_path, code, near, user):
     assert res["affected_tests"] == ["a/a_test.go", "c/c_test.go"], res
 
 
+GO_OWN = {
+    "generic-value-in-its-own-file": {
+        "a/a.go": (
+            "package a\n\nfunc show[T any](v T) int {\n\treturn 1\n}\n\n"
+            "func apply(f func(int) int) int {\n\treturn f(5)\n}\n\n"
+            "func Run() int {\n\treturn apply(show[int])\n}\n"
+        ),
+        "a/a_test.go": GO_NEAR % "show(5)",
+        "b/b.go": 'package b\n\nimport "x/a"\n\nfunc Run() int {\n\treturn a.Run()\n}\n',
+    },
+    "marshaler-of-a-field": {
+        "a/a.go": METHOD.replace("*T", "T") % "MarshalJSON",
+        "a/a_test.go": GO_NEAR % "T{}.MarshalJSON()",
+        "b/b.go": (
+            'package b\n\nimport "x/a"\n\ntype Order struct {\n\tTotal a.T\n}\n\n'
+            "func Run() int {\n\treturn json.Marshal(Order{})\n}\n"
+        ),
+    },
+    "constant-in-a-struct": {
+        "a/a.go": "package a\n\nconst Size = 1\n",
+        "a/a_test.go": GO_NEAR % "Size",
+        "b/client.go": (
+            'package b\n\nimport "x/a"\n\ntype Client struct{ n int }\n\n'
+            "var client = &Client{n: a.Size}\n"
+        ),
+        "b/run.go": "package b\n\nfunc Run() int {\n\treturn client.n\n}\n",
+        "b/run_test.go": GO_NEAR.replace("package a", "package b") % "Run()",
+    },
+}
+
+
+@pytest.mark.parametrize("files", GO_OWN.values(), ids=GO_OWN)
+def test_a_go_use_beside_a_direct_test_of_the_code(tmp_path, files):
+    files = {"go.mod": "module x\n", **files, **GO_FAR}
+    res = _affected(tmp_path, files, "a/a.go", "1", "2")
+    assert res["affected_tests"] == sorted(f for f in files if f.endswith("_test.go")), res
+
+
 def test_a_go_interface_call_may_run_an_implementation_of_another_package(tmp_path):
     impl = "package %s\n\ntype %s struct{}\n\nfunc (x %s) Area() int {\n\treturn %d\n}\n"
     files = {
         "go.mod": "module x\n",
         "a/a.go": impl % ("a", "Far", "Far", 1),
+        "a/a_test.go": GO_NEAR % "Far{}.Area()",
         "b/near.go": impl % ("b", "Near", "Near", 5),
         "b/b.go": (
             "package b\n\ntype Shape interface{ Area() int }\n\n"
             "func Sum(s Shape) int {\n\treturn s.Area()\n}\n"
         ),
-        "c/c_test.go": (
-            'package c\n\nimport (\n\t"testing"\n\n\t"x/a"\n\t"x/b"\n)\n\n'
-            "func TestC(t *testing.T) {\n\t_ = b.Sum(a.Far{})\n}\n"
+        "c/c.go": (
+            'package c\n\nimport (\n\t"x/a"\n\t"x/b"\n)\n\n'
+            "func Run() int {\n\treturn b.Sum(a.Far{})\n}\n"
         ),
+        "c/c_test.go": GO_FAR["c/c_test.go"],
     }
     res = _affected(tmp_path, files, "a/a.go", "return 1", "return 2")
-    assert res["affected_tests"] == ["c/c_test.go"]
+    assert res["affected_tests"] == ["a/a_test.go", "c/c_test.go"]
 
 
 def test_test_main_runs_for_its_whole_package(tmp_path):
@@ -211,6 +263,15 @@ PY = {
         "self.n = 1",
         MAKE,
     ),
+    "named-in-a-string-with-a-colon": (
+        VALUE,
+        "return 3",
+        {
+            "app/conf.py": "BUILDER = 'app.x:build'\n",
+            "app/use.py": "from app import conf\n\n\ndef use():\n    return load(conf.BUILDER)\n",
+            "tests/test_far.py": "from app.use import use\n\n\ndef test_far():\n    assert use()\n",
+        },
+    ),
     "named-in-a-string": (
         VALUE,
         "return 3",
@@ -236,3 +297,48 @@ def test_a_python_use_that_is_no_call_reaches_its_tests(tmp_path, code, line, fi
     edited = line.replace("1", "2").replace("3", "4")
     res = _affected(tmp_path, files, "app/x.py", line, edited)
     assert res["affected_tests"] == ["tests/test_far.py"], res
+
+
+def test_a_registered_class_that_code_builds_has_no_hidden_user(tmp_path):
+    files = {
+        "app/__init__.py": "",
+        "app/base.py": REGISTRY,
+        "app/x.py": (
+            "from app.base import Base\n\n\nclass One(Base)"
+            + INIT
+            + "\n\ndef two():\n    return 2\n"
+        ),
+        "app/use.py": "from app.x import One\n\n\ndef use():\n    return One()\n",
+        "app/kind.py": "from app.x import two\n\n\ndef kind():\n    return two()\n",
+        "tests/test_use.py": "from app.use import use\n\n\ndef test_use():\n    assert use()\n",
+        "tests/test_kind.py": "from app.kind import kind\n\n\ndef test_kind():\n    assert kind()\n",
+    }
+    res = _affected(tmp_path, files, "app/x.py", "self.n = 1", "self.n = 2")
+    assert res["affected_tests"] == ["tests/test_use.py"]
+
+
+def test_a_typed_constant_is_no_member_of_an_object(tmp_path):
+    files = {
+        "package.json": '{"scripts": {"test": "mocha"}}',
+        "lib/fmt.ts": "export const up: Up = (t) => 1;\nexport const two = 2;\n",
+        "lib/go.ts": "import { up } from './fmt';\nexport function go() {\n  return up();\n}\n",
+        "lib/kind.ts": "import { two } from './fmt';\nexport function kind() {\n  return two;\n}\n",
+        "test/go.test.ts": "import { go } from '../lib/go';\nit('go', () => go());\n",
+        "test/kind.test.ts": "import { kind } from '../lib/kind';\nit('is', () => kind());\n",
+    }
+    res = _affected(tmp_path, files, "lib/fmt.ts", "=> 1", "=> 3")
+    assert res["affected_tests"] == ["test/go.test.ts"]
+
+
+def test_a_string_names_a_function_by_its_whole_path(tmp_path):
+    files = {
+        "app/__init__.py": "",
+        "app/x.py": VALUE,
+        "app/conf.py": (
+            "from app.x import MAX\n\nBUILDER = 'other.x.build'\n\n\ndef conf():\n    return MAX\n"
+        ),
+        "tests/test_x.py": "from app.x import build\n\n\ndef test_x():\n    assert build()\n",
+        "tests/test_conf.py": "from app.conf import conf\n\n\ndef test_c():\n    assert conf()\n",
+    }
+    res = _affected(tmp_path, files, "app/x.py", "return 3", "return 4")
+    assert res["affected_tests"] == ["tests/test_x.py"]

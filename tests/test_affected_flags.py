@@ -142,6 +142,17 @@ def test_a_test_that_really_starts_a_program_is_selected(tmp_path, body, flagged
     assert not res["truncated"], res["incomplete_reason"]
 
 
+def test_a_helper_that_starts_the_program_for_no_known_test_is_reported(tmp_path):
+    files = {
+        "app.py": "def helper():\n    return 1\n\n\ndef main():\n    print(helper())\n",
+        "tests/test_app.py": "from app import helper\n\n\ndef test_h():\n    helper()\n",
+        "tests/run_all.py": "import subprocess\n\nsubprocess.run(['app'])\n",
+    }
+    res = _affected(tmp_path, files, "app.py", "return 1", "return 2")
+    assert res["affected_tests"] == ["tests/test_app.py"]
+    assert "tests/run_all.py" in res["incomplete_reason"]
+
+
 # --- "calls were skipped as builtin names": only where the name is that language's builtin
 
 
