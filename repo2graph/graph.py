@@ -1369,70 +1369,6 @@ def _last_segment(name: str) -> str:
     return name.rsplit(".", 1)[-1].rsplit("::", 1)[-1].split("<", 1)[0].split("[", 1)[0].strip()
 
 
-def parse_incremental(
-    files: Iterable[tuple[str, Path]],
-    jobs: int,
-    cache: dict[str, Record],
-    counts: dict[str, int],
-    config: BuildConfig | None = None,
-    hits: dict[str, Record] | None = None,
-) -> list[ReadResult]:
-    """Read every file, but re-parse only the ones whose bytes changed.
-
-    A `ParsedFile` is a pure function of a file's bytes and language, so reuse
-    on a matching sha256 is exact; everything downstream is recomputed by
-    `build()`, keeping an incremental build byte-identical to a full one.
-
-    Args:
-        files: The `(relpath, abspath)` pairs discovery produced, in order.
-        jobs: Parser process count, passed through to `parse_all`.
-        cache: `{relpath: entry}` loaded from a previous build's parse cache.
-        counts: Mutated in place with "cached" and "reparsed" tallies.
-        config: BuildConfig
-        hits: Mutated in place with the cache entries that were used.
-
-    Returns:
-        The same list of `(rel, lang, read)` tuples `parse_all` returns, in
-        discovery order, so the build loop cannot tell the two apart.
-    """
-    file_list = list(files)
-    results: dict[str, ReadResult] = {}
-    order: list[str] = []
-    stale: list[tuple[str, Path]] = []
-
-    for rel, abspath in file_list:
-        order.append(rel)
-        ext = abspath.suffix.lower()
-        lang = EXT_LANG.get(ext)
-        try:
-            raw = _safe_read_bytes(abspath)
-        except OSError:
-            results[rel] = (rel, lang, None)
-            continue
-        lang = refine_lang(lang, ext, raw)[0]
-        digest = hashlib.sha256(raw).hexdigest()
-        entry = cache.get(rel)
-        read = None
-        # The language must match too: a renamed extension keeps the hash.
-        if (
-            isinstance(entry, dict)
-            and entry.get("sha256") == digest
-            and entry.get("lang") == (lang or "")
-        ):
-            read = entry_read(entry)
-        if read is None:
-            stale.append((rel, abspath))
-        else:
-            results[rel] = (rel, lang, read)
-            counts["cached"] = counts.get("cached", 0) + 1
-            if hits is not None and entry is not None:
-                hits[rel] = entry
-    counts["reparsed"] = len(stale)
-    for rel, lang, read in parse_all(stale, jobs, config=config):
-        results[rel] = (rel, lang, read)
-    return [results[rel] for rel in order]
-
-
 def resolve_jobs(jobs: int) -> int:
     """0 means one worker per core, capped so the parent keeps up with results."""
     if jobs > 0:
@@ -1492,8 +1428,35 @@ def silence_worker_io(watch: Any = None) -> None:
             pass
 
 
+def _reused(
+    item: tuple[str, Path, str | None, BuildConfig | None], entry: Record | None
+) -> ReadResult | None:
+    """`item`'s result without a parse: from its cache `entry` when bytes and language are
+    unchanged, or unread when it cannot be opened. None: parse it."""
+    rel, abspath, lang, _ = item
+    try:
+        raw = _safe_read_bytes(abspath)
+    except OSError:
+        return rel, lang, None
+    lang = refine_lang(lang, abspath.suffix.lower(), raw)[0]
+    # The language must match too: a renamed extension keeps the hash.
+    if (
+        not isinstance(entry, dict)
+        or entry.get("sha256") != hashlib.sha256(raw).hexdigest()
+        or entry.get("lang") != (lang or "")
+    ):
+        return None
+    read = entry_read(entry)
+    return None if read is None else (rel, lang, read)
+
+
 def parse_all(
-    files: Iterable[tuple[str, Path]], jobs: int, config: BuildConfig | None = None
+    files: Iterable[tuple[str, Path]],
+    jobs: int,
+    config: BuildConfig | None = None,
+    cache: dict[str, Record] | None = None,
+    hits: dict[str, Record] | None = None,
+    counts: dict[str, int] | None = None,
 ) -> list[ReadResult]:
     """Read and parse every file, in discovery order, across `jobs` processes.
 
@@ -1501,23 +1464,37 @@ def parse_all(
     supervised (parsepool.py, #81): a parse over `config.parse_timeout` or one
     that kills its worker is skipped and counted. A serial build still sends
     files over INPROCESS_MAX_BYTES to a worker, unless `parse_timeout=0`.
+
+    With `cache` (`{relpath: entry}` of a previous build), a file whose sha256 and
+    language still match is not parsed again: a `ParsedFile` is a pure function of
+    those, and `build` recomputes everything downstream. The entries used go into
+    `hits`, and `counts` gets "cached" and "reparsed".
     """
     jobs = resolve_jobs(jobs)
     timeout = PARSE_TIMEOUT_S if config is None else config.parse_timeout
     items = [(rel, abspath, EXT_LANG.get(abspath.suffix.lower()), config) for rel, abspath in files]
-    if jobs > 1 and len(items) >= PARALLEL_MIN_FILES:
-        pooled = list(range(len(items)))
+    results: list[Any] = [None] * len(items)
+    if cache is not None:
+        for i, item in enumerate(items):
+            results[i] = _reused(item, cache.get(item[0]))
+            if results[i] is not None and results[i][2] is not None:
+                if hits is not None:
+                    hits[item[0]] = cache[item[0]]
+                if counts is not None:
+                    counts["cached"] = counts.get("cached", 0) + 1
+    stale = [i for i, found in enumerate(results) if found is None]
+    if counts is not None:
+        counts["reparsed"] = len(stale)
+    if jobs > 1 and len(stale) >= PARALLEL_MIN_FILES:
+        pooled = stale
     elif timeout > 0:
         # The Swift grammar takes cubic time on unclosed nested comments: 2 KB runs
         # for seconds, 16 KB for over an hour, so no Swift file is small enough.
         pooled = [
-            i
-            for i, (_, abspath, lang, _) in enumerate(items)
-            if lang == "swift" or _size(abspath) > INPROCESS_MAX_BYTES
+            i for i in stale if items[i][2] == "swift" or _size(items[i][1]) > INPROCESS_MAX_BYTES
         ]
     else:
         pooled = []  # no budget to enforce: a serial build stays in-process
-    results: list[Any] = [None] * len(items)
     if pooled:
         try:
             outcomes = supervised_map(
@@ -1542,14 +1519,15 @@ def parse_all(
                 f"repo2graph: warning: parse workers unavailable ({type(exc).__name__}); "
                 "parsing in-process, where the per-file parse budget cannot interrupt a parse"
             )
-            results = [None] * len(items)
-    for i, item in enumerate(results):
-        if item is None:
+            for i in pooled:
+                results[i] = None
+    for i in stale:
+        if results[i] is None:
             started = time.thread_time()  # CPU, as the workers count it
             res = _read_and_parse(items[i])
             results[i] = _settle(items[i], (res, time.thread_time() - started), timeout)
     if config is not None and config.parse_policy == "strict":
-        for rel, _lang, read in results:
+        for rel, _lang, read in (results[i] for i in stale):
             if read is not None and read[2] is not None and read[2].parse_skipped:
                 raise ParseError(
                     f"Strict parse policy: {_skip_reason(read[2], timeout)} on '{rel}'"
@@ -6952,11 +6930,9 @@ def build(
     hits: dict[str, Record] = {}
     g.clean_texts = CleanTexts(clean)
 
-    if cache is None:
-        results = parse_all(files, resolve_jobs(jobs), config=config)
-    else:
-        counts: dict[str, int] = {"cached": 0, "reparsed": 0}
-        results = parse_incremental(files, resolve_jobs(jobs), cache, counts, config, hits)
+    counts = {"cached": 0, "reparsed": 0}
+    results = parse_all(files, resolve_jobs(jobs), config, cache, hits, counts)
+    if cache is not None:
         g.incremental = counts
 
     for rel, lang, read in results:
