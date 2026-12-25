@@ -2274,17 +2274,23 @@ def parse_import_details(raw: str, lang: str) -> list[ImportDetail]:
     return details
 
 
-def normalize_source_bytes(source: bytes) -> bytes:
-    """If source has UTF BOM (UTF-16/UTF-32), decode and re-encode to UTF-8 for tree-sitter (W10)."""
-    if source.startswith(
+def decode_bom(data: bytes) -> str | None:
+    """The text of `data` if a UTF byte order mark opens it and it decodes, else None."""
+    if data.startswith(
         (b"\xef\xbb\xbf", b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff", b"\xff\xfe", b"\xfe\xff")
     ):
         for enc in ("utf-8-sig", "utf-16", "utf-32"):
             try:
-                return source.decode(enc).encode("utf-8")
+                return data.decode(enc)
             except (UnicodeDecodeError, LookupError):
                 continue
-    return source
+    return None
+
+
+def normalize_source_bytes(source: bytes) -> bytes:
+    """If source has UTF BOM (UTF-16/UTF-32), decode and re-encode to UTF-8 for tree-sitter (W10)."""
+    text = decode_bom(source)
+    return source if text is None else text.encode("utf-8")
 
 
 # Preprocessor constructs tree-sitter cannot place: a `#if` splitting a Swift type body, a

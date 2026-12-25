@@ -21,6 +21,7 @@ from .parse import (
     EXT_LANG,
     INDEX_MARKER_FORMAT,
     BuildConfig,
+    decode_bom,
 )
 from .security import _is_secret_path, has_unsafe_path_chars
 
@@ -272,19 +273,7 @@ BINARY_DOC_EXTS = (".pdf", ".ai", ".eps", ".psd", ".xcf")
 
 
 def _header_is_binary(header: bytes) -> bool:
-    if not header:
-        return False
-    # Check for UTF BOMs (UTF-8, UTF-16, UTF-32) (W10)
-    if header.startswith(
-        (b"\xef\xbb\xbf", b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff", b"\xff\xfe", b"\xfe\xff")
-    ):
-        for enc in ("utf-8-sig", "utf-16", "utf-32"):
-            try:
-                header.decode(enc)
-                return False  # Decodes as valid text with BOM
-            except (UnicodeDecodeError, LookupError):
-                continue
-    return b"\0" in header
+    return b"\0" in header and decode_bom(header) is None
 
 
 def is_binary(path: Path) -> bool:
