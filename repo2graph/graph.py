@@ -6028,9 +6028,6 @@ class _CallResolver:
             and not self._sealed_in_module(rel, c)
             and not self._free_on_attr(rel, c, sites)
         ]:
-            # Another Go package may implement the interface too.
-            go = self.parsed[rel].lang == "go"
-            tier4 += self._other_homes(rel, callee, sites, tier4, all_cands, pool) if go else []
             # `client.newBuilder()` is no call of a neighbouring class's `newBuilder`.
             return tier4, "same_module", 3, self._jvm_neighbour_guess(rel, tier4, sites, attr_only)
         globals_ = [

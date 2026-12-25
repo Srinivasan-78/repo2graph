@@ -88,11 +88,16 @@ def test_a_test_that_cannot_load_the_edit_leaves_the_answer_complete(tmp_path):
         },
         {FAR: "import requests\n\n\ndef test_far(url):\n    requests.get(url)\n"},
         {FAR: UTIL + "\n\ndef test_far(util, name):\n    util.resolve_name(name)\n"},
+        {FAR: UTIL + "\n\ndef test_far(m):\n    pytest.importorskip('lib.' + m)\n"},
+        {FAR: UTIL + "\n\ndef test_far(m):\n    assert sys.modules['lib.' + m]\n"},
+        {FAR: UTIL + "\n\ndef test_far(m, mocker):\n    mocker.patch(f'lib.{m}.Name')\n"},
+        {FAR: UTIL + "\n\ndef test_far(code):\n    assert eval(code)\n"},
+        {FAR: UTIL + "\n\ndef test_far(port):\n    get(f'http://localhost:{port}/')\n"},
     ],
     ids="package-init helper conftest computed run-module patched-by-name subprocess "
     "dotted-name django pytest-option pytest-option-computed pytest-plugin half-literal renamed-loader "
     "file-loader relative-name loader-in-another-folder star-import program-in-code browser "
-    "loads-nothing resolve-name".split(),
+    "loads-nothing resolve-name importorskip sys-modules patched-computed eval server-port".split(),
 )
 def test_a_test_that_may_load_the_edit_keeps_the_warning(tmp_path, extra):
     res = _py(tmp_path, extra)
@@ -531,3 +536,61 @@ def test_a_go_function_only_an_external_test_package_passes_on(tmp_path, module)
         files["go.mod"] = f"module {module}\n"
     res = _affected(tmp_path, files, "a.go", "return 1", "return 2")
     assert res["affected_tests"] == ["a_test.go", "far/far_test.go"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "import x from 'virtual:pwa-register';",
+        "import x from '$app/environment';",
+        "import x from './logo.svg?url';",
+        "import x from './real?raw';",
+        "import x from './font.woff2';",
+        "import type { x } from './generated/api';",
+    ],
+)
+def test_an_import_of_no_code_does_not_make_a_test_of_every_edit(tmp_path, line):
+    files = {
+        "package.json": '{"scripts": {"test": "vitest run"}, "devDependencies": {"vitest": "1"}}',
+        "lib/fmt.ts": "export function up() {\n  return 1;\n}\n",
+        "other/widget.ts": line + "\nexport function widget() {\n  return 5;\n}\n",
+        "test/fmt.test.ts": "import { up } from '../lib/fmt';\nit('near', () => up());\n",
+        "test/widget.test.ts": "import { widget } from '../other/widget';\nit('w', () => widget());\n",
+    }
+    res = _affected(tmp_path, files, "lib/fmt.ts", "return 1", "return 2")
+    assert res["affected_tests"] == ["test/fmt.test.ts"]
+
+
+def test_a_build_output_is_a_test_of_the_edit_where_loads_cannot_be_told(tmp_path):
+    files = {
+        "package.json": '{"dependencies": {"nuxt": "3"}}',
+        JS_FAR: "const m = require('../dist/bundle.js');\nit('far', () => { m.go(); });\n",
+    }
+    assert JS_FAR in _js(tmp_path, files)["affected_tests"]
+
+
+@pytest.mark.parametrize(
+    ("conftest", "selected"),
+    [
+        ("from db import connect\n\nSTATE = connect()\n", True),
+        ("import db\n\nSTATE = db.connect()\n", True),
+        ("from db import LIMIT\n\nSIZE = LIMIT * 2\n", True),
+        (
+            "import pytest\nfrom db import connect\n\nSIZE = 2\n\n\n@pytest.fixture\n"
+            "def conn():\n    return connect()\n",
+            False,
+        ),
+    ],
+    ids="name module constant fixture-only".split(),
+)
+def test_the_module_code_of_a_conftest_runs_for_every_test_below_it(tmp_path, conftest, selected):
+    files = {
+        "db.py": "LIMIT = 1\n\n\ndef connect():\n    return 1\n",
+        "other.py": "def f():\n    return 5\n",
+        "tests/conftest.py": conftest,
+        FAR: "from other import f\n\n\ndef test_far():\n    assert f()\n",
+    }
+    old = "LIMIT = 1" if "LIMIT" in conftest else "return 1"
+    res = _affected(tmp_path, files, "db.py", old, old.replace("1", "2"))
+    assert res["affected_tests"] == [FAR] * selected
+    assert not res["truncated"], res["incomplete_reason"]

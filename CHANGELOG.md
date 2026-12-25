@@ -93,14 +93,14 @@ makes keeping it current a release-blocking step rather than a good intention.
   only where those tests cannot be told.
 - `diff --affected-tests` selects a JavaScript or TypeScript test that calls a reached method only on
   an object it got from elsewhere (`builder.build().addError()`), with no import of its file.
-- `diff --affected-tests` no longer takes text for module-level code: a Go raw string or a JavaScript
-  template that starts at the margin, or a block comment. It selected tests for it.
+- `diff --affected-tests` takes less text for module-level code: not a Go raw string or a JavaScript
+  template inside a function that starts at the margin, nor most block comments. It selected tests for it.
 - `diff --affected-tests` reports an uncalled Go function only if some code names it.
 - `diff --affected-tests` selects tests it used to miss without a word: of a JavaScript handler looked
   up by key in an object, of a `conftest.py` that reads an edited constant, of a Python class only a
-  registry builds, of a Go method the library calls (`MarshalJSON`, `ServeHTTP`) and of an edited Go
-  `TestMain`. JavaScript tests named `test.js`, `test-x.js` or `x-test.js`, and those that import a
-  build's output (`../dist/x`), count as tests of the edit.
+  registry builds, of a Go method the library calls (`MarshalJSON`, `ServeHTTP`) or an interface of
+  another package holds, and of an edited Go `TestMain`. JavaScript tests named `test.js`, `test-x.js`
+  or `x-test.js`, and those that import a build's output (`../dist/x`), count as tests of the edit.
 - `diff --affected-tests` reads a Gradle `srcDirs` declaration up to its closing bracket. One written
   over several lines marked every JVM edit of that build incomplete. A main source folder a test set
   also compiles adds its `@Test` files only, not its production code.
@@ -133,8 +133,6 @@ makes keeping it current a release-blocking step rather than a good intention.
 - `explain-path` reports a Git LFS pointer as `lfs_pointer`, as the build skips it, not as included.
 - Go imports resolve in a repository with several modules: every `go.mod` is read, not only the one at
   the root. Files of a module in a subfolder had no import or call edges between their packages.
-- A Go interface call links to every package's implementation. With one in the caller's own package,
-  those elsewhere got no edge.
 - `explain-path` in a folder without git agrees with the build on `vendor/`, `build/` and other
   skipped folders: with `--include "*.py"` it said INCLUDED for files there that the build leaves out.
 - MCP `repo_map` checks the working tree once per call, not twice, and no longer repeats the

@@ -1674,7 +1674,8 @@ def _importer_symbols(
     """
     seen, queue, out = set(paths), list(paths), set()
     while queue:
-        for e in walk.reverse_edges.get(f"file:{queue.pop()}", []):
+        path = queue.pop()
+        for e in walk.reverse_edges.get(f"file:{path}", []):
             if e.get("type") != "IMPORTS":
                 continue
             src = (e.get("src") or "").removeprefix("file:").replace("\\", "/")
@@ -1683,7 +1684,9 @@ def _importer_symbols(
                 continue
             seen.add(src)
             out.update(walk.symbols_by_path.get(src, []))
-            passes_on = src.rsplit("/", 1)[-1] in _REEXPORT_FILES or src not in walk.has_symbols
+            passes_on = src.rsplit("/", 1)[-1] in _REEXPORT_FILES or (
+                src not in walk.has_symbols and not _type_only_import(walk.root, src, path)
+            )
             if through_reexports and passes_on:
                 queue.append(src)
     return out
@@ -2136,8 +2139,9 @@ def _package_init_tests(index: Any, walk: _TestWalk, module_level: set[str]) -> 
 
 
 def _go_init_tests(index: Any, walk: _TestWalk, spans: Any) -> set[str]:
-    """The tests of each package whose `init` (or `TestMain`) was reached, and of its
-    transitive importers: `init` runs on import, so no call edge leads from it to a test.
+    """The tests of each package whose `init` was reached, and of its transitive importers:
+    `init` runs on import, so no call edge leads from it to a test. `TestMain` runs for the
+    tests beside it.
     A deleted `init` is no node of the new tree's index: the diff names its file."""
     queue = [
         path.rpartition("/")[0]
@@ -2146,23 +2150,23 @@ def _go_init_tests(index: Any, walk: _TestWalk, spans: Any) -> set[str]:
         and (path := p.replace("\\", "/")).endswith(".go")
         and not is_test_path(path)
     ]
+    mains: set[str] = set()
     for nid in walk.visited:
         node = walk.index.store.node(nid) or {}
         path = str(node.get("path") or "").replace("\\", "/")
-        if (
-            node.get("kind") == "function"
-            and path.endswith(".go")
-            and node.get("name") == ("TestMain" if is_test_path(path) else "init")
-        ):
-            queue.append(path.rpartition("/")[0])
-    if not queue:
+        if node.get("kind") == "function" and path.endswith(".go"):
+            if node.get("name") == "init" and not is_test_path(path):
+                queue.append(path.rpartition("/")[0])
+            elif node.get("name") == "TestMain" and is_test_path(path):
+                mains.add(path.rpartition("/")[0])
+    if not queue and not mains:
         return set()
     by_folder: dict[str, list[str]] = defaultdict(list)
     for nid in index.nodes:
         if nid.startswith("file:") and nid.endswith(".go"):
             by_folder[nid[5:].rpartition("/")[0]].append(nid[5:])
     seen: set[str] = set()
-    out: set[str] = set()
+    out = {t for folder in mains for t in by_folder[folder] if t.endswith("_test.go")}
     while queue:
         folder = queue.pop()
         if folder in seen:
@@ -2439,7 +2443,7 @@ def _value_ref(
             ref = rf"(?:(?<![\w$.])[A-Za-z_]\w*|\(\*[\w.]+\))\.{n}"  # or `(*Server).List`
         else:
             ref = "|".join(rf"(?<![\w$.]){x + '.' if x else ''}{n}" for x in through or ("",))
-            ref = rf"(?:{ref})(?:\[[\w., *]*\])?"  # `show[int]`
+            ref = rf"(?:{ref})(?:\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\])?"  # `show[int]`, `show[[]byte]`
     # A C++ method defined out of line is a function named `Foo.run`.
     elif kind == "method" or ("." in qual and path.endswith(_C_EXTS)):
         # Only `Owner.method` reads as the method itself.
@@ -4064,8 +4068,8 @@ _C_TEST_STEM_RE = re.compile(r"\w*(?:_(?:unit)?tests?|_spec|Tests?)")
 
 _JS_TEST_NAME_RE = re.compile(r"(?:^|/)(?:test|spec|test-[^/]*|[^/]*[-_]test)\.[cm]?[jt]sx?$")
 _JS_TEST_TEXT_RE = re.compile(
-    r"['\"](?:(?:node:)?(?:test|assert)(?:/strict)?|ava|tap|tape|uvu|vitest|@jest/globals|bun:test)['\"]"
-    r"|\b(?:describe|it|test)\("
+    r"(?:\bfrom|\brequire\(|\bimport)\s*['\"](?:(?:node:)?(?:test|assert)(?:/strict)?|ava|tap|tape|uvu"
+    r"|vitest|@jest/globals|bun:test)['\"]|(?<![\w$.])(?:describe|it|test)\("
 )
 
 
@@ -4340,9 +4344,13 @@ class _TestWalk:
 
     def _named_like_a_js_test(self, path: str) -> bool:
         """`test.js`, `test-x.js` or `x-test.js`, which node, AVA, tap and Jest run, if it reads
-        like a test: `load-test.js` may be a tool."""
-        return _JS_TEST_NAME_RE.search(path) is not None and (
-            _JS_TEST_TEXT_RE.search(_source(self.root, path) or "") is not None
+        like a test and nothing imports it: `commands/test.js` may be a command."""
+        return (
+            _JS_TEST_NAME_RE.search(path) is not None
+            and _JS_TEST_TEXT_RE.search(_source(self.root, path) or "") is not None
+            and not any(
+                e.get("type") == "IMPORTS" for e in self.reverse_edges.get(f"file:{path}", ())
+            )
         )
 
     def loaded_by_config(self, path: str, only: set[str] | None) -> None:
@@ -5755,7 +5763,8 @@ def _object_members(walk: _TestWalk) -> list[str]:
     return sorted(out)
 
 
-_PY_DOTTED_RE = re.compile(r"['\"](\w+(?:\.\w+)*[.:]\w+)['\"]")
+#: Not the name in `patch("app.x.send")` or `setattr("app.x.send", f)`, which replace it.
+_PY_DOTTED_RE = re.compile(r"(?<!patch\()(?<!attr\()['\"](\w+(?:\.\w+)*[.:]\w+)['\"]")
 
 
 def _named_by_path(walk: _TestWalk) -> dict[str, set[str]]:
@@ -5775,6 +5784,38 @@ def _named_by_path(walk: _TestWalk) -> dict[str, set[str]]:
                 for path, nid in paths.get(said.rpartition(".")[2], ()):
                     if path.endswith(f".{said}"):
                         out[nid].add(file)
+    return out
+
+
+#: The body of an interface, which may hold `interface{}` or `struct{}`.
+_GO_INTERFACE_RE = re.compile(r"\binterface\s*\{((?:[^{}]|\{[^{}]*\})+)\}")
+
+
+def _go_interface_calls(walk: _TestWalk) -> dict[str, set[str]]:
+    """Reached Go methods an interface may name -> the files that call one of that name of
+    another type. The graph links `s.Area()` to the types of the caller's package,
+    and `s` may hold one of any other."""
+    reached: dict[str, list[str]] = defaultdict(list)
+    others: list[tuple[str, str]] = []
+    for node in walk.index.nodes.values():
+        nid, name, path = str(node.get("id")), str(node.get("name") or ""), str(node.get("path"))
+        if node.get("kind") == "method" and path.endswith(".go"):
+            if nid in walk.visited:
+                reached[name].append(nid)
+            else:
+                others.append((name, nid))
+    held = {*_GO_STDLIB_METHODS}
+    for f in walk.by_path if reached and others else ():
+        if f.endswith(".go"):
+            for body in _GO_INTERFACE_RE.findall(_source(walk.root, f) or ""):
+                held.update(re.findall(r"(\w+)\s*\(", body))
+    out: dict[str, set[str]] = defaultdict(set)
+    for name, other in others:
+        if name in held and name in reached:
+            for e in walk.reverse_edges.get(other, ()):
+                if e.get("type") in _CALLER_EDGES and str(e.get("src")) not in walk.visited:
+                    for nid in reached[name]:
+                        out[nid].add(walk._path_of(str(e.get("src"))))
     return out
 
 
@@ -5814,6 +5855,10 @@ def _uncalled_doubts(index: Any, walk: _TestWalk) -> list[_Doubt]:
         shown = ", ".join(_format_sym(n) for n in sorted(named)[:5])
         note = f"a string names {len(named)} reached function(s) or class(es) by path ({shown})"
         doubts.append((note, set().union(*named.values())))
+    if calls := _go_interface_calls(walk):
+        shown = ", ".join(_format_sym(n) for n in sorted(calls)[:5])
+        note = f"a call through an interface may run {len(calls)} reached method(s) ({shown})"
+        doubts.append((note, set().union(*calls.values())))
     if uncalled := _uncalled_rust_trait_methods(walk):
         doubt(
             f"{len(uncalled)} Rust trait method(s) reached have no certain caller "
@@ -5827,10 +5872,27 @@ def _uncalled_doubts(index: Any, walk: _TestWalk) -> list[_Doubt]:
 _PY_DEF_RE = re.compile(r"\bdef (\w+)\(([^)]*)\)")
 
 
-def _fixture_users(walk: _TestWalk, conftests: Iterable[str]) -> set[str]:
+_PY_HEADER_RE = re.compile(r"(?m)^(?:@|(?:async\s+)?def\b|class\b)[^\n]*")
+
+
+def _runs_reached_code(walk: _TestWalk, conftest: str, edited: Iterable[str]) -> bool:
+    """Whether the module code of `conftest` (`STATE = connect()`), which runs for every test
+    below it, uses reached code or what it imports from a reached or edited file."""
+    known = {walk._name(n) for n in walk.visited}
+    for path in {*edited, *(walk._path_of(n) for n in walk.visited)}:
+        parts = path.replace("\\", "/").removesuffix("/__init__.py").rsplit("/", 1)
+        known.add(parts[-1].partition(".")[0])
+    src = _source(walk.root, conftest) or ""
+    imports = [{*_WORD_RE.findall(m[0])} for m in _PY_BINDS_RE.finditer(src)]
+    used = known.union(*(words for words in imports if words & known)) - {"import", "from", "as"}
+    code = _PY_BINDS_RE.sub("", _PY_HEADER_RE.sub("", walk.module_code(walk.root, conftest)))
+    return not used.isdisjoint(_WORD_RE.findall(code))
+
+
+def _fixture_users(walk: _TestWalk, conftests: Iterable[str], edited: Iterable[str]) -> set[str]:
     """The test files a reached fixture may serve: those that say its name or that of one built
-    on it, that ask for one by a computed name, and every one below the conftest for a hook or
-    an `autouse` fixture."""
+    on it, that ask for one by a computed name, and every one below the conftest for a hook, an
+    `autouse` fixture or code of the module itself."""
     texts = {
         p: text
         for p in walk.by_path
@@ -5850,7 +5912,7 @@ def _fixture_users(walk: _TestWalk, conftests: Iterable[str]) -> set[str]:
     everywhere = {
         p.removesuffix("conftest.py") if p.endswith("conftest.py") else ""
         for p, words in said.items()
-        if (hook and p in conftests)
+        if (p in conftests and (hook or _runs_reached_code(walk, p, edited)))
         or ("autouse" in words and names & words)
         or ("getfixturevalue" in words and p.endswith("conftest.py"))
     }
@@ -6353,7 +6415,7 @@ def find_affected_tests(
     reasons += _unread_test_reasons(index, walk, near, spans, unused_values, root)
     conftests = sorted(walk.conftests)
     if conftests and (notes := walk.fixture_reasons(conftests)):
-        served = _fixture_users(walk, walk.conftests)
+        served = _fixture_users(walk, walk.conftests, spans)
         doubts += [(note, served) for note in notes]
     doubts += _uncalled_doubts(index, walk)
     programs = _program_doubts(index, walk, walk.impacted | set(modified_sym_ids), root)

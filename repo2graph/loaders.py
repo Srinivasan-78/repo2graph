@@ -13,7 +13,14 @@ from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from functools import cached_property
 
-from .graphdiff import _JS_ALIAS_RE, _JS_SOURCE_EXTS, _source, _starts_program, _TestWalk
+from .graphdiff import (
+    _JS_ALIAS_RE,
+    _JS_SOURCE_EXTS,
+    _source,
+    _starts_program,
+    _TestWalk,
+    _type_only_import,
+)
 from .runner_config import _NODE_BUILTINS, _declared_packages, _load_json, _resolve
 
 _JS_EXTS = (*_JS_SOURCE_EXTS, ".vue", ".svelte")
@@ -22,8 +29,9 @@ _PY_EXTS = (".py", ".pyi")
 _KNOWN_EXTS = (*_PY_EXTS, ".go", *_JS_EXTS)
 #: Code that loads, reads or starts a file by a name it computes.
 _PY_COMPUTED_RE = re.compile(
-    r"\b(?:import_module|__import__|run_module|run_path)\b"
+    r"\b(?:import_module|__import__|run_module|run_path|importorskip|find_spec)\b"
     r"(?:\(\s*(?!(['\"])[^'\"\n]*\1\s*[,)])| as\b|\s*[,)])"
+    r"|\bsys\.modules\[(?!['\"][^'\"\n]*['\"]\])|\bpatch\(\s*f['\"]|(?<![\w.])eval\("
     r"|\b(?:exec|entry_points|spec_from_file_location|\w+FileLoader|iter_modules|walk_packages"
     r"|(?:pickle|joblib)\.loads?|Unpickler|resolve_name|import_string|import_object|locate)\("
 )
@@ -40,7 +48,7 @@ _JS_AUTO_IMPORTS = frozenset(("unplugin-auto-import", "unplugin-vue-components",
 #: A test of a server that something else started.
 _SERVER_RE = re.compile(
     r"\b(?:puppeteer|playwright|selenium|webdriver\w*|testcafe|nightwatch|cypress)\b"
-    r"|//(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d",
+    r"|//(?:localhost|127\.0\.0\.1|0\.0\.0\.0):[\d{$%'\"`]",
     re.I,
 )
 _JS_METHOD_CALL_RE = re.compile(r"\.\s*([A-Za-z_$][\w$]*)\s*(?:<[^<>()\n]*>)?\(")
@@ -51,7 +59,8 @@ _DJANGO_RE = re.compile(r"\b(?:INSTALLED_APPS|ROOT_URLCONF|urlpatterns)\b")
 #: Where a package may name itself a pytest plugin (`pytest11`), loaded for every test.
 _PACKAGING = ("pyproject.toml", "setup.cfg", "setup.py")
 _ASSET_RE = re.compile(
-    r"\.(?:json5?|css|s[ac]ss|less|svg|png|jpe?g|gif|html?|graphql|gql|md|txt|ya?ml|wasm|node)$"
+    r"\.(?:json5?|css|s[ac]ss|less|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|mp[34]|webm|ogg"
+    r"|wav|pdf|html?|graphql|gql|md|txt|ya?ml|wasm|node)$"
 )
 
 
@@ -111,7 +120,7 @@ class Loaders:
     def unbound(self) -> set[str]:
         """The tests that may load an import nothing here binds to a file: the output of a
         build (`../dist/x`), or an alias. It may hold any edit, and no edge says so."""
-        if self.left is None or not any(f.endswith(_JS_EXTS) for f in self.edited):
+        if not any(f.endswith(_JS_EXTS) for f in self.edited):
             return set()
         return {t for t in self.tests & self._spread(self._imports[2]) if t.endswith(_JS_EXTS)}
 
@@ -197,6 +206,7 @@ class Loaders:
         ones with an import nothing binds to a file)."""
         walk = self.walk
         importers: dict[str, set[str]] = defaultdict(set)
+        anything: set[str] = set()
         unbound: set[str] = set()
         for dst, edges in walk.reverse_edges.items():
             for e in edges:
@@ -206,11 +216,14 @@ class Loaders:
                 if dst.startswith("file:"):
                     importers[dst[5:]].add(src)
                 elif (named := self._unresolved(src, str(e.get("target") or ""))) is None:
-                    unbound.add(src)
+                    # A bundler makes `virtual:x` and `$app/x`: of what cannot be told, but
+                    # hardly of the code.
+                    made = str(e.get("target")).startswith(("virtual:", "$"))
+                    (anything if made else unbound).add(src)
                 else:
                     for f in named:
                         importers[f].add(src)
-        anything = {*unbound}
+        anything |= unbound
         for f in self.files:
             test = walk._test_like(f)
             text = _source(walk.root, f)
@@ -248,10 +261,15 @@ class Loaders:
             tails = ("/".join(parts[i:]) + "/" for i in range(len(parts)))
             unknown = None if "." in parts[0] and not self._go_mod else ()
             return next((self._go_packages[t] for t in tails if t in self._go_packages), unknown)
-        if not src.endswith(_JS_EXTS) or _ASSET_RE.search(target):
+        target, _, query = target.partition("?")  # Vite's `./logo.svg?url`
+        text = query and "worker" not in query
+        if not src.endswith(_JS_EXTS) or text or _ASSET_RE.search(target):
             return ()
-        if target.startswith("."):
-            return None  # a build's output, or a file not indexed
+        if _type_only_import(self.walk.root, src, target):
+            return ()
+        if target.startswith("."):  # else a build's output, or a file not indexed
+            found = _resolve(target, [posixpath.dirname(src)], self.files, True)
+            return {found} if found else None
         parts = target.split("/")
         package = "/".join(parts[: 2 if target.startswith("@") else 1])
         if package in self._own_packages:

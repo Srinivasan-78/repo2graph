@@ -76,6 +76,7 @@ def test_only_documentation_runs_one_job():
         ("pull_request", "main", {"pkg/new.py": "x = 1\n"}, 16),
         ("pull_request", "main", {"pkg/__init__.py": '__version__ = "5.4.0"\r\n'}, 16),
         ("pull_request", "main", {"pyproject.toml": '[project]\nversion = "5.3.0"\nx = 1\n'}, 16),
+        ("pull_request", "release/6", {}, 16),
     ],
 )
 def test_a_commit_that_changes_only_the_version_runs_one_job(tmp_path, event, base, change, jobs):
@@ -197,6 +198,7 @@ def test_a_release_is_tagged_once_its_checks_pass(tmp_path, same, tested):
         ("OPEN BLOCKED", "CI gate", "failed: CI gate"),
         ("OPEN BLOCKED", "", "could not be merged in 40 minutes"),
         ("OPEN BEHIND", "", "has moved"),
+        ("CLOSED UNKNOWN", "", "was closed"),
         ("", "", "could not be merged in 40 minutes"),  # `gh` answers nothing
     ],
 )
@@ -208,7 +210,7 @@ def test_a_release_that_cannot_merge_stops_with_a_reason(tmp_path, pr, failed, m
     )
     assert code == 1 and message in out
     asked = calls.count("gh pr view")
-    assert asked == 1 if failed or "BEHIND" in pr else 100 < asked <= 160
+    assert asked == 1 if failed or pr.startswith(("OPEN BEHIND", "CLOSED")) else 100 < asked <= 160
     # Nor may auto-merge do it, when a check passes after this run has ended.
     assert "refs/tags" not in calls and "gh pr merge" not in calls
 

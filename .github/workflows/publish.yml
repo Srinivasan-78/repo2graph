@@ -155,7 +155,7 @@ jobs:
               *failure* | *cancelled* | *timed_out*) break ;;
             esac
           done
-          echo "::error::'CI gate' has not passed on the commit to release. Wait for it, or rerun its failed jobs, then run Publish again."
+          echo "::error::'CI gate' has not passed on the commit to release. Wait for it, rerun its failed jobs, or run the CI workflow by hand on this branch, then run Publish again."
           exit 1
 
       - name: Prepare release version and tag
@@ -267,6 +267,9 @@ jobs:
                 merged=true
                 break
               fi
+            fi
+            if [ "$pr_state" = "CLOSED" ]; then
+              give_up "$pr_url was closed."
             fi
             if [ "$status" = "BEHIND" ] || [ "$status" = "DIRTY" ]; then
               give_up "'$RELEASE_BASE' has moved since $pr_url was opened."

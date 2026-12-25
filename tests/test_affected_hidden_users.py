@@ -57,6 +57,48 @@ def test_a_tool_named_like_a_test_is_no_test(tmp_path):
     ]
 
 
+def test_a_command_named_test_js_is_no_test(tmp_path):
+    files = {
+        "package.json": '{"type": "module", "scripts": {"test": "mocha"}}',
+        "lib/fmt.js": (
+            "export function up() {\n  return 1;\n}\nexport function mid() {\n  return up();\n}\n"
+        ),
+        "lib/commands/test.js": (
+            "import { mid } from '../fmt.js';\nfunction run(a) {\n  test(a);\n  return mid();\n}\n"
+            "export default { handler: run };\n"
+        ),
+        "lib/cli.js": (
+            "import cmd from './commands/test.js';\nexport function main(a) {\n"
+            "  return Object.values(cmd)[0](a);\n}\n"
+        ),
+        "test/cli.test.js": "import { main } from '../lib/cli.js';\nit('cli', () => main('a'));\n",
+    }
+    res = _affected(tmp_path, files, "lib/fmt.js", "return 1", "return 2")
+    assert res["affected_tests"] == ["test/cli.test.js"]
+
+
+@pytest.mark.parametrize("text", ["/x/.test(a)", "a === 'test'"])
+def test_a_command_loaded_by_a_computed_name_is_no_test(tmp_path, text):
+    files = {
+        "lib/fmt.js": FMT,
+        "lib/commands/test.js": f"const {{ up }} = require('../fmt');\nexports.run = (a) => {text} && up();\n",
+    }
+    assert _affected(tmp_path, files, "lib/fmt.js", "1", "2")["affected_tests"] == []
+
+
+def test_a_file_of_types_passes_no_constant_on(tmp_path):
+    files = {
+        "src/config.ts": "export const LIMIT = 1;\n",
+        "src/types.ts": "import type { LIMIT } from './config';\nexport type L = typeof LIMIT;\n",
+        "src/s.ts": "import type { L } from './types';\nexport function s(a?: L) {\n  return 0;\n}\n",
+        "src/use.ts": "import { LIMIT } from './config';\nexport function use() {\n  return LIMIT;\n}\n",
+        "test/use.test.ts": "import { use } from '../src/use';\nit('use', () => use());\n",
+        "test/s.test.ts": "import { s } from '../src/s';\nit('s', () => s());\n",
+    }
+    res = _affected(tmp_path, files, "src/config.ts", "= 1", "= 2")
+    assert res["affected_tests"] == ["test/use.test.ts"]
+
+
 @pytest.mark.parametrize("member", ["up: (t) => 1,", "up(t) {\n    return 1;\n  },"])
 def test_a_table_of_handlers_is_looked_up_by_key(tmp_path, member):
     files = {
@@ -119,6 +161,11 @@ def test_a_go_use_that_is_no_call_reaches_its_tests(tmp_path, code, near, user):
 
 
 GO_OWN = {
+    "generic-value-of-a-slice": {
+        "a/a.go": FUNC.replace("Show()", "Show[K any]()"),
+        "a/a_test.go": GO_NEAR % "Show[[]byte]()",
+        "b/b.go": GO_USER % "a.Show[[]byte]",
+    },
     "generic-value-in-its-own-file": {
         "a/a.go": (
             "package a\n\nfunc show[T any](v T) int {\n\treturn 1\n}\n\n"
@@ -156,16 +203,28 @@ def test_a_go_use_beside_a_direct_test_of_the_code(tmp_path, files):
     assert res["affected_tests"] == sorted(f for f in files if f.endswith("_test.go")), res
 
 
-def test_a_go_interface_call_may_run_an_implementation_of_another_package(tmp_path):
-    impl = "package %s\n\ntype %s struct{}\n\nfunc (x %s) Area() int {\n\treturn %d\n}\n"
+@pytest.mark.parametrize(
+    ("name", "interface", "selected"),
+    [
+        ("Area", "Area() int", True),
+        ("Area", "Put(v interface{})\n\tArea() int", True),
+        ("Close", "io.Closer", True),
+        ("Area", "Volume() int", False),
+    ],
+    ids="own beside-empty-interface embedded none".split(),
+)
+def test_a_go_interface_call_may_run_an_implementation_of_another_package(
+    tmp_path, name, interface, selected
+):
+    impl = f"package %s\n\ntype %s struct{{}}\n\nfunc (x %s) {name}() int {{\n\treturn %d\n}}\n"
     files = {
         "go.mod": "module x\n",
         "a/a.go": impl % ("a", "Far", "Far", 1),
-        "a/a_test.go": GO_NEAR % "Far{}.Area()",
+        "a/a_test.go": GO_NEAR % f"Far{{}}.{name}()",
         "b/near.go": impl % ("b", "Near", "Near", 5),
         "b/b.go": (
-            "package b\n\ntype Shape interface{ Area() int }\n\n"
-            "func Sum(s Shape) int {\n\treturn s.Area()\n}\n"
+            f"package b\n\ntype Shape interface {{\n\t{interface}\n}}\n\n"
+            f"func Sum(s Shape) int {{\n\treturn s.{name}()\n}}\n"
         ),
         "c/c.go": (
             'package c\n\nimport (\n\t"x/a"\n\t"x/b"\n)\n\n'
@@ -174,10 +233,10 @@ def test_a_go_interface_call_may_run_an_implementation_of_another_package(tmp_pa
         "c/c_test.go": GO_FAR["c/c_test.go"],
     }
     res = _affected(tmp_path, files, "a/a.go", "return 1", "return 2")
-    assert res["affected_tests"] == ["a/a_test.go", "c/c_test.go"]
+    assert res["affected_tests"] == ["a/a_test.go", "c/c_test.go"][: 1 + selected]
 
 
-def test_test_main_runs_for_its_whole_package(tmp_path):
+def test_test_main_runs_for_its_whole_package_and_no_other(tmp_path):
     files = {
         "go.mod": "module x\n",
         "a/a.go": "package a\n\nfunc Up() int {\n\treturn 1\n}\n",
@@ -186,6 +245,8 @@ def test_test_main_runs_for_its_whole_package(tmp_path):
             "func TestMain(m *testing.M) {\n\ta.Up()\n\tm.Run()\n}\n"
         ),
         "b/b_test.go": 'package b\n\nimport "testing"\n\nfunc TestB(t *testing.T) {}\n',
+        "b/b.go": "package b\n\nfunc Run() int {\n\treturn 5\n}\n",
+        **GO_FAR,
     }
     res = _affected(tmp_path, files, "a/a.go", "return 1", "return 2")
     assert res["affected_tests"] == ["b/b_test.go", "b/main_test.go"]
@@ -342,3 +403,20 @@ def test_a_string_names_a_function_by_its_whole_path(tmp_path):
     }
     res = _affected(tmp_path, files, "app/x.py", "return 3", "return 4")
     assert res["affected_tests"] == ["tests/test_x.py"]
+
+
+def test_a_patched_name_is_replaced_and_not_run(tmp_path):
+    files = {
+        "app/__init__.py": "",
+        "app/x.py": "def send():\n    return 1\n\n\ndef total():\n    return 2\n",
+        "app/use.py": "from app.x import send\n\n\ndef use():\n    return send()\n",
+        "app/other.py": "from app.x import total\n\n\ndef other():\n    return total()\n",
+        "tests/conftest.py": (
+            "import pytest\n\n\n@pytest.fixture(autouse=True)\ndef no_mail(mocker, monkeypatch):\n"
+            "    mocker.patch('app.x.send')\n    monkeypatch.setattr('app.x.send', None)\n"
+        ),
+        "tests/test_use.py": "from app.use import use\n\n\ndef test_use():\n    assert use()\n",
+        "tests/test_o.py": "from app.other import other\n\n\ndef test_o():\n    assert other()\n",
+    }
+    res = _affected(tmp_path, files, "app/x.py", "return 1", "return 3")
+    assert res["affected_tests"] == ["tests/test_use.py"]

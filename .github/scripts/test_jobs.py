@@ -5,8 +5,8 @@ usage: test_jobs.py [base branch of the pull request]
 
 A pull request into develop runs fewer than the 12 systems and versions, and one that
 changes only documentation runs a single job, for the tests that read the docs. So does a
-release commit: only the version differs from a commit all 12 passed (publish.yml checks
-that first). Anything else runs all of them, so no code reaches main without them.
+release commit for main: only the version differs from a commit all 12 passed (publish.yml
+checks that first). Anything else runs all of them, so no code reaches main without them.
 """
 
 from __future__ import annotations
@@ -82,4 +82,4 @@ if __name__ == "__main__":
     target = sys.argv[1] if len(sys.argv) > 1 else ""
     # A run started by hand is for all the systems, whatever the commit holds.
     paths = [] if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" else changed_files()
-    print(json.dumps(test_jobs(target, paths, target != "develop" and is_release(paths))))
+    print(json.dumps(test_jobs(target, paths, target in ("", "main") and is_release(paths))))
