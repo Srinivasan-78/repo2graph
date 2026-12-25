@@ -626,7 +626,6 @@ def _setup_files(
                     matched = True
                     setups.add(found)
                     only = limits.get(c.rel, {}).get(found)
-                    walk.loaded_by_config(found, only)
                     if _loads_change(found, imports, changed, reached):
                         projects.add(base)
                         scopes.append((base, only))

@@ -179,6 +179,9 @@ def test_a_js_test_that_cannot_load_the_edit_leaves_the_answer_complete(tmp_path
     [
         {"lib/util.js": "const T = require('./reg');\nexports.twice = (x) => x * T.length;\n"},
         {
+            "__mocks__/reg.js": "const { up } = require('../lib/fmt');\nmodule.exports = { up: up };\n"
+        },
+        {
             JS_FAR: (
                 "const { twice } = require('../lib/util');\n"
                 "it('far', () => { require(process.env.LIB); });\n"
@@ -235,7 +238,7 @@ def test_a_js_test_that_cannot_load_the_edit_leaves_the_answer_complete(tmp_path
             ),
         },
     ],
-    ids="helper computed build-output own-name alias proxyquire own-name-declared page subprocess mocharc mocharc-computed "
+    ids="helper mocks computed build-output own-name alias proxyquire own-name-declared page subprocess mocharc mocharc-computed "
     "half-literal loader-in-another-folder own-location plain-alias path-from-the-root browser "
     "loads-nothing auto-import harness two-programs".split(),
 )
@@ -440,7 +443,7 @@ def test_an_index_whose_sources_cannot_be_read_selects_every_test_in_doubt(tmp_p
                 "go.mod": "module x\n",
                 "a.go": (
                     "package x\n\nfunc One() int {\n\treturn 1\n}\n\nfunc Use(n int) int {\n"
-                    "\tif n > 0 {\n\t\tprint(`first\nsecond`)\n\t}\n\treturn run(One)\n}\n"
+                    "\tif n > 0 {\n\t\tprint(`first\nOne, two`)\n\t}\n\treturn One()\n}\n"
                 ),
                 "a_test.go": (
                     'package x\n\nimport "testing"\n\nfunc TestUse(t *testing.T) {\n\tUse(1)\n}\n'
@@ -452,8 +455,13 @@ def test_an_index_whose_sources_cannot_be_read_selects_every_test_in_doubt(tmp_p
         (
             {
                 "go.mod": "module x\n",
-                "a.go": "package x\n\nfunc One() int {\n\treturn 1\n}\n",
-                "doc.go": "/*\nPackage x counts.\n\n\tn := One()\n*/\npackage x\n",
+                "a.go": (
+                    "package x\n\nfunc One() int {\n\treturn 1\n}\n\n"
+                    "func Two() int {\n\treturn One()\n}\n"
+                ),
+                "doc.go": (
+                    "package x\n\n/*\nThree is {One, two}\n*/\nfunc Three() int {\n\treturn 3\n}\n"
+                ),
                 "a_test.go": (
                     'package x\n\nimport "testing"\n\nfunc TestUse(t *testing.T) {\n\tOne()\n}\n'
                 ),
@@ -465,8 +473,8 @@ def test_an_index_whose_sources_cannot_be_read_selects_every_test_in_doubt(tmp_p
             {
                 "package.json": '{"scripts": {"test": "mocha"}}',
                 "a.js": (
-                    "function one() {\n  return 1\n}\nfunction use() {\n  log(`first\nsecond`);\n"
-                    "  return run(one);\n}\nmodule.exports = { one, use };\n"
+                    "function one() {\n  return 1\n}\nfunction use() {\n  log(`first\n[one]`);\n"
+                    "  return one();\n}\nmodule.exports = { use };\n"
                 ),
                 "test/a.test.js": "const { use } = require('../a');\nit('a', () => { use(); });\n",
                 "test/b.test.js": "it('b', () => { require(process.env.LIB); });\n",
@@ -478,7 +486,7 @@ def test_an_index_whose_sources_cannot_be_read_selects_every_test_in_doubt(tmp_p
 )
 def test_text_at_the_margin_is_no_module_level_value(tmp_path, files, edit):
     res = _affected(tmp_path, files, edit, "return 1", "return 2")
-    assert "module-level value" not in res["incomplete_reason"]
+    assert len(res["affected_tests"]) == 1, res
 
 
 @pytest.mark.parametrize(

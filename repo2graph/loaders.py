@@ -130,9 +130,12 @@ class Loaders:
 
     def loading(self, files: frozenset[str]) -> frozenset[str] | None:
         """The tests that may load one of `files`; None where that cannot be told."""
-        if not all(f.endswith(_KNOWN_EXTS) and "__mocks__/" not in f for f in files):
+        if not all(f.endswith(_KNOWN_EXTS) for f in files):
             return None
-        return self.tests & self._spread(files | self._anything) | self._doctests
+        loading = self._spread(files | self._anything)
+        if any("__mocks__/" in f for f in loading):  # Jest puts it in place of a package
+            loading |= {t for t in self.tests if t.endswith(_JS_EXTS)}
+        return self.tests & loading | self._doctests
 
     @cached_property
     def _doctests(self) -> set[str]:
