@@ -1774,50 +1774,27 @@ def _keyword_windows(
     return windows
 
 
-_HINT_WORDS: dict[re.Pattern[str], tuple[str, ...]] = {}
-
-
-def _plain_words(hint: re.Pattern[str]) -> tuple[str, ...]:
-    """The lowered words of a case-blind `a|b|c` hint of plain ASCII words; () for any
-    other pattern, which `_hint_lines` then searches for."""
-    items = _sre_parse.parse(hint.pattern, hint.flags)
-    if not hint.flags & re.IGNORECASE or len(items) != 1 or items[0][0] is not _sre_parse.BRANCH:
-        return ()
-    words = []
-    for arm in items[0][1][1]:
-        if not arm or any(op is not _sre_parse.LITERAL or av > 127 for op, av in arm):
-            return ()
-        words.append("".join(chr(av) for _, av in arm).lower())
-    return tuple(words)
-
-
 def _hint_lines(text: str, hint: re.Pattern[str]) -> Iterable[tuple[int, int]]:
-    """(start, end) of each line of `text` that `hint` matches in, in text order."""
-    words = _HINT_WORDS.get(hint)
-    if words is None:
-        words = _HINT_WORDS[hint] = _plain_words(hint)
-    if not words:
-        pos = 0
-        while (m := hint.search(text, pos)) is not None:
-            start = text.rfind("\n", 0, m.start()) + 1
-            end = text.find("\n", m.end())
-            end = len(text) if end < 0 else end
-            yield start, end
-            pos = end + 1
-        return
+    """(start, end) of each line of `text` that `hint` matches in, in text order.
+    `hint` is `(?i)` and a `|` list of plain lower-case ASCII words."""
     lowered = _fold(text)  # offsets kept; holds an ASCII word where `(?i)` matches it
-    starts: set[int] = set()
-    for word in words:
-        at = lowered.find(word)
-        while at >= 0:
-            starts.add(lowered.rfind("\n", 0, at) + 1)
-            nl = lowered.find("\n", at)
-            if nl < 0:
-                break
-            at = lowered.find(word, nl + 1)
-    for start in sorted(starts):
+    for start in _lines_holding(lowered, hint.pattern.removeprefix("(?i)").split("|")):
         end = text.find("\n", start)
         yield start, len(text) if end < 0 else end
+
+
+def _lines_holding(folded: str, words: Iterable[str]) -> list[int]:
+    """The start of each line of `folded` holding one of `words`, in text order."""
+    starts: set[int] = set()
+    for word in words:
+        at = folded.find(word)
+        while at >= 0:
+            starts.add(folded.rfind("\n", 0, at) + 1)
+            nl = folded.find("\n", at)
+            if nl < 0:
+                break
+            at = folded.find(word, nl + 1)
+    return sorted(starts)
 
 
 #: Per rule, groups of characters: every match holds one of each group (a `[:=]`, a quote).
@@ -2372,17 +2349,8 @@ def _live_rules(folded: str) -> set[re.Pattern[str]]:
 def _needle_runs(folded: str, needles: tuple[str, ...], only: set[int] | None) -> list[list[int]]:
     """[start, end] of each run of consecutive lines holding a needle, in text order.
     `only`: the line starts a run may be made of (None: any)."""
-    starts: set[int] = set()
-    for n in needles:
-        pos = folded.find(n)
-        while pos >= 0:
-            starts.add(folded.rfind("\n", 0, pos) + 1)
-            nl = folded.find("\n", pos)
-            if nl < 0:
-                break
-            pos = folded.find(n, nl + 1)
     runs: list[list[int]] = []
-    for ls in sorted(starts):
+    for ls in _lines_holding(folded, needles):
         if only is not None and ls not in only:
             continue
         le = folded.find("\n", ls)
@@ -3130,10 +3098,7 @@ def _doc_secret_spans(
         if _json_secret_value_ok(m.group(g).strip("`")):
             out.append(("credential_label", m.start(g), m.end(g)))
     lines = text.split("\n")
-    pos, offsets = 0, []
-    for ln in lines:
-        offsets.append(pos)
-        pos += len(ln) + 1
+    offsets = _line_starts(text)
     for w_start, w_end, _ in windows:  # a key/value row: `| password | X |`
         row = text[w_start:w_end]
         if not row.lstrip().startswith("|") or len(cells := _cells(row.rstrip(), "|")) < 2:
@@ -5488,9 +5453,9 @@ _ADOC_CELL_RE = re.compile(r"\|[ \t]*(?P<cell>[^|\n]*?)[ \t]*(?=\||$)")
 def _adoc_table_spans(text: str) -> list[tuple[str, int, int]]:
     """Secret columns of an AsciiDoc table, one row per line."""
     out: list[tuple[str, int, int]] = []
-    inside, width, pos = False, 0, 0
+    inside, width = False, 0
     columns: list[int] = []
-    for line in text.split("\n"):
+    for pos, line in zip(_line_starts(text), text.split("\n"), strict=False):
         row = line.rstrip("\r")
         if row.startswith("|==="):
             inside, columns, width = not inside, [], 0
@@ -5505,7 +5470,6 @@ def _adoc_table_spans(text: str) -> list[tuple[str, int, int]]:
                     if _data_secret("password", value, False):
                         a, b = cells[k].span("cell")
                         out.append(("credential_column", pos + a, pos + b))
-        pos += len(line) + 1
     return out
 
 
@@ -5702,10 +5666,8 @@ def _rst_table_spans(text: str) -> list[tuple[str, int, int]]:
     out: list[tuple[str, int, int]] = []
     lines = text.split("\n")
     columns: list[tuple[int, int | None]] = []  # of the secret columns, once in a table body
-    pos, i = 0, 0
-    offsets = [0]
-    for line in lines:
-        offsets.append(offsets[-1] + len(line) + 1)
+    i = 0
+    offsets = _line_starts(text)
     while i < len(lines):
         line = lines[i]
         if _RST_BORDER_RE.fullmatch(line):
