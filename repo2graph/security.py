@@ -212,11 +212,12 @@ APPSETTINGS_OVERLAY_RE = re.compile(r"^appsettings\..+\.json$")
 SECRET_WORD_RE = re.compile(r"[a-z0-9]+")
 
 #: A service or account before a glued `pass` or `pw`: `smtpPass`, `dbpass`, `ldapBindPw`.
-_SERVICE_NAMES = (
-    r"(?:require|smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind"
+_SERVICES = (
+    r"smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind"
     r"|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key"
-    r"|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)"
+    r"|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot"
 )
+_SERVICE_NAMES = rf"(?:require|{_SERVICES})"
 #: `pw` glued to a service name (`dbpw`), looked for from its `p` so other text costs nothing.
 _SERVICE_PW = (
     "pw(?:"
@@ -935,6 +936,13 @@ _SECURE_TYPE = (
 _SAME_BUILDER = r"""(?:"[^"\n]{0,200}"|(?!\.type\(|(?i:put_?parameter))[^;"]){0,300}?"""
 _BUILDER_TYPE = r"""\.type\(\s{0,40}(?:"SecureString"|[\w.]{0,80}ParameterType\.SECURE_STRING\b)"""
 _BUILDER_VALUE = r"""\.value\(\s{0,40}(?P<vq>")(?P<value>[^"\n]{6,4096})(?P=vq)"""
+#: The secret words an element's name ends on in XML: `<add key="ApiKey">`, `<param-name>`.
+_ELEMENT_KEY = (
+    r"(?:password|passwd|secret|token|api[-_. ]?key"
+    rf"|(?:secret|encryption|signing|private|master|access)[-_. ]?key|{_QUALIFIED_KEY})"
+)
+#: The same in an app's resource files and meta tags.
+_APP_KEY = rf"(?:password|secret|token|api[-_. ]?key|{_QUALIFIED_KEY})"
 #: A literal credential in a command, a config tag or a connection call. Each captures `value`.
 CLI_SECRET_RES = tuple(
     re.compile(p)
@@ -1032,9 +1040,7 @@ CLI_SECRET_RES = tuple(
         # .NET `<add key="DbPassword" value="X" />`, `<entry key="db.password">X</entry>`.
         # Also phpunit `<env name=...>`, Tomcat `<Environment>`/`<Parameter>`, `<param>`, `<server>`.
         r"""(?i)<(?:property|add|entry|item|env|environment|parameter|param|server)\b[^>]{0,200}?"""
-        r"""\b(?:name|key)=["'][\w.:-]{0,80}?(?:password|passwd|secret|token|api[-_. ]?key|(?:secret|encryption|signing|private|master|access)[-_. ]?key|"""
-        + _QUALIFIED_KEY
-        + r""")["']"""
+        r"""\b(?:name|key)=["'][\w.:-]{0,80}?""" + _ELEMENT_KEY + r"""["']"""
         r"""(?:[^>]{0,200}?\bvalue=["'](?P<value>[^"'\n]{6,1024})["']|[ \t]*>(?P<body>[^<\s]{6,1024})<)""",
         # `props.setProperty("password", "X")`, `props.put("password", "X")`, a header
         # (`Headers.Add("X-Api-Key", "X")`), `SetEnvironmentVariable("DB_PASSWORD", "X")`.
@@ -1226,7 +1232,7 @@ CLI_SECRET_RES = tuple(
         # Perl `(password => 'X')`. No space or `|` in the value: Laravel's
         # `'password' => 'required|min:8'` and translation strings are not credentials.
         r"""(?i)(?:(?P<kq>["'])|(?<![\w:]):|(?<=["']:)[ \t]+|(?<=[({,])[ \t]*|(?<=[({,])\s{1,40}|(?<![^\n])[ \t]*)(?P<name>[\w.-]{0,40}?"""
-        r"""(?:pass(?:word|wd|phrase)|pwd|(?:(?<![A-Za-z])pass|(?:smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)p(?:ass|w)|(?-i:(?<=[a-z0-9])Pass))(?![A-Za-z])|secret|token|api[-_. ]?key"""
+        rf"""(?:pass(?:word|wd|phrase)|pwd|(?:(?<![A-Za-z])pass|(?:{_SERVICES})p(?:ass|w)|(?-i:(?<=[a-z0-9])Pass))(?![A-Za-z])|secret|token|api[-_. ]?key"""
         r"""|(?:private|access|secret|master|encryption|fernet)[-_]?key)"""
         r"""[\w.-]{0,40}?)(?(kq)(?P=kq))\s{0,40}=>[ \t]*(?P<vq>["'])(?P<value>[^\s"'|\\(]{6,1024})(?P=vq)""",
         # PowerShell `ConvertTo-SecureString [-AsPlainText -Force] [-String] "X"`, with
@@ -1297,13 +1303,8 @@ CLI_SECRET_RES = tuple(
         r"""[\w.-]{0,40}):[ \t]*[|>][-+]?[ \t]*\r?\n(?P=ind)[ \t]+(?P<value>\S{6,4096})[ \t]*\r?$""",
         # .NET `<add value="X" key="ApiKey"/>` (value first), and `<setting name="ApiToken"><value>X</value>`.
         r"""(?i)<(?:add|entry|item)\b[^>]{0,200}?\bvalue=["'](?P<value>[^"'\n]{6,1024})["'][^>]{0,200}?\bkey=["']"""
-        r"""[\w.:-]{0,80}?(?:password|passwd|secret|token|api[-_. ]?key|(?:secret|encryption|signing|private|master|access)[-_. ]?key|"""
-        + _QUALIFIED_KEY
-        + r""")["']""",
-        r"""(?i)<setting\b[^>]{0,200}?\bname=["'][\w.:-]{0,80}?"""
-        r"""(?:password|passwd|secret|token|api[-_. ]?key|(?:secret|encryption|signing|private|master|access)[-_. ]?key|"""
-        + _QUALIFIED_KEY
-        + r""")["']"""
+        r"""[\w.:-]{0,80}?""" + _ELEMENT_KEY + r"""["']""",
+        r"""(?i)<setting\b[^>]{0,200}?\bname=["'][\w.:-]{0,80}?""" + _ELEMENT_KEY + r"""["']"""
         r"""[^>]{0,200}>\s*<value>(?P<value>[^<\s]{6,1024})</value>""",
         # A quoted key assigned a quoted value: PowerShell `@{ 'X-Api-Key' = 'X' }`, Lua `["token"] = "X"`.
         r"""(?i)(?P<kq>["'])(?P<name>[\w.-]{0,40}?(?:password|passwd|secret|token|api[-_. ]?key|subscription[-_]key"""
@@ -1317,29 +1318,25 @@ CLI_SECRET_RES = tuple(
         + _QUALIFIED_KEY
         + r""")[\w.-]{0,40})["'][^>]{0,100}>(?P<value>[^<\s]{6,1024})</string>""",
         # AndroidManifest `<meta-data android:name="com.x.API_KEY" android:value="X"/>`.
-        r"""(?i)android:name=["'](?P<name>[\w.-]{0,120}?(?:password|secret|token|api[-_. ]?key|"""
-        + _QUALIFIED_KEY
-        + r""")[\w.-]{0,40})["']"""
+        r"""(?i)android:name=["'](?P<name>[\w.-]{0,120}?""" + _APP_KEY + r"""[\w.-]{0,40})["']"""
         r"""[^>]{0,200}?android:value=["'](?P<value>[^"'\s]{6,1024})["']""",
         # iOS `Info.plist`: `<key>WEATHER_API_KEY</key>` / `<string>X</string>`.
-        r"""(?i)<key>(?P<name>[\w.-]{0,80}?(?:password|secret|token|api[-_. ]?key|"""
-        + _QUALIFIED_KEY
-        + r""")[\w.-]{0,40})</key>\s*"""
+        r"""(?i)<key>(?P<name>[\w.-]{0,80}?""" + _APP_KEY + r"""[\w.-]{0,40})</key>\s*"""
         r"""<(?P<el>string|data)>\s*(?P<value>[^<\s]{6,1024})\s*</(?P=el)>""",
         # Gradle `buildConfigField("String", "API_KEY", "\"X\"")`, call or command form.
         r"""\bbuildConfigField[ \t]*\(?[ \t]*["']String["'][ \t]*,[ \t]*["'](?P<name>[\w.]{0,80}?"""
         r"""(?i:key|secret|token|password)[\w.]{0,40})["'][ \t]*,[ \t]*["'](?:\\?["'])?(?P<value>[^"'\\\s]{6,1024})""",
         # Java EE `web.xml`: `<param-name>db.password</param-name><param-value>X</param-value>`,
         # `<env-entry-name>` / `<env-entry-value>`.
-        r"""(?i)<(?P<tag>[\w-]{0,30})-?name>[ \t]*(?P<name>[\w.:-]{0,80}?(?:password|passwd|secret|token|api[-_. ]?key|(?:secret|encryption|signing|private|master|access)[-_. ]?key|"""
-        + _QUALIFIED_KEY
-        + r""")[\w.:-]{0,40})[ \t]*"""
+        r"""(?i)<(?P<tag>[\w-]{0,30})-?name>[ \t]*(?P<name>[\w.:-]{0,80}?"""
+        + _ELEMENT_KEY
+        + r"""[\w.:-]{0,40})[ \t]*"""
         r"""</(?P=tag)-?name>\s*<(?P=tag)-?value>[ \t]*(?P<value>[^<\s]{6,1024})[ \t]*<""",
         # Any element: `<environmentVariable name="API_KEY" value="X"/>`, `<Setting Name=...
         # Value=...>`, `<input name="api_key" type="hidden" value="X">`.
-        r"""(?i)<[\w:.-]{1,60}\b[^>]{0,200}?\bname=["'](?P<name>[\w.:-]{0,80}?(?:password|passwd|secret|token|api[-_. ]?key|(?:secret|encryption|signing|private|master|access)[-_. ]?key|"""
-        + _QUALIFIED_KEY
-        + r""")[\w.:-]{0,40})["']"""
+        r"""(?i)<[\w:.-]{1,60}\b[^>]{0,200}?\bname=["'](?P<name>[\w.:-]{0,80}?"""
+        + _ELEMENT_KEY
+        + r"""[\w.:-]{0,40})["']"""
         r"""[^>]{0,200}?\b(?:default)?value=\{?["'`](?P<value>[^"'`\n]{6,1024})["'`]""",
         # `<input type="password" defaultValue={"X"}>`, the type before or after the value.
         r"""(?i)<input\b(?:[^<>]|=>){0,200}?\btype=\{?["']password["'](?:[^<>]|=>){0,200}?"""
@@ -1347,10 +1344,9 @@ CLI_SECRET_RES = tuple(
         r"""(?i)<input\b(?:[^<>]|=>){0,200}?\b(?:default)?value=\{?["'`](?P<value>[^"'`\n]{6,1024})["'`]"""
         r"""\}?(?=(?:[^<>]|=>){0,200}?\btype=\{?["']password["'])""",
         # `<meta name="api-key" content="X">`; no space in X, so a description is not one.
-        r"""(?i)<meta\b[^>]{0,200}?\b(?:name|property)=["'][\w.:-]{0,80}?(?:password|secret|token|api[-_. ]?key|"""
-        + _QUALIFIED_KEY
-        + r""")"""
-        r"""[\w.:-]{0,40}["'][^>]{0,200}?\bcontent=["'](?P<value>[^"'\s]{6,1024})["']""",
+        r"""(?i)<meta\b[^>]{0,200}?\b(?:name|property)=["'][\w.:-]{0,80}?"""
+        + _APP_KEY
+        + r"""[\w.:-]{0,40}["'][^>]{0,200}?\bcontent=["'](?P<value>[^"'\s]{6,1024})["']""",
         # A Gmail app password, whose spaces the assignment rules stop at:
         # `EMAIL_HOST_PASSWORD = 'xkqz plmw rtyb vncd'`.
         r"""(?i:password|passwd|pass|pwd)\w{0,20}["']?[ \t]*[:=][ \t]*["'](?P<value>[a-z]{4}(?: [a-z]{4}){3})["']""",
@@ -1424,7 +1420,9 @@ DB_URL_RE = re.compile(
 # annotation or walrus between: `password: str = "..."`, `let password: &str = "..."`,
 # `password := "..."`, and Go's `var password string = "..."` and backquoted raw strings.
 ASSIGNMENT_RE = re.compile(
-    r"""(?i)(?:^|(?<=[^A-Za-z0-9_]))([A-Za-z0-9_.-]{0,40}?(?:pass(?:word|wd|phrase)|(?:(?<![A-Za-z])pass|(?:smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)p(?:ass|w)|(?-i:(?<=[a-z0-9])Pass))(?![A-Za-z])|pwd|(?<![A-Za-z])pw(?![A-Za-z0-9_])|secret|token|api[-_. ]?key|auth[-_]?key|(?<![A-Za-z])(?:salt|pepper|psk)(?![a-z])|access[-_]?token|(?:private|signing|encryption|master|client|fernet|secret)[-_ ]?key|access[-_. ]?key|"""
+    r"""(?i)(?:^|(?<=[^A-Za-z0-9_]))([A-Za-z0-9_.-]{0,40}?(?:pass(?:word|wd|phrase)|(?:(?<![A-Za-z])pass"""
+    rf"""|(?:{_SERVICES})p(?:ass|w)|(?-i:(?<=[a-z0-9])Pass))(?![A-Za-z])"""
+    r"""|pwd|(?<![A-Za-z])pw(?![A-Za-z0-9_])|secret|token|api[-_. ]?key|auth[-_]?key|(?<![A-Za-z])(?:salt|pepper|psk)(?![a-z])|access[-_]?token|(?:private|signing|encryption|master|client|fernet|secret)[-_ ]?key|access[-_. ]?key|"""
     + _QUALIFIED_KEY
     + r""")(?P<suffix>[A-Za-z0-9_.-]{0,40}?)(?:["'`]\])?(?:[ \t]?\[\w{0,40}\](?:byte|rune|string)?)?(?:\s*:[ \t]*&?(?:'[A-Za-z_]+[ \t]+)?[A-Za-z_][\w.\[\]<>| \t,]{0,40}?|[ \t]+\*?[A-Za-z_][\w.\[\]]{0,40}?)?\s*:?[:=]\s*(?:(?:(?<==)|(?<== ))(?P<br>\{)[ \t]*)?(?:[rRuUfFbB@$]{1,2}(?=["']))?(?P<vq>["'`]))(?P<value>[A-Za-z0-9_\-\.\+\/=]{6,}|(?:(?!(?P=vq))[^\\\s]|\\[^\r\n]){6,1024})(?P=vq)(?(br)(?=[ \t]*\}))"""
 )
@@ -1438,7 +1436,7 @@ _PLAIN_VALUE_RE = re.compile(r"[A-Za-z0-9_\-.+/=]+")
 JSON_SECRET_RE = re.compile(
     r"(?im)(?:(?P<kq>[\"'])|^[ \t]*(?:-[ \t]+)?)"
     r"[A-Za-z0-9_.-]{0,40}?"
-    r"(?:pass(?:word|wd|phrase)|(?:(?<![A-Za-z])pass|(?:smtp|db|admin|user|e?mail|s?ftp|root|sql|redis|ldap|proxy|wifi|api|ssh|login|auth|bind|app|account|server|master|mongo|mysql|pg|postgres|imap|vnc|rdp|rabbit|broker|my|store|key|vpn|sudo|service|router|mailer|host|client|device|system|super|guest|registry|docker|git|bot)p(?:ass|w)|(?-i:(?<=[a-z0-9])Pass))(?![A-Za-z])|pwd|(?<![A-Za-z])pw(?![A-Za-z0-9_])|secret"
+    rf"(?:pass(?:word|wd|phrase)|(?:(?<![A-Za-z])pass|(?:{_SERVICES})p(?:ass|w)|(?-i:(?<=[a-z0-9])Pass))(?![A-Za-z])|pwd|(?<![A-Za-z])pw(?![A-Za-z0-9_])|secret"
     r"|token|api[-_. ]?key|(?:private|signing|encryption|master|client|fernet|secret)[-_ ]?key|access[-_. ]?key"
     rf"|dockerconfigjson|(?<![A-Za-z])(?:salt|pepper|psk)(?![a-z])|{_QUALIFIED_KEY})"
     r"(?P<suffix>[A-Za-z0-9_.-]{0,40})(?(kq)(?P=kq))\s*:\s*(?:![\w!./:-]{0,60}[ \t]+)?(?:(?(kq)[rRuUfF]{1,2}|(?!))(?=[\"']))?(?P<vq>[\"'`])"
