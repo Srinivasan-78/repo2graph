@@ -44,6 +44,8 @@ def test_a_test_that_cannot_load_the_edit_leaves_the_answer_complete(tmp_path):
         {"lib/util.py": "from . import name\n\n\ndef twice(x):\n    return x * 2\n"},
         {"tests/conftest.py": "import lib.name\n"},
         {FAR: UTIL + "import importlib\n\n\ndef test_far(m):\n    importlib.import_module(m)\n"},
+        {FAR: UTIL + "\n\ndef test_far(m):\n    __import__ (m)\n"},
+        {FAR: UTIL + "\n\ndef test_far(m):\n    eval (m)\n"},
         {FAR: UTIL + "import runpy\n\n\ndef test_far():\n    runpy.run_module('lib.name')\n"},
         {
             FAR: UTIL
@@ -94,7 +96,7 @@ def test_a_test_that_cannot_load_the_edit_leaves_the_answer_complete(tmp_path):
         {FAR: UTIL + "\n\ndef test_far(code):\n    assert eval(code)\n"},
         {FAR: UTIL + "\n\ndef test_far(port):\n    get(f'http://localhost:{port}/')\n"},
     ],
-    ids="package-init helper conftest computed run-module patched-by-name subprocess "
+    ids="package-init helper conftest computed computed-spaced eval-spaced run-module patched-by-name subprocess "
     "dotted-name django pytest-option pytest-option-computed pytest-plugin half-literal renamed-loader "
     "file-loader relative-name loader-in-another-folder star-import program-in-code browser "
     "loads-nothing resolve-name importorskip sys-modules patched-computed eval server-port".split(),
@@ -189,7 +191,7 @@ def test_a_js_test_that_cannot_load_the_edit_leaves_the_answer_complete(tmp_path
         {
             JS_FAR: (
                 "const { twice } = require('../lib/util');\n"
-                "it('far', () => { require(process.env.LIB); });\n"
+                "it('far', () => { require (process.env.LIB); });\n"
             )
         },
         {JS_FAR: "const m = require('../dist/bundle.js');\nit('far', () => { m.go(); });\n"},

@@ -417,16 +417,34 @@ def test_explain_path_models_the_path_shape_rules_discover_applies(tmp_path: Pat
     assert explain_path(tmp_path, tmp_path / "plain.py")["included"] is True
 
 
-@pytest.mark.parametrize("git", [True, False], ids=["git", "walk"])
+PLAIN = {"a.py", "src/a.py"}
+VENDORED = {"vendor/v.py", "deep/vendor/w.py"}
+BUILT = {"build/b.py", "src/build/c.py"}
+
+
 @pytest.mark.parametrize(
-    "include", [None, ["*.py"], ["vendor/**"], ["**/vendor/**", "src/**"], ["build/**"]]
+    "include, by_git, by_walk",
+    [
+        (None, PLAIN | {"src/b.js"}, PLAIN | {"src/b.js"}),
+        (["*.py"], PLAIN | VENDORED | BUILT | {"node_modules/p/i.py"}, PLAIN),
+        (["vendor/**"], {"vendor/v.py"}, {"vendor/v.py"}),
+        (
+            ["**/vendor/**", "src/**"],
+            VENDORED | {"src/a.py", "src/b.js", "src/build/c.py"},
+            VENDORED | {"src/a.py", "src/b.js"},
+        ),
+        (["build/**"], {"build/b.py"}, {"build/b.py"}),
+    ],
 )
-def test_explain_path_includes_exactly_the_files_a_build_does(tmp_path: Path, git, include):
+@pytest.mark.parametrize("git", [True, False], ids=["git", "walk"])
+def test_explain_path_includes_exactly_the_files_a_build_does(
+    tmp_path: Path, git, include, by_git, by_walk
+):
     """Without git, `--include "*.py"` leaves vendor/ out, and explain-path said INCLUDED."""
     from repo2graph.discovery import discover
 
-    names = ["a.py", "src/a.py", "src/b.js", "vendor/v.py", "deep/vendor/w.py", "build/b.py"]
-    names += ["src/build/c.py", "credentials.json", ".env", "node_modules/p/i.py"]
+    names = {*PLAIN, *VENDORED, *BUILT, "src/b.js", "node_modules/p/i.py"}
+    names |= {"credentials.json", ".env"}
     for name in names:
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text("x = 1\n", encoding="utf8")
@@ -434,7 +452,7 @@ def test_explain_path_includes_exactly_the_files_a_build_does(tmp_path: Path, gi
         subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     built = {rel for rel, _ in discover(tmp_path, include, announce=False)}
     said = {n for n in names if explain_path(tmp_path, n, include_globs=include)["included"]}
-    assert said == built and built
+    assert built == said == (by_git if git else by_walk)
 
 
 def test_cli_explain_path_command(tmp_path: Path, capsys):

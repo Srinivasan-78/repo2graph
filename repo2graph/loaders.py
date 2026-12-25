@@ -30,14 +30,14 @@ _KNOWN_EXTS = (*_PY_EXTS, ".go", *_JS_EXTS)
 #: Code that loads, reads or starts a file by a name it computes.
 _PY_COMPUTED_RE = re.compile(
     r"\b(?:import_module|__import__|run_module|run_path|importorskip|find_spec)\b"
-    r"(?:\(\s*(?!(['\"])[^'\"\n]*\1\s*[,)])| as\b|\s*[,)])"
-    r"|\bsys\.modules\[(?!['\"][^'\"\n]*['\"]\])|\bpatch\(\s*f['\"]|(?<![\w.])eval\("
+    r"(?:\s*\(\s*(?!(['\"])[^'\"\n]*\1\s*[,)])| as\b|\s*[,)])"
+    r"|\bsys\.modules\[(?!['\"][^'\"\n]*['\"]\])|\bpatch\s*\(\s*f['\"]|(?<![\w.])eval\s*\("
     r"|\b(?:exec|entry_points|spec_from_file_location|\w+FileLoader|iter_modules|walk_packages"
-    r"|(?:pickle|joblib)\.loads?|Unpickler|resolve_name|import_string|import_object|locate)\("
+    r"|(?:pickle|joblib)\.loads?|Unpickler|resolve_name|import_string|import_object|locate)\s*\("
 )
 _PY_DOCTEST_IMPORT_RE = re.compile(r">>> *(?:from|import) ")
 _JS_COMPUTED_RE = re.compile(
-    r"\b(?:require|import)(?:Actual|Mock)?\(\s*"
+    r"\b(?:require|import)(?:Actual|Mock)?\s*\(\s*"
     r"(?!(?:/\*[^*]*\*/\s*)*(['\"`])[^'\"`\n$]*\1\s*[,)])[^)\s]"
     r"|\bimport\.meta\.(?:glob|url|dirname|filename)|\brequire\.context\b|\bcreateRequire\("
     r"|\b__(?:dir|file)name\b|\bprocess\.cwd\(|\breaddir(?:Sync)?\(|\bglob(?:Sync|by)?\("

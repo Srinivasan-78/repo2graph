@@ -405,6 +405,32 @@ def test_a_string_names_a_function_by_its_whole_path(tmp_path):
     assert res["affected_tests"] == ["tests/test_x.py"]
 
 
+@pytest.mark.parametrize("new", ['os.environ["MODE"] = "new"\n', ""], ids=["edited", "removed"])
+def test_module_code_of_an_edited_conftest_runs_for_every_test_below_it(tmp_path, new):
+    test = "from app.%s import run\n\n\ndef test_x():\n    assert run()\n"
+    old = 'os.environ["MODE"] = "old"\n'
+    files = {
+        "app/__init__.py": "",
+        "app/a.py": "import os\n\n\ndef run():\n    return os.environ['MODE']\n",
+        "tests/conftest.py": f"import os\n\n{old}\nLIMIT = 3\n",
+        "tests/deep/test_a.py": test % "a",
+        "other/test_b.py": test % "a",
+    }
+    res = _affected(tmp_path, files, "tests/conftest.py", old, new)
+    assert res["affected_tests"] == ["tests/deep/test_a.py"], res
+
+
+def test_a_call_in_a_template_that_looks_like_a_comment_runs(tmp_path):
+    files = {
+        "lib/fmt.js": "export function up() {\n  return 1;\n}\n",
+        "lib/msg.js": "import { up } from './fmt.js';\nconst msg = `\n/*\n${up()}\n*/\n`;\n"
+        "export function read() {\n  return msg;\n}\n",
+        "test/far.test.js": "import { read } from '../lib/msg.js';\nit('far', () => read());\n",
+    }
+    res = _affected(tmp_path, files, "lib/fmt.js", "return 1", "return 2")
+    assert res["affected_tests"] == ["test/far.test.js"]
+
+
 def test_a_patched_name_is_replaced_and_not_run(tmp_path):
     files = {
         "app/__init__.py": "",

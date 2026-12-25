@@ -17,6 +17,10 @@ import re
 import subprocess
 import sys
 import tomllib
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parents[2] / "scripts"))
+from version_surfaces import SURFACES
 
 VERSIONS = ("3.11", "3.12", "3.13", "3.14")
 DOCS = re.compile(
@@ -67,6 +71,8 @@ def is_release(changed: list[str]) -> bool:
         }
     except subprocess.CalledProcessError:
         return False  # added or deleted
+    if not {*files} <= {path for surface in SURFACES for path in surface.paths}:
+        return False
     old, new = (
         tomllib.loads(b"\n".join(lines).decode())["project"]["version"].encode()
         for lines in files["pyproject.toml"]

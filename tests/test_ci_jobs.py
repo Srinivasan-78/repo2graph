@@ -72,11 +72,13 @@ def test_only_documentation_runs_one_job():
         ("workflow_dispatch", "", {}, 16),  # started by hand: all of them
         ("pull_request", "develop", {}, 9),
         ("pull_request", "main", {"CHANGELOG.md": "# 5.4.0\n"}, 1),
-        ("pull_request", "main", {"pkg/__init__.py": '__version__ = "5.4.0"\nx = 1\n'}, 16),
-        ("pull_request", "main", {"pkg/new.py": "x = 1\n"}, 16),
-        ("pull_request", "main", {"pkg/__init__.py": '__version__ = "5.4.0"\r\n'}, 16),
+        ("pull_request", "main", {"repo2graph/__init__.py": '__version__ = "5.4.0"\nx = 1\n'}, 16),
+        ("pull_request", "main", {"repo2graph/new.py": "x = 1\n"}, 16),
+        ("pull_request", "main", {"repo2graph/__init__.py": '__version__ = "5.4.0"\r\n'}, 16),
         ("pull_request", "main", {"pyproject.toml": '[project]\nversion = "5.3.0"\nx = 1\n'}, 16),
         ("pull_request", "release/6", {}, 16),
+        # Code that compares versions, as a release does not touch it.
+        ("pull_request", "main", {"repo2graph/old.py": 'MIN = "5.4.0"\n'}, 16),
     ],
 )
 def test_a_commit_that_changes_only_the_version_runs_one_job(tmp_path, event, base, change, jobs):
@@ -95,10 +97,11 @@ def test_a_commit_that_changes_only_the_version_runs_one_job(tmp_path, event, ba
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     bumped = {
         "pyproject.toml": '[project]\nversion = "{}"\n',
-        "pkg/__init__.py": '__version__ = "{}"\n',
+        "repo2graph/__init__.py": '__version__ = "{}"\n',
         "uv.lock": 'name = "attrs"\nversion = "25.3.0"\nname = "pkg"\nversion = "{}"\n',
     }
-    commit({name: text.format("5.3.0") for name, text in bumped.items()})
+    before = {name: text.format("5.3.0") for name, text in bumped.items()}
+    commit(before | {"repo2graph/old.py": 'MIN = "5.3.0"\n'})
     commit({name: text.format("5.4.0") for name, text in bumped.items()} | change)
     out = subprocess.run(
         [sys.executable, str(SCRIPT), base],

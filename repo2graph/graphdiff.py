@@ -4491,7 +4491,7 @@ class _TestWalk:
                     )
         code = _module_code(root, path, tuple(sorted(functions)))
         if path.endswith(_JS_SOURCE_EXTS):
-            code = _BLOCK_COMMENT_RE.sub("", code)
+            code = _js_uncomment(code)
         if path.endswith(".py") and not self._test_like(path):  # an import does not run it
             code = _MAIN_GUARD_RE.sub("", code)
         self._module_codes[path] = code
@@ -5889,10 +5889,12 @@ def _runs_reached_code(walk: _TestWalk, conftest: str, edited: Iterable[str]) ->
     return not used.isdisjoint(_WORD_RE.findall(code))
 
 
-def _fixture_users(walk: _TestWalk, conftests: Iterable[str], edited: Iterable[str]) -> set[str]:
+def _fixture_users(
+    walk: _TestWalk, conftests: Iterable[str], edited: Iterable[str], module_level: set[str]
+) -> set[str]:
     """The test files a reached fixture may serve: those that say its name or that of one built
     on it, that ask for one by a computed name, and every one below the conftest for a hook, an
-    `autouse` fixture or code of the module itself."""
+    `autouse` fixture or code of the module itself (one in `module_level` was edited there)."""
     texts = {
         p: text
         for p in walk.by_path
@@ -5912,7 +5914,7 @@ def _fixture_users(walk: _TestWalk, conftests: Iterable[str], edited: Iterable[s
     everywhere = {
         p.removesuffix("conftest.py") if p.endswith("conftest.py") else ""
         for p, words in said.items()
-        if (p in conftests and (hook or _runs_reached_code(walk, p, edited)))
+        if (p in conftests and (hook or p in module_level or _runs_reached_code(walk, p, edited)))
         or ("autouse" in words and names & words)
         or ("getfixturevalue" in words and p.endswith("conftest.py"))
     }
@@ -6415,7 +6417,7 @@ def find_affected_tests(
     reasons += _unread_test_reasons(index, walk, near, spans, unused_values, root)
     conftests = sorted(walk.conftests)
     if conftests and (notes := walk.fixture_reasons(conftests)):
-        served = _fixture_users(walk, walk.conftests, spans)
+        served = _fixture_users(walk, walk.conftests, spans, module_level)
         doubts += [(note, served) for note in notes]
     doubts += _uncalled_doubts(index, walk)
     programs = _program_doubts(index, walk, walk.impacted | set(modified_sym_ids), root)
