@@ -25,7 +25,7 @@ _PY_COMPUTED_RE = re.compile(
     r"\b(?:import_module|__import__|run_module|run_path)\b"
     r"(?:\(\s*(?!(['\"])[^'\"\n]*\1\s*[,)])| as\b|\s*[,)])"
     r"|\b(?:exec|entry_points|spec_from_file_location|\w+FileLoader|iter_modules|walk_packages"
-    r"|(?:pickle|joblib)\.loads?|Unpickler)\("
+    r"|(?:pickle|joblib)\.loads?|Unpickler|resolve_name|import_string|import_object|locate)\("
 )
 _PY_DOCTEST_IMPORT_RE = re.compile(r">>> *(?:from|import) ")
 _JS_COMPUTED_RE = re.compile(
@@ -108,6 +108,13 @@ class Loaders:
             out |= {t for t in called if name in called[t] and (loading is None or t in loading)}
         return out
 
+    def unbound(self) -> set[str]:
+        """The tests that may load an import nothing here binds to a file: the output of a
+        build (`../dist/x`), or an alias. It may hold any edit, and no edge says so."""
+        if self.left is None or not any(f.endswith(_JS_EXTS) for f in self.edited):
+            return set()
+        return {t for t in self.tests & self._spread(self._imports[2]) if t.endswith(_JS_EXTS)}
+
     @cached_property
     def tests(self) -> frozenset[str]:
         """What a runner starts, by itself or as doc tests."""
@@ -182,11 +189,12 @@ class Loaders:
         return out
 
     @cached_property
-    def _imports(self) -> tuple[dict[str, set[str]], set[str]]:
-        """(file -> the files that load it, those that may load anything)."""
+    def _imports(self) -> tuple[dict[str, set[str]], set[str], set[str]]:
+        """(file -> the files that load it, those that may load anything, and of these the
+        ones with an import nothing binds to a file)."""
         walk = self.walk
         importers: dict[str, set[str]] = defaultdict(set)
-        anything: set[str] = set()
+        unbound: set[str] = set()
         for dst, edges in walk.reverse_edges.items():
             for e in edges:
                 if e.get("type") != "IMPORTS":
@@ -195,10 +203,11 @@ class Loaders:
                 if dst.startswith("file:"):
                     importers[dst[5:]].add(src)
                 elif (named := self._unresolved(src, str(e.get("target") or ""))) is None:
-                    anything.add(src)
+                    unbound.add(src)
                 else:
                     for f in named:
                         importers[f].add(src)
+        anything = {*unbound}
         for f in self.files:
             test = walk._test_like(f)
             text = _source(walk.root, f)
@@ -225,7 +234,7 @@ class Loaders:
                     elif "/" in path or path.endswith(_JS_EXTS):  # from the folder it runs in
                         for target in self._by_tail["js"].get(_js_stem(path), ()):
                             importers[target].add(f)
-        return importers, anything
+        return importers, anything, unbound
 
     def _unresolved(self, src: str, target: str) -> Iterable[str] | None:
         """The files an import the graph did not resolve may name; None if any."""

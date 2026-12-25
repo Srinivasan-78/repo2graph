@@ -1678,11 +1678,13 @@ def _importer_symbols(
             if e.get("type") != "IMPORTS":
                 continue
             src = (e.get("src") or "").removeprefix("file:").replace("\\", "/")
-            if not src or src in seen or walk.is_test_path(src):
+            conftest = src.endswith("conftest.py")  # its fixtures run for tests elsewhere
+            if not src or src in seen or (walk.is_test_path(src) and not conftest):
                 continue
             seen.add(src)
             out.update(walk.symbols_by_path.get(src, []))
-            if through_reexports and src.rsplit("/", 1)[-1] in _REEXPORT_FILES:
+            passes_on = src.rsplit("/", 1)[-1] in _REEXPORT_FILES or src not in walk.has_symbols
+            if through_reexports and passes_on:
                 queue.append(src)
     return out
 
@@ -1828,6 +1830,7 @@ _REGISTERING_RE = re.compile(
     r"|before_request|after_request|teardown_request|before_app_request|app_errorhandler"
     r"|context_processor|template_filter|template_global|job|scheduled_job"
     r"|subscribe|subscriber|register|hook|callback|middleware|exception_handler"
+    r"|command|group|tool"
 )
 #: `class X(Base, Mixin):`, the bases of a Python class signature.
 _CLASS_BASES_RE = re.compile(r"^\s*class\s+\w+\s*\(([^)]*)\)")
@@ -1944,6 +1947,13 @@ _GO_STDLIB_METHODS = frozenset(
 )
 
 
+#: Those of them the library runs on a value it is handed (`json.Marshal(x)`, `Println(x)`), and
+#: hardly any code calls: a caller the graph knows is not how they are reached.
+_GO_IMPLICIT_RE = re.compile(
+    r"(?:Unm|M)arshal|Gob|(?:Error|String|GoString|Format|ServeHTTP|Less|Swap|LogValue)$"
+)
+
+
 #: The text before a name on the line that declares it.
 _GO_DECLARES_RE = re.compile(r"func\b[ \t]*(?:\([^)]*\)[ \t]*)?$")
 
@@ -2055,7 +2065,7 @@ def _uncalled_go_functions(walk: _TestWalk) -> list[str]:
             or not path.endswith(".go")
             or name in ("main", "init")
             or is_test_path(path)
-            or _has_sure_caller(walk.reverse_edges, nid)
+            or (_has_sure_caller(walk.reverse_edges, nid) and not _GO_IMPLICIT_RE.match(name))
         ):
             continue
         called = any(e.get("type") in _CALLER_EDGES for e in walk.reverse_edges.get(nid, ()))
@@ -2126,8 +2136,8 @@ def _package_init_tests(index: Any, walk: _TestWalk, module_level: set[str]) -> 
 
 
 def _go_init_tests(index: Any, walk: _TestWalk, spans: Any) -> set[str]:
-    """The tests of each package whose `init` was reached, and of its transitive
-    importers: `init` runs on import, so no call edge leads from it to a test.
+    """The tests of each package whose `init` (or `TestMain`) was reached, and of its
+    transitive importers: `init` runs on import, so no call edge leads from it to a test.
     A deleted `init` is no node of the new tree's index: the diff names its file."""
     queue = [
         path.rpartition("/")[0]
@@ -2141,9 +2151,8 @@ def _go_init_tests(index: Any, walk: _TestWalk, spans: Any) -> set[str]:
         path = str(node.get("path") or "").replace("\\", "/")
         if (
             node.get("kind") == "function"
-            and node.get("name") == "init"
             and path.endswith(".go")
-            and not is_test_path(path)
+            and node.get("name") == ("TestMain" if is_test_path(path) else "init")
         ):
             queue.append(path.rpartition("/")[0])
     if not queue:
@@ -2427,9 +2436,10 @@ def _value_ref(
     sure = _sure_values(n, path)
     if path.endswith(".go"):
         if kind == "method":  # through any receiver: `mux.HandleFunc("/x", h.List)`
-            ref = rf"(?<![\w$.])[A-Za-z_]\w*\.{n}"
+            ref = rf"(?:(?<![\w$.])[A-Za-z_]\w*|\(\*[\w.]+\))\.{n}"  # or `(*Server).List`
         else:
             ref = "|".join(rf"(?<![\w$.]){x + '.' if x else ''}{n}" for x in through or ("",))
+            ref = rf"(?:{ref})(?:\[[\w., *]*\])?"  # `show[int]`
     # A C++ method defined out of line is a function named `Foo.run`.
     elif kind == "method" or ("." in qual and path.endswith(_C_EXTS)):
         # Only `Owner.method` reads as the method itself.
@@ -2814,6 +2824,9 @@ def _value_scope(index: Any, walk: _TestWalk, by_path: dict[str, Any], path: str
                 files.add(imp)
                 if e.get("reexport") or imp.endswith("__init__.py"):
                     queue.append(imp)
+    if path.endswith(".go"):  # a package's files share what one of them imports the value into
+        folders = {f.rpartition("/")[0] for f in files}
+        files |= {p for p in by_path if p.endswith(".go") and p.rpartition("/")[0] in folders}
     return files
 
 
@@ -3399,14 +3412,19 @@ def _run_by_holder(walk: _TestWalk, nid: str) -> bool:
 
 def _protocol_doubts(walk: _TestWalk, modified: set[str]) -> list[_Doubt]:
     """An edited Python dunder is run by syntax and builtins (`repr(x)`, `with x`), which
-    leave no edge."""
+    leave no edge. So is a constructor of a class only a registry builds."""
+
+    def from_registry(cls: str) -> bool:
+        named = cls in walk.decorated or cls in walk.bases or walk._framework_class(cls)
+        return named and not walk._has_code_caller(cls)
+
     hit = sorted(
         n
         for n in modified
         if walk._path_of(n).endswith(".py")
         and (name := n.rpartition(".")[2]).startswith("__")
         and name.endswith("__")
-        and name not in _CONSTRUCTORS | {"__call__"}
+        and (name not in _CONSTRUCTORS | {"__call__"} or from_registry(n.rpartition(".")[0]))
     )
     if not hit:
         return []
@@ -4044,6 +4062,13 @@ _C_FAMILY_EXTS = frozenset({"c", "cc", "cpp", "cxx", "m", "mm"})
 _C_TEST_STEM_RE = re.compile(r"\w*(?:_(?:unit)?tests?|_spec|Tests?)")
 
 
+_JS_TEST_NAME_RE = re.compile(r"(?:^|/)(?:test|spec|test-[^/]*|[^/]*[-_]test)\.[cm]?[jt]sx?$")
+_JS_TEST_TEXT_RE = re.compile(
+    r"['\"](?:(?:node:)?(?:test|assert)(?:/strict)?|ava|tap|tape|uvu|vitest|@jest/globals|bun:test)['\"]"
+    r"|\b(?:describe|it|test)\("
+)
+
+
 def _runner_collects(path: str) -> bool:
     """A test file by its runner's default: Surefire/Failsafe names for Java under `src/test/`,
     Jasmine's `**/*[sS]pec.?(m)js` under `spec/`, cargo's `tests/<dir>/main.rs`, and
@@ -4309,7 +4334,15 @@ class _TestWalk:
             or (folder == "tests" and base.endswith(".rs"))
             or _ava_collects(path)
             or _runner_collects(path)
+            or self._named_like_a_js_test(path)
             or self._pytest_collects(path)
+        )
+
+    def _named_like_a_js_test(self, path: str) -> bool:
+        """`test.js`, `test-x.js` or `x-test.js`, which node, AVA, tap and Jest run, if it reads
+        like a test: `load-test.js` may be a tool."""
+        return _JS_TEST_NAME_RE.search(path) is not None and (
+            _JS_TEST_TEXT_RE.search(_source(self.root, path) or "") is not None
         )
 
     def loaded_by_config(self, path: str, only: set[str] | None) -> None:
@@ -4394,6 +4427,7 @@ class _TestWalk:
             or self.is_test_path(path)
             or self._pytest_collects(path)
             or _runner_collects(path)
+            or self._named_like_a_js_test(path)
             or _annotated_java_test(self.root, path)
         )
 
@@ -5699,6 +5733,51 @@ def _unlinked_reasons(index: Any, walk: _TestWalk) -> list[str]:
     ]
 
 
+def _object_members(walk: _TestWalk) -> list[str]:
+    """Reached JS/TS functions written in an object literal (`{ up: (t) => t }`, `{ up(t) {} }`)
+    that no code but a test surely calls: a table of handlers is looked up by a key."""
+    out = []
+    for nid in walk.visited:
+        node = walk.index.store.node(nid) or {}
+        name, path = str(node.get("name") or ""), walk._path_of(nid)
+        if (
+            path.endswith((*_JS_SOURCE_EXTS, ".vue", ".svelte"))
+            and node.get("kind") in ("function", "method")
+            and "." not in str(node.get("qualname") or "")
+            and re.match(
+                rf"\s*(?:{re.escape(name)}\s*:|(?:async\s+)?\*?{re.escape(name)}\s*\()",
+                str(node.get("signature") or ""),
+            )
+            and not walk._test_like(path)
+            and not walk._has_code_caller(nid)
+        ):
+            out.append(nid)
+    return sorted(out)
+
+
+_PY_DOTTED_RE = re.compile(r"['\"](\w+(?:\.\w+)*[.:]\w+)['\"]")
+
+
+def _named_by_path(walk: _TestWalk) -> dict[str, set[str]]:
+    """Reached Python functions and classes -> the files with a string naming them by path
+    (`HANDLER = "app.handlers.handle"`), for a framework to load."""
+    paths: dict[str, list[tuple[str, str]]] = defaultdict(list)  # last name -> (path, symbol)
+    for nid in walk.visited:
+        file, _, qual = nid.removeprefix("sym:").partition("::")
+        if file.endswith(".py") and qual and "." not in qual and not walk._test_like(file):
+            module = file[:-3].removesuffix("/__init__").replace("/", ".")
+            paths[qual].append((f".{module}.{qual}", nid))
+    out: dict[str, set[str]] = defaultdict(set)
+    for file in walk.by_path if paths else ():
+        if file.endswith(".py"):
+            for said in set(_PY_DOTTED_RE.findall(_source(walk.root, file) or "")):
+                said = said.replace(":", ".")
+                for path, nid in paths.get(said.rpartition(".")[2], ()):
+                    if path.endswith(f".{said}"):
+                        out[nid].add(file)
+    return out
+
+
 def _uncalled_doubts(index: Any, walk: _TestWalk) -> list[_Doubt]:
     """Notes for reached code nothing in the graph calls: framework entry points and Go
     function values (whose same-package tests are selected by name)."""
@@ -5724,6 +5803,17 @@ def _uncalled_doubts(index: Any, walk: _TestWalk) -> list[_Doubt]:
             "(`RunE: run`, `map[string]func{...}`) has users the call graph cannot see",
             uncalled,
         )
+    if members := _object_members(walk):
+        doubt(
+            f"{len(members)} reached function(s) are members of an object literal "
+            f"({', '.join(_format_sym(n) for n in members[:5])}), which `handlers[key]()` "
+            "calls with no edge",
+            members,
+        )
+    if named := _named_by_path(walk):
+        shown = ", ".join(_format_sym(n) for n in sorted(named)[:5])
+        note = f"a string names {len(named)} reached function(s) or class(es) by path ({shown})"
+        doubts.append((note, set().union(*named.values())))
     if uncalled := _uncalled_rust_trait_methods(walk):
         doubt(
             f"{len(uncalled)} Rust trait method(s) reached have no certain caller "
@@ -6039,6 +6129,7 @@ def _walk_held_values(
             files = {u.removeprefix("file:") for u in users if u.startswith("file:")}
             for f in [f for f in files if walk._test_like(f)]:
                 walk.record_test_path(f)  # a test's own module code: the test file itself
+            users |= _holder_readers(index, walk, {f for f in files if f.endswith("conftest.py")})
             files -= {f for f in files if walk._test_sink(f)}
             users -= {f"file:{f}" for f in files}
             files -= held
@@ -6286,7 +6377,7 @@ def find_affected_tests(
 
     # Last, as it asks which tests are still left out.
     loaders = Loaders(walk, spans)
-    walk.tests |= loaders.callers()
+    walk.tests |= loaders.callers() | loaders.unbound()
     lost = [(note, loaders.missing(files)) for note, files in doubts]
     # A helper that starts a program, and that no test seems to load, is still a doubt.
     lost += [(note, loaders.loading(frozenset(files)) or None) for note, files in programs]

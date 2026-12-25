@@ -806,8 +806,9 @@ deleted definitions carry their own reasons too):
 
 **A step the graph cannot follow counts only where it can cost a test.** An edited function may
 be held in a module-level value, registered with a framework, passed as a Go function value, run
-by Python as `__repr__`, injected as a fixture, or share a builtin's name. In Python, Go and
-JavaScript/TypeScript, such a step selects every test that may load both the edited file and the
+by Python as `__repr__`, injected as a fixture, looked up by key in an object literal, named in a
+string (`"app.views.home"`), or share a builtin's name. In Python, Go and JavaScript/TypeScript, such a
+step selects every test that may load both the edited file and the
 file the step is in, so the answer stays complete and holds some tests the edit does not touch.
 "May load" is read broadly: imports in any form, package `__init__.py` files, `conftest.py`, a
 runner's set-up files, and modules or paths named in strings. A file whose loads cannot be told
