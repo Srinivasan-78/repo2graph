@@ -1342,15 +1342,12 @@ def _receiver_fields(
     return out
 
 
-def _go_receiver_name(src: bytes, node: Node) -> str | None:
-    """The receiver identifier of a Go `func (c *T) M()` -- Go's `self`."""
+def _go_receiver(src: bytes, node: Node, part: str) -> str | None:
+    """The `name` or `type` text of the receiver of a Go `func (c *T) M()`."""
     params = node.child_by_field_name("receiver")
-    if params is None:
-        return None
-    for p in params.named_children:
-        name = p.child_by_field_name("name")
-        if name is not None:
-            return _text(src, name).strip() or None
+    for p in params.named_children if params is not None else ():
+        if (found := p.child_by_field_name(part)) is not None:
+            return _text(src, found)
     return None
 
 
@@ -1359,18 +1356,6 @@ def _clean_type_name(txt: str) -> str | None:
     txt = txt.strip().lstrip("*&(").rstrip(")?").strip()
     txt = txt.split("[")[0].split("<")[0].strip().lstrip("*").strip()
     return txt or None
-
-
-def _go_receiver_type(src: bytes, node: Node) -> str | None:
-    """The receiver type of a Go `func (c *T[K]) M()`, pointer/generics stripped."""
-    params = node.child_by_field_name("receiver")
-    if params is None:
-        return None
-    for p in params.named_children:
-        t = p.child_by_field_name("type")
-        if t is not None:
-            return _clean_type_name(_text(src, t))
-    return None
 
 
 def _kotlin_receiver_type(src: bytes, node: Node) -> str | None:
@@ -3071,7 +3056,7 @@ def _new_symbol(
     # `<ReceiverType>.<name>` so same-named methods of two types do not collide.
     recv_type = None
     if lang == "go" and ntype == "method_declaration":
-        recv_type = _go_receiver_type(src, node)
+        recv_type = _clean_type_name(_go_receiver(src, node, "type") or "")
     elif lang == "kotlin" and ntype == "function_declaration" and not scope:
         recv_type = _kotlin_receiver_type(src, node)
     elif lang == "lua" and ntype == "field":
@@ -3301,7 +3286,7 @@ def parse_source(
                     if kind not in VALUE_KINDS:
                         sym.frameworks.extend(model_relations(source, node, lang))
                 if lang == "go" and ntype == "method_declaration":
-                    go_recv = _go_receiver_name(source, node)
+                    go_recv = (_go_receiver(source, node, "name") or "").strip()
                     if go_recv:
                         go_self[id(sym)] = frozenset({go_recv})
                 symbols.append(sym)
