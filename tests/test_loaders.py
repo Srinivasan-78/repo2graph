@@ -22,6 +22,10 @@ PY = {
 }
 
 
+#: A test that loads other code of the repository, and then the edit in a way of its own.
+UTIL = "from lib.util import twice\n"
+
+
 def _py(tmp_path, extra):
     return _affected(tmp_path, {**PY, **extra}, "lib/name.py", "return 'a'", "return 'b'")
 
@@ -38,27 +42,72 @@ def test_a_test_that_cannot_load_the_edit_leaves_the_answer_complete(tmp_path):
         {"lib/__init__.py": "from .name import Name\n"},
         {"lib/util.py": "from . import name\n\n\ndef twice(x):\n    return x * 2\n"},
         {"tests/conftest.py": "import lib.name\n"},
-        {FAR: "import importlib\n\n\ndef test_far(m):\n    importlib.import_module(m)\n"},
-        {FAR: "import runpy\n\n\ndef test_far():\n    runpy.run_module('lib.name')\n"},
-        {FAR: "def test_far(monkeypatch):\n    monkeypatch.setattr('lib.name.Name', 1)\n"},
-        {FAR: "import subprocess\n\n\ndef test_far(cmd):\n    subprocess.run(cmd)\n"},
+        {FAR: UTIL + "import importlib\n\n\ndef test_far(m):\n    importlib.import_module(m)\n"},
+        {FAR: UTIL + "import runpy\n\n\ndef test_far():\n    runpy.run_module('lib.name')\n"},
+        {
+            FAR: UTIL
+            + "\n\ndef test_far(monkeypatch):\n    monkeypatch.setattr('lib.name.Name', 1)\n"
+        },
+        {FAR: UTIL + "import subprocess\n\n\ndef test_far(cmd):\n    subprocess.run(cmd)\n"},
         {"lib/util.py": "PLUGINS = ['lib.name']\n\n\ndef twice(x):\n    return x * 2\n"},
-        {"site/urls.py": "urlpatterns = []\n", FAR: "def test_far(client):\n    client.get('/')\n"},
+        {
+            "site/urls.py": "urlpatterns = []\n",
+            FAR: UTIL + "\n\ndef test_far(client):\n    client.get('/')\n",
+        },
         {"pytest.ini": "[pytest]\naddopts = -p lib.name\n"},
         {
             "pytest.ini": "[pytest]\naddopts = -p lib.plug\n",
             "lib/plug.py": "import os\n\n__import__(os.environ['LIB'])\n",
         },
         {"setup.cfg": "[options.entry_points]\npytest11 =\n    x = lib.name\n"},
+        {FAR: UTIL + "\n\ndef test_far(n):\n    __import__('lib.' + n)\n"},
+        {
+            FAR: UTIL
+            + "from importlib import import_module as load\n\n\ndef test_far(n):\n    load(n)\n"
+        },
+        {FAR: UTIL + "\n\ndef test_far(util, p):\n    util.spec_from_file_location('m', p)\n"},
+        {
+            "lib/util.py": (
+                "import importlib\n\n\ndef twice(x):\n"
+                "    return importlib.import_module('.name', __package__)\n"
+            )
+        },
+        {
+            "app/load.py": "import importlib\n\n\ndef load(n):\n    return importlib.import_module(n)\n",
+            FAR: "from app.load import load\n\n\ndef test_far():\n    load('lib.' + 'name')\n",
+        },
+        {
+            "lib/__init__.py": "__all__ = ['name']\n",
+            FAR: "from lib import *\n\n\ndef test_far():\n    name.Name()\n",
+        },
+        {"lib/util.py": "import subprocess\n\n\ndef twice(x):\n    return subprocess.run(x)\n"},
+        {
+            FAR: UTIL
+            + "from selenium import webdriver\n\n\ndef test_far():\n    webdriver.Firefox()\n"
+        },
+        {FAR: "import requests\n\n\ndef test_far(url):\n    requests.get(url)\n"},
     ],
     ids="package-init helper conftest computed run-module patched-by-name subprocess "
-    "dotted-name django pytest-option pytest-option-computed pytest-plugin".split(),
+    "dotted-name django pytest-option pytest-option-computed pytest-plugin half-literal renamed-loader "
+    "file-loader relative-name loader-in-another-folder star-import program-in-code browser "
+    "loads-nothing".split(),
 )
 def test_a_test_that_may_load_the_edit_keeps_the_warning(tmp_path, extra):
     res = _py(tmp_path, extra)
     assert res["truncated"] or FAR in res["affected_tests"], res
     if FAR not in res["affected_tests"]:
         assert "implicitly" in res["incomplete_reason"]
+
+
+def test_a_module_whose_doc_test_imports_the_edit_is_selected(tmp_path):
+    files = {
+        "pytest.ini": "[pytest]\naddopts = --doctest-modules\n",
+        "app/doc.py": '"""\n>>> from lib import name\n>>> name.Name()\na\n"""\n',
+        "tests/test_doc.py": "import app.doc\n\n\ndef test_doc():\n    assert app.doc.__doc__\n",
+    }
+    res = _py(tmp_path, files)
+    assert "app/doc.py" in res["affected_tests"]
+    assert "tests/test_doc.py" not in res["affected_tests"]  # importing it runs no doc test
 
 
 #: `reg.js` holds the edited function in a module-level value. `it.test.js` is always selected.
@@ -76,6 +125,7 @@ JS = {
     "test/far.test.js": "const { twice } = require('../lib/util');\nit('far', () => { twice(2); });\n",
 }
 JS_FAR = "test/far.test.js"
+JS_UTIL = "const { twice } = require('../lib/util');\n"
 
 
 def _js(tmp_path, extra):
@@ -101,16 +151,52 @@ def test_a_js_test_that_cannot_load_the_edit_leaves_the_answer_complete(tmp_path
         {JS_FAR: "const m = require('../dist/bundle.js');\nit('far', () => { m.go(); });\n"},
         {JS_FAR: "const m = require('shout');\nit('far', () => { m.go(); });\n"},
         {JS_FAR: "import m from '@/lib/missing';\nit('far', () => { m.go(); });\n"},
-        {JS_FAR: "const p = require('proxyquire');\nit('far', () => { p('../lib/reg', {}); });\n"},
+        {
+            JS_FAR: JS_UTIL
+            + "const p = require('proxyquire');\nit('far', () => { p('../lib/reg', {}); });\n"
+        },
         {JS_FAR: "it('far', () => { window.shout.go(); });\n"},
-        {JS_FAR: "const c = require('child_process');\nit('far', () => { c.exec(cmd); });\n"},
+        {
+            JS_FAR: JS_UTIL
+            + "const c = require('child_process');\nit('far', () => { c.exec(cmd); });\n"
+        },
         {"lib/hooks.js": "require('./reg');\n", ".mocharc.json": '{"require": "./lib/hooks.js"}'},
         {
             "lib/hooks.js": "require(process.env.LIB);\n",
             ".mocharc.json": '{"require": "./lib/hooks.js"}',
         },
+        {JS_FAR: JS_UTIL + "it('far', () => { require('../lib/' + 'reg').up('x'); });\n"},
+        {
+            "src/load.js": "module.exports = (n) => require(`../lib/${n}`);\n",
+            JS_FAR: "const load = require('../src/load');\nit('far', () => { load('reg'); });\n",
+        },
+        {
+            "src/pool.js": "module.exports = () => new Worker(path.join(__dirname, w));\n",
+            JS_FAR: "const start = require('../src/pool');\nit('far', () => { start(); });\n",
+        },
+        {JS_FAR: JS_UTIL + "const T = require('app/reg');\nit('far', () => { T.up('x'); });\n"},
+        {JS_FAR: JS_UTIL + "it('far', () => { boot('lib/reg.js'); });\n"},
+        {JS_FAR: JS_UTIL + "const p = require('puppeteer');\nit('far', () => { p.launch(); });\n"},
+        {JS_FAR: "const assert = require('assert');\nit('far', () => { fetch(URL); });\n"},
+        {
+            "package.json": '{"devDependencies": {"unplugin-auto-import": "1"}}',
+            "lib/util.js": "module.exports = { twice: () => useReg() };\n",
+        },
+        {
+            "harness/run.js": "module.exports = () => require('child_process').execSync(cmd);\n",
+            JS_FAR: "const run = require('../harness/run');\nit('far', () => { run(); });\n",
+        },
+        {
+            "scripts/reset.js": "",
+            JS_FAR: (
+                JS_UTIL + "const { execSync } = require('child_process');\n"
+                "it('far', () => { execSync('node scripts/reset.js'); execSync('npm start'); });\n"
+            ),
+        },
     ],
-    ids="helper computed build-output own-name alias proxyquire page subprocess mocharc mocharc-computed".split(),
+    ids="helper computed build-output own-name alias proxyquire page subprocess mocharc mocharc-computed "
+    "half-literal loader-in-another-folder own-location plain-alias path-from-the-root browser "
+    "loads-nothing auto-import harness two-programs".split(),
 )
 def test_a_js_test_that_may_load_the_edit_is_not_lost(tmp_path, extra):
     res = _js(tmp_path, extra)
@@ -191,8 +277,18 @@ GO = {
             },
             ["util/util_test.go"],
         ),
+        (
+            {  # a module of its own, whose path does not end like its folder's
+                "name/go.mod": "module example.com/people\n",
+                "util/util.go": (
+                    'package util\n\nimport (\n\t"fmt"\n\n\t"example.com/people"\n)\n\n'
+                    "func Twice(x int) string {\n\treturn fmt.Sprint(name.Name{})\n}\n"
+                ),
+            },
+            ["util/util_test.go"],
+        ),
     ],
-    ids="apart same-package importer subprocess".split(),
+    ids="apart same-package importer subprocess second-module".split(),
 )
 def test_go_interface_method_selects_only_the_tests_of_code_that_loads_it(
     tmp_path, extra, doubtful
@@ -247,8 +343,11 @@ def test_a_call_taken_for_a_builtin_is_a_doubt_only_where_it_can_be_ours(tmp_pat
         ("def test_far(request):\n    request.getfixturevalue('named')\n", '(name="named")', True),
         ("def test_far():\n    assert 1\n", "(autouse=True)", True),
         ("def test_far(request):\n    request.getfixturevalue('session')\n", "", True),
+        ("def test_far(request, n):\n    request.getfixturevalue(n)\n", "", True),
+        ("def test_far(from_plugin):\n    assert from_plugin\n", "", True),
+        ("def test_far(any_conn):\n    assert any_conn\n", "", True),
     ],
-    ids="apart by-name renamed autouse built-on-it".split(),
+    ids="apart by-name renamed autouse built-on-it computed plugin asked-for-in-conftest".split(),
 )
 def test_a_fixture_is_a_doubt_only_for_tests_that_may_receive_it(tmp_path, far, conftest, flagged):
     files = {
@@ -260,8 +359,17 @@ def test_a_fixture_is_a_doubt_only_for_tests_that_may_receive_it(tmp_path, far, 
         ),
         "tests/test_far.py": far,
     }
+    fixture = "import pytest\n\n\n@pytest.fixture\n"
+    if "plugin" in far:
+        files["plugin.py"] = fixture + "def from_plugin(conn):\n    return conn\n"
+        files["pytest.ini"] = "[pytest]\naddopts = -p plugin\n"
+    if "any_conn" in far:
+        files["tests/conftest.py"] += (
+            "\n\n@pytest.fixture\ndef any_conn(request):\n    return request.getfixturevalue('conn')\n"
+        )
     res = _affected(tmp_path, files, "db.py", "return 1", "return 2")
-    assert res["truncated"] is flagged or FAR in res["affected_tests"], res
+    assert (FAR in res["affected_tests"]) is flagged, res
+    assert not res["truncated"], res["incomplete_reason"]
 
 
 def test_an_index_whose_sources_cannot_be_read_selects_every_test_in_doubt(tmp_path):
@@ -329,8 +437,10 @@ def test_text_at_the_margin_is_no_module_level_value(tmp_path, files, edit):
         ("// Get is exported.\ntype T struct{}\n\nfunc (t T) Get() int {\n\treturn 3\n}\n", False),
         ('var table = map[string]func() int{"get": Get}\n', True),
         ("func Table() int {\n\treturn run(Get)\n}\n", True),
+        ("//export Get\nvar exported int\n", True),  # C code calls it
+        ("//go:linkname Get runtime.get\n", True),
     ],
-    ids="unnamed method-of-that-name value argument".split(),
+    ids="unnamed method-of-that-name value argument cgo linkname".split(),
 )
 def test_a_go_function_no_code_names_has_no_hidden_user(tmp_path, use, flagged):
     files = {
@@ -344,3 +454,19 @@ def test_a_go_function_no_code_names_has_no_hidden_user(tmp_path, use, flagged):
     assert "a_test.go" in res["affected_tests"]
     assert ("b_test.go" in res["affected_tests"]) is flagged, res
     assert not res["truncated"], res["incomplete_reason"]
+
+
+@pytest.mark.parametrize("module", ["example.com/x", None])
+def test_a_go_function_only_an_external_test_package_passes_on(tmp_path, module):
+    """`package x_test` says `x.Get`, through an import that resolves to nothing without go.mod."""
+    files = {
+        "a.go": "package x\n\nfunc Get() int {\n\treturn 1\n}\n",
+        "a_test.go": (
+            'package x_test\n\nimport (\n\t"testing"\n\n\t"example.com/x"\n)\n\n'
+            "func TestA(t *testing.T) {\n\trun(x.Get)\n}\n"
+        ),
+    }
+    if module:
+        files["go.mod"] = f"module {module}\n"
+    res = _affected(tmp_path, files, "a.go", "return 1", "return 2")
+    assert res["affected_tests"] == ["a_test.go"]
