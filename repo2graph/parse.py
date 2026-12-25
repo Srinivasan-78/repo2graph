@@ -1366,12 +1366,6 @@ def _kotlin_receiver_type(src: bytes, node: Node) -> str | None:
     return None
 
 
-def _decorator_receiver(src: bytes, node: Node) -> dict[str, Any]:
-    """Receiver keys for a decorator/annotation entry: `@router.get("/x")` is `get` on `router`."""
-    txt = _text(src, node).strip().lstrip("@").split("(")[0].strip()
-    return _receiver_fields(*_split_receiver_text(txt))
-
-
 _ATTR_OR_COMMENT_TYPES = (
     "comment",
     "line_comment",
@@ -1930,27 +1924,18 @@ def _bases_with_details(
     return [d["name"] for d in uniq], uniq
 
 
-def _split_alias(item: str) -> tuple[str, str | None]:
-    """`orig as alias` -> (orig, alias); `orig` -> (orig, None)."""
-    if " as " in item:
-        orig, alias = item.split(" as ", 1)
-        return orig.strip(), alias.strip()
-    return item, None
-
-
 def _named_imports(
     raw: str, names: str, module: str, module_is_name: bool = False
 ) -> list[ImportDetail]:
     """One detail per comma-separated `name [as alias]` in `names`."""
     details = []
     for item in names.split(","):
-        item = item.strip()
-        if not item:
-            continue
-        orig, alias = _split_alias(item)
+        orig, found, alias = item.strip().partition(" as ")
+        orig = orig.strip()
         if orig:
             mod = orig if module_is_name else module
-            details.append(ImportDetail(raw=raw, module=mod, name=orig, alias=alias))
+            renamed = alias.strip() if found else None
+            details.append(ImportDetail(raw=raw, module=mod, name=orig, alias=renamed))
     return details
 
 
@@ -2937,13 +2922,15 @@ def _function_kind(owner: Symbol | None) -> str:
 
 
 def _add_decorator_call(src: bytes, sym: Symbol, dec: Node, text: str, binds: Bindings) -> None:
+    # Receiver keys as a call has them: `@router.get("/x")` is `get` on `router`.
+    written = _text(src, dec).strip().lstrip("@").split("(")[0].strip()
     sym.calls.append(text)
     sym.call_details.append(
         detail := {
             "name": text,
             "kind": "decorator",
             "line": dec.start_point[0] + 1,
-            **_decorator_receiver(src, dec),
+            **_receiver_fields(*_split_receiver_text(written)),
         }
     )
     expr = dec.named_children[0] if dec.named_children else None
