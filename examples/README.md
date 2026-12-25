@@ -1,6 +1,6 @@
 # Real-world repository examples
 
-Fifteen public repositories, each analyzed by `repo2graph` at the commit recorded on its page, with the
+Sixteen public repositories, each analyzed by `repo2graph` at the commit recorded on its page, with the
 reproduction command for every one (the command follows the branch named in `repositories.yaml`,
 so it reaches that source only if the branch has not moved). This is evidence, not a demo: every number below came from an
 actual run recorded in [`../benchmarks/results.json`](../benchmarks/results.json), never typed in
@@ -24,7 +24,7 @@ only within one:
   compare to the six far better than to the 2.2.0 five, but not exactly: #480 changed the parse
   budget in between, which can move what a large file contributes.
 
-`python scripts/generate_examples.py --all` regenerates all fifteen with one version, which is what
+`python scripts/generate_examples.py --all` regenerates all sixteen with one version, which is what
 makes them one batch again.
 
 The registry that drives generation is [`repositories.yaml`](repositories.yaml); the generator is
@@ -32,7 +32,7 @@ The registry that drives generation is [`repositories.yaml`](repositories.yaml);
 [`../docs/architecture.md`](../docs/architecture.md) for how the pipeline works and
 [`ATTRIBUTIONS.md`](ATTRIBUTIONS.md) for what is and is not committed from each repository.
 
-## The fifteen repositories
+## The sixteen repositories
 
 | Repository | Language(s) | Scope | Files | Nodes | Edges | repo2graph | Example |
 |---|---|---|---:|---:|---:|---|---|
@@ -51,13 +51,14 @@ The registry that drives generation is [`repositories.yaml`](repositories.yaml);
 | [Spring Framework](https://github.com/spring-projects/spring-framework) | Java | scoped (bean container and web stack, production source) | 2,121 | 27,469 | 136,027 | 3.0.0+ | [examples/spring-framework](spring-framework/) |
 | [Terraform AWS VPC](https://github.com/terraform-aws-modules/terraform-aws-vpc) | HCL | full repository | 111 | 2,076 | 4,857 | 5.3.0 | [examples/terraform-aws-vpc](terraform-aws-vpc/) |
 | [nvm](https://github.com/nvm-sh/nvm) | Bash | full repository | 675 | 1,029 | 1,949 | 5.3.0 | [examples/nvm](nvm/) |
+| [AFNetworking](https://github.com/AFNetworking/AFNetworking) | Objective-C | full repository, with git history | 161 | 1,590 | 7,097 | 5.3.0 | [examples/afnetworking](afnetworking/) |
 
 `3.0.0+` is the second batch above: `develop` at `23bf953`, not the 3.0.0 release.
 
 "Full repository" means no `--include`/`--exclude` narrowing — every file `repo2graph` would index
-on a plain `repo2graph build`. Six entries are full-repository. Django, FastAPI, Gin, ripgrep and
-Jekyll are cloned 300 commits deep and mine the last 200 for `CO_CHANGE` edges; Terraform AWS VPC is a
-one-commit clone with no `CO_CHANGE` edges. "Scoped" means
+on a plain `repo2graph build`. Eight entries are full-repository. Django, FastAPI, Gin, ripgrep,
+Jekyll and AFNetworking are cloned 300 commits deep and mine the last 200 for `CO_CHANGE` edges;
+Terraform AWS VPC and nvm are one-commit clones with no `CO_CHANGE` edges. "Scoped" means
 only the listed subtrees were cloned and indexed, from a one-commit clone with no history and
 therefore no `CO_CHANGE` edges; see each repository's own README.md, "Why this scope," for the
 reasoning.
@@ -73,7 +74,7 @@ component, is not among them. The React graph is a lower bound on the code's rea
 It is in the gallery because a Flow codebase is a common case and this is the honest picture of it
 today — not as a showcase.
 
-## Why these fifteen
+## Why these sixteen
 
 The first five were chosen for architectural variety, not popularity: a large single-language
 monorepo (Kubernetes), a genuinely multi-language repository where Python calls into C++
