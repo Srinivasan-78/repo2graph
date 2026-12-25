@@ -4,28 +4,33 @@
 usage: test_jobs.py [base branch of the pull request]
 
 A pull request into develop runs fewer than the 12 systems and versions, and one that
-changes only documentation runs a single job, for the tests that read the docs. Anything
-else runs all of them, so nothing reaches main without them.
+changes only documentation runs a single job, for the tests that read the docs. So does a
+release commit for main: only the version differs from a commit all 12 passed (publish.yml
+checks that first). Anything else runs all of them, so no code reaches main without them.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
+import tomllib
 
 VERSIONS = ("3.11", "3.12", "3.13", "3.14")
-DOCS = re.compile(r"docs/.+|[^/]+\.md|(\.github|npm|cloudflare|editors/vscode)/[^/]+\.md")
+DOCS = re.compile(
+    r"docs/.+|[^/]+\.md|(\.github|npm|cloudflare|editors/vscode)/[^/]+\.md|CITATION\.cff"
+)
 
 
-def test_jobs(base: str, changed: list[str]) -> list[dict[str, str]]:
+def test_jobs(base: str, changed: list[str], release: bool = False) -> list[dict[str, str]]:
     linux = [("ubuntu-latest", v) for v in VERSIONS]
-    if base != "develop":
+    if release or (base == "develop" and changed and all(map(DOCS.fullmatch, changed))):
+        cells = [("ubuntu-latest", "3.13")]
+    elif base != "develop":
         cells = [(system, v) for system in ("macos-latest", "windows-latest") for v in VERSIONS]
         cells = linux + cells
-    elif changed and all(DOCS.fullmatch(path) for path in changed):
-        cells = [("ubuntu-latest", "3.13")]
     else:
         # Windows: the oldest and the newest. macOS: one, as jobs wait longest for a machine.
         cells = [*linux, ("windows-latest", "3.11"), ("windows-latest", "3.14")]
@@ -39,13 +44,42 @@ def test_jobs(base: str, changed: list[str]) -> list[dict[str, str]]:
     ]
 
 
+def git(*args: str) -> bytes:
+    return subprocess.run(["git", *args], check=True, capture_output=True).stdout
+
+
 def changed_files() -> list[str]:
-    """The files of a pull request, whose checkout is its merge commit. Both names of a moved one."""
-    diff = ["git", "diff", "--name-only", "--no-renames", "-z", "HEAD^1", "HEAD"]
-    out = subprocess.run(diff, check=True, capture_output=True, text=True, encoding="utf-8")
-    return [name for name in out.stdout.split("\0") if name]
+    """The files that differ from the checkout's first parent: for a pull request, whose
+    checkout is its merge commit, from the base. Both names of a moved one."""
+    out = git("diff", "--name-only", "--no-renames", "-z", "HEAD^1", "HEAD").decode()
+    return [name for name in out.split("\0") if name]
+
+
+def is_release(changed: list[str]) -> bool:
+    """Whether the version is all that `changed` changes, documentation aside."""
+    if "pyproject.toml" not in changed:
+        return False
+    try:
+        files = {
+            path: [git("show", f"{commit}:{path}").split(b"\n") for commit in ("HEAD^1", "HEAD")]
+            for path in changed
+            if not DOCS.fullmatch(path)
+        }
+    except subprocess.CalledProcessError:
+        return False  # added or deleted
+    old, new = (
+        tomllib.loads(b"\n".join(lines).decode())["project"]["version"].encode()
+        for lines in files["pyproject.toml"]
+    )
+    # By line: uv.lock may hold a dependency at the old version, which stays.
+    return old != new and all(
+        len(a) == len(b) and all(y in (x, x.replace(old, new)) for x, y in zip(a, b, strict=True))
+        for a, b in files.values()
+    )
 
 
 if __name__ == "__main__":
     target = sys.argv[1] if len(sys.argv) > 1 else ""
-    print(json.dumps(test_jobs(target, changed_files() if target == "develop" else [])))
+    # A run started by hand is for all the systems, whatever the commit holds.
+    paths = [] if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" else changed_files()
+    print(json.dumps(test_jobs(target, paths, target in ("", "main") and is_release(paths))))

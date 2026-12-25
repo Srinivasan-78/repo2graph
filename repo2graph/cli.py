@@ -656,7 +656,7 @@ def _add_diff_command(sub: _Subparsers) -> None:
     df.add_argument(
         "--affected-tests",
         action="store_true",
-        help="output minimal covering set of test files for the diff",
+        help="output the test files the diff may affect",
     )
     df.add_argument(
         "--affected-tests-max-hops",

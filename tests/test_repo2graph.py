@@ -355,7 +355,7 @@ def test_resolve_import_javascript_relative():
 
 def test_resolve_import_go_uses_module_path():
     files = {"go.mod", "cmd/app/main.go", "internal/store/store.go"}
-    ctx = dict(path_index(files), go_module="example.com/m")
+    ctx = dict(path_index(files), go_modules={"example.com/m": ""})
     assert (
         resolve_import("example.com/m/internal/store", "cmd/app/main.go", "go", files, ctx)
         == "internal/store/store.go"
@@ -387,6 +387,24 @@ def test_go_import_links_every_file_of_the_package(tmp_path):
     assert ("file:b/b.go", "file:a/two.go") in edges
     assert ("file:b/b.go", "file:a/two_test.go") not in edges
     assert not any(src.startswith("file:a/") and dst.startswith("file:a/") for src, dst in edges)
+
+
+def test_go_import_resolves_in_every_module_of_the_repository(tmp_path):
+    files = {
+        "go.mod": "module example.com/root\n",
+        "sdk/go.mod": 'module "github.com/acme/client-go" // the SDK\n',
+        "sdk/core/core.go": "package core\n\nfunc Up() int {\n\treturn 1\n}\n",
+        "sdk/api/api.go": (
+            'package api\n\nimport "github.com/acme/client-go/core"\n\n'
+            "func Go() int {\n\treturn core.Up()\n}\n"
+        ),
+    }
+    for path, text in files.items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text)
+    g = build(tmp_path)
+    assert ("file:sdk/api/api.go", "file:sdk/core/core.go") in edges_of(g, "IMPORTS")
+    assert ("sym:sdk/api/api.go::Go", "sym:sdk/core/core.go::Up") in edges_of(g, "CALLS")
 
 
 def test_go_import_without_go_mod_stays_one_guessed_file(tmp_path):

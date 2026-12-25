@@ -290,9 +290,6 @@ def is_binary(path: Path) -> bool:
     return _header_is_binary(_read_header(path))
 
 
-_ORIG_IS_BINARY = is_binary
-
-
 def _count_gitignored(root: Path) -> int:
     """How many untracked paths an exclude-standard rule kept out of `_git_files`.
 
@@ -443,17 +440,6 @@ def _sniff_all(paths: list[Path], pool: ThreadPoolExecutor) -> list[bytes | None
     return [header for part in pool.map(_sniff, slices) for header in part]
 
 
-def _is_binary_patched(abspath: Path, small: bool) -> tuple[bool, bool]:
-    """(is an LFS pointer, is binary) through a replaced `is_binary` (tests)."""
-    lfs = False
-    if small:
-        try:
-            lfs = is_lfs_pointer(_read_header(abspath))
-        except OSError:
-            pass
-    return lfs, not lfs and is_binary(abspath)
-
-
 def _inspect_candidates_python(
     candidates: list[tuple[str, Path]],
     config: BuildConfig,
@@ -481,24 +467,13 @@ def _inspect_candidates_python(
                     count("skipped_too_large")
                     continue
                 batch.append((rp, abspath, st.st_size < 512))
-            patched = is_binary is not _ORIG_IS_BINARY
-            headers = [] if patched else _sniff_all([p for _, p, _ in batch], pool)
-            for i, (rp, abspath, small) in enumerate(batch):
-                try:
-                    if patched:
-                        lfs, binary = _is_binary_patched(abspath, small)
-                    else:
-                        header = headers[i]
-                        if header is None:
-                            raise OSError(abspath)
-                        lfs = small and is_lfs_pointer(header)
-                        binary = not lfs and _header_is_binary(header)
-                except OSError:
+            headers = _sniff_all([p for _, p, _ in batch], pool)
+            for (rp, abspath, small), header in zip(batch, headers, strict=True):
+                if header is None:
                     count("skipped_unreadable")
-                    continue
-                if lfs:
+                elif small and is_lfs_pointer(header):
                     count("skipped_lfs")
-                elif binary:
+                elif _header_is_binary(header):
                     count("skipped_binary")
                 else:
                     yield rp, abspath
@@ -730,12 +705,23 @@ def _explain_own_file(rel: Path) -> tuple[str, str] | None:
 
 
 def _explain_skip_dir(
-    rel: Path, rel_str: str, target_path: Path, config: BuildConfig, repo_config: RepoConfig | None
+    root: Path,
+    rel: Path,
+    rel_str: str,
+    target_path: Path,
+    config: BuildConfig,
+    include_globs: Iterable[str] | None,
+    repo_config: RepoConfig | None,
 ) -> dict[str, Any] | None:
-    skip_dirs = _build_skip_dirs(config, None)[0]
+    skip_dirs, walk_dirs = _build_skip_dirs(config, include_globs)
     skip_part = next((part for part in rel.parts if part in skip_dirs), None)
     if skip_part is None:
         return None
+    if include_globs and matches_any(rel_str, include_globs):
+        # The glob brings the file back, but a walk (no git) enters only a folder it names.
+        skip_part = next((part for part in rel.parts[:-1] if part in walk_dirs), None)
+        if skip_part is None or _git_files(root) is not None:
+            return None
     file_values = repo_config.values if repo_config is not None else {}
     if skip_part not in DEFAULT_SKIP_DIRS and skip_part in file_values.get(
         "extra_exclude_dirs", ()
@@ -860,10 +846,11 @@ def _judge_path(
     # Step 2: skip directories, unless an include glob names the path (as in discover()).
     if include_globs is not None:
         include_globs = list(include_globs)
-    if not (include_globs and matches_any(rel_str, include_globs)):
-        skipped = _explain_skip_dir(rel, rel_str, target_path, config, repo_config)
-        if skipped is not None:
-            return skipped
+    skipped = _explain_skip_dir(
+        root_path, rel, rel_str, target_path, config, include_globs, repo_config
+    )
+    if skipped is not None:
+        return skipped
 
     # Step 3: Sibling .r2glock internal lock files, and interrupted swaps
     if (own := _explain_own_file(rel)) is not None:

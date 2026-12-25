@@ -526,7 +526,8 @@ def test_a_main_guard_runs_only_when_a_test_starts_the_program(tmp_path, starts)
         )
     result = _affected(tmp_path, files, "app/foo.py", "OLD", "NEW")
     assert "tests/test_run.py" not in result["affected_tests"]
-    assert result["truncated"] is starts, result["incomplete_reason"]
+    assert ("tests/test_cli.py" in result["affected_tests"]) is starts
+    assert not result["truncated"], result["incomplete_reason"]
 
 
 def test_a_go_field_of_the_same_name_selects_nothing(tmp_path):

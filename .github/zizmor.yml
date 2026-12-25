@@ -5,8 +5,8 @@ rules:
     ignore:
       # These checkouts persist the job-scoped credential for a later tag push
       # in the same job.
-      - publish.yml:85     # prepare-release: `git push origin refs/tags/$tag`
-      - publish.yml:508    # release: `git push -f origin refs/tags/$major`
+      - publish.yml:88     # prepare-release: `git push origin refs/tags/$tag`
+      - publish.yml:513    # release: `git push -f origin refs/tags/$major`
 
   self-repository:
     ignore:
