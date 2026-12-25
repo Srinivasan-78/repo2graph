@@ -21,14 +21,7 @@ from ..query import Index
 from .common import (
     BUDGET_DEFAULTED,
     EMPTY_RESULT,
-    MCP_FIND_LIMIT,
-    MCP_IMPACT_HOPS,
-    MCP_IMPACT_LIMIT,
     MCP_MAX_TASK_ID_CHARS,
-    MCP_NEIGHBOUR_LIMIT,
-    MCP_PATH_HOPS,
-    MCP_PATH_PATHS,
-    MCP_READ_CONTEXT,
     _build_index,
     _has_index,
     _path_secret,
@@ -339,6 +332,18 @@ def _arg_notes(name: str, args: dict[str, Any]) -> str:
     return "".join(f"_note: {n}._\n\n" for n in notes)
 
 
+# tool -> (handler, the arguments it gets as text: a missing or empty one as "")
+_HANDLERS: dict[str, tuple[Callable[..., str], tuple[str, ...]]] = {
+    "repo_map": (tool_repo_map, ()),
+    "repo_search": (tool_repo_search, ("query",)),
+    "repo_neighbours": (tool_repo_neighbours, ("node_id",)),
+    "repo_find_symbol": (tool_repo_find_symbol, ("name", "kind", "path_prefix")),
+    "repo_read": (tool_repo_read, ("path",)),
+    "repo_path_between": (tool_repo_path_between, ("from_id", "to_id")),
+    "repo_blast_radius": (tool_repo_blast_radius, ("node_id",)),
+}
+
+
 def dispatch(
     index: Index | None,
     name: str,
@@ -372,15 +377,12 @@ def _dispatch(
         return tool_build_status(tasks, str(args.get("task_id") or ""))
     if name == "repo_cache_stats":
         return tool_cache_stats(cache)
-    if name not in TOOL_DESCRIPTIONS:
+    if name not in _HANDLERS:
         return ToolError(f"unknown tool: {name!r}. Available: {', '.join(TOOL_DESCRIPTIONS)}.")
 
-    # `cursor` is passed only when sent (#389). Pages are never cached: each
-    # carries a freshly issued, expiring cursor.
-    paging = {"cursor": args["cursor"]} if args.get("cursor") is not None else {}
-
+    # Pages (#389) are never cached: each carries a freshly issued, expiring cursor.
     key = None
-    if cache is not None and name in CACHEABLE_TOOLS and not paging:
+    if cache is not None and name in CACHEABLE_TOOLS and args.get("cursor") is None:
         # A reply sized under one reserve must not be served under another.
         key = make_key(name, {**args, "\x00reserve": reserve_tokens} if reserve_tokens else args)
         hit = cache.get(key)
@@ -393,86 +395,20 @@ def _dispatch(
             "repo_build_status to check whether one is still being built."
         )
 
-    # These handlers are looked up on the `repo2graph.mcp` package at call time,
-    # so a caller (and the test suite) can patch them there.
-    pkg = sys.modules.get("repo2graph.mcp")
-
-    def patchable(name: str, fn: Callable[..., str]) -> Callable[..., str]:
-        found: Callable[..., str] = getattr(pkg, name, fn)
-        return found
-
-    _map = patchable("tool_repo_map", tool_repo_map)
-    _search = patchable("tool_repo_search", tool_repo_search)
-    _neighbours = patchable("tool_repo_neighbours", tool_repo_neighbours)
-    _find = patchable("tool_repo_find_symbol", tool_repo_find_symbol)
-
-    if name == "repo_map":
-        result = _map(index)
-    elif name == "repo_search":
-        result = _search(
-            index,
-            str(args.get("query") or ""),
-            k=args.get("k", 8),
-            hops=args.get("hops", 1),
-            budget_tokens=args.get("budget_tokens"),
-            **paging,
-            # Passed only when the server has notes to pay for (an incomplete or
-            # stale index), so a patched handler is called as before otherwise.
-            **({"reserve_tokens": reserve_tokens} if reserve_tokens else {}),
-            **{k: args[k] for k in ("repo_map", "detail", "path_prefix", "lang") if k in args},
-        )
-    elif name == "repo_neighbours":
-        # `format` (#400) is passed only when sent, like `cursor`.
-        fmt = {"format": args["format"]} if args.get("format") is not None else {}
-        result = _neighbours(
-            index,
-            str(args.get("node_id") or ""),
-            hops=args.get("hops", 1),
-            limit=args.get("limit", MCP_NEIGHBOUR_LIMIT),
-            min_confidence=args.get("min_confidence", 0.0),
-            **paging,
-            **fmt,
-            **({"reserve_tokens": reserve_tokens} if reserve_tokens else {}),
-        )
-    elif name == "repo_find_symbol":
-        # Likewise `path` and `line` (#400).
-        position = {k: args[k] for k in ("path", "line") if args.get(k) is not None}
-        result = _find(
-            index,
-            str(args.get("name") or ""),
-            kind=str(args.get("kind") or ""),
-            path_prefix=str(args.get("path_prefix") or ""),
-            limit=args.get("limit", MCP_FIND_LIMIT),
-            **position,
-        )
-    elif name == "repo_read":
-        result = tool_repo_read(
-            index,
-            str(args.get("path") or ""),
-            start_line=args.get("start_line", 1),
-            end_line=args.get("end_line"),
-            context=args.get("context", MCP_READ_CONTEXT),
-            reserve_chars=reserve_tokens * 4,
-        )
-    elif name == "repo_path_between":
-        result = tool_repo_path_between(
-            index,
-            str(args.get("from_id") or ""),
-            str(args.get("to_id") or ""),
-            max_hops=args.get("max_hops", MCP_PATH_HOPS),
-            edge_types=args.get("edge_types"),
-            max_paths=args.get("max_paths", MCP_PATH_PATHS),
-        )
-    elif name == "repo_blast_radius":
-        result = tool_repo_blast_radius(
-            index,
-            str(args.get("node_id") or ""),
-            max_hops=args.get("max_hops", MCP_IMPACT_HOPS),
-            include_cochange=args.get("include_cochange", True),
-            limit=args.get("limit", MCP_IMPACT_LIMIT),
-        )
-    else:
-        return ToolError(f"unknown tool: {name!r}. Available: {', '.join(TOOL_DESCRIPTIONS)}.")
+    handler, texts = _HANDLERS[name]
+    # Looked up on the `repo2graph.mcp` package at call time, so a caller (and the
+    # test suite) can patch a handler there.
+    handler = getattr(sys.modules.get("repo2graph.mcp"), handler.__name__, handler)
+    # Only what the client sent: each handler's own defaults cover the rest.
+    kwargs = {k: args[k] for k in TOOL_SCHEMAS[name]["properties"] if k in args}
+    kwargs.update({k: str(args.get(k) or "") for k in texts})
+    if name == "repo_read":
+        kwargs["reserve_chars"] = reserve_tokens * 4
+    # Passed only when there are notes to pay for (an incomplete or stale index),
+    # so a patched handler is called as before otherwise.
+    elif reserve_tokens and name in ("repo_search", "repo_neighbours"):
+        kwargs["reserve_tokens"] = reserve_tokens
+    result = handler(index, **kwargs)
 
     if key is not None and cache is not None and not isinstance(result, ToolError):
         cache.put(key, result)
