@@ -26,6 +26,7 @@ makes keeping it current a release-blocking step rather than a good intention.
   `index.limits_hit` in `--json`) and counts files kept without symbols after a parse timeout or
   crash. MCP replies from such an index start with a note saying so.
 - A Terraform (HCL) example: terraform-aws-modules/terraform-aws-vpc (#612).
+- An Objective-C example: AFNetworking/AFNetworking (#618).
 
 ### Changed
 

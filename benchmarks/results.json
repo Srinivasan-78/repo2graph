@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-21T15:37:00Z",
+  "generated_at": "2026-12-25T10:13:58Z",
   "results": [
     {
       "repository": "https://github.com/django/django",
@@ -165,6 +165,17 @@
       "clone_seconds": 1.2,
       "build_seconds": 1.9,
       "generated_at": "2026-12-21T15:37:00Z"
+    },
+    {
+      "repository": "https://github.com/AFNetworking/AFNetworking",
+      "commit": "d9f589cc2c1fe9d55eb5eea00558010afea7a41e",
+      "repo2graph_version": "5.3.0",
+      "files": 161,
+      "nodes": 1590,
+      "edges": 7097,
+      "clone_seconds": 2.5,
+      "build_seconds": 6.1,
+      "generated_at": "2026-12-25T10:13:57Z"
     }
   ]
 }
