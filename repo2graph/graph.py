@@ -1091,6 +1091,19 @@ def _incomplete_utf8_tail(buf: bytes) -> int:
     return 0
 
 
+def _parse(code: bytes, lang: str | None, config: BuildConfig) -> ParsedFile | None:
+    """`parse_source` as `config` asks for it; None without a language."""
+    if not lang:
+        return None
+    return parse_source(
+        code,
+        lang,
+        refs=config.reference_edges,
+        frameworks=config.framework_edges,
+        redact=config.secret_policy in REDACTING_POLICIES,
+    )
+
+
 def _chunk_and_parse(
     rel: str, abspath: Path, lang: str | None, config: BuildConfig, size: int
 ) -> ReadResult:
@@ -1148,17 +1161,7 @@ def _chunk_and_parse(
                 lang = refine_lang(lang, abspath.suffix.lower(), buf)[0]
                 sniff_header = False
 
-            pf = (
-                parse_source(
-                    buf,
-                    lang,
-                    refs=config.reference_edges,
-                    frameworks=config.framework_edges,
-                    redact=config.secret_policy in REDACTING_POLICIES,
-                )
-                if lang
-                else None
-            )
+            pf = _parse(buf, lang, config)
             if pf is None:
                 line_offset += buf.count(b"\n")
                 continue
@@ -1324,19 +1327,8 @@ def _read_and_parse(item: tuple[str, Path, str | None, BuildConfig | None]) -> R
         return rel, lang, None
     lang, code = refine_lang(lang, abspath.suffix.lower(), raw)
     policy = config.parse_policy
-    pf = None
     try:
-        pf = (
-            parse_source(
-                code,
-                lang,
-                refs=config.reference_edges,
-                frameworks=config.framework_edges,
-                redact=config.secret_policy in REDACTING_POLICIES,
-            )
-            if lang
-            else None
-        )
+        pf = _parse(code, lang, config)
     except Exception as exc:
         if policy == "strict":
             raise ParseError(
