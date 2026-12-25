@@ -6026,27 +6026,22 @@ def sanitize_value(
     try:
         if isinstance(value, dict):
             items = list(value.items())
-            if len(items) > MAX_CONTAINER_ITEMS:
-                truncated_dict = {
-                    str(k): sanitize_value(_child_key(key, str(k)), v, depth=depth + 1, seen=seen)
-                    for k, v in items[:MAX_CONTAINER_ITEMS]
-                }
-                truncated_dict["..."] = f"[truncated:+{len(items) - MAX_CONTAINER_ITEMS} items]"
-                return truncated_dict
-            return {
+            shown_dict = {
                 str(k): sanitize_value(_child_key(key, str(k)), v, depth=depth + 1, seen=seen)
-                for k, v in value.items()
+                for k, v in items[:MAX_CONTAINER_ITEMS]
             }
+            if len(items) > MAX_CONTAINER_ITEMS:
+                shown_dict["..."] = f"[truncated:+{len(items) - MAX_CONTAINER_ITEMS} items]"
+            return shown_dict
 
         if isinstance(value, (list, tuple)):
+            shown_list = [
+                sanitize_value(key, v, depth=depth + 1, seen=seen)
+                for v in value[:MAX_CONTAINER_ITEMS]
+            ]
             if len(value) > MAX_CONTAINER_ITEMS:
-                truncated_list = [
-                    sanitize_value(key, v, depth=depth + 1, seen=seen)
-                    for v in value[:MAX_CONTAINER_ITEMS]
-                ]
-                truncated_list.append(f"[truncated:+{len(value) - MAX_CONTAINER_ITEMS} items]")
-                return truncated_list
-            return [sanitize_value(key, v, depth=depth + 1, seen=seen) for v in value]
+                shown_list.append(f"[truncated:+{len(value) - MAX_CONTAINER_ITEMS} items]")
+            return shown_list
 
         if isinstance(value, set):
             s_list = sorted(str(x) for x in value)
