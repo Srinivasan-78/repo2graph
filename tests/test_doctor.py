@@ -20,6 +20,7 @@ from repo2graph.doctor import (
     check_tree_sitter,
     run_doctor,
 )
+from repo2graph.integrity import IntegrityReport
 
 
 def test_doctor_smoke(tmp_path):
@@ -201,6 +202,25 @@ def test_doctor_artifact_integrity_corrupt_manifest(tmp_path):
     assert res.status == "fail"
     assert any("Corrupt" in d for d in res.details)
     assert res.remediation is not None
+
+
+def test_doctor_calls_a_limited_index_incomplete_not_corrupt(tmp_path):
+    for name in ("a", "b"):
+        (tmp_path / f"{name}.py").write_text("X = 1\n", encoding="utf8")
+    assert main(["build", str(tmp_path), "-o", str(tmp_path / ".r2g"), "--max-files", "1"]) == 0
+    res = check_artifact_integrity(tmp_path)
+    assert res.status == "warn" and "partial" in res.summary
+    assert "max_files" in res.details[0]
+
+    stale = IntegrityReport(status="stale", warnings=["3 chunks differ from their vectors"])
+    with patch("repo2graph.integrity.verify_artifacts", return_value=stale):
+        res = check_artifact_integrity(tmp_path)
+    assert (res.status, res.details) == ("warn", stale.warnings) and "embed" in res.remediation
+
+    stale.warnings.append("Index is marked incomplete due to resource limits: {'max_files': 1}")
+    with patch("repo2graph.integrity.verify_artifacts", return_value=stale):
+        res = check_artifact_integrity(tmp_path)
+    assert "higher limit" in res.remediation and "embed" in res.remediation
 
 
 def test_doctor_artifact_integrity_corrupt_chunks(tmp_path):

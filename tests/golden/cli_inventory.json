@@ -236,18 +236,6 @@
       ],
       "required": false,
       "type": null
-    },
-    "--verify-rag": {
-      "choices": null,
-      "class": "_StoreTrueAction",
-      "default": "False",
-      "dest": "verify_rag",
-      "nargs": "0",
-      "options": [
-        "--verify-rag"
-      ],
-      "required": false,
-      "type": null
     }
   },
   "gh": {

@@ -6,7 +6,6 @@ use. Both are heuristics; the `*_NOTE` beside each says how it can be wrong.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -16,11 +15,7 @@ from .events import diagnostic
 from .query import (
     ALL_EDGE_DIRS,
     RETRIEVE_BUDGET_CHARS,
-    RRF_K,
     Index,
-    Record,
-    _cite_block,
-    count_tokens,
     strip_question_frame,
     tokenize,
 )
@@ -266,6 +261,7 @@ def explain_retrieval(
         "hops": hops,
         "has_vectors": idx.vectors is not None,
         "vector_model": (idx.vector_meta or {}).get("model_id"),
+        "vectors_unavailable": idx.vectors_unavailable,
         "seeds": seeds_info,
         "primary_seeds": primary_seeds,
         "expansion_steps": expansion_steps,
@@ -361,7 +357,12 @@ def format_explain_retrieval(data: dict[str, Any]) -> str:
     lines = [
         f"Retrieval Explanation for query: {data['query']!r}",
         f"Tokens: {data['query_tokens']}",
-        f"Dense vectors: {'Enabled (' + str(data['vector_model']) + ')' if data['has_vectors'] else 'Disabled (lexical only)'}",
+        "Dense vectors: "
+        + (
+            f"not used here (index has {data['vector_model']})"
+            if data["has_vectors"]
+            else data["vectors_unavailable"] or "none"
+        ),
         "",
         f"Candidate seeds ({len(data['seeds'])} short-listed):",
     ]
@@ -397,186 +398,3 @@ def format_explain_retrieval(data: dict[str, Any]) -> str:
         )
 
     return "\n".join(lines) + "\n"
-
-
-# --- One question over several indexes (#396).
-
-
-def open_indexes(dirs: list[str | Path]) -> list[tuple[str, Index]]:
-    """(repo name, Index) per readable directory; the rest are skipped, loudly."""
-    opened: list[tuple[str, Index]] = []
-    seen: dict[str, int] = {}
-    for d in dirs:
-        try:
-            idx = Index(Path(d))
-        except (OSError, ValueError) as exc:
-            diagnostic(f"warning: skipping index {d}: {exc}")
-            continue
-        name = str(idx.manifest.get("repo") or Path(d).resolve().parent.name or d)
-        seen[name] = seen.get(name, 0) + 1
-        if seen[name] > 1:
-            name = f"{name}#{seen[name]}"
-        opened.append((name, idx))
-    if not opened:
-        raise SystemExit("error: none of the --index directories could be read")
-    return opened
-
-
-_STANDS_FOR = "\x00stands_for"  # internal to the merge; never in a returned chunk
-
-
-def merge_by_rank(per_index: list[tuple[str, list[Record]]]) -> list[Record]:
-    """Interleave each index's ranked list by reciprocal rank, tagging the repo."""
-    scored = []
-    for order, (repo, records) in enumerate(per_index):
-        for rank, r in enumerate(records, 1):
-            scored.append((1.0 / (RRF_K + rank), order, rank, {**r, "repo": repo}))
-    scored.sort(key=lambda t: (-t[0], t[1], t[2]))
-    return [r for *_rest, r in scored]
-
-
-def _fit(records: list[Record], cost: Callable[[Record], int], budget: int | None) -> list[Record]:
-    """The records that fit, in rank order; `None` is the only unbounded value.
-
-    0 here is what is *left* of a budget the header spent, not "no ceiling"
-    (#482): callers map a caller's own 0 to None.
-    """
-    if budget is None:
-        return records
-    kept, used = [], 0
-    for r in records:
-        c = cost(r)
-        if used + c <= budget:
-            kept.append(r)
-            used += c
-    return kept
-
-
-def retrieve(
-    indexes: list[tuple[str, Index]], query: str, budget_chars: int, **kw: Any
-) -> list[Record]:
-    """`Index.retrieve` on each index, merged, under one character budget."""
-    per = [(repo, idx.retrieve(query, budget_chars=budget_chars, **kw)) for repo, idx in indexes]
-    room = None if budget_chars <= 0 else budget_chars
-    merged = merge_by_rank(per)
-    kept = _fit(merged, lambda r: len(r.get("text") or ""), room)
-    # The merged set holds the budget strictly, unlike one index alone, which
-    # returns its top match whole: say when a repository's best match is left out.
-    tops: dict[str, Record] = {}
-    for r in merged:  # rank order, so each repository's first record is its best
-        tops.setdefault(str(r.get("repo") or "?"), r)
-    left_out = [repo for repo, r in tops.items() if not any(k is r for k in kept)]
-    if left_out:
-        what = "the best match" if len(left_out) == 1 else "the best matches"
-        diagnostic(
-            f"note: {what} from {', '.join(left_out)} did not fit --budget "
-            f"{budget_chars} and {'was' if len(left_out) == 1 else 'were'} left out; "
-            "raise --budget to see them"
-        )
-    return kept
-
-
-def _head(names: list[str], measure: Callable[[str], int], budget: int | None) -> str:
-    """`# Context from N repositories: ...`, listing as many names as fit (#482).
-
-    The full list whenever it fits; past that names are cut, the count last.
-    """
-    lead = f"# Context from {len(names)} repositories"
-    full = f"{lead}: {', '.join(names)}\n\n"
-    if budget is None or measure(full) <= budget:
-        return full
-    for k in range(len(names) - 1, 0, -1):
-        cut = f"{lead}: {', '.join(names[:k])} and {len(names) - k} more\n\n"
-        if measure(cut) <= budget:
-            return cut
-    return f"{lead}\n\n" if measure(f"{lead}\n\n") <= budget else ""
-
-
-def pack_context(
-    indexes: list[tuple[str, Index]],
-    query: str,
-    *,
-    budget_chars: int = 24000,
-    budget_tokens: int | None = None,
-    count_tokens: Callable[[str], int] = count_tokens,
-    token_margin: float = 0.0,
-    **kw: Any,
-) -> dict[str, Any]:
-    """A cited pack drawn from every index, under one budget.
-
-    Each index packs as it would alone (maps do not merge), and the chunks are
-    interleaved by rank and re-cut to fit. The budget is accounted for exactly
-    as `Index.pack_context` does, with the same `ContextPack` keys (#482).
-    """
-    per = []
-    member_cut, member_omitted = False, 0
-    for repo, idx in indexes:
-        credit: list[int] = []
-        pack = idx.pack_context(
-            query,
-            budget_chars=budget_chars,
-            budget_tokens=budget_tokens,
-            count_tokens=count_tokens,
-            token_margin=token_margin,
-            # Merged by rank below: filler from one index must not outrank
-            # another's seeds.
-            **{"fill": False, **kw},
-            credit=credit,
-        )
-        # Each chunk carries what it shows besides itself, for the merge to count if it drops it.
-        per.append(
-            (repo, [{**c, _STANDS_FOR: n} for c, n in zip(pack["chunks"], credit, strict=True)])
-        )
-        # What a repository cut on its own never reaches `merged`: count it here.
-        member_cut = member_cut or pack["truncated"]
-        member_omitted += pack["omitted_chunk_count"]
-    merged = merge_by_rank(per)
-
-    def block(r: Record) -> str:
-        return _cite_block({**r, "path": f"{r['repo']}:{r.get('path') or ''}"}, r.get("text") or "")
-
-    use_tokens = budget_tokens is not None
-    measure: Callable[[str], int] = count_tokens if use_tokens else len
-    budget = budget_tokens if budget_tokens is not None else budget_chars
-    if use_tokens and token_margin > 0 and budget > 0:
-        budget = max(1, int(budget / (1 + token_margin)))
-    bounded = budget > 0
-    head = _head([n for n, _ in indexes], measure, budget if bounded else None)
-    if not bounded:
-        picked = merged
-    elif use_tokens:
-        picked, body = [], ""
-        for r in merged:
-            blk = block(r)
-            if measure(head + body + blk) <= budget:
-                picked.append(r)
-                body += blk
-    else:
-        # The header is paid for out of the budget; what is left may be 0.
-        room = max(0, budget - len(head))
-        picked = _fit(merged, lambda r: len(block(r)), room)
-    kept = {id(r) for r in picked}
-    omitted = member_omitted + sum(1 + r[_STANDS_FOR] for r in merged if id(r) not in kept)
-    truncated = member_cut or len(picked) < len(merged)
-    picked = [{k: v for k, v in r.items() if k != _STANDS_FOR} for r in picked]
-    markdown = head + "".join(block(r) for r in picked)
-    return {
-        "markdown": markdown,
-        "chunks": picked,
-        "seeds": [c for c in picked if c.get("why") == "seed"],
-        "neighbors": [c for c in picked if c.get("why") != "seed"],
-        "truncated": truncated,
-        "repos": [n for n, _ in indexes],
-        "query": query,
-        "used_chars": len(markdown),
-        "tokens_used": count_tokens(markdown),
-        "budget_chars": budget_chars,
-        "tokens_budget": budget_tokens or 0,
-        "budget_unit": "tokens" if use_tokens else "characters",
-        "source_text_chars": sum(len(c.get("text") or "") for c in picked),
-        "rendered_context_chars": len(markdown),
-        "budget_exhausted": truncated or omitted > 0,
-        "omitted_chunk_count": omitted,
-        "token_count_method": getattr(count_tokens, "token_count_method", "caller-supplied"),
-        "token_safety_margin": token_margin if use_tokens else 0.0,
-    }

@@ -8,15 +8,10 @@ import pytest
 
 from repo2graph import graph as graph_mod
 from repo2graph.cli import main
+from repo2graph.discovery import explain_path
 from repo2graph.export import load_parse_cache, make_paths
 from repo2graph.graph import PARALLEL_MIN_FILES, build
-from repo2graph.parse import (
-    BuildConfig,
-    ParseError,
-    explain_path,
-    parse_import_details,
-    parse_source,
-)
+from repo2graph.parse import BuildConfig, ParseError, parse_import_details, parse_source
 
 # ==============================================================================
 # Issue 11 (#270) & Issue 12 (#271): Scoped Call Resolution & Evidence Metadata
@@ -1389,7 +1384,7 @@ def test_low_confidence_calls_do_not_count_for_hotspots_or_entrypoints(tmp_path:
 
 
 def test_untyped_receiver_count_in_stats_text_and_manifest(tmp_path: Path):
-    from repo2graph.cli import format_stats_summary
+    from repo2graph.cli_query import format_stats_summary
 
     assert "Untyped Receiver:      7" in format_stats_summary({"calls_untyped_receiver": 7})
     _write(

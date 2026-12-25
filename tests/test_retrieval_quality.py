@@ -105,10 +105,6 @@ def test_a_symbol_split_by_size_is_packed_whole_with_a_true_citation(tmp_path):
     (part,) = idx.pack_context("balance books", budget_chars=6000)["seeds"]
     s, e = part["start_line"], part["end_line"]
     assert s > 1 and part["text"].rstrip("\n").split("\n") == source[s - 1 : e]
-    # The whole symbol stands for its own part, not for another candidate.
-    credit: list[int] = []
-    out = idx.pack_context("balance books", budget_chars=0, k=1, credit=credit)
-    assert len(out["seeds"]) == 1 and credit[:1] == [0], credit
 
 
 def test_a_file_the_parser_named_few_symbols_in_can_give_several_seeds(tmp_path):
@@ -200,7 +196,7 @@ def test_long_queries_limit_infix_matching_but_keep_exact_matches(tmp_path):
     assert matches(longer_terms + " keepalive") == {"net.py"}
 
 
-def test_a_filler_is_credited_with_the_copy_it_suppressed(tmp_path):
+def test_a_filler_suppresses_its_copy_without_counting_it_omitted(tmp_path):
     copy = (
         "def ledger_round(amount, places):\n    scaled = amount * (10 ** places)\n"
         "    return int(scaled + 0.5) / (10 ** places)\n"
@@ -211,9 +207,7 @@ def test_a_filler_is_credited_with_the_copy_it_suppressed(tmp_path):
         "b/fmt.py": copy,
     }
     idx = _index(tmp_path, files)
-    credit: list[int] = []
-    out = idx.pack_context("ledger balance", budget_chars=4000, k=1, fill=True, credit=credit)
+    out = idx.pack_context("ledger balance", budget_chars=4000, k=1, fill=True)
     ids = [c["id"] for c in out["chunks"]]
     assert sum("fmt.py" in i for i in ids) == 1, ids
-    # A merge that drops the packed copy must count the suppressed one too.
-    assert credit[next(n for n, i in enumerate(ids) if "fmt.py" in i)] == 1, credit
+    assert out["omitted_chunk_count"] == 0

@@ -204,10 +204,12 @@ class BuildLock:
                         f"{held_open_exc.strerror} -- another process is holding it open, or the "
                         f"output directory's parent is read-only"
                     ) from held_open_exc
-                holder_info = self._read_holder_metadata()
+                holder = self._read_holder_metadata()
+                # Windows locks the byte a reader needs: a held lock cannot say who has it.
+                shown = holder if "pid" in holder else "an unknown process."
                 raise LockTimeoutError(
                     f"Timed out after {self.timeout:.1f}s waiting for build lock on {self.lock_file}. "
-                    f"Currently held by: {holder_info}{self._staleness_hint()}"
+                    f"Currently held by: {shown}{self._staleness_hint()}"
                 )
 
             time.sleep(LOCK_RETRY_INTERVAL)
@@ -314,13 +316,15 @@ class BuildLock:
                 pass
 
     def _write_metadata(self, fh: TextIO) -> None:
-        """Write current process info into lock file for diagnostics."""
+        """Write who holds the lock, for diagnostics.
+
+        Never the command line: it can hold a `--token`, and a killed build leaves this file.
+        """
         try:
             meta = {
                 "pid": os.getpid(),
                 "host": platform.node(),
                 "created_at": time.time(),
-                "command": sys.argv,
             }
             fh.seek(0)
             fh.truncate()
@@ -334,6 +338,7 @@ class BuildLock:
         try:
             parsed = safeio.loads(safeio.read_text(self.lock_file) or "null")
             if isinstance(parsed, dict):
+                parsed.pop("command", None)  # an older version's, printed by our caller
                 return parsed
         except ValueError:
             pass
@@ -352,17 +357,14 @@ class BuildLock:
         if age <= self.stale_threshold:
             return ""
         meta = self._read_holder_metadata()
-        pid = meta.get("pid")
-        alive = (
-            _is_pid_alive(pid)
-            if isinstance(pid, int) and meta.get("host") == platform.node()
-            else None
-        )
-        # None means another host or no pid: unknown, never "not running".
-        if alive is None:
+        pid, host = meta.get("pid"), meta.get("host")
+        # Unreadable or another machine's: never "not running".
+        if not isinstance(pid, int) or not host:
+            state = "unknown"
+        elif host != platform.node():
             state = "on another host, so its liveness cannot be checked from here"
         else:
-            state = "still running" if alive else "no longer running"
+            state = "still running" if _is_pid_alive(pid) else "no longer running"
         return (
             f" The lock has been held for {age / 60:.0f} minutes and its holder is {state}; "
             f"if that process is wedged, stop it rather than deleting the lock file -- "

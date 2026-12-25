@@ -1,5 +1,5 @@
-"""Regression tests for the r14 command-surface review: git history, SCIP definition
-lines, network/git/model errors, cut-off answers, watch, shallow clones, names in
+"""Regression tests for the r14 command-surface review: git history,
+network/git/model errors, cut-off answers, watch, shallow clones, names in
 Markdown and credentials in URLs."""
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ from pathlib import Path
 
 import pytest
 from test_answer_limits import PACK, only_provider, serve
-from test_scip import DEF, document, index, occurrence
 
 import repo2graph.answer as answer
 from repo2graph import embed, tasks
@@ -23,7 +22,6 @@ from repo2graph.fetch import index_github
 from repo2graph.graph import Graph, build
 from repo2graph.graphdiff import build_changelog_markdown
 from repo2graph.integrity import get_source_provenance
-from repo2graph.parse import BuildConfig, parse_source
 
 #: Built at run time: no credential-shaped literal in the file.
 PASSWORD = "hun" + "ter2" + "pw"
@@ -114,121 +112,6 @@ def test_a_shallow_clone_credits_no_one_for_its_boundary_commit(tmp_path, capsys
         assert "is a shallow clone" in capsys.readouterr().err
 
 
-# --------------------------------------------------------------- 2: SCIP lines
-
-#: language: (file, source). `X.area` and `Y.area` share a name, and each
-#: declaration starts above the line holding it.
-ANNOTATED = {
-    "java": (
-        "R.java",
-        "class X {\n  @Deprecated\n  public void\n  area() {}\n}\n"
-        "class Y {\n  public void area() {}\n}\n"
-        "class U {\n  void use(Object s) {\n    s.area();\n  }\n}\n",
-    ),
-    "csharp": (
-        "R.cs",
-        "class X {\n  [Obsolete]\n  public void\n  area() {}\n}\n"
-        "class Y {\n  public void area() {}\n}\n"
-        "class U {\n  void use(dynamic s) {\n    s.area();\n  }\n}\n",
-    ),
-    "kotlin": (
-        "R.kt",
-        "class X {\n  @Deprecated\n  public\n  fun area() {}\n}\n"
-        "class Y {\n  fun area() {}\n}\n"
-        "fun use(s: Any) {\n  s.area()\n}\n",
-    ),
-    "php": (
-        "R.php",
-        "<?php\nclass X {\n  #[Route]\n  public function\n  area() {}\n}\n"
-        "class Y {\n  public function area() {}\n}\n"
-        "function use_it($s) {\n  $s->area();\n}\n",
-    ),
-    "swift": (
-        "R.swift",
-        "class X {\n  @objc\n  public\n  func area() {}\n}\n"
-        "class Y {\n  func area() {}\n}\n"
-        "func use(s: Any) {\n  s.area()\n}\n",
-    ),
-    "scala": (
-        "R.scala",
-        "class X {\n  @deprecated\n  def\n  area(): Unit = ()\n}\n"
-        "class Y {\n  def area(): Unit = ()\n}\n"
-        "object U {\n  def use(s: Any) = {\n    s.area()\n  }\n}\n",
-    ),
-    "typescript": (
-        "R.ts",
-        "class X {\n  @Get()\n  public static\n  area() {}\n}\n"
-        "class Y {\n  area() {}\n}\n"
-        "function use(s: any) {\n  s.area();\n}\n",
-    ),
-    "python": (
-        "r.py",
-        "class X:\n    @cached\n    def \\\n    area(self):\n        pass\n"
-        "class Y:\n    def area(self):\n        pass\n"
-        "def use(s):\n    s.area()\n",
-    ),
-    "cpp": (
-        "R.cpp",
-        "struct X {\n  static\n  void\n  area() {}\n};\n"
-        "struct Y {\n  void area() {}\n};\n"
-        "void use(Z s) {\n  s.area();\n}\n",
-    ),
-}
-
-
-def line_of(source: str, needle: str) -> int:
-    """0-based line of the first line holding `needle`."""
-    return next(i for i, line in enumerate(source.split("\n")) if needle in line)
-
-
-def scip_calls(tmp_path: Path, lang: str, *definitions: tuple[int, str]) -> list[dict]:
-    name, source = ANNOTATED[lang]
-    repo = tmp_path / "repo"
-    repo.mkdir(exist_ok=True)
-    (repo / name).write_text(source, encoding="utf8")
-    target = "scip-x x demo 1 X#area()."
-    lines = source.split("\n")
-    call = next(i for i, ln in enumerate(lines) if "s.area(" in ln or "s->area(" in ln)
-    occs = [occurrence(line, 2, 6, symbol, DEF) for line, symbol in definitions]
-    occs.append(occurrence(call, 4, 8, target))
-    scip = tmp_path / "i.scip"
-    scip.write_bytes(index(document(name, *occs, language=lang)))
-    g = build(repo, config=BuildConfig(scip_index=str(scip)))
-    return [e for e in g.edges if e["type"] == "CALLS" and e["dst"].endswith(".area")]
-
-
-@pytest.mark.parametrize("lang", sorted(ANNOTATED))
-def test_a_scip_definition_is_matched_on_the_line_of_the_name(tmp_path, lang):
-    name, source = ANNOTATED[lang]
-    at = next(i for i, ln in enumerate(source.split("\n")) if "area(" in ln)
-
-    calls = scip_calls(tmp_path, lang, (at, "scip-x x demo 1 X#area()."))
-
-    assert [(e["dst"], e["confidence"], e["method"]) for e in calls] == [
-        (f"sym:{name}::X.area", 1.0, "scip")
-    ]
-
-
-def test_a_definition_above_the_name_is_not_the_symbol(tmp_path):
-    """Something else of the same name on the annotation's line must not be mapped."""
-    source = ANNOTATED["java"][1]
-    calls = scip_calls(
-        tmp_path, "java", (line_of(source, "@Deprecated"), "scip-x x demo 1 X#area().")
-    )
-
-    assert not [e for e in calls if e["method"] == "scip"]
-
-
-def test_the_name_line_survives_the_parse_cache(tmp_path):
-    (tmp_path / "R.java").write_text(ANNOTATED["java"][1], encoding="utf8")
-    out = tmp_path / "out"
-    argv = ["build", str(tmp_path), "-o", str(out), "--incremental"]
-    assert main(argv) == 0
-    cache = make_paths(out, "parse.cache.json")[0]
-    assert '"name_line"' in cache.read_text(encoding="utf8")
-    assert parse_source(b"def f():\n  pass\n", "python").symbols[0].name_line == 0
-
-
 # ------------------------------------------------------- 3, 4: network answers
 
 
@@ -292,9 +175,6 @@ def test_a_stream_the_provider_did_not_finish_is_incomplete(monkeypatch, capsys,
 
     assert str(text) == "part" and text.complete is False
     assert "the answer above is incomplete" in capsys.readouterr().err
-    serve(monkeypatch, body)
-    assert answer.hyde_query("where", provider=provider) == "where"
-    assert "the reply was not used" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("provider", sorted(WHOLE))
@@ -302,8 +182,6 @@ def test_a_finished_stream_is_complete(monkeypatch, provider):
     use(monkeypatch, provider)
     serve(monkeypatch, WHOLE[provider])
     assert answer.stream_answer(PACK, out=io.StringIO()).complete is True
-    serve(monkeypatch, WHOLE[provider])
-    assert answer.hyde_query("where", provider=provider) == "part"
 
 
 class Broken(io.BytesIO):
@@ -342,7 +220,6 @@ def test_a_garbled_http_reply_is_a_message(monkeypatch, capsys, tmp_path, exc):
     monkeypatch.setattr(answer, "_OPENER", Opener(b"", exc))
     with pytest.raises(SystemExit, match=f"ollama request failed: {type(exc).__name__}"):
         answer.stream_answer(PACK, out=io.StringIO())
-    assert answer.hyde_query("where") == "where"
 
     monkeypatch.setattr(answer, "_OPENER", Opener(ndjson(OLLAMA), exc))
     text = answer.stream_answer(PACK, out=io.StringIO())

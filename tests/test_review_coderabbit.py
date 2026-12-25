@@ -125,12 +125,10 @@ def test_a_closing_script_tag_spelling_script_does_not_open_a_block():
 # --- round two: the tests the first review round asked for ---------------------
 
 import subprocess  # noqa: E402
-from types import SimpleNamespace  # noqa: E402
 
 from repo2graph import doctor, export, fetch, status  # noqa: E402
 from repo2graph.discovery import discover  # noqa: E402
 from repo2graph.graphdiff import find_affected_tests  # noqa: E402
-from repo2graph.integrity import compute_file_checksum  # noqa: E402
 from repo2graph.mcp.server import _generation_moved  # noqa: E402
 from repo2graph.security import redact_content, scan_content_secrets  # noqa: E402
 from repo2graph.tasks import snapshot  # noqa: E402
@@ -298,26 +296,6 @@ def test_basic_auth_url_respects_authority_boundaries():
     for text in ("https://host:443?contact=a@b", "https://host:443#contact=a@b"):
         assert scan_content_secrets(text) == []
     assert scan_content_secrets("https://alice:p@ss@x@host/path") == [("basic_auth_url", 0, 21)]
-
-
-def test_a_scip_file_the_resolver_did_not_read_records_no_reuse(bm25_index, tmp_path):
-    scip = tmp_path / "index.scip"
-    scip.write_bytes(b"A")
-    status._SCIP_DIGEST_OF_KEY["k"] = compute_file_checksum(scip)
-    g = SimpleNamespace(
-        limits_hit={},
-        stats={},
-        config=SimpleNamespace(scip_index=str(scip)),
-        scip_digest="sha256:another",
-        clean_texts=SimpleNamespace(digests=set()),
-    )
-    local_p = bm25_index / "local.json"
-    before = local_p.read_text(encoding="utf8")
-    status.record(bm25_index, "k", g, {})
-    assert local_p.read_text(encoding="utf8") == before, "a mismatched SCIP digest must not record"
-    g.scip_digest = compute_file_checksum(scip)
-    status.record(bm25_index, "k", g, {})
-    assert status.RECORD in json.loads(local_p.read_text(encoding="utf8"))
 
 
 # --- round three -----------------------------------------------------------------
@@ -635,7 +613,7 @@ def test_a_path_deleted_then_added_again_is_not_deleted():
     assert "t.py" in spans
 
 
-def test_cited_neighbours_suppress_an_identical_copy():
+def test_a_neighbour_suppresses_an_identical_copy():
     body = "def helper(x):\n    return x + 1  # " + "same body " * 10
     seed = {
         "id": "s",
@@ -662,42 +640,11 @@ def test_cited_neighbours_suppress_an_identical_copy():
 
     from repo2graph.query import _fit_pack
 
-    picked, _fitted, _cut = _fit_pack("", [[seed]], [[twin(1)], [twin(2)]], [], True, 0, len, False)
+    picked, _fitted, _cut = _fit_pack("", [[seed]], [[twin(1)], [twin(2)]], [], 0, len, False)
     assert [p["id"] for p, _t in picked] == ["s", "n1"]
 
 
 # --- round seven -----------------------------------------------------------------
-
-
-def test_scip_leaves_a_line_the_receiver_pass_changed_to_the_tiers():
-    """Two SCIP references for a line of three calls: once receiver settlement
-    removes one call, the two references must not be paired with the two left."""
-    from collections import Counter
-
-    from repo2graph.scip import ScipResolver, _Covered
-
-    g = build.__globals__["Graph"](Path("."), "t")
-    g.add_node("sym:m.py::A.run", type="symbol", name="run", path="m.py")
-    g.add_node("sym:m.py::B.run", type="symbol", name="run", path="m.py")
-    g.add_node("sym:m.py::f", type="symbol", name="f", path="m.py")
-    r = ScipResolver.__new__(ScipResolver)
-    r.g, r.stats, r.defined = g, Counter(), set()
-    r.mapping = {"A#run().": "sym:m.py::A.run", "B#run().": "sym:m.py::B.run"}
-    r.emit_call = lambda sid, target, **attrs: g.add_edge(sid, target, "CALLS", **attrs)
-    r.covered = {
-        "m.py": _Covered(
-            refs={5: [(4, "A#run().", "run"), (14, "B#run().", "run")]},
-            relationships={},
-            def_lines=set(),
-        )
-    }
-    remaining = [{"name": "run", "line": 5}, {"name": "run", "line": 5}]
-    original = [*remaining, {"name": "run", "line": 5}]
-    count, _first = r.calls("m.py", "sym:m.py::f", "run", 2, "method", remaining, None, original)
-    assert count == 2 and not [e for e in g.edges if e["type"] == "CALLS"]
-    # The unchanged group pairs as before.
-    count, _first = r.calls("m.py", "sym:m.py::f", "run", 2, "method", remaining)
-    assert count == 0 and {e["dst"] for e in g.edges} == {"sym:m.py::A.run", "sym:m.py::B.run"}
 
 
 def test_each_swap_attempt_uses_its_own_backup_name(tmp_path, monkeypatch):
@@ -835,7 +782,7 @@ def test_a_reindented_copy_is_still_a_copy():
         }
 
     picked, _f, _c = _fit_pack(
-        "", [[seed]], [[twin(1, "    ")], [twin(2, "        ")]], [], False, 0, len, False
+        "", [[seed]], [[twin(1, "    ")], [twin(2, "        ")]], [], 0, len, False
     )
     assert [p["id"] for p, _t in picked] == ["s", "n1"]
 
@@ -882,7 +829,7 @@ def test_a_neighbour_of_a_seed_the_budget_cut_is_left_out():
         [rec("b_callee", "def b_callee(): pass", "CALLS")],
     ]
     roots = {"a_callee": "a", "b_callee": "b"}
-    picked, fitted, cut = _fit_pack("", seeds, hood, [], False, 400, len, False, roots)
+    picked, fitted, cut = _fit_pack("", seeds, hood, [], 400, len, False, roots)
     assert [p["id"] for p, _t in picked] == ["a", "a_callee"] and fitted == 1 and cut
 
 
@@ -907,7 +854,7 @@ def test_a_seed_inside_a_packed_class_is_not_packed_again():
         "end_line": 3,
         "text": "def m(self):\n    return 1",
     }
-    picked, fitted, _cut = _fit_pack("", [[cls], [meth]], [], [], False, 10_000, len, False)
+    picked, fitted, _cut = _fit_pack("", [[cls], [meth]], [], [], 10_000, len, False)
     assert [p["id"] for p, _t in picked] == ["c"] and fitted == 2
 
 
@@ -966,7 +913,7 @@ def test_a_class_coming_after_its_method_is_not_packed_again():
         "text": "class C:\n    def m(self):\n        return 1",
         "why": "DEFINES in of m",
     }
-    picked, fitted, _cut = _fit_pack("", [[meth]], [[cls]], [], False, 10_000, len, False)
+    picked, fitted, _cut = _fit_pack("", [[meth]], [[cls]], [], 10_000, len, False)
     assert [p["id"] for p, _t in picked] == ["m"] and fitted == 1
 
 

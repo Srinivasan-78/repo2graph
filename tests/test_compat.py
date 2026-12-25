@@ -1348,8 +1348,8 @@ def test_every_subprocess_spawn_in_the_package_closes_stdin():
             if not ok:
                 offenders.append(f"{path.relative_to(REPO_ROOT).as_posix()}:{lineno} {name}")
     # A sweep that found nothing would pass vacuously; the package has had at
-    # least a dozen spawn sites since fetch.py landed.
-    assert total >= 10, total
+    # nine spawn sites since the cpp retry and its two went.
+    assert total >= 9, total
     assert offenders == [], offenders
 
 

@@ -5,7 +5,8 @@ analyzed, under what license, what was and was not copied out of it, and what at
 license requires. License identifiers below were pulled from each repository's own license file
 (`COPYING`/`LICENSE`) or GitHub's license API on 2026-09-17 — not assumed. The six repositories
 added on 2026-10-11 were checked the same way, from the license files at each recorded commit. Terraform AWS VPC and nvm, added in December 2026, were checked against
-GitHub's license API and their own license files on 2026-12-22.
+GitHub's license API and their own license files on 2026-12-22. AFNetworking, added on 2026-12-25,
+was checked the same way.
 
 ## Why `chunks.jsonl` is not committed
 
@@ -218,6 +219,18 @@ structure, not the expression the repository's license protects.
 - **Analyzed commit:** see `examples/nvm/README.md`, "Revision"
 - **Purpose of inclusion:** the gallery's Bash entry, indexed whole; shows the Bash extractor on a
   real codebase rather than only in the unit tests
+- **Generated artifacts committed:** prose only (`README.md`, `overview.md`)
+- **Source code copied:** no
+- **Attribution requirement:** as for React (MIT).
+
+## AFNetworking
+
+- **Repository:** https://github.com/AFNetworking/AFNetworking
+- **Organization:** Alamofire Software Foundation
+- **License:** MIT (declared in the repository's own `LICENSE`)
+- **Analyzed commit:** see `examples/afnetworking/README.md`, "Revision"
+- **Purpose of inclusion:** the gallery's Objective-C entry, indexed whole with history; exercises
+  the Objective-C grammar and `.h`/`.m` language sniffing
 - **Generated artifacts committed:** prose only (`README.md`, `overview.md`)
 - **Source code copied:** no
 - **Attribution requirement:** as for React (MIT).

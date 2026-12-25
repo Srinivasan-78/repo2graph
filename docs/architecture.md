@@ -47,7 +47,7 @@ is a bug in the change, not a missing feature.
 
 The stages, in order:
 
-1. **Discover** (`discovery.discover`, re-exported as `parse.discover`) — enumerate candidate files from `git ls-files`, falling back to
+1. **Discover** (`discovery.discover`) — enumerate candidate files from `git ls-files`, falling back to
    a directory walk. Applies `DEFAULT_SKIP_DIRS`, the size ceiling, and the exclusion layers below.
 2. **Parse** (`parse.py`) — run the tree-sitter grammar for each file's language, extract symbol
    definitions and import statements.
@@ -228,66 +228,19 @@ away: Spring picks the implementation out of its container at runtime and an
 `@Autowired` field names an interface, so the edge wants its own design rather
 than a name added to `HTTP_METHODS`.
 
-### Exact resolution from SCIP (`--scip`, off by default)
-
-`CALLS` and `INHERITS` are name-resolved (the tiers in `graph.build`). `build --scip index.scip`
-(#380) reads a [SCIP](https://github.com/sourcegraph/scip) index, the protobuf a compiler-grade
-indexer writes (`scip-python`, `scip-typescript`, `scip-java`, ...), and uses it wherever it has an
-answer. `scip.py` owns all of it; `graph.build` calls into it at three points.
-
-- **Reading.** A hand-rolled protobuf wire-format reader for the few `scip.proto` messages used
-  (no protobuf dependency, like `embed.py`'s `.npy` reader). The file is untrusted: size capped at
-  256 MiB before it is read, varints at most 10 bytes, every length checked against what is left,
-  group wire types refused, nesting fixed by the schema with no recursion, and occurrence,
-  document and string counts bounded. Malformed input raises `ScipError`; the build then warns
-  (a stderr line plus a `scip_index_rejected` event), records `scip_error` in `stats.json`, and
-  keeps every heuristic edge. Both range encodings are read (the deprecated packed `range` and the
-  typed `single_line_range`/`multi_line_range`, which wins when both are set).
-- **Identity.** A SCIP symbol maps to a node through its *definition site*, not by translating its
-  moniker: the `Definition` occurrence in document `path` on line `L` whose last descriptor is
-  named `n` is the repo2graph symbol of `path` that starts on line `L` and is named `n`
-  (parameters and type parameters never map; a `local N` symbol is named by its `display_name`).
-  A SCIP symbol that lands on two nodes (a conditional redefinition) is left unmapped.
-- **Merge.** Only for files whose document is in the index. For each call site of `callee`, the
-  reference occurrences on the call's line whose last descriptor is `callee`'s name decide it
-  (several same-named calls on one line pair up by column). A mapped symbol is a `CALLS` edge at
-  confidence 1.0 with `method` and `resolution_kind` `scip`; a symbol no indexed file defines is a
-  `CALLS_EXTERNAL` edge, also `scip`; anything else -- no occurrence, a parameter, an attribute,
-  a symbol that did not map -- leaves that site to the tiers, with the heuristic edge's `count`
-  reduced to the sites left. A class's base resolves through its `is_implementation`
-  relationships, else the base's occurrence in the class header; a base defined outside the index
-  gets no `INHERITS` edge, as an unresolved base never did. A file absent from the index is not
-  touched.
-
-The pass runs after parsing over the parsed symbols and the index, so full and `--incremental`
-builds stay byte-identical (the parse cache holds parse results only; `scip_index` is not part of
-its identity). Without the flag nothing is read, and every artifact is byte-identical to a build
-that never had the feature; `manifest.json` describes the `scip` method only when such edges exist.
-`stats.json` reports `scip_documents`, `scip_files_covered`, `scip_files_uncovered`,
-`scip_symbols_mapped`, `scip_call_sites_resolved` (of which `scip_call_sites_external`),
-`scip_call_sites_heuristic` (sites in covered files left to the tiers),
-`scip_call_sites_uncovered`, `scip_calls_ambiguous` (ambiguous fan-outs still emitted from covered
-files), `scip_bases_resolved` and `scip_bases_heuristic` -- all of them, and only, with `--scip`.
-
-The index is never auto-detected: a repository shipping an `index.scip` does not change how it is
-resolved unless the user passes `--scip` or the repository's own config sets `scip`, whose path
-must resolve inside the repository. Even a crafted index can only pick among definitions whose
-names already sit on the cited line. A stale index degrades to name resolution wherever a name
-moved off its recorded line; regenerate it with the code.
-
 ### Edge metadata
 
 Every edge goes through `Graph.add_edge()`, which normalises three fields:
 
 - **`method`** — how the edge was derived (one of `tree-sitter/<lang>`, `name-resolver`,
-  `reference-resolver`, `framework-resolver`, `filesystem`, `git-log`, `scip`, or `call-graph` for
+  `reference-resolver`, `framework-resolver`, `filesystem`, `git-log`, or `call-graph` for
   `TESTS`, which is derived from `CALLS` edges rather than read from source; the finer
   `resolution_kind` such as `same_file` is a separate field). It records the evidence class, not a quality score.
 - **`confidence`** — a float on `CALLS` edges (and `TESTS`, which inherits it), reflecting how
   much the resolution narrowed the candidate set. It deliberately does **not** encode "how likely is this call at runtime": a
   dynamically dispatched call that resolved to exactly one candidate scores high.
 - **`resolution_kind`** — on `CALLS` edges, which rule picked the target, tightest first:
-  `scip` (an exact SCIP occurrence), `self_recursive`, `same_class`, `base_class` (an inherited
+  `self_recursive`, `same_class`, `base_class` (an inherited
   method), `static_type` (the call names the type: `Response.success()`, `Walker::new()`),
   `receiver_typed` (the receiver's declared type holds the method), `protocol_member` (that type is
   a `Protocol`, so several classes may be what runs), `same_file`, `import_alias`, `imported_symbol`, `module_member` (`mod.f()` through an import),
@@ -506,19 +459,19 @@ language has been exercised against real code".
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **tsx** | Tier 1 | **94 (A)** | 95 (A) | 100 (A) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 1 funcs |
 | **typescript** | Tier 1 | **94 (A)** | 95 (A) | 100 (A) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 10 funcs |
-| **javascript** | Tier 1 | **90 (A-)** | 95 (A) | 80 (B) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 28 funcs |
-| **python** | Tier 1 | **85 (B+)** | 95 (A) | 55 (D) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 35 funcs |
+| **javascript** | Tier 1 | **90 (A-)** | 95 (A) | 80 (B) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 30 funcs |
+| **python** | Tier 1 | **85 (B+)** | 95 (A) | 55 (D) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 37 funcs |
 | **go** | Tier 2 | **74 (B-)** | 95 (A) | 75 (B-) | 55 (D) | 100 (A) | 86 (B+) | 0 (F) | 48 funcs |
 | **java** | Tier 2 | **73 (B-)** | 90 (A-) | 65 (C+) | 75 (B-) | 80 (B) | 92 (A-) | 20 (F) | 22 funcs |
 | **kotlin** | Tier 2 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 27 funcs |
-| **php** | Tier 3 | **79 (B)** | 90 (A-) | 90 (A-) | 80 (B) | 90 (A-) | 94 (A) | 0 (F) | 33 funcs |
+| **php** | Tier 3 | **79 (B)** | 90 (A-) | 90 (A-) | 80 (B) | 90 (A-) | 94 (A) | 0 (F) | 34 funcs |
 | **csharp** | Tier 3 | **76 (B-)** | 90 (A-) | 90 (A-) | 65 (C+) | 90 (A-) | 90 (A-) | 0 (F) | 23 funcs |
 | **rust** | Tier 3 | **70 (B-)** | 90 (A-) | 75 (B-) | 55 (D) | 100 (A) | 56 (D) | 0 (F) | 48 funcs |
 | **ruby** | Tier 3 | **68 (C+)** | 90 (A-) | 45 (F) | 80 (B) | 80 (B) | 94 (A) | 0 (F) | 28 funcs |
-| **c** | Tier 3 | **60 (C)** | 75 (B-) | 60 (C) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 11 funcs |
-| **cpp** | Tier 3 | **60 (C)** | 75 (B-) | 60 (C) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 39 funcs |
+| **c** | Tier 3 | **60 (C)** | 75 (B-) | 60 (C) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 12 funcs |
+| **cpp** | Tier 3 | **60 (C)** | 75 (B-) | 60 (C) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 23 funcs |
 | **scala** | Tier 4 | **71 (B-)** | 90 (A-) | 75 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 5 funcs |
-| **swift** | Tier 4 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 16 funcs |
+| **swift** | Tier 4 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 17 funcs |
 | **objc** | Tier 4 | **67 (C+)** | 85 (B+) | 85 (B+) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 2 funcs |
 | **bash** | Tier 4 | **57 (D)** | 85 (B+) | 35 (F) | 55 (D) | 80 (B) | 56 (D) | 0 (F) | 4 funcs |
 | **hcl** | Tier 4 | **46 (F)** | 85 (B+) | 10 (F) | 55 (D) | 50 (D) | 56 (D) | 0 (F) | 4 funcs |
@@ -617,10 +570,10 @@ Built-in functions (`merge`, `cidrsubnet`) are external calls.
 | `cli.py` | Argument parsing and the build, github, query and rag commands. The widest module by fan-out. |
 | `cli_common.py` | Helpers the commands share: stdout (`_emit`), config-file merging, "is there an index here" checks. Also: Defaults the CLI states in `--help`, importable without the modules they configure. Also: argparse types and the flags more than one command takes. |
 | `cli_build.py` | `build`, `github`, and the index `rag <source-dir>` builds for itself. |
-| `cli_query.py` | `query` and `rag`. Also: `embed` and `--verify-rag`. Also: Commands that inspect an index or explain a result: map, stats, diff, explain-path, explain, index-status, bug-report, doctor, demo, completion. |
+| `cli_query.py` | `query` and `rag`. Also: `embed`. Also: Commands that inspect an index or explain a result: map, stats, diff, explain-path, explain, index-status, bug-report, doctor, demo, completion. |
 | `mcp/` | The MCP server, split by concern — see below. |
 | `answer.py` | `rag --answer` only — the one network path in the package. |
-| `explain.py` | `explain edge` / `node` / `retrieval`. Also: `--index` more than once: per-index retrieval merged by reciprocal rank under one budget. |
+| `explain.py` | `explain edge` / `node` / `retrieval`. |
 
 ### `mcp/` package
 
@@ -644,7 +597,6 @@ Built-in functions (`merge`, `cidrsubnet`) are external calls.
 | `doctor.py` | Environment and artifact diagnostics. Also: The redacted diagnostic bundle. |
 | `fetch.py` | `repo2graph github` — clone, build, clean up. |
 | `embed.py` | Vectors, and a stdlib-only `.npy` reader/writer. Also: `--rerank`: opt-in cross-encoder reordering of the first-stage candidates, before any budget is spent. |
-| `scip.py` | `build --scip`: a bounded protobuf reader for SCIP indexes, symbol-to-node mapping, and the exact-edge merge. |
 | `lock.py` | Build locking and stale-lock recovery. A leaf. |
 | `audit.py` | Audit log sink. |
 | `schema.py` | The record shapes the artifacts promise. |

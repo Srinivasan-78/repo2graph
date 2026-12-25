@@ -16,7 +16,7 @@ import re
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path
 from typing import Any, NamedTuple
 
 # --- Confidence and limitations reporting for LLM answer packs.
@@ -192,7 +192,7 @@ class ExclusionGroup(NamedTuple):
     Args:
         name: The `--exclude-group` value.
         description: One line, shown by `--exclude-group help`.
-        globs: Patterns for `build --exclude`, in `parse._glob_re` syntax.
+        globs: Patterns for `build --exclude`, in `discovery._glob_re` syntax.
         already_default: True when repo2graph's *defaults* already keep these
             out of an index, so naming the group changes nothing. Recorded so
             the docs and `--exclude-group help` cannot overclaim.
@@ -454,20 +454,6 @@ def _secret_policy(v: Any) -> str:
     return str(v)
 
 
-def _repo_relative_path(v: Any) -> str:
-    # The repository naming a file of its own: never an absolute path or one
-    # that climbs out (`build` also re-checks the resolved path, for symlinks).
-    if not isinstance(v, str) or not v.strip() or "\0" in v:
-        raise TypeError("expected a path relative to the repository root")
-    if (
-        PurePosixPath(v).is_absolute()
-        or PureWindowsPath(v).anchor
-        or ".." in PurePosixPath(v.replace("\\", "/")).parts
-    ):
-        raise TypeError("expected a path inside the repository, relative to its root")
-    return v
-
-
 # key -> (argparse dest it stands in for, validator)
 KEYS: dict[str, tuple[str, Callable[[Any], Any]]] = {
     "include": ("include", _str_list),
@@ -485,9 +471,6 @@ KEYS: dict[str, tuple[str, Callable[[Any], Any]]] = {
     "include-vendor": ("include_vendor", _bool),
     "reference-edges": ("reference_edges", _bool),
     "framework-edges": ("framework_edges", _bool),
-    # `build` only: the in-process auto-builds (`rag <src>`, the MCP server)
-    # never read an index, so `build_options` below leaves it out.
-    "scip": ("scip", _repo_relative_path),
 }
 
 

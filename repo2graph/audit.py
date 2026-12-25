@@ -19,37 +19,15 @@ from dataclasses import dataclass
 from typing import Any, Literal, TextIO
 
 from .events import emit, timestamp, write_safe
-from .security import (
-    CONTENT_SECRET_PATTERNS,
-    ENTROPY_MIN_LEN,
-    MAX_SANITIZE_DEPTH,
-    MAX_VALUE_CHARS,
-    REDACTION_HASH_CHARS,
-    SECRET_KEY_RE,
-    _classify_secret_shape,
-    _fingerprint,
-    redact,
-    sanitize_params,
-    sanitize_value,
-)
+from .security import MAX_SANITIZE_DEPTH, sanitize_params, sanitize_value
 
-SECRET_VALUE_PATTERNS = CONTENT_SECRET_PATTERNS
 LEVELS = ("none", "errors", "all")
 
 __all__ = [
-    "CONTENT_SECRET_PATTERNS",
-    "ENTROPY_MIN_LEN",
     "LEVELS",
     "MAX_SANITIZE_DEPTH",
-    "MAX_VALUE_CHARS",
-    "REDACTION_HASH_CHARS",
-    "SECRET_KEY_RE",
-    "SECRET_VALUE_PATTERNS",
     "AuditConfig",
     "AuditLogger",
-    "_classify_secret_shape",
-    "_fingerprint",
-    "redact",
     "sanitize_params",
     "sanitize_value",
     "timer",

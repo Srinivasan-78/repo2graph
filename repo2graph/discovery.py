@@ -814,6 +814,20 @@ def _leaf_unresolved(path: Path) -> Path:
     return path.parent.resolve() / path.name
 
 
+def _explain_content(target_path: Path, rel_str: str) -> tuple[str, str] | None:
+    if rel_str.lower().endswith(BINARY_DOC_EXTS):
+        return "binary", "File extension marks a binary document format; it is never indexed"
+    # Under 512 bytes, as in `discover`: a larger text that starts so is a document about LFS.
+    if target_path.stat().st_size < 512 and is_lfs_pointer(_read_header(target_path)):
+        return (
+            "lfs_pointer",
+            "File is a Git LFS pointer, not the content; run `git lfs pull` and rebuild",
+        )
+    if is_binary(target_path):
+        return "binary", "File content detected as binary (contains null bytes in header)"
+    return None
+
+
 def _judge_path(
     root: Path | str,
     target: Path | str,
@@ -917,14 +931,8 @@ def _judge_path(
         return _verdict(target_path, rel_str, "not_found", reason, 1, would_include=True)
 
     # Step 10: Binary check, by extension as discovery skips them (`logo.ai`), then content
-    by_ext = rel_str.lower().endswith(BINARY_DOC_EXTS)
-    if by_ext or is_binary(target_path):
-        reason = (
-            "File extension marks a binary document format; it is never indexed"
-            if by_ext
-            else "File content detected as binary (contains null bytes in header)"
-        )
-        return _verdict(target_path, rel_str, "binary", reason, 10)
+    if (content := _explain_content(target_path, rel_str)) is not None:
+        return _verdict(target_path, rel_str, content[0], content[1], 10)
 
     reason = "Path passed all exclusion checks and is eligible for indexing"
     return _verdict(target_path, rel_str, "included", reason, 10)

@@ -5,9 +5,8 @@ def test_mcp_import_smoke():
 
 
 def test_mcp_server_tools_registered():
-    import repo2graph.mcp
+    from repo2graph.mcp import TOOL_DESCRIPTIONS as tools
 
-    tools = repo2graph.mcp.server.tools
     assert "repo_map" in tools
     assert "repo_search" in tools
     assert "repo_neighbours" in tools

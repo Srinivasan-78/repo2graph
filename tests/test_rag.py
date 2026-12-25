@@ -1629,11 +1629,11 @@ def test_configurable_secret_denylist(rag_index):
 
 
 def test_cli_flags(monkeypatch):
-    """Issue 83: CLI supports --secret-keyword, --secret-dir, and --exclude-secrets flags."""
-    from repo2graph import cli
+    """Issue 83: CLI supports the --secret-keyword and --secret-dir flags."""
+    from repo2graph import cli, cli_query
 
     seen = {}
-    monkeypatch.setattr(cli, "cmd_rag", lambda args: seen.update(vars(args)))
+    monkeypatch.setattr(cli_query, "cmd_rag", lambda args: seen.update(vars(args)))
     cli.main(
         [
             "rag",
@@ -1644,12 +1644,10 @@ def test_cli_flags(monkeypatch):
             "bar",
             "--secret-dir",
             "baz",
-            "--exclude-secrets",
         ]
     )
     assert seen["extra_secret_keywords"] == ["foo", "bar"]
     assert seen["extra_secret_dirs"] == ["baz"]
-    assert seen["exclude_secrets"] is True
 
 
 def test_stream_answer_propagates_writer_broken_pipe(monkeypatch):
@@ -2189,26 +2187,6 @@ def test_unmappable_compressed_neighbour_is_marked_not_overclaimed():
     assert "[header and first line only, of 1-86]" in head
     # a block shown whole carries no marker
     assert "[" not in _cite_block(chunk, "x").split("\n")[0].split("]", 1)[1]
-
-
-def test_verify_rag_function(tmp_path):
-    from repo2graph.cli import verify_rag
-    from repo2graph.query import Index
-
-    (tmp_path / "agent").mkdir()
-    (tmp_path / "agent" / "chunks.jsonl").write_text(
-        '{"id": "c1", "node_id": "n1", "text": "foo"}\n', encoding="utf-8"
-    )
-    (tmp_path / "agent" / "nodes.jsonl").write_text(
-        '{"id": "n1", "name": "foo"}\n', encoding="utf-8"
-    )
-    (tmp_path / "agent" / "edges.jsonl").write_text("", encoding="utf-8")
-    idx = Index(tmp_path)
-    report, error = verify_rag(idx, tmp_path)
-    assert isinstance(report, dict)
-    assert report["index"] == str(tmp_path)
-    assert report["vectors_present"] is False
-    assert error is not None and "no vectors" in error
 
 
 def test_pick_provider_refuses_to_guess_between_two_providers():

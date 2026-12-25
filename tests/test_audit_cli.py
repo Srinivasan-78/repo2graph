@@ -360,14 +360,6 @@ def test_query_time_secret_exclusion_is_the_default(secret_index, capsys, cmd):
     assert "abc123deadbeef" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("cmd", ["rag", "query"])
-def test_exclude_secrets_is_a_deprecated_noop(secret_index, capsys, cmd):
-    main([cmd, "ledger token greet", "-o", str(secret_index), "--exclude-secrets"])
-    captured = capsys.readouterr()
-    assert "abc123deadbeef" not in captured.out
-    assert "deprecated" in captured.err
-
-
 def test_retrieve_python_api_default_is_unchanged(secret_index):
     """CONTRIBUTING.md: retrieve() is a back-compat surface; the new keyword defaults off."""
     idx = Index(secret_index)
@@ -448,14 +440,6 @@ def test_explain_retrieval_default_k_matches_rag(git_index, monkeypatch, capsys)
     main(["explain", "retrieval", "greet", "-o", str(out), "--json"])
     capsys.readouterr()
     assert seen["k"] == 8
-
-
-def test_verify_rag_reports_extra_as_bool_without_vectors(git_index, capsys):
-    _repo, out = git_index
-    with pytest.raises(SystemExit):
-        main(["embed", "-o", str(out), "--verify-rag"])
-    report = json.loads(capsys.readouterr().out)
-    assert report["rag_extra_installed"] in (True, False)
 
 
 @needs_anyio

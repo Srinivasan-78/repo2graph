@@ -80,6 +80,7 @@ def test_parser_for_answers_none_for_a_backend_error_outside_the_old_tuple():
     derives from a private base outside that tuple, so offline they escaped
     instead of answering None and the file was dropped uncounted.
     """
+    from repo2graph import bindings as bindings_mod
     from repo2graph import parse as parse_mod
 
     class BackendError(Exception):
@@ -90,11 +91,11 @@ def test_parser_for_answers_none_for_a_backend_error_outside_the_old_tuple():
 
     parse_mod.parser_for.cache_clear()
     try:
-        monkey = parse_mod._get_parser
-        parse_mod._get_parser = boom
+        monkey = bindings_mod._get_parser
+        bindings_mod._get_parser = boom
         assert parse_mod.parser_for("python") is None
     finally:
-        parse_mod._get_parser = monkey
+        bindings_mod._get_parser = monkey
         parse_mod.parser_for.cache_clear()
 
 
@@ -153,7 +154,7 @@ def test_partial_grammar_loss_is_counted_without_failing(tmp_path, monkeypatch):
 # ... including through the chunked reader
 #
 # A file over `max_file_bytes` is read by `_chunk_and_parse`, which parses it in
-# slices and assembles a `ChunkedParsedFile`. It carried `used_cpp` and
+# slices and assembles a `ChunkedParsedFile`. It carried
 # `undecodable_slices` out of that loop but not `grammar_unavailable`, so the
 # result inherited the field's `False` default. Such a file was then counted in
 # `stats["parsed"]` with zero symbols, and the total-failure guard -- which fires
