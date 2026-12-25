@@ -126,6 +126,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 - Swift `import struct Core.Thing` (`class`, `enum`, `protocol`, ...) imports `Core`, not a module
   called `struct`.
 - `explain-path` reports a Git LFS pointer as `lfs_pointer`, as the build skips it, not as included.
+- Go imports resolve in a repository with several modules: every `go.mod` is read, not only the one at
+  the root. Files of a module in a subfolder had no import or call edges between their packages.
 - `explain-path` in a folder without git agrees with the build on `vendor/`, `build/` and other
   skipped folders: with `--include "*.py"` it said INCLUDED for files there that the build leaves out.
 - MCP `repo_map` checks the working tree once per call, not twice, and no longer repeats the

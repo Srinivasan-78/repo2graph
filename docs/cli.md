@@ -810,9 +810,11 @@ by Python as `__repr__`, injected as a fixture, or share a builtin's name. In Py
 JavaScript/TypeScript, such a step selects every test that may load both the edited file and the
 file the step is in, so the answer stays complete and holds some tests the edit does not touch.
 "May load" is read broadly: imports in any form, package `__init__.py` files, `conftest.py`, a
-runner's set-up files, module names in strings, and tests that start programs. A file whose
-imports cannot be told counts as loading everything. Where those tests cannot be named, and always
-in other languages, the step sets `truncated`.
+runner's set-up files, and modules or paths named in strings. A file whose loads cannot be told
+counts as loading everything: one that computes a module name, starts a program, imports through an
+alias nothing here explains, or drives a browser or a server, and a test that loads no code of the
+repository at all. Where those tests cannot be named, and always in other languages, the step sets
+`truncated`.
 
 A change outside every symbol (a constant, an import) is a change to the whole
 module: every symbol in the file is treated as changed, and so is every symbol of
