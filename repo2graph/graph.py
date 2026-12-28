@@ -5444,10 +5444,10 @@ class _CallResolver:
                     g.stats["ambiguous_calls"] += 1
                 else:
                     g.stats["calls_scoped"] += 1
-            self._emit(sid, callee, verdict.targets, 1.0, exact, **common)
+            self._emit_calls(sid, callee, verdict.targets, 1.0, exact, **common)
         return exact
 
-    def _emit(
+    def _emit_calls(
         self,
         sid: str,
         callee: str,
@@ -6750,7 +6750,7 @@ class _CallResolver:
             ceiling = 0.5 if unsure else 1.0
         sure = len(d.chosen) == 1 and ceiling == 1.0
         merged = sure and d.chosen[0] in exact
-        self._emit(sid, callee, d.chosen, ceiling, exact, **common)
+        self._emit_calls(sid, callee, d.chosen, ceiling, exact, **common)
         if sure and not merged:
             unique = d.kind == "unique_global_name"
             g.stats["calls_unique_global" if unique else "calls_scoped"] += 1
