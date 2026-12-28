@@ -6624,6 +6624,7 @@ class _CallResolver:
             inside = [cd for cd in sites if not self._outside_receiver(rel, cd)]
             if inside and len(inside) < len(sites):
                 facts = facts._replace(details={**facts.details, callee: inside})
+        kept = facts.details.get(callee, [])  # `sites` less the calls filtered out above
         lang = getattr(self.parsed.get(rel), "lang", None)
         if lang == "lua":
             all_cands, choice, unproven = self._lua_choice(rel, sym, callee, sites, all_cands)
@@ -6634,17 +6635,15 @@ class _CallResolver:
         if (found := self._imported_answer(rel, sym, callee, sites)) is not None:
             choice, unproven = found[0] or choice, unproven or found[1]
         # Rust callers only: a JS `import {dbl} from 'pkg'` is no Rust `pub use ... as dbl`.
-        if getattr(self.parsed.get(rel), "lang", None) == "rust":
-            all_cands, choice = self._rust_choice(
-                rel, callee, facts.details.get(callee, []), all_cands
-            )
-        elif not all_cands and getattr(self.parsed.get(rel), "lang", None) == "kotlin":
+        if lang == "rust":
+            all_cands, choice = self._rust_choice(rel, callee, kept, all_cands)
+        elif not all_cands and lang == "kotlin":
             # `import a.b as c` then `c()`: the alias names `b` of the imported file.
             original = self.import_aliases.get(rel, {}).get(callee, ("", None))[1]
             all_cands = self.by_name.get(original or "", [])
             if named := self.named_in(original or "", self.imported_files.get(rel) or ()):
                 choice = _Answer(list(named), "import_alias")
-        if self._claimed_call(rel, callee, facts.details.get(callee, [])):
+        if self._claimed_call(rel, callee, kept):
             choice = _Answer([])  # bound outside the repository: no name may match
         if choice is None:
             choice = self._choose(rel, sym, sid, callee, facts, all_cands, in_type)
@@ -6667,9 +6666,7 @@ class _CallResolver:
             "same_module",
             *IMPORT_RESOLUTION_KINDS,
         ):
-            typed, from_elsewhere = self._declared_target(
-                rel, sym, callee, chosen, facts.details.get(callee, []), all_cands
-            )
+            typed, from_elsewhere = self._declared_target(rel, sym, callee, chosen, kept, all_cands)
             # A fan-out keeps every candidate unless the source itself names the type
             # (implementations of it are kept by `_declared_target`).
             if typed and not (fan_out and from_elsewhere):
@@ -6677,16 +6674,14 @@ class _CallResolver:
                 borrowed = from_elsewhere
                 uncertain_base = False  # the declared type, not the base, picked these
         if lang == "lua" and res_kind != "imported_symbol":
-            chosen = self._lua_reachable(rel, sym, chosen, facts.details.get(callee, []))
+            chosen = self._lua_reachable(rel, sym, chosen, kept)
         untyped_builtin, shadowed_builtin = self._guesses(rel, callee, chosen, res_kind, facts)
-        if untyped_builtin and (
-            library := self._library_receiver(rel, facts.details.get(callee, [{}]))
-        ):
+        if untyped_builtin and (library := self._library_receiver(rel, kept)):
             # `List<String> xs; xs.add(s)` is no call of a repo `Calc.add`; it may be one of an
             # extension the repository adds to that very type.
             chosen = [c for c in all_cands if self._extended_type(c) in library]
         chained = res_kind not in ("same_class", "base_class", "static_type") and (
-            self._jvm_chained(rel, chosen, facts.details.get(callee, []))
+            self._jvm_chained(rel, chosen, kept)
         )
         guessed_call = untyped_builtin or shadowed_builtin or uncertain_base or chained
         # A lone match for `x.m()` on a value nothing types, or only a borrowed type: still
@@ -6699,19 +6694,16 @@ class _CallResolver:
                 borrowed
                 or unproven
                 or chosen[0] in self._doubtful
-                or self._past_external_embed(rel, sym, chosen[0], facts.details.get(callee, []))
+                or self._past_external_embed(rel, sym, chosen[0], kept)
                 or (
                     # `.init()` builds the expected type, seldom this one; `.x()` is a static
                     # member or an enum case, never an instance method.
-                    all(cd.get("implicit_member") for cd in facts.details.get(callee, [{}]))
+                    kept
+                    and all(cd.get("implicit_member") for cd in kept)
                     and (callee == "init" or not self._is_static(chosen[0]))
                 )
-                or self._past_external_base(
-                    rel, sym, callee, chosen[0], facts.details.get(callee, [])
-                )
-                or self._unknown_receiver(
-                    rel, sym, callee, chosen, res_kind, facts.details.get(callee, [])
-                )
+                or self._past_external_base(rel, sym, callee, chosen[0], kept)
+                or self._unknown_receiver(rel, sym, callee, chosen, res_kind, kept)
             )
         )
         ceiling = UNTYPED_RECEIVER_CONFIDENCE if guessed_call else 1.0
