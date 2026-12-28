@@ -463,6 +463,18 @@ def check_artifact_integrity(path: Path | str) -> CheckResult:
         from .integrity import verify_artifacts
 
         result = verify_artifacts(target_idx)
+        if result.warnings and not result.errors:
+            limited = any("resource limits" in w for w in result.warnings)
+            fixes = ["Rebuild with a higher limit"] if limited else []
+            if not limited or result.status == "stale":
+                fixes.append("Refresh the vectors with: repo2graph embed")
+            return CheckResult(
+                "Artifact Integrity",
+                "warn",
+                f"index artifacts are intact, but {result.status}",
+                details=result.warnings,
+                remediation=". ".join(fixes),
+            )
         if result.status != "valid":
             return CheckResult(
                 "Artifact Integrity",

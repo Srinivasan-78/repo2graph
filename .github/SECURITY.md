@@ -73,9 +73,8 @@ can. Add a new exception here, and nowhere else.
 
 - only runs when you pass `--answer`; a plain `rag` or `query` call makes no DNS lookup and opens
   no socket;
-- sends one request, plus one with your question for `--hyde` and one with the context and the answer
-  for `--verify-answer`;
-- prints the provider and **hostname only** to stderr before each request, so you see the
+- sends one request;
+- prints the provider and **hostname only** to stderr before the request, so you see the
   destination before it goes out;
 - never puts a credential in a URL — API keys go in request headers;
 - with credentials for more than one provider in the environment, refuses to pick one; name it

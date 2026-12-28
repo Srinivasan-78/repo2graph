@@ -30,36 +30,11 @@ from .common import (
     MCP_PATH_PATHS,
     MCP_READ_CONTEXT,
     PATH_EDGE_TYPES,
-)
-from .server import (
-    MISSING_SDK,
-    SDK_SPEC,
-    ServerWrapper,
-    ToolCallFailed,
-    build_mcp_server,
-    create_sse_app,
-    get_tools,
-    main,
-    resolve_paths,
-    run_tool,
-    serve,
-    server,
-)
-from .tools import (  # noqa: F401
-    BUILD_CAPABLE_TOOLS,
-    TOOL_ANNOTATIONS,
-    TOOL_ANNOTATIONS_AUTO_BUILD,
-    TOOL_DESCRIPTIONS,
-    TOOL_SCHEMAS,
-    TOOL_TITLES,
-    ToolError,
-    _build_index,
-    dispatch,
+    _build_index,  # noqa: F401 - the build, patchable on the package
     open_index,
     open_index_or_task,
-    tool_annotations,
-    tool_build_status,
-    tool_cache_stats,
+)
+from .retrieval import (
     tool_repo_blast_radius,
     tool_repo_find_symbol,
     tool_repo_map,
@@ -68,6 +43,28 @@ from .tools import (  # noqa: F401
     tool_repo_read,
     tool_repo_search,
 )
+from .schemas import (
+    BUILD_CAPABLE_TOOLS,
+    TOOL_ANNOTATIONS,
+    TOOL_ANNOTATIONS_AUTO_BUILD,
+    TOOL_DESCRIPTIONS,
+    TOOL_SCHEMAS,
+    TOOL_TITLES,
+    ToolError,
+    tool_annotations,
+)
+from .server import (
+    MISSING_SDK,
+    SDK_SPEC,
+    build_mcp_server,
+    create_sse_app,
+    get_tools,
+    main,
+    resolve_paths,
+    run_tool,
+    serve,
+)
+from .tools import dispatch, tool_build_status, tool_cache_stats
 
 __all__ = [
     "AUTO_BUILD_FORMATS",
@@ -107,8 +104,6 @@ __all__ = [
     "TOOL_DESCRIPTIONS",
     "TOOL_SCHEMAS",
     "TOOL_TITLES",
-    "ServerWrapper",
-    "ToolCallFailed",
     "ToolError",
     "build_mcp_server",
     "create_sse_app",
@@ -120,7 +115,6 @@ __all__ = [
     "resolve_paths",
     "run_tool",
     "serve",
-    "server",
     "tool_annotations",
     "tool_build_status",
     "tool_cache_stats",

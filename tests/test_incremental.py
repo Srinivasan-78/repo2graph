@@ -92,9 +92,9 @@ class RecordingParser:
         self.real = real
         self.calls = []
 
-    def __call__(self, raw, lang, filepath=None, **kw):
+    def __call__(self, raw, lang, **kw):
         self.calls.append(raw)
-        return self.real(raw, lang, filepath=filepath, **kw)
+        return self.real(raw, lang, **kw)
 
 
 @pytest.fixture

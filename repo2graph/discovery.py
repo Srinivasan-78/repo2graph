@@ -21,8 +21,9 @@ from .parse import (
     EXT_LANG,
     INDEX_MARKER_FORMAT,
     BuildConfig,
+    decode_bom,
 )
-from .security import has_unsafe_path_chars
+from .security import _is_secret_path, has_unsafe_path_chars
 
 if TYPE_CHECKING:
     from .config import RepoConfig
@@ -82,6 +83,11 @@ def _git_files(root: Path) -> list[Path] | None:
     return None if out is None else [root / p for p in out.split("\0") if p]
 
 
+def _count(stats: dict[str, Any] | None, key: str, n: int = 1) -> None:
+    if stats is not None:
+        stats[key] = stats.get(key, 0) + n
+
+
 def _walk_files(
     root: Path, skip_dirs: Iterable[str] | None = None, stats: dict[str, Any] | None = None
 ) -> list[Path]:
@@ -110,11 +116,10 @@ def _walk_files(
         ]
         for fn in filenames:
             files.append(dirpath_p / fn)
-    errors = len(unlisted)
-    if pruned and stats is not None:
-        stats["skipped_vendor_dir"] = stats.get("skipped_vendor_dir", 0) + pruned
-    if errors and stats is not None:
-        stats["skipped_unreadable_dir"] = stats.get("skipped_unreadable_dir", 0) + errors
+    if pruned:
+        _count(stats, "skipped_vendor_dir", pruned)
+    if unlisted:
+        _count(stats, "skipped_unreadable_dir", len(unlisted))
     return files
 
 
@@ -268,19 +273,7 @@ BINARY_DOC_EXTS = (".pdf", ".ai", ".eps", ".psd", ".xcf")
 
 
 def _header_is_binary(header: bytes) -> bool:
-    if not header:
-        return False
-    # Check for UTF BOMs (UTF-8, UTF-16, UTF-32) (W10)
-    if header.startswith(
-        (b"\xef\xbb\xbf", b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff", b"\xff\xfe", b"\xfe\xff")
-    ):
-        for enc in ("utf-8-sig", "utf-16", "utf-32"):
-            try:
-                header.decode(enc)
-                return False  # Decodes as valid text with BOM
-            except (UnicodeDecodeError, LookupError):
-                continue
-    return b"\0" in header
+    return b"\0" in header and decode_bom(header) is None
 
 
 def is_binary(path: Path) -> bool:
@@ -288,9 +281,6 @@ def is_binary(path: Path) -> bool:
     Raises OSError if unreadable (e.g. permission or missing sparse file) (W15).
     """
     return _header_is_binary(_read_header(path))
-
-
-_ORIG_IS_BINARY = is_binary
 
 
 def _count_gitignored(root: Path) -> int:
@@ -350,10 +340,37 @@ def walk_skip_dirs(skip_dirs: Iterable[str], include_globs: Iterable[str] | None
     return walk
 
 
+def _path_problem(rel_str: str) -> tuple[str, str] | None:
+    """(rule, reason) when the relative path itself is one `discover()` drops."""
+    try:
+        rel_str.encode("utf8")
+    except UnicodeEncodeError:
+        return (
+            "undecodable_path",
+            "Path is not valid UTF-8, so no JSONL, overview or HTML writer downstream "
+            "can encode it",
+        )
+    if has_unsafe_path_chars(rel_str):
+        return (
+            "unsafe_path",
+            "Path holds a control, line-separator or hidden character, which forges "
+            "structure wherever the path is printed",
+        )
+    return None
+
+
+def _own_file(rel: Path) -> tuple[str, str] | None:
+    """(rule, reason) when the path is something a build itself left in the tree."""
+    if rel.name.startswith(".") and rel.name.endswith(".r2glock"):
+        return "internal_lock", "Internal BuildLock artifact file"
+    if any(_SWAP_DIR_RE.match(part) for part in rel.parts[:-1]):
+        return "swap_dir", "Path is inside a staging or backup directory left by a build"
+    return None
+
+
 def _should_keep_candidate(
     rp: str,
     rel: Path,
-    abspath: Path,
     skip_dirs: set[str],
     include_globs: Iterable[str] | None,
     exclude_globs: Iterable[str] | None,
@@ -362,57 +379,39 @@ def _should_keep_candidate(
     stats: dict[str, Any] | None,
 ) -> tuple[bool, bool]:
     """Return (keep, is_secret_dir_source) for a candidate path."""
-    try:
-        rp.encode("utf8")
-    except UnicodeEncodeError:
-        if stats is not None:
-            stats["skipped_undecodable_path"] = stats.get("skipped_undecodable_path", 0) + 1
-        return False, False
-    if has_unsafe_path_chars(rp):
-        if stats is not None:
-            stats["skipped_unsafe_path"] = stats.get("skipped_unsafe_path", 0) + 1
+    if bad := _path_problem(rp):
+        _count(stats, f"skipped_{bad[0]}")
         return False, False
     if os.name == "nt" or sys.platform == "darwin":
         rp_lower = rp.lower()
         if rp_lower in seen_case:
-            if stats is not None:
-                stats["skipped_case_collision"] = stats.get("skipped_case_collision", 0) + 1
+            _count(stats, "skipped_case_collision")
             return False, False
         seen_case.add(rp_lower)
 
     rescued = bool(include_globs and matches_any(rp, include_globs))
     skip_part = next((part for part in rel.parts if part in skip_dirs), None)
     if skip_part is not None and not rescued:
-        if stats is not None:
-            key = "skipped_dotfile" if skip_part.startswith(".") else "skipped_vendor"
-            stats[key] += 1
+        _count(stats, "skipped_dotfile" if skip_part.startswith(".") else "skipped_vendor")
         return False, False
     # A build's own lock and half-swapped output: not counted, nothing of the user's is missed.
-    if abspath.name.startswith(".") and abspath.name.endswith(".r2glock"):
-        return False, False
-    if any(_SWAP_DIR_RE.match(part) for part in rel.parts[:-1]):
+    if _own_file(rel):
         return False, False
     # Before the secret test: that test counts files, and a file the include never selected is not one.
     if include_globs and not matches_any(rp, include_globs):
         return False, False
     if exclude_globs and matches_any(rp, exclude_globs):
         return False, False
-    if not config.include_secrets:
-        from .security import _is_secret_path
-
-        if _is_secret_path(
-            rp,
-            extra_keywords=config.extra_secret_keywords,
-            extra_dirs=config.extra_secret_dirs,
-        ):
-            secret_src = False
-            if stats is not None:
-                stats["skipped_secret"] += 1
-                if Path(rp).suffix.lower() in EXT_LANG and not _is_secret_path(
-                    rel.name, extra_keywords=config.extra_secret_keywords
-                ):
-                    secret_src = True
-            return False, secret_src
+    if not config.include_secrets and _is_secret_path(
+        rp, extra_keywords=config.extra_secret_keywords, extra_dirs=config.extra_secret_dirs
+    ):
+        secret_src = False
+        if stats is not None:
+            stats["skipped_secret"] += 1
+            secret_src = Path(rp).suffix.lower() in EXT_LANG and not _is_secret_path(
+                rel.name, extra_keywords=config.extra_secret_keywords
+            )
+        return False, secret_src
     return True, False
 
 
@@ -443,26 +442,11 @@ def _sniff_all(paths: list[Path], pool: ThreadPoolExecutor) -> list[bytes | None
     return [header for part in pool.map(_sniff, slices) for header in part]
 
 
-def _is_binary_patched(abspath: Path, small: bool) -> tuple[bool, bool]:
-    """(is an LFS pointer, is binary) through a replaced `is_binary` (tests)."""
-    lfs = False
-    if small:
-        try:
-            lfs = is_lfs_pointer(_read_header(abspath))
-        except OSError:
-            pass
-    return lfs, not lfs and is_binary(abspath)
-
-
 def _inspect_candidates_python(
     candidates: list[tuple[str, Path]],
     config: BuildConfig,
     stats: dict[str, Any] | None,
 ) -> Iterator[tuple[str, Path]]:
-    def count(key: str) -> None:
-        if stats is not None:
-            stats[key] = stats.get(key, 0) + 1
-
     with ThreadPoolExecutor(_SNIFF_THREADS, thread_name_prefix="r2g-sniff") as pool:
         for start in range(0, len(candidates), _SNIFF_BATCH):
             batch: list[tuple[str, Path, bool]] = []  # (rel, abs, under 512 bytes)
@@ -472,34 +456,23 @@ def _inspect_candidates_python(
                 except FileNotFoundError:
                     continue  # tracked but deleted from the tree: not a file to index
                 except OSError:
-                    count("skipped_unreadable")
+                    _count(stats, "skipped_unreadable")
                     continue
                 if not statmod.S_ISREG(st.st_mode):  # a symlink, or a submodule's gitlink
-                    count("skipped_not_regular")
+                    _count(stats, "skipped_not_regular")
                     continue
                 if st.st_size > config.max_file_bytes and not config.chunk_large_files:
-                    count("skipped_too_large")
+                    _count(stats, "skipped_too_large")
                     continue
                 batch.append((rp, abspath, st.st_size < 512))
-            patched = is_binary is not _ORIG_IS_BINARY
-            headers = [] if patched else _sniff_all([p for _, p, _ in batch], pool)
-            for i, (rp, abspath, small) in enumerate(batch):
-                try:
-                    if patched:
-                        lfs, binary = _is_binary_patched(abspath, small)
-                    else:
-                        header = headers[i]
-                        if header is None:
-                            raise OSError(abspath)
-                        lfs = small and is_lfs_pointer(header)
-                        binary = not lfs and _header_is_binary(header)
-                except OSError:
-                    count("skipped_unreadable")
-                    continue
-                if lfs:
-                    count("skipped_lfs")
-                elif binary:
-                    count("skipped_binary")
+            headers = _sniff_all([p for _, p, _ in batch], pool)
+            for (rp, abspath, small), header in zip(batch, headers, strict=True):
+                if header is None:
+                    _count(stats, "skipped_unreadable")
+                elif small and is_lfs_pointer(header):
+                    _count(stats, "skipped_lfs")
+                elif _header_is_binary(header):
+                    _count(stats, "skipped_binary")
                 else:
                     yield rp, abspath
 
@@ -535,8 +508,8 @@ def _drop_linked_out(
         if inside[parent]:
             if not _linked(parent):  # as the walk, which never enters one
                 kept.append((rp, abspath))
-        elif stats is not None:
-            stats["skipped_outside"] = stats.get("skipped_outside", 0) + 1
+        else:
+            _count(stats, "skipped_outside")
     return kept
 
 
@@ -607,7 +580,7 @@ def discover(
             continue
         rp = rel.as_posix()
         keep, secret_src = _should_keep_candidate(
-            rp, rel, abspath, skip_dirs, include_globs, exclude_globs, config, seen_case, stats
+            rp, rel, skip_dirs, include_globs, exclude_globs, config, seen_case, stats
         )
         if secret_src:
             secret_dir_source += 1
@@ -617,8 +590,8 @@ def discover(
             git_build_skipped += 1
     candidates = _drop_linked_out(candidates, root, stats)
     kept = [c for c in candidates if not c[0].lower().endswith(BINARY_DOC_EXTS)]
-    if stats is not None and len(kept) < len(candidates):
-        stats["skipped_binary"] = stats.get("skipped_binary", 0) + len(candidates) - len(kept)
+    if len(kept) < len(candidates):
+        _count(stats, "skipped_binary", len(candidates) - len(kept))
     candidates = kept
 
     yield from _inspect_candidates_python(candidates, config, stats)
@@ -663,25 +636,6 @@ def _verdict(
     }
 
 
-def _explain_path_text(rel_str: str) -> tuple[str, str] | None:
-    """(rule, reason) when the relative path itself is one `discover()` drops."""
-    try:
-        rel_str.encode("utf8")
-    except UnicodeEncodeError:
-        return (
-            "undecodable_path",
-            "Path is not valid UTF-8, so no JSONL, overview or HTML writer downstream "
-            "can encode it",
-        )
-    if has_unsafe_path_chars(rel_str):
-        return (
-            "unsafe_path",
-            "Path holds a control, line-separator or hidden character, which forges "
-            "structure wherever the path is printed",
-        )
-    return None
-
-
 def _git_ignores(root_path: Path, target_path: Path) -> bool:
     if not (root_path / ".git").exists():
         return False
@@ -707,35 +661,24 @@ def _explain_not_first(
     )
 
 
-def _explain_unlisted(
+def _explain_skip_dir(
     root: Path,
-    target: Path,
+    rel: Path,
     rel_str: str,
+    target_path: Path,
     config: BuildConfig,
     include_globs: Iterable[str] | None,
-) -> tuple[str, str] | None:
-    """(rule, reason) when the file listing itself leaves the path out."""
-    if _git_ignores(root, target):
-        return "gitignore", "Path is matched and ignored by .gitignore rules"
-    return _explain_not_first(root, rel_str, config, include_globs)
-
-
-def _explain_own_file(rel: Path) -> tuple[str, str] | None:
-    """(rule, reason) when the path is something a build itself left in the tree."""
-    if rel.name.startswith(".") and rel.name.endswith(".r2glock"):
-        return "internal_lock", "Internal BuildLock artifact file"
-    if any(_SWAP_DIR_RE.match(part) for part in rel.parts[:-1]):
-        return "swap_dir", "Path is inside a staging or backup directory left by a build"
-    return None
-
-
-def _explain_skip_dir(
-    rel: Path, rel_str: str, target_path: Path, config: BuildConfig, repo_config: RepoConfig | None
+    repo_config: RepoConfig | None,
 ) -> dict[str, Any] | None:
-    skip_dirs = _build_skip_dirs(config, None)[0]
+    skip_dirs, walk_dirs = _build_skip_dirs(config, include_globs)
     skip_part = next((part for part in rel.parts if part in skip_dirs), None)
     if skip_part is None:
         return None
+    if include_globs and matches_any(rel_str, include_globs):
+        # The glob brings the file back, but a walk (no git) enters only a folder it names.
+        skip_part = next((part for part in rel.parts[:-1] if part in walk_dirs), None)
+        if skip_part is None or _git_files(root) is not None:
+            return None
     file_values = repo_config.values if repo_config is not None else {}
     if skip_part not in DEFAULT_SKIP_DIRS and skip_part in file_values.get(
         "extra_exclude_dirs", ()
@@ -814,6 +757,20 @@ def _leaf_unresolved(path: Path) -> Path:
     return path.parent.resolve() / path.name
 
 
+def _explain_content(target_path: Path, rel_str: str) -> tuple[str, str] | None:
+    if rel_str.lower().endswith(BINARY_DOC_EXTS):
+        return "binary", "File extension marks a binary document format; it is never indexed"
+    # Under 512 bytes, as in `discover`: a larger text that starts so is a document about LFS.
+    if target_path.stat().st_size < 512 and is_lfs_pointer(_read_header(target_path)):
+        return (
+            "lfs_pointer",
+            "File is a Git LFS pointer, not the content; run `git lfs pull` and rebuild",
+        )
+    if is_binary(target_path):
+        return "binary", "File content detected as binary (contains null bytes in header)"
+    return None
+
+
 def _judge_path(
     root: Path | str,
     target: Path | str,
@@ -840,24 +797,28 @@ def _judge_path(
     # Step 1: the path is one `discover()` can carry at all. A path that does not
     # exist yet still meets every rule that reads only its name (#39).
     missing = not target_path.exists()
-    if (bad := _explain_path_text(rel_str)) is not None:
+    if (bad := _path_problem(rel_str)) is not None:
         return _verdict(target_path, rel_str, bad[0], bad[1], 1)
 
     # Step 2: skip directories, unless an include glob names the path (as in discover()).
     if include_globs is not None:
         include_globs = list(include_globs)
-    if not (include_globs and matches_any(rel_str, include_globs)):
-        skipped = _explain_skip_dir(rel, rel_str, target_path, config, repo_config)
-        if skipped is not None:
-            return skipped
+    skipped = _explain_skip_dir(
+        root_path, rel, rel_str, target_path, config, include_globs, repo_config
+    )
+    if skipped is not None:
+        return skipped
 
     # Step 3: Sibling .r2glock internal lock files, and interrupted swaps
-    if (own := _explain_own_file(rel)) is not None:
+    if (own := _own_file(rel)) is not None:
         return _verdict(target_path, rel_str, own[0], own[1], 3)
 
     # Step 4: Git-ignore check (if in git repo), then the one-name-per-case rule
-    if unlisted := _explain_unlisted(root_path, target_path, rel_str, config, include_globs):
-        return _verdict(target_path, rel_str, unlisted[0], unlisted[1], 4)
+    if _git_ignores(root_path, target_path):
+        reason = "Path is matched and ignored by .gitignore rules"
+        return _verdict(target_path, rel_str, "gitignore", reason, 4)
+    if rival := _explain_not_first(root_path, rel_str, config, include_globs):
+        return _verdict(target_path, rel_str, rival[0], rival[1], 4)
 
     # Step 5: Regular file check (stat.S_ISREG)
     st = None
@@ -876,16 +837,11 @@ def _judge_path(
         return _verdict(target_path, rel_str, "too_large", reason, 6)
 
     # Step 7: Secret detection
-    if not config.include_secrets:
-        from .security import _is_secret_path
-
-        if _is_secret_path(
-            rel_str,
-            extra_keywords=config.extra_secret_keywords,
-            extra_dirs=config.extra_secret_dirs,
-        ):
-            reason = "Path matches secret credential file pattern (rebuild with `repo2graph build --include-secrets` to override)"
-            return _verdict(target_path, rel_str, "secret_file", reason, 7)
+    if not config.include_secrets and _is_secret_path(
+        rel_str, extra_keywords=config.extra_secret_keywords, extra_dirs=config.extra_secret_dirs
+    ):
+        reason = "Path matches secret credential file pattern (rebuild with `repo2graph build --include-secrets` to override)"
+        return _verdict(target_path, rel_str, "secret_file", reason, 7)
 
     # Step 8: Include globs
     if include_globs and not matches_any(rel_str, include_globs):
@@ -917,14 +873,8 @@ def _judge_path(
         return _verdict(target_path, rel_str, "not_found", reason, 1, would_include=True)
 
     # Step 10: Binary check, by extension as discovery skips them (`logo.ai`), then content
-    by_ext = rel_str.lower().endswith(BINARY_DOC_EXTS)
-    if by_ext or is_binary(target_path):
-        reason = (
-            "File extension marks a binary document format; it is never indexed"
-            if by_ext
-            else "File content detected as binary (contains null bytes in header)"
-        )
-        return _verdict(target_path, rel_str, "binary", reason, 10)
+    if (content := _explain_content(target_path, rel_str)) is not None:
+        return _verdict(target_path, rel_str, content[0], content[1], 10)
 
     reason = "Path passed all exclusion checks and is eligible for indexing"
     return _verdict(target_path, rel_str, "included", reason, 10)

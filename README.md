@@ -42,7 +42,7 @@ together in git. Retrieval starts from BM25 matches and follows those links.
 
 Claude Desktop and other clients: [docs/mcp.md](docs/mcp.md). Step-by-step with expected
 output: [`demo` in docs/cli.md](docs/cli.md#demo--the-first-command-to-run). What it produces on
-fifteen well-known repositories — Django, FastAPI, React, Kubernetes, Linux and others, each at a
+sixteen well-known repositories — Django, FastAPI, React, Kubernetes, Linux and others, each at a
 recorded commit with the command to rerun it: [examples/](examples/README.md).
 
 In VS Code, the extension in [`editors/vscode/`](editors/vscode/README.md) (a preview, built from
@@ -147,7 +147,9 @@ not silently fused, since the recorded model id is prefixed per backend.
 ### Where repo2graph wins for agents: fewer turns
 
 In simulated agent workflows (`search` → `read` → `answer`, via `scripts/agent_eval.py`). No
-model is in the loop — the "agent" is a deterministic policy over real ripgrep and a real index:
+model is in the loop — the "agent" is a deterministic policy over real ripgrep and a real index.
+These were measured with a citation-mode first search that 6.0 removed
+([details](benchmarks/real/README.md#results-simulated-agent-loops)):
 
 | Task set | Method | Success | Mean turns | Mean tokens | Precision per read |
 |---|---|---:|---:|---:|---:|
@@ -234,10 +236,7 @@ Build cost up to 50,000 files: [benchmarks/perf/README.md](benchmarks/perf/READM
 
 - **Resolve calls by type.** Calls are matched by name, scoped by class, file, imports and
   directory. `x.get()` on a receiver of unknown type is recorded as a low-confidence guess, not a
-  fact. For exact references, use a language-server tool, or hand `build --scip index.scip` a
-  [SCIP](https://github.com/sourcegraph/scip) index (from `scip-python`, `scip-typescript`, ...)
-  to make the calls and bases it covers exact; see
-  [docs/architecture.md](docs/architecture.md#exact-resolution-from-scip---scip-off-by-default).
+  fact. For exact references, use a language-server tool.
 - **See dynamic dispatch, reflection or computed imports.** A missing edge doesn't prove that no
   call exists.
 - **Cross language boundaries** (Python calling C++ through bindings).

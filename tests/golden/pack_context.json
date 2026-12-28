@@ -2,22 +2,6 @@
   "default": {
     "chunks": [
       {
-        "base_edges": [],
-        "callee_edges": [
-          {
-            "edge_direction": "outbound",
-            "edge_type": "CALLS",
-            "target": "pkg/audit.py::audit_event"
-          }
-        ],
-        "callees": [
-          "pkg/audit.py::audit_event"
-        ],
-        "callees_external": [
-          "get"
-        ],
-        "caller_edges": [],
-        "callers": [],
         "end_line": 13,
         "entrypoint": true,
         "id": "sym:pkg/gateway.py::route_request",
@@ -34,12 +18,6 @@
         "why": "seed"
       },
       {
-        "base_edges": [],
-        "callee_edges": [],
-        "callees": [],
-        "callees_external": [],
-        "caller_edges": [],
-        "callers": [],
         "end_line": 9,
         "entrypoint": false,
         "id": "file:docs/notes.md",
@@ -56,12 +34,6 @@
         "why": "seed"
       },
       {
-        "base_edges": [],
-        "callee_edges": [],
-        "callees": [],
-        "callees_external": [],
-        "caller_edges": [],
-        "callers": [],
         "end_line": 4,
         "entrypoint": false,
         "id": "file:.env",
@@ -78,20 +50,6 @@
         "why": "seed"
       },
       {
-        "base_edges": [],
-        "callee_edges": [],
-        "callees": [],
-        "callees_external": [],
-        "caller_edges": [
-          {
-            "edge_direction": "inbound",
-            "edge_type": "CALLS",
-            "target": "pkg/gateway.py::route_request"
-          }
-        ],
-        "callers": [
-          "pkg/gateway.py::route_request"
-        ],
         "end_line": 7,
         "entrypoint": false,
         "id": "sym:pkg/audit.py::audit_event",
@@ -112,22 +70,6 @@
     "neighbors": [],
     "seeds": [
       {
-        "base_edges": [],
-        "callee_edges": [
-          {
-            "edge_direction": "outbound",
-            "edge_type": "CALLS",
-            "target": "pkg/audit.py::audit_event"
-          }
-        ],
-        "callees": [
-          "pkg/audit.py::audit_event"
-        ],
-        "callees_external": [
-          "get"
-        ],
-        "caller_edges": [],
-        "callers": [],
         "end_line": 13,
         "entrypoint": true,
         "id": "sym:pkg/gateway.py::route_request",
@@ -144,12 +86,6 @@
         "why": "seed"
       },
       {
-        "base_edges": [],
-        "callee_edges": [],
-        "callees": [],
-        "callees_external": [],
-        "caller_edges": [],
-        "callers": [],
         "end_line": 9,
         "entrypoint": false,
         "id": "file:docs/notes.md",
@@ -166,12 +102,6 @@
         "why": "seed"
       },
       {
-        "base_edges": [],
-        "callee_edges": [],
-        "callees": [],
-        "callees_external": [],
-        "caller_edges": [],
-        "callers": [],
         "end_line": 4,
         "entrypoint": false,
         "id": "file:.env",
@@ -188,20 +118,6 @@
         "why": "seed"
       },
       {
-        "base_edges": [],
-        "callee_edges": [],
-        "callees": [],
-        "callees_external": [],
-        "caller_edges": [
-          {
-            "edge_direction": "inbound",
-            "edge_type": "CALLS",
-            "target": "pkg/gateway.py::route_request"
-          }
-        ],
-        "callers": [
-          "pkg/gateway.py::route_request"
-        ],
         "end_line": 7,
         "entrypoint": false,
         "id": "sym:pkg/audit.py::audit_event",
@@ -223,22 +139,6 @@
   "tight": {
     "chunks": [
       {
-        "base_edges": [],
-        "callee_edges": [
-          {
-            "edge_direction": "outbound",
-            "edge_type": "CALLS",
-            "target": "pkg/audit.py::audit_event"
-          }
-        ],
-        "callees": [
-          "pkg/audit.py::audit_event"
-        ],
-        "callees_external": [
-          "get"
-        ],
-        "caller_edges": [],
-        "callers": [],
         "end_line": 13,
         "entrypoint": true,
         "id": "sym:pkg/gateway.py::route_request",
@@ -255,12 +155,6 @@
         "why": "seed"
       },
       {
-        "base_edges": [],
-        "callee_edges": [],
-        "callees": [],
-        "callees_external": [],
-        "caller_edges": [],
-        "callers": [],
         "end_line": 9,
         "entrypoint": false,
         "id": "file:docs/notes.md",
@@ -277,12 +171,6 @@
         "why": "seed"
       },
       {
-        "base_edges": [],
-        "callee_edges": [],
-        "callees": [],
-        "callees_external": [],
-        "caller_edges": [],
-        "callers": [],
         "end_line": 4,
         "entrypoint": false,
         "id": "file:.env",
@@ -299,20 +187,6 @@
         "why": "seed"
       },
       {
-        "base_edges": [],
-        "callee_edges": [],
-        "callees": [],
-        "callees_external": [],
-        "caller_edges": [
-          {
-            "edge_direction": "inbound",
-            "edge_type": "CALLS",
-            "target": "pkg/gateway.py::route_request"
-          }
-        ],
-        "callers": [
-          "pkg/gateway.py::route_request"
-        ],
         "end_line": 7,
         "entrypoint": false,
         "id": "sym:pkg/audit.py::audit_event",
@@ -333,22 +207,6 @@
     "neighbors": [],
     "seeds": [
       {
-        "base_edges": [],
-        "callee_edges": [
-          {
-            "edge_direction": "outbound",
-            "edge_type": "CALLS",
-            "target": "pkg/audit.py::audit_event"
-          }
-        ],
-        "callees": [
-          "pkg/audit.py::audit_event"
-        ],
-        "callees_external": [
-          "get"
-        ],
-        "caller_edges": [],
-        "callers": [],
         "end_line": 13,
         "entrypoint": true,
         "id": "sym:pkg/gateway.py::route_request",
@@ -365,12 +223,6 @@
         "why": "seed"
       },
       {
-        "base_edges": [],
-        "callee_edges": [],
-        "callees": [],
-        "callees_external": [],
-        "caller_edges": [],
-        "callers": [],
         "end_line": 9,
         "entrypoint": false,
         "id": "file:docs/notes.md",
@@ -387,12 +239,6 @@
         "why": "seed"
       },
       {
-        "base_edges": [],
-        "callee_edges": [],
-        "callees": [],
-        "callees_external": [],
-        "caller_edges": [],
-        "callers": [],
         "end_line": 4,
         "entrypoint": false,
         "id": "file:.env",
@@ -409,20 +255,6 @@
         "why": "seed"
       },
       {
-        "base_edges": [],
-        "callee_edges": [],
-        "callees": [],
-        "callees_external": [],
-        "caller_edges": [
-          {
-            "edge_direction": "inbound",
-            "edge_type": "CALLS",
-            "target": "pkg/gateway.py::route_request"
-          }
-        ],
-        "callers": [
-          "pkg/gateway.py::route_request"
-        ],
         "end_line": 7,
         "entrypoint": false,
         "id": "sym:pkg/audit.py::audit_event",
@@ -444,22 +276,6 @@
   "unbounded": {
     "chunks": [
       {
-        "base_edges": [],
-        "callee_edges": [
-          {
-            "edge_direction": "outbound",
-            "edge_type": "CALLS",
-            "target": "pkg/audit.py::audit_event"
-          }
-        ],
-        "callees": [
-          "pkg/audit.py::audit_event"
-        ],
-        "callees_external": [
-          "get"
-        ],
-        "caller_edges": [],
-        "callers": [],
         "end_line": 13,
         "entrypoint": true,
         "id": "sym:pkg/gateway.py::route_request",
@@ -476,12 +292,6 @@
         "why": "seed"
       },
       {
-        "base_edges": [],
-        "callee_edges": [],
-        "callees": [],
-        "callees_external": [],
-        "caller_edges": [],
-        "callers": [],
         "end_line": 9,
         "entrypoint": false,
         "id": "file:docs/notes.md",
@@ -498,12 +308,6 @@
         "why": "seed"
       },
       {
-        "base_edges": [],
-        "callee_edges": [],
-        "callees": [],
-        "callees_external": [],
-        "caller_edges": [],
-        "callers": [],
         "end_line": 4,
         "entrypoint": false,
         "id": "file:.env",
@@ -520,20 +324,6 @@
         "why": "seed"
       },
       {
-        "base_edges": [],
-        "callee_edges": [],
-        "callees": [],
-        "callees_external": [],
-        "caller_edges": [
-          {
-            "edge_direction": "inbound",
-            "edge_type": "CALLS",
-            "target": "pkg/gateway.py::route_request"
-          }
-        ],
-        "callers": [
-          "pkg/gateway.py::route_request"
-        ],
         "end_line": 7,
         "entrypoint": false,
         "id": "sym:pkg/audit.py::audit_event",
@@ -554,22 +344,6 @@
     "neighbors": [],
     "seeds": [
       {
-        "base_edges": [],
-        "callee_edges": [
-          {
-            "edge_direction": "outbound",
-            "edge_type": "CALLS",
-            "target": "pkg/audit.py::audit_event"
-          }
-        ],
-        "callees": [
-          "pkg/audit.py::audit_event"
-        ],
-        "callees_external": [
-          "get"
-        ],
-        "caller_edges": [],
-        "callers": [],
         "end_line": 13,
         "entrypoint": true,
         "id": "sym:pkg/gateway.py::route_request",
@@ -586,12 +360,6 @@
         "why": "seed"
       },
       {
-        "base_edges": [],
-        "callee_edges": [],
-        "callees": [],
-        "callees_external": [],
-        "caller_edges": [],
-        "callers": [],
         "end_line": 9,
         "entrypoint": false,
         "id": "file:docs/notes.md",
@@ -608,12 +376,6 @@
         "why": "seed"
       },
       {
-        "base_edges": [],
-        "callee_edges": [],
-        "callees": [],
-        "callees_external": [],
-        "caller_edges": [],
-        "callers": [],
         "end_line": 4,
         "entrypoint": false,
         "id": "file:.env",
@@ -630,20 +392,6 @@
         "why": "seed"
       },
       {
-        "base_edges": [],
-        "callee_edges": [],
-        "callees": [],
-        "callees_external": [],
-        "caller_edges": [
-          {
-            "edge_direction": "inbound",
-            "edge_type": "CALLS",
-            "target": "pkg/gateway.py::route_request"
-          }
-        ],
-        "callers": [
-          "pkg/gateway.py::route_request"
-        ],
         "end_line": 7,
         "entrypoint": false,
         "id": "sym:pkg/audit.py::audit_event",

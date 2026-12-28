@@ -28,7 +28,7 @@ _LAZY = {
 # Submodules `import repo2graph` used to load, so `repo2graph.graph` still resolves.
 _SUBMODULES = frozenset(
     "bindings chunks cochange config derived discovery edgemeta events export graph imports "
-    "integrity parse parsepool scip security viz".split()
+    "integrity parse parsepool security viz".split()
 )
 
 

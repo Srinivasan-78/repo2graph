@@ -7,8 +7,9 @@ from pathlib import Path
 import pytest
 
 from repo2graph.cli import _max_file_mb
+from repo2graph.discovery import discover
 from repo2graph.graph import build
-from repo2graph.parse import BuildConfig, discover
+from repo2graph.parse import BuildConfig
 
 
 def test_max_file_mb_validator():

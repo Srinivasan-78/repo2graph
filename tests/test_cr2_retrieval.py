@@ -49,13 +49,13 @@ def test_rt2_combining_marks_stay_inside_tokens(tmp_path):
     assert any(c["qualname"] == "नाम" for c in pack["chunks"])
 
 
-def test_rt3_index_flag_honours_edge_type(tmp_path, capsys):
+def test_rt3_rag_honours_edge_type(tmp_path, capsys):
     code = "def alpha_target():\n    return beta()\n\n\ndef beta():\n    return 2\n"
     out = _index(tmp_path, {"m.py": code})
     capsys.readouterr()
 
     def run(*extra: str) -> str:
-        main(["rag", "--index", str(out), "alpha_target", "-k", "1", *extra])
+        main(["rag", str(out), "alpha_target", "-k", "1", *extra])
         return capsys.readouterr().out
 
     assert "def beta" in run()
@@ -66,8 +66,7 @@ def test_rt3_index_flag_honours_edge_type(tmp_path, capsys):
     "argv",
     [
         ["rag", "IDX", "beta"],
-        ["rag", "--index", "IDX", "beta"],
-        ["query", "--index", "IDX", "beta"],
+        ["query", "IDX", "beta"],
     ],
 )
 def test_rt4_stale_index_warns(tmp_path, capsys, argv):

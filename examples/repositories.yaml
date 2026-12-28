@@ -495,3 +495,30 @@ repositories:
       - "Which functions does nvm install call to download and unpack a release?"
       - "Where does nvm read and resolve aliases and .nvmrc files?"
       - "What calls nvm_ls_remote to list available versions?"
+
+  - id: afnetworking
+    name: AFNetworking
+    url: https://github.com/AFNetworking/AFNetworking
+    ref: master
+    clone_depth: 300
+    git_history: 200
+    scope: full
+    sparse_paths: null
+    include: null
+    exclude: []
+    max_files: 0
+    language_focus: [objc]
+    category: [networking, library, single-language]
+    why: >
+      The gallery's Objective-C entry: the widely used networking library for
+      iOS, macOS, watchOS, and tvOS (archived upstream, so the tree is fixed).
+      Organized around `AFURLSessionManager` and its subclass
+      `AFHTTPSessionManager`, request/response serializers, TLS pinning in
+      `AFSecurityPolicy`, reachability monitoring, and `UIKit+AFNetworking`
+      categories — exercising repo2graph's Objective-C grammar and `.h`/`.m`
+      language sniffing. Small enough to index whole with git history.
+    queries:
+      - "How does AFHTTPSessionManager create and execute HTTP requests?"
+      - "Where does AFURLSessionManager handle session delegate callbacks?"
+      - "How does AFSecurityPolicy evaluate server trust for TLS pinning?"
+      - "How do request and response serializers encode and validate data?"

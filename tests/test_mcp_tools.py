@@ -181,7 +181,6 @@ def test_find_symbol_is_in_the_served_tool_set():
     mcp = mcp_module()
     assert "repo_find_symbol" in mcp.TOOL_DESCRIPTIONS
     assert "repo_find_symbol" in mcp.TOOL_SCHEMAS
-    assert "repo_find_symbol" in mcp.server.tools
 
 
 # ==========================================================================
@@ -302,7 +301,6 @@ def test_read_is_in_the_served_tool_set():
     mcp = mcp_module()
     assert "repo_read" in mcp.TOOL_DESCRIPTIONS
     assert "repo_read" in mcp.TOOL_SCHEMAS
-    assert "repo_read" in mcp.server.tools
 
 
 # ==========================================================================
@@ -514,7 +512,6 @@ def test_path_between_is_in_the_served_tool_set():
     mcp = mcp_module()
     assert "repo_path_between" in mcp.TOOL_DESCRIPTIONS
     assert "repo_path_between" in mcp.TOOL_SCHEMAS
-    assert "repo_path_between" in mcp.server.tools
 
 
 # ==========================================================================
@@ -657,7 +654,6 @@ def test_blast_radius_is_in_the_served_tool_set():
     mcp = mcp_module()
     assert "repo_blast_radius" in mcp.TOOL_DESCRIPTIONS
     assert "repo_blast_radius" in mcp.TOOL_SCHEMAS
-    assert "repo_blast_radius" in mcp.server.tools
 
 
 # ==========================================================================

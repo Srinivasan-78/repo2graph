@@ -126,7 +126,7 @@ def test_deleting_the_line_above_a_def_marks_that_def_changed(tmp_path):
     assert "tests/test_api.py" in res["affected_tests"]
 
 
-def test_a_reached_conftest_hook_marks_the_selection_incomplete(tmp_path):
+def test_a_reached_conftest_hook_selects_every_test_below_it(tmp_path):
     conftest = (
         "import pytest\n\n\n@pytest.fixture\ndef val():\n    return 1\n\n\n"
         "def pytest_collection_modifyitems(items):\n    return None\n"
@@ -143,7 +143,7 @@ def test_a_reached_conftest_hook_marks_the_selection_incomplete(tmp_path):
         )
     }
     res = _affected(tmp_path, base, new, "--framework-edges")
-    assert res["truncated"] and "pytest_collection_modifyitems" in res["incomplete_reason"]
+    assert res["affected_tests"] == ["tests/test_v.py", "tests/test_w.py"], res
 
 
 def test_an_index_of_a_subdirectory_selects_from_git_paths(tmp_path):
@@ -320,7 +320,7 @@ def test_only_a_bare_require_is_an_import():
     from repo2graph.parse import parse_source
 
     src = b"const a = require('./m');\nconst b = registry.require('./x');\n"
-    assert parse_source(src, "javascript", "a.js").imports == ["require('./m')"]
+    assert parse_source(src, "javascript").imports == ["require('./m')"]
 
 
 # --- review of the sweep's own fixes

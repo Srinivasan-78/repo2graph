@@ -49,8 +49,7 @@ def snapshot(
     over-size, secret path) are not, because they would cost a read per file per
     poll and a needless rebuild is cheaper than one that never happens.
     """
-    from .discovery import candidate_files, matches_any, walk_skip_dirs
-    from .parse import _SWAP_DIR_RE
+    from .discovery import _own_file, candidate_files, matches_any, walk_skip_dirs
 
     root = root.resolve()
     skip = set(skip_dirs)
@@ -79,9 +78,7 @@ def snapshot(
         # BuildLock's sibling lock file, and dump_all's staging and backup
         # directories -- the three things under the root that a build writes
         # and never indexes.
-        if rel.name.startswith(".") and rel.name.endswith(".r2glock"):
-            continue
-        if any(_SWAP_DIR_RE.match(part) for part in parts[:-1]):
+        if _own_file(rel):
             continue
         try:
             st = p.stat()

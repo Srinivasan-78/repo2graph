@@ -8,7 +8,6 @@ import pytest
 
 from repo2graph.cli import main
 from repo2graph.config import render
-from repo2graph.explain import open_indexes, pack_context
 from repo2graph.query import Index
 
 # Thirty small definitions that all match one question: enough that the pack's
@@ -36,35 +35,6 @@ def ledger(tmp_path, capsys):
     out = _index(tmp_path, "ledger", {"m.py": LEDGER})
     capsys.readouterr()
     return out
-
-
-@pytest.fixture
-def big_and_small(tmp_path, capsys):
-    big = "def charge_invoice(invoice):\n" + "    invoice.total = invoice.total * 100\n" * 100
-    a = _index(tmp_path, "billing", {"invoice.py": big})
-    b = _index(tmp_path, "orders", {"order.py": "def charge_order(order):\n    return 1\n"})
-    capsys.readouterr()
-    return a, b
-
-
-def test_federated_pack_reports_a_seed_a_member_index_dropped(big_and_small):
-    """Index A's best seed does not fit the budget. A alone says so; merged with
-    B it used to report truncated False and omitted 0, the seed gone silently."""
-    a, b = big_and_small
-    alone = Index(a).pack_context("charge invoice", budget_chars=1500, fill=False)
-    assert alone["truncated"] and not alone["chunks"]
-
-    pack = pack_context(open_indexes([str(a), str(b)]), "charge invoice", budget_chars=1500)
-    assert pack["chunks"], "B's seed fits and is packed"
-    assert pack["truncated"] is True
-    assert pack["budget_exhausted"] is True
-    assert pack["omitted_chunk_count"] >= 1
-
-
-def test_federated_pack_unbounded_cuts_nothing(big_and_small):
-    pack = pack_context(open_indexes([str(d) for d in big_and_small]), "charge", budget_chars=0)
-    assert not pack["truncated"] and not pack["budget_exhausted"]
-    assert pack["omitted_chunk_count"] == 0
 
 
 def test_query_budget_zero_means_unlimited(ledger, capsys):
@@ -138,32 +108,6 @@ def test_limitations_block_unchanged_when_nothing_was_cut():
     assert "(0% of 24000 characters), so nothing was cut for space" in text
 
 
-def test_federated_query_says_when_a_top_match_is_too_big_to_fit(big_and_small, capsys):
-    """The merged set holds the budget strictly (test_federated.py); a top
-    match too big for it used to vanish with no word on stderr."""
-    from repo2graph.explain import retrieve
-
-    a, b = big_and_small
-    alone = Index(a).retrieve("charge invoice", budget_chars=50)
-    assert alone and alone[0].get("over_budget") is True
-    capsys.readouterr()
-    merged = retrieve(open_indexes([str(a), str(b)]), "charge invoice", 50)
-    assert all(len(r.get("text") or "") <= 50 for r in merged)
-    err = capsys.readouterr().err
-    assert "from billing" in err and "did not fit --budget 50" in err
-
-
-def test_federated_query_within_budget_says_nothing(big_and_small, capsys):
-    """A budget every match fits: a false note would show here (0 would not:
-    it means unlimited and drops nothing)."""
-    from repo2graph.explain import retrieve
-
-    capsys.readouterr()
-    merged = retrieve(open_indexes([str(d) for d in big_and_small]), "charge invoice", 100_000)
-    assert merged
-    assert "left out" not in capsys.readouterr().err
-
-
 def test_a_copy_suppressed_as_a_duplicate_is_not_counted_as_omitted(tmp_path, capsys):
     """Two identical callees: the second is skipped as a copy of the first. No
     budget brings it back, so it is not "left out for space"."""
@@ -228,36 +172,3 @@ def test_a_method_inside_a_packed_class_is_not_counted_as_omitted(tmp_path, caps
     assert any(c["path"] == "pkg/svc.py" for c in pack["chunks"])
     assert pack["omitted_chunk_count"] == 0
     assert pack["budget_exhausted"] is False
-    # Cited, the class shows only its signature: the method is not in the pack.
-    cited = Index(out).pack_context(
-        "ledger_entry book item", budget_chars=0, k=1, hops=2, neighbours="cite"
-    )
-    assert any(c.get("citation_only") for c in cited["chunks"])
-    assert cited["omitted_chunk_count"] >= 1
-
-
-def test_a_merge_that_drops_a_class_counts_the_method_it_stood_for(tmp_path, capsys):
-    """Each repository counts its class's method as shown; dropping the class must count both."""
-    from repo2graph import explain
-
-    files = {
-        "pkg/__init__.py": "",
-        "pkg/svc.py": (
-            "class Ledger:\n    def post_entry(self, item):\n        return item.amount + 1\n"
-            "\n    def other(self):\n        return 2\n"
-        ),
-        "pkg/a.py": (
-            "from pkg.svc import Ledger\n\n\n"
-            "def ledger_entry(item):\n    book = Ledger()\n    return book.post_entry(item)\n"
-        ),
-    }
-    one, two = Index(_index(tmp_path, "one", files)), Index(_index(tmp_path, "two", files))
-    capsys.readouterr()
-    # Each repository's pack (about 410 characters) fits alone; together they do not.
-    pack = explain.pack_context(
-        [("one", one), ("two", two)], "ledger_entry book item", budget_chars=600, k=1, hops=2
-    )
-    shown = {(r["repo"], r.get("name")) for r in pack["chunks"]}
-    assert ("one", "Ledger") in shown and ("two", "Ledger") not in shown
-    assert pack["omitted_chunk_count"] == 2  # the class and the method it showed
-    assert not any(k.startswith("\x00") for r in pack["chunks"] for k in r)

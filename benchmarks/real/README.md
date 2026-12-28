@@ -71,9 +71,9 @@ where the result comes from:
 - **`repo2graph-cite`**, **`repo2graph-cond`**, **`repo2graph-cond-cite`** — signature-compressed
   neighbours, confidence-gated expansion, and both together. These were once user-facing flags
   (`--neighbours=cite`, `--conditional-expansion`, `--precision-first`). **These measurements
-  rejected all three, and 3.0.0 retired them**: the CLI flags still parse but do nothing, and the
-  MCP parameters are gone. They survive as internal keyword arguments so these rows stay
-  reproducible. See [the knobs that lost](#the-knobs-that-lost).
+  rejected all three**: 3.0.0 retired them and 6.0 removed the flags and the code. The rows are in
+  the stored results, and `bench_real_repos.py` no longer measures them. See
+  [the knobs that lost](#the-knobs-that-lost).
 - **`repo2graph-vec`**, **`repo2graph-vec-bm25`** — dense-vector fusion via `repo2graph embed`,
   which needs the `rag` extra. Off by default. See [the dense result](#the-dense-result).
 - **`ripgrep`** — `rg -i -F` for the question's words (stop words dropped), then read ±15 lines
@@ -245,6 +245,9 @@ is [the dense path](#the-dense-result).
 **No model is in the loop.** The "agent" is a deterministic policy running real ripgrep and a real
 index, so this measures what each surface makes reachable in a few turns, not what a model would
 do with it.
+
+The repo2graph rows below were measured with a citation-mode first search, which 6.0 removed.
+`agent_eval.py` now starts from a plain search, so it does not reproduce them.
 
 | Task set | Method | Success | Mean turns | Mean tokens | Precision per read |
 |---|---|---:|---:|---:|---:|

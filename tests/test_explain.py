@@ -113,6 +113,11 @@ def test_explain_retrieval(indexed_repo: Path):
     assert "Retrieval Explanation" in text
     assert "Candidate seeds" in text
     assert "Retrieved chunks returned" in text
+    assert "Dense vectors: none\n" in text
+    text = format_explain_retrieval({**res, "has_vectors": True, "vector_model": "m1"})
+    assert "Dense vectors: not used here (index has m1)\n" in text
+    text = format_explain_retrieval({**res, "vectors_unavailable": "embedded for another build"})
+    assert "Dense vectors: embedded for another build\n" in text
 
 
 def test_cli_explain_commands(indexed_repo: Path, capsys):

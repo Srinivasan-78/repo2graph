@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import io
 import json
 import os
 import subprocess
@@ -14,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 from conftest import StubEmbedder
 
-from repo2graph import answer, cli_query, embed, fetch
+from repo2graph import cli_query, embed, fetch
 from repo2graph.chunks import _markdown_sections
 from repo2graph.cli import main
 from repo2graph.export import path as artifact_path
@@ -479,19 +478,6 @@ def test_a_failed_ann_write_leaves_the_index_valid(
     monkeypatch.setattr(embed, "write_ann_index", full_disk)
     assert main(["embed", "-o", str(mini_index)]) == 1  # said in one line, no traceback
     assert verify_artifacts(mini_index).status == "valid"
-
-
-def test_a_cut_short_completion_is_not_used(monkeypatch) -> None:
-    line = b'data: {"choices": [{"delta": {"content": "partial"}}]}\n'
-    stop = b'data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}\n'
-    monkeypatch.setattr(answer._OPENER, "open", lambda *a, **k: io.BytesIO(line * 5 + stop))
-    env = {"OPENAI_API_KEY": "made-up"}
-    assert answer.hyde_query("why?", env=env) == "partial" * 5
-    monkeypatch.setattr(answer, "MAX_ANSWER_CHARS", 10)
-    assert answer.hyde_query("why?", env=env) == "why?"
-    monkeypatch.setattr(answer, "MAX_ANSWER_CHARS", 10_000)
-    monkeypatch.setattr(answer, "MAX_ANSWER_BYTES", len(line) * 2)
-    assert answer.hyde_query("why?", env=env) == "why?"
 
 
 def test_an_overlong_path_prefix_is_refused_not_cut(two_langs: Path) -> None:

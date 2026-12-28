@@ -524,14 +524,15 @@ def get_source_provenance(root: str | Path) -> dict[str, Any]:
     def _run_git(args: list[str]) -> str | None:
         return run_git(root_path, args)
 
-    commit = _run_git(["rev-parse", "HEAD"])
-    if not commit:
+    # One git start for both: --short applies to the revisions after it.
+    heads = _run_git(["rev-parse", "HEAD", "--short", "HEAD"])
+    if not heads:
         return {}
 
+    commit, *short_commit = heads.split()
     provenance["commit"] = commit
-    short_commit = _run_git(["rev-parse", "--short", "HEAD"])
     if short_commit:
-        provenance["short_commit"] = short_commit
+        provenance["short_commit"] = short_commit[0]
 
     branch = _run_git(["rev-parse", "--abbrev-ref", "HEAD"])
     if branch and branch != "HEAD":
@@ -555,11 +556,12 @@ def get_source_provenance(root: str | Path) -> dict[str, Any]:
         provenance["dirty"] = None
         provenance["status_error"] = True
     else:
-        # Porcelain paths are relative to the top of the checkout, not to `root`.
-        top = Path(_run_git(["rev-parse", "--show-toplevel"]) or root_path)
-        dirty_lines = [
-            ln for ln in status_out.split("\n") if ln.strip() and not _is_own_transient(ln, top)
-        ]
+        dirty_lines = [ln for ln in status_out.split("\n") if ln.strip()]
+        # Only an untracked (`??`) entry can be one of ours.
+        if any(ln.startswith("??") for ln in dirty_lines):
+            # Porcelain paths are relative to the top of the checkout, not to `root`.
+            top = Path(_run_git(["rev-parse", "--show-toplevel"]) or root_path)
+            dirty_lines = [ln for ln in dirty_lines if not _is_own_transient(ln, top)]
         provenance["dirty"] = bool(dirty_lines)
         if dirty_lines and scope.get("filters_disabled"):
             # Compared without the checkout's clean filters, a file they
@@ -571,9 +573,10 @@ def get_source_provenance(root: str | Path) -> dict[str, Any]:
 
     # `origin/HEAD` is authoritative but CI checkouts often lack it.
     base = None
-    head_ref = _run_git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+    # In full: `--short` keeps more of the name when a tag is called `origin/main`.
+    head_ref = _run_git(["symbolic-ref", "refs/remotes/origin/HEAD"])
     if head_ref:
-        base = head_ref.split("/", 1)[1] if "/" in head_ref else head_ref
+        base = head_ref.removeprefix("refs/remotes/origin/")
     else:
         for candidate in ("main", "master", "develop", "trunk"):
             if _run_git(["rev-parse", "--verify", f"refs/remotes/origin/{candidate}"]) or _run_git(
@@ -583,8 +586,9 @@ def get_source_provenance(root: str | Path) -> dict[str, Any]:
                 break
     if base:
         provenance["base_branch"] = base
-        merge_base = _run_git(["merge-base", "HEAD", f"origin/{base}"]) or _run_git(
-            ["merge-base", "HEAD", base]
+        # Full names: a tag can share the branch's, and git prefers the tag.
+        merge_base = _run_git(["merge-base", "HEAD", f"refs/remotes/origin/{base}"]) or _run_git(
+            ["merge-base", "HEAD", f"refs/heads/{base}"]
         )
         if merge_base and merge_base != commit:
             provenance["merge_base"] = merge_base

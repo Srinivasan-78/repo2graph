@@ -79,7 +79,7 @@ def test_gr3_require_heavy_file_parses_in_linear_time():
             + "".join(f"function f{i}(){{ return m{i}; }}\n" for i in range(n))
             + "module.exports = {m0};\n"
         )
-        pf = parse_source(src.encode(), "javascript", "a.js")
+        pf = parse_source(src.encode(), "javascript")
         assert len(pf.imports) == n
         assert any("module.exports = " in i for i in pf.imports)  # the exported require is tagged
 

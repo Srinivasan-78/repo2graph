@@ -10,6 +10,11 @@ Those three average over the tasks a method *solved*, so a method is not charged
 for what it spent on the ones it failed. The `all_tasks` block reports the same
 quantities over every task, and is the one to compare methods with.
 
+The stored ``agent_results*.json`` were measured with a citation-mode first search
+(neighbours as signature-only citations). That mode is gone from the library since
+6.0, so the repo2graph loop now starts from a plain search and does not reproduce
+those numbers.
+
 Usage:
     python scripts/agent_eval.py [--tasks benchmarks/real/tasks_structural.json] [--max-turns 6]
 """
@@ -112,14 +117,8 @@ def _simulate_agent_loop(
             accumulated_lines: dict[str, set[int]] = defaultdict(set)
 
             if method == "repo2graph":
-                # Turn 1: Search with citation mode (breadth-first navigation)
-                pack = idx.pack_context(
-                    t["query"],
-                    budget_tokens=budget_search,
-                    neighbours="cite",
-                    max_neighbours=4,
-                    precision_first=True,
-                )
+                # Turn 1: search
+                pack = idx.pack_context(t["query"], budget_tokens=budget_search)
                 task_turns += 1
                 task_tokens += pack["tokens_used"]
                 task_read_tok += pack["tokens_used"]
@@ -139,8 +138,8 @@ def _simulate_agent_loop(
                     # Multi-turn: agent inspects citations and reads referenced symbols
                     candidates = []
                     for c in pack["chunks"]:
-                        if c.get("citation_only") or c.get("excerpt_of"):
-                            span = c.get("excerpt_of") or [c.get("start_line"), c.get("end_line")]
+                        if c.get("excerpt_of"):
+                            span = c["excerpt_of"]
                             if span[0] and span[1]:
                                 candidates.append((c["path"], span[0], span[1]))
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Container, Iterable
 from typing import TYPE_CHECKING, Any
 
 from .bindings import VALUE_KINDS
@@ -56,37 +56,17 @@ def add_reference_edges(
                 if r.get("field"):
                     how = "same_class"
                     pkey = symbol_parent_key(sym)
-                    cands = [f"sym:{rel}::{pkey}.{name}"] if pkey else []
+                    own = f"sym:{rel}::{pkey}.{name}"
+                    cands = [own] if pkey and g.nodes.get(own, {}).get("kind") in wanted else []
                 else:
-                    how = "same_file"
-                    cands = [f"sym:{rel}::{name}"]
-                cands = [c for c in cands if g.nodes.get(c, {}).get("kind") in wanted]
-                if not cands and not r.get("field"):
-                    alias = import_aliases.get(rel, {}).get(name)
-                    target = (alias[1] or name) if alias else name
-                    how = "import_alias" if alias else "imported_symbol"
-                    cands = [
-                        c
-                        for c in named_in(target, imported_files.get(rel, ()))
-                        if g.nodes[c].get("kind") in wanted and g.nodes[c].get("qualname") == target
-                    ]
+                    cands, how = _bind_name(
+                        g, rel, name, wanted, imported_files, import_aliases, named_in
+                    )
                 if not cands:
                     g.stats["reference_edges_unresolved"] += 1
                     continue
-                extra = {"ambiguous": True} if len(cands) > 1 else {}
-                for c in cands:
-                    g.add_edge(
-                        sid,
-                        c,
-                        etype,
-                        count=r.get("count", 1),
-                        confidence=round(1.0 / len(cands), 3),
-                        resolution_kind=how,
-                        candidate_count=len(cands),
-                        method=METHOD_REFERENCE_RESOLVER,
-                        evidence=make_evidence(rel, r.get("line")),
-                        **extra,
-                    )
+                attrs = {"method": METHOD_REFERENCE_RESOLVER, "count": r.get("count", 1)}
+                _emit(g, rel, sid, cands, etype, how, r, **attrs)
                 g.stats[f"reference_edges_{etype.lower()}"] += 1
 
 
@@ -325,27 +305,18 @@ def add_framework_edges(
             if not sym.frameworks:
                 continue
             sid = f"sym:{rel}::{symbol_key(sym)}"
-            # The enclosing class's prefix, when this symbol is a method of a
-            # mounted controller. `symbol_parent_key`, not `sym.parent`:
-            # `prefixes` is keyed by `symbol_key`, which carries the `@L<line>`
-            # suffix a second same-named class in one file is given, and the
-            # parent *qualname* does not -- so a qualname lookup missed the
-            # disambiguated class and hit its sibling, handing the second
-            # controller's methods the first one's prefix. A mounted class
-            # declaring routes of its own joins onto itself.
+            # The enclosing class's prefix for a method of a mounted controller.
+            # `symbol_parent_key`, not `sym.parent`: `prefixes` is keyed by `symbol_key`,
+            # whose `@L<line>` suffix tells two same-named classes apart. A mounted
+            # class declaring routes of its own joins onto itself.
             pkey = symbol_parent_key(sym)
             prefix = prefixes.get((rel, pkey), "") if pkey else ""
             own = prefixes.get((rel, symbol_key(sym)))
             if own is not None:
                 prefix = own
 
-            # Model relations are grouped by target before they are emitted.
-            # `Graph.add_edge` dedupes on `(src, dst, type)`, so a class with
-            # two relations to the *same* model -- `author` and `editor` both
-            # `ForeignKey(Author)`, which is ordinary -- produced one edge and
-            # silently kept whichever field was parsed first. Grouping makes
-            # the edge carry every declaring field and a `count`, the way a
-            # `CALLS` edge already carries a count for repeated calls.
+            # Grouped by target: `add_edge` dedupes on (src, dst, type), so two relations
+            # to one model (`author`, `editor`) share an edge naming both fields.
             by_target: dict[str, list[dict[str, Any]]] = defaultdict(list)
             for fact in sym.frameworks:
                 kind = fact["kind"]
@@ -431,12 +402,8 @@ def add_url_pattern_edges(
                 g.stats["framework_edges_unresolved"] += 1
             else:
                 _add_route(g, rel, sid, fact, full, "urlpattern")
-                if _url_budget_exhausted(g):
-                    return
 
     for rel in patterns:
-        if _url_budget_exhausted(g):
-            break
         if rel not in included:
             emit(rel, "", (rel,))
 
@@ -477,17 +444,16 @@ def _bind_name(
     g: Graph,
     rel: str,
     name: str,
-    wanted_kinds: frozenset[str] | None,
+    wanted_kinds: Container[str] | None,
     imported_files: dict[str, set[str]],
     import_aliases: dict[str, dict[str, tuple[str, str | None]]],
     named_in: Callable[[str, Iterable[str]], list[str]],
 ) -> tuple[list[str], str]:
     """`(candidates, how)` for a name, same-file then imported -- never wider.
 
-    The shared half of `INJECTS` and `MODELS` resolution, and the same policy
-    `add_reference_edges` uses: precision over recall, so a name that does not
-    bind here is reported unresolved rather than matched against the whole
-    repository. `MODELS` adds a wider fallback of its own on top of this.
+    Shared by READS/WRITES/REFERENCES, `INJECTS` and `MODELS`: precision over
+    recall, so a name that does not bind here is reported unresolved rather than
+    matched against the whole repository. `MODELS` adds a wider fallback of its own.
     """
 
     def ok(nid: str) -> bool:
@@ -519,6 +485,7 @@ def _emit(
     fact: dict[str, Any],
     **extra: Any,
 ) -> None:
+    extra.setdefault("method", METHOD_FRAMEWORK)
     for c in cands:
         g.add_edge(
             sid,
@@ -527,7 +494,6 @@ def _emit(
             confidence=round(1.0 / len(cands), 3),
             resolution_kind=how,
             candidate_count=len(cands),
-            method=METHOD_FRAMEWORK,
             evidence=make_evidence(rel, fact.get("line")),
             **extra,
             **({"ambiguous": True} if len(cands) > 1 else {}),

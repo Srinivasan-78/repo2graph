@@ -149,8 +149,6 @@ ignore = [
 "repo2graph/fetch.py" = ["S603", "S607"]
 "repo2graph/graphdiff.py" = ["S603", "S607"]
 "repo2graph/integrity.py" = ["S603", "S607"]
-# `_run_cpp` shells out to the C preprocessor for the macro-expansion path.
-"repo2graph/parse.py" = ["S603", "S607"]
 "repo2graph/answer.py" = ["S310"]
 # Unshipped code: tests and tooling spawn processes, use temp files and embed
 # credential-shaped fixtures; some fixtures are deliberately shaped (RUF012, B008).

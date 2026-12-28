@@ -19,6 +19,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 import zlib
 from pathlib import Path
@@ -357,11 +358,10 @@ def use_stub_embedder(monkeypatch):
 
     Returns the factory's record: `.made` is every embedder handed out, `.names`
     every `name` argument it was called with. The patch is applied to
-    `repo2graph.embed` (and to `repo2graph.cli` if it re-exports the symbol), so
+    `repo2graph.embed`, so
     it holds whether the CLI reaches the function through the module or through
     a function-local `from .embed import default_embedder`.
     """
-    from repo2graph import cli as cli_mod
     from repo2graph import embed as embed_mod
 
     class Factory:
@@ -383,8 +383,6 @@ def use_stub_embedder(monkeypatch):
 
     factory = Factory()
     monkeypatch.setattr(embed_mod, "default_embedder", factory)
-    if hasattr(cli_mod, "default_embedder"):
-        monkeypatch.setattr(cli_mod, "default_embedder", factory)
     return factory
 
 
@@ -438,6 +436,20 @@ def run_body(chunk: str) -> str:
                 body.append(nxt[indent + 2 :])
             return "\n".join(body) + "\n"
     raise AssertionError("step has no `run: |` block")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _temp_files_go_with_the_session():
+    """Tests, and the programs they start, leave files in the temp folder: this one is deleted.
+
+    Not one of pytest's, whose path is long: a worker pool puts a socket in the temp folder,
+    and macOS allows its path 103 characters."""
+    temp = tempfile.TemporaryDirectory(prefix="r2g", ignore_cleanup_errors=True)
+    with temp as folder, pytest.MonkeyPatch.context() as patch:
+        for name in ("TMPDIR", "TEMP", "TMP"):
+            patch.setenv(name, folder)
+        patch.setattr(tempfile, "tempdir", folder)
+        yield
 
 
 @pytest.fixture(autouse=True)

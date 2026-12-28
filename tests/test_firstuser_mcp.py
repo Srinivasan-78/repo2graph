@@ -20,7 +20,6 @@ from repo2graph.mcp import common, retrieval, tools
 from repo2graph.mcp.schemas import ToolError
 from repo2graph.query import Index
 
-# `repo2graph.mcp.server` the module: the package's `server` attribute is the tool registry.
 server = importlib.import_module("repo2graph.mcp.server")
 
 AUTH = '''"""Auth module, with enough module-level text to make a residual chunk."""

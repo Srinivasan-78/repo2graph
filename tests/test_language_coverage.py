@@ -464,7 +464,7 @@ def test_additional_extension_mappings(tmp_path, filename, source, lang, symbol)
     if filename.endswith(".tfvars"):
         path = tmp_path / filename
         path.write_text(source, encoding="utf8")
-        parsed = parse_source(path.read_bytes(), EXT_LANG[path.suffix], filepath=path)
+        parsed = parse_source(path.read_bytes(), EXT_LANG[path.suffix])
         assert parsed.lang == lang
         assert not parsed.grammar_unavailable
         assert parsed.parse_errors == 0

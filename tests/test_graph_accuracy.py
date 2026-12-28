@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from repo2graph import bindings as bindings_mod
 from repo2graph import parse as parse_mod
 from repo2graph.bindings import annotation_type, extract_pytest_facts, extract_url_patterns
 from repo2graph.graph import build
@@ -478,7 +479,7 @@ def test_a_missing_grammar_yields_no_pytest_or_url_facts(monkeypatch):
         raise RuntimeError("grammar download failed")
 
     parse_mod.parser_for.cache_clear()
-    monkeypatch.setattr(parse_mod, "_get_parser", broken)
+    monkeypatch.setattr(bindings_mod, "_get_parser", broken)
     try:
         src = b"import pytest\n\n\n@pytest.fixture\ndef fx():\n    pass\n"
         assert extract_pytest_facts(src) == {"fixtures": [], "tests": [], "classes": {}}
@@ -515,7 +516,8 @@ def test_a_framework_build_survives_a_grammar_that_goes_missing_midway(tmp_path,
         seen.append(lang)
         return None if lang == "python" and seen.count("python") > 1 else real(lang)
 
-    monkeypatch.setattr(parse_mod, "parser_for", flaky)
+    for mod in (parse_mod, bindings_mod):  # the symbol pass and the pytest-fact pass
+        monkeypatch.setattr(mod, "parser_for", flaky)
     g = build(tmp_path, jobs=1, config=BuildConfig(framework_edges=True))
     assert "sym:test_a.py::test_a" in g.nodes
     assert seen.count("python") > 1

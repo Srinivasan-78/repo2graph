@@ -1,8 +1,7 @@
 """MCP tool dispatch, plus the cache and build-status tools.
 
-`schemas` declares the tool surface, `indexes` opens the index, `retrieval` and
-`traversal` implement the handlers, and `dispatch` routes a call to one of them.
-The public names are re-exported here as the single import point.
+`schemas` declares the tool surface, `common` opens the index, `retrieval`
+implements the handlers, and `dispatch` routes a call to one of them.
 """
 
 from __future__ import annotations
@@ -19,25 +18,13 @@ from ..events import shell_arg
 from ..export import path as artifact_path
 from ..query import Index
 from .common import (
-    BUDGET_DEFAULTED,
-    EMPTY_RESULT,
-    MCP_FIND_LIMIT,
-    MCP_IMPACT_HOPS,
-    MCP_IMPACT_LIMIT,
     MCP_MAX_TASK_ID_CHARS,
-    MCP_NEIGHBOUR_LIMIT,
-    MCP_PATH_HOPS,
-    MCP_PATH_PATHS,
-    MCP_READ_CONTEXT,
-    _build_index,
     _has_index,
     _path_secret,
     _staleness_note,
     _str,
     build_snapshot,
     dumps,
-    open_index,
-    open_index_or_task,
     prepend_note,
     secret_path,
 )
@@ -52,15 +39,9 @@ from .retrieval import (
     tool_repo_search,
 )
 from .schemas import (
-    BUILD_CAPABLE_TOOLS,
-    SERVER_INSTRUCTIONS,
-    TOOL_ANNOTATIONS,
-    TOOL_ANNOTATIONS_AUTO_BUILD,
     TOOL_DESCRIPTIONS,
     TOOL_SCHEMAS,
-    TOOL_TITLES,
     ToolError,
-    tool_annotations,
 )
 
 # --- MCP resources and prompts, beside the tools rather than inside them (#388).
@@ -112,7 +93,7 @@ def read_resource(index: Any, uri: str) -> tuple[str, str]:
         raise ValueError(f"unknown resource {uri!r}; this server serves {known}")
     artifact, mime, _desc = RESOURCES[name]
     if artifact is None:
-        return str(dispatch(index, "repo_map", {})), mime
+        return _staleness_note(index) + str(dispatch(index, "repo_map", {})), mime
     path = artifact_path(index.dir, artifact)
 
     def corrupt(why: str) -> ValueError:
@@ -219,35 +200,6 @@ def get_prompt(name: str, arguments: dict[str, Any] | None) -> tuple[str, str]:
     return desc, template.format(**{a: given.get(a, "") for a, _d, _r in args})
 
 
-__all__ = [
-    "BUDGET_DEFAULTED",
-    "BUILD_CAPABLE_TOOLS",
-    "EMPTY_RESULT",
-    "SERVER_INSTRUCTIONS",
-    "TOOL_ANNOTATIONS",
-    "TOOL_ANNOTATIONS_AUTO_BUILD",
-    "TOOL_DESCRIPTIONS",
-    "TOOL_SCHEMAS",
-    "TOOL_TITLES",
-    "ToolError",
-    "_build_index",
-    "_staleness_note",
-    "dispatch",
-    "open_index",
-    "open_index_or_task",
-    "tool_annotations",
-    "tool_build_status",
-    "tool_cache_stats",
-    "tool_repo_blast_radius",
-    "tool_repo_find_symbol",
-    "tool_repo_map",
-    "tool_repo_neighbours",
-    "tool_repo_path_between",
-    "tool_repo_read",
-    "tool_repo_search",
-]
-
-
 def tool_cache_stats(cache: ResultCache | None) -> str:
     """Return cache metrics as JSON."""
     if cache is None:
@@ -262,41 +214,28 @@ def tool_build_status(tasks: Any, task_id: str) -> str:
     task_id = _str(task_id, MCP_MAX_TASK_ID_CHARS)
     # Echoed back in full only when short: a long id is the caller's own text.
     shown = task_id if len(task_id) <= 64 else task_id[:61] + "..."
+
+    def unknown(echo: str, error: str) -> str:
+        return ToolError(dumps({"task_id": echo, "status": "unknown", "error": error}))
+
     if tasks is None:
-        return ToolError(
-            dumps(
-                {
-                    "task_id": shown,
-                    "status": "unknown",
-                    "error": "this server builds synchronously; there are no build "
-                    "tasks to report. Start it with --async-build to use "
-                    "repo_build_status.",
-                }
-            )
+        return unknown(
+            shown,
+            "this server builds synchronously; there are no build tasks to report. "
+            "Start it with --async-build to use repo_build_status.",
         )
     if not task_id.strip():
-        return ToolError(
-            dumps(
-                {
-                    "task_id": "",
-                    "status": "unknown",
-                    "error": "repo_build_status needs a `task_id`: the id a tool call "
-                    "returned when it started a background build.",
-                }
-            )
+        return unknown(
+            "",
+            "repo_build_status needs a `task_id`: the id a tool call returned when it "
+            "started a background build.",
         )
     task = tasks.get(task_id)
     if task is None:
-        return ToolError(
-            dumps(
-                {
-                    "task_id": shown,
-                    "status": "unknown",
-                    "error": "no build task with that id. Ids are issued by the "
-                    "tool call that starts a build and do not survive a "
-                    "server restart.",
-                }
-            )
+        return unknown(
+            shown,
+            "no build task with that id. Ids are issued by the tool call that starts a "
+            "build and do not survive a server restart.",
         )
     return dumps(build_snapshot(task))
 
@@ -352,6 +291,18 @@ def _arg_notes(name: str, args: dict[str, Any]) -> str:
     return "".join(f"_note: {n}._\n\n" for n in notes)
 
 
+# tool -> (handler, the arguments it gets as text: a missing or empty one as "")
+_HANDLERS: dict[str, tuple[Callable[..., str], tuple[str, ...]]] = {
+    "repo_map": (tool_repo_map, ()),
+    "repo_search": (tool_repo_search, ("query",)),
+    "repo_neighbours": (tool_repo_neighbours, ("node_id",)),
+    "repo_find_symbol": (tool_repo_find_symbol, ("name", "kind", "path_prefix")),
+    "repo_read": (tool_repo_read, ("path",)),
+    "repo_path_between": (tool_repo_path_between, ("from_id", "to_id")),
+    "repo_blast_radius": (tool_repo_blast_radius, ("node_id",)),
+}
+
+
 def dispatch(
     index: Index | None,
     name: str,
@@ -385,15 +336,12 @@ def _dispatch(
         return tool_build_status(tasks, str(args.get("task_id") or ""))
     if name == "repo_cache_stats":
         return tool_cache_stats(cache)
-    if name not in TOOL_DESCRIPTIONS:
+    if name not in _HANDLERS:
         return ToolError(f"unknown tool: {name!r}. Available: {', '.join(TOOL_DESCRIPTIONS)}.")
 
-    # `cursor` is passed only when sent (#389). Pages are never cached: each
-    # carries a freshly issued, expiring cursor.
-    paging = {"cursor": args["cursor"]} if args.get("cursor") is not None else {}
-
+    # Pages (#389) are never cached: each carries a freshly issued, expiring cursor.
     key = None
-    if cache is not None and name in CACHEABLE_TOOLS and not paging:
+    if cache is not None and name in CACHEABLE_TOOLS and args.get("cursor") is None:
         # A reply sized under one reserve must not be served under another.
         key = make_key(name, {**args, "\x00reserve": reserve_tokens} if reserve_tokens else args)
         hit = cache.get(key)
@@ -406,88 +354,20 @@ def _dispatch(
             "repo_build_status to check whether one is still being built."
         )
 
-    # These handlers are looked up on the `repo2graph.mcp` package at call time,
-    # so a caller (and the test suite) can patch them there.
-    pkg = sys.modules.get("repo2graph.mcp")
-
-    def patchable(name: str, fn: Callable[..., str]) -> Callable[..., str]:
-        found: Callable[..., str] = getattr(pkg, name, fn)
-        return found
-
-    _map = patchable("tool_repo_map", tool_repo_map)
-    _search = patchable("tool_repo_search", tool_repo_search)
-    _neighbours = patchable("tool_repo_neighbours", tool_repo_neighbours)
-    _find = patchable("tool_repo_find_symbol", tool_repo_find_symbol)
-
-    if name == "repo_map":
-        result = _map(index)
-    elif name == "repo_search":
-        result = _search(
-            index,
-            str(args.get("query") or ""),
-            k=args.get("k", 8),
-            hops=args.get("hops", 1),
-            budget_tokens=args.get("budget_tokens"),
-            **paging,
-            # Passed only when the server has notes to pay for (an incomplete or
-            # stale index), so a patched handler is called as before otherwise.
-            **({"reserve_tokens": reserve_tokens} if reserve_tokens else {}),
-            **{k: args[k] for k in ("repo_map", "detail", "path_prefix", "lang") if k in args},
-            # `neighbours` / `max_neighbours` are deliberately not forwarded nor
-            # advertised: citation mode measured worse than the default.
-        )
-    elif name == "repo_neighbours":
-        # `format` (#400) is passed only when sent, like `cursor`.
-        fmt = {"format": args["format"]} if args.get("format") is not None else {}
-        result = _neighbours(
-            index,
-            str(args.get("node_id") or ""),
-            hops=args.get("hops", 1),
-            limit=args.get("limit", MCP_NEIGHBOUR_LIMIT),
-            min_confidence=args.get("min_confidence", 0.0),
-            **paging,
-            **fmt,
-            **({"reserve_tokens": reserve_tokens} if reserve_tokens else {}),
-        )
-    elif name == "repo_find_symbol":
-        # Likewise `path` and `line` (#400).
-        position = {k: args[k] for k in ("path", "line") if args.get(k) is not None}
-        result = _find(
-            index,
-            str(args.get("name") or ""),
-            kind=str(args.get("kind") or ""),
-            path_prefix=str(args.get("path_prefix") or ""),
-            limit=args.get("limit", MCP_FIND_LIMIT),
-            **position,
-        )
-    elif name == "repo_read":
-        result = tool_repo_read(
-            index,
-            str(args.get("path") or ""),
-            start_line=args.get("start_line", 1),
-            end_line=args.get("end_line"),
-            context=args.get("context", MCP_READ_CONTEXT),
-            reserve_chars=reserve_tokens * 4,
-        )
-    elif name == "repo_path_between":
-        result = tool_repo_path_between(
-            index,
-            str(args.get("from_id") or ""),
-            str(args.get("to_id") or ""),
-            max_hops=args.get("max_hops", MCP_PATH_HOPS),
-            edge_types=args.get("edge_types"),
-            max_paths=args.get("max_paths", MCP_PATH_PATHS),
-        )
-    elif name == "repo_blast_radius":
-        result = tool_repo_blast_radius(
-            index,
-            str(args.get("node_id") or ""),
-            max_hops=args.get("max_hops", MCP_IMPACT_HOPS),
-            include_cochange=args.get("include_cochange", True),
-            limit=args.get("limit", MCP_IMPACT_LIMIT),
-        )
-    else:
-        return ToolError(f"unknown tool: {name!r}. Available: {', '.join(TOOL_DESCRIPTIONS)}.")
+    handler, texts = _HANDLERS[name]
+    # Looked up on the `repo2graph.mcp` package at call time, so a caller (and the
+    # test suite) can patch a handler there.
+    handler = getattr(sys.modules.get("repo2graph.mcp"), handler.__name__, handler)
+    # Only what the client sent: each handler's own defaults cover the rest.
+    kwargs = {k: args[k] for k in TOOL_SCHEMAS[name]["properties"] if k in args}
+    kwargs.update({k: str(args.get(k) or "") for k in texts})
+    if name == "repo_read":
+        kwargs["reserve_chars"] = reserve_tokens * 4
+    # Passed only when there are notes to pay for (an incomplete or stale index),
+    # so a patched handler is called as before otherwise.
+    elif reserve_tokens and name in ("repo_search", "repo_neighbours"):
+        kwargs["reserve_tokens"] = reserve_tokens
+    result = handler(index, **kwargs)
 
     if key is not None and cache is not None and not isinstance(result, ToolError):
         cache.put(key, result)

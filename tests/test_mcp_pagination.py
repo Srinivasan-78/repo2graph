@@ -131,7 +131,6 @@ def test_cursor_is_in_the_text_and_on_the_result(fan_index):
 
 
 def test_a_stale_index_note_keeps_the_cursor_on_the_result(fan_index, monkeypatch):
-    # `repo2graph.mcp.server` the attribute is a ServerWrapper; patch the module.
     server = importlib.import_module("repo2graph.mcp.server")
     monkeypatch.setattr(server, "_staleness_note", lambda index: "_note: stale._\n\n")
     page = run_tool(fan_index, None, "repo_neighbours", {"node_id": HUB, "cursor": ""})
@@ -212,9 +211,7 @@ def test_no_cursor_is_byte_identical_to_the_unpaged_answer(fan_index):
     assert dispatch(index, "repo_neighbours", {"node_id": HUB, "limit": 50, "cursor": None}) == out
 
     search = dispatch(index, "repo_search", {"query": FAN_QUERY})
-    pack = index.pack_context(
-        FAN_QUERY, k=8, hops=1, budget_tokens=6000, exclude_secrets=True, max_neighbours=None
-    )
+    pack = index.pack_context(FAN_QUERY, k=8, hops=1, budget_tokens=6000, exclude_secrets=True)
     assert search == pack["markdown"]
     assert type(search) is str and NEXT_CURSOR_PREFIX not in search
 

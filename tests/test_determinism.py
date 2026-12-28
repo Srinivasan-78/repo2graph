@@ -24,9 +24,10 @@ import pytest
 from repo2graph import discovery
 from repo2graph.chunks import iter_chunks
 from repo2graph.cli import main
+from repo2graph.discovery import matches_any
 from repo2graph.export import dump_all
 from repo2graph.graph import build
-from repo2graph.parse import BuildConfig, matches_any
+from repo2graph.parse import BuildConfig
 
 # The artifacts that must be byte-identical across two builds of one tree.
 REPRODUCIBLE = ("agent/nodes.jsonl", "agent/edges.jsonl", "agent/chunks.jsonl")
@@ -288,7 +289,7 @@ def test_max_files_truncation_is_deterministic(sample_repo, tmp_path, monkeypatc
 def test_every_exclusion_glob_matches_its_representative_paths():
     """A pattern that matches nothing is worse than no pattern.
 
-    `parse._glob_re` anchors a pattern containing "/" at the repository root,
+    `discovery._glob_re` anchors a pattern containing "/" at the repository root,
     so `vendor/**` silently misses `packages/web/vendor/...` -- which is
     where a monorepo keeps all of it. Each group declares the paths it must
     cover; this runs them through the real matcher.
@@ -447,7 +448,7 @@ def test_exclude_group_help_prints_every_group_and_exits_zero(capsys):
 def test_discovery_sort_key_is_posix(tmp_path):
     """Sorting on str(Path) would sort on "\\" on Windows and "/" elsewhere --
     the same cross-machine divergence one level down from the os.walk bug."""
-    from repo2graph.parse import discover
+    from repo2graph.discovery import discover
 
     src = tmp_path / "proj"
     (src / "a-dir").mkdir(parents=True)
@@ -474,7 +475,8 @@ def test_explain_path_knows_discover_never_indexes_an_index(tmp_path, capsys, mo
     assert main(["build", str(src), "-o", str(old)]) == 0
     capsys.readouterr()
 
-    from repo2graph.parse import BuildConfig, discover
+    from repo2graph.discovery import discover
+    from repo2graph.parse import BuildConfig
 
     indexed = {rel for rel, _ in discover(src, config=BuildConfig(output_dir=str(src / ".r2g")))}
     assert ".r2g/agent/nodes.jsonl" not in indexed

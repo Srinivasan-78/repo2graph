@@ -143,7 +143,7 @@ labelled is under [Issue triage](#issue-triage).
 
 ## Real-world examples and benchmarks
 
-`examples/` holds fifteen public repositories, each analyzed at the commit recorded on its page, and `benchmarks/`
+`examples/` holds sixteen public repositories, each analyzed at the commit recorded on its page, and `benchmarks/`
 holds the machine-readable results those examples' numbers come from — see
 [docs/architecture.md](../docs/architecture.md) for the full pipeline and
 [benchmarks/README.md](../benchmarks/README.md) for what each results file measures. Two things worth knowing before touching either directory:
@@ -320,7 +320,7 @@ A permission error does not clear by itself on POSIX, so treating one as unrecov
 
 ### 3. Deterministic Discovery Order
 The order in which files are discovered dictates the emitted order of nodes, edges, and chunks across `nodes.jsonl`, `edges.jsonl`, and `chunks.jsonl`.
-- `discovery.discover()` (re-exported as `parse.discover`) must return paths in a stable, deterministic sort order keyed by `Path.as_posix()` rather than filesystem-dependent directory order.
+- `discovery.discover()` must return paths in a stable, deterministic sort order keyed by `Path.as_posix()` rather than filesystem-dependent directory order.
 - Discovery applies `DEFAULT_SKIP_DIRS` consistently across both git-tracked files and fallback directory scans.
 
 ### 4. Retrieval and Context Packing Budget Models
@@ -610,7 +610,7 @@ Before claiming a language works, check it against a real repository and look at
 than discovered by a user:
 
 - **Macro-heavy languages parse imperfectly.** C and C++ produce thousands of tree-sitter `ERROR`
-  nodes around unexpanded macros; a `cpp` preprocessor fallback recovers a minority. This is why
+  nodes around unexpanded macros. This is why
   both sit at 75 on the parsing dimension of the
   [language scorecard](../docs/architecture.md#4-language-support) — a judgement call, not a
   measured rate: nothing here measures per-language `parse_errors` across real code.
@@ -1022,8 +1022,12 @@ therefore publishes nothing.** There is one route, and it is the one below.
      without its definition renders as literal text; the two are written in the same step
      for that reason. The previous version is read from the existing definitions, so it
      works offline and in a shallow checkout, and a version already defined is left alone.
-   - Commits and pushes the version bump to `main` and creates Git tag `v<version>`.
-   - Runs tests, builds wheels/sdist, and publishes to PyPI via Trusted Publishing.
+   - Opens a pull request with the bump, merges it when its checks pass, and creates Git tag
+     `v<version>`. The bump changes only the version, so CI checks the version and the package,
+     and runs no tests (`.github/scripts/test_jobs.py`). The code must have passed them all before: the
+     workflow stops at the start if `CI gate` is not green on `main`. If a required
+     check of the pull request fails, it stops, says which, and merges nothing. Fix it and run it again.
+   - Builds wheels/sdist and publishes to PyPI via Trusted Publishing.
    - Waits for PyPI CDN and publishes `server.json` to the MCP Registry.
    - Creates the GitHub Release with changelog notes and advances the floating `vN` tag.
 

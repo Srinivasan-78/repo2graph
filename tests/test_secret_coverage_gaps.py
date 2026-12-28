@@ -434,3 +434,29 @@ def test_source_dropped_for_its_directory_is_counted_and_announced(tmp_path, cap
     assert g.stats["skipped_secret"] == 2
     assert g.stats["skipped_secret_dir_source"] == 1
     assert "1 source file(s) under secret-named directories" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", ["dbpw", "smtppw", "admin_pw", "mysqlpw", "userPw", "ldapbindpw"])
+@pytest.mark.parametrize(
+    ("line", "path"),
+    [
+        ('{n} = "{v}"\n', "a.py"),
+        ('{{"{n}": "{v}"}}\n', "a.json"),
+        ("{n}: {v}\n", "a.yaml"),
+        ("{n}={v}\n", "a.env"),
+    ],
+)
+def test_a_service_name_before_a_glued_pw_names_a_password(name, line, path):
+    """`dbpw` is `dbpass` spelled short: it was shown in every format."""
+    from repo2graph.security import redact_content
+
+    value = "q7Zk" + "29mWxLp4T"
+    assert value not in redact_content(line.format(n=name, v=value), path=path)[0]
+
+
+@pytest.mark.parametrize("name", ["stepw", "upward", "shopwindow"])
+def test_a_pw_inside_an_ordinary_name_is_not_a_password(name):
+    from repo2graph.security import redact_content
+
+    text = f'{name} = "{"q7Zk" + "29mWxLp4T"}"\n'
+    assert redact_content(text, path="a.py") == (text, 0)

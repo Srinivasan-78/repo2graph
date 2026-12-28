@@ -244,6 +244,31 @@ def test_ordinary_arguments_survive_untouched():
     assert params["path"] == "repo2graph/query.py"
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "tool --password {}",
+        'cfg.setPassword("{}")',
+        "curl -u admin:{} https-host",
+        "Authorization: Bearer {}",
+        "why does password: {} fail",
+        'smtp.login("bob", "{}")',
+        # Across the length cut: the half that is kept must not show either.
+        "word " * 98 + "x --password {}",
+    ],
+)
+def test_a_password_inside_a_longer_value_is_redacted(text):
+    """A value is not only a secret or not: a command line or question can hold one."""
+    secret = "Zk9" + "vQ2m" + "Pz7Lr4"
+    assert secret[:4] not in sanitize_value("query", text.format(secret))
+
+
+def test_a_redacted_value_shows_nothing_from_behind_the_cut():
+    text = "--password " + "Zk9vQ2m" * 40 + " " + "word " * 60 + "BEHIND"
+    got = sanitize_value("query", text)
+    assert "word" in got and "BEHIND" not in got
+
+
 def test_redaction_recurses_into_containers():
     got = sanitize_params(
         {"outer": {"inner": {"password": "hunter2"}}, "list": ["ghp_" + "q" * 36, "fine"]}

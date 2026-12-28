@@ -30,9 +30,7 @@ def test_an_oversized_neighbour_is_compressed_not_packed_whole() -> None:
     big = _rec("sym:c.ts::convertBaseSchema", "c.ts", big_text)
     small = _rec("sym:h.ts::helper", "h.ts", "function helper(x) {\n  return union([x]);\n}")
     budget = 6000
-    picked, _fitted, truncated = _fit_pack(
-        "", [[seed]], [[big], [small]], [], False, budget, len, False
-    )
+    picked, _fitted, truncated = _fit_pack("", [[seed]], [[big], [small]], [], budget, len, False)
     texts = {rec["id"]: text for rec, text in picked}
     assert "sym:u.ts::union" in texts and "sym:h.ts::helper" in texts
     # The caller bigger than half the budget is shown compressed, and says so.

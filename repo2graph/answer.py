@@ -127,29 +127,26 @@ def pick_provider(
     or more providers configured and none requested, this refuses to choose.
     """
     env = os.environ if env is None else env
+
+    def configured(name: str) -> dict[str, str] | None:
+        """The provider's spec from the first of its variables that is set."""
+        fallback = ("GOOGLE_API_KEY",) if name == "gemini" else ()
+        for var in (PROVIDER_MAP[name], *fallback):
+            value = (env.get(var) or "").strip()
+            if value:
+                return {"name": name, "env": var, "value": value}
+        return None
+
     if provider is not None:
         if provider not in PROVIDER_MAP:
             raise SystemExit(f"unknown provider {provider!r}")
-        env_var = PROVIDER_MAP[provider]
-        value = (env.get(env_var) or "").strip()
-        if not value and provider == "gemini":
-            gkey = (env.get("GOOGLE_API_KEY") or "").strip()
-            if gkey:
-                return {"name": "gemini", "env": "GOOGLE_API_KEY", "value": gkey}
-        if not value:
-            raise SystemExit(f"provider {provider!r} requested but {env_var} is not set")
-        return {"name": provider, "env": env_var, "value": value}
-    found: list[dict[str, str]] = []
-    for name, var in (
-        ("gemini", "GEMINI_API_KEY"),
-        ("gemini", "GOOGLE_API_KEY"),
-        ("openai", "OPENAI_API_KEY"),
-        ("anthropic", "ANTHROPIC_API_KEY"),
-        ("ollama", "OLLAMA_HOST"),
-    ):
-        value = (env.get(var) or "").strip()
-        if value and name not in {f["name"] for f in found}:
-            found.append({"name": name, "env": var, "value": value})
+        spec = configured(provider)
+        if spec is None:
+            raise SystemExit(
+                f"provider {provider!r} requested but {PROVIDER_MAP[provider]} is not set"
+            )
+        return spec
+    found = [spec for name in PROVIDER_MAP if (spec := configured(name))]
     # Which company receives the user's source must be a choice, not whichever
     # credential happens to be exported in this shell.
     if len(found) > 1:
@@ -379,17 +376,21 @@ def _is_loopback(host: str) -> bool:
         return False
 
 
+def _event(raw: bytes) -> Any:
+    """The JSON one streamed line carries (SSE `data:` or NDJSON), else None.
+
+    Keep-alives, comment lines and `[DONE]` carry none.
+    """
+    line = raw.decode("utf8", "replace").strip().removeprefix("data:").strip()
+    try:
+        return safeio.loads(line)
+    except ValueError:
+        return None
+
+
 def _delta(name: str, raw: bytes) -> str:
     """One streamed line -> the text it carries, or '' if it carries none."""
-    line = raw.decode("utf8", "replace").strip()
-    if line.startswith("data:"):
-        line = line[len("data:") :].strip()
-    if not line or line == "[DONE]":
-        return ""
-    try:
-        d = safeio.loads(line)
-    except ValueError:
-        return ""  # keep-alives and comment lines are not fatal
+    d = _event(raw)
     try:
         if name == "openai":
             return d["choices"][0]["delta"].get("content") or ""
@@ -428,13 +429,7 @@ class _Ending:
 
     def feed(self, raw: bytes) -> bool:
         """Note what `raw` says about the end; True when it carries an error."""
-        line = raw.decode("utf8", "replace").strip()
-        if line.startswith("data:"):
-            line = line[len("data:") :].strip()
-        try:
-            d = safeio.loads(line)
-        except (ValueError, RecursionError):
-            return False
+        d = _event(raw)
         if not isinstance(d, dict):
             return False
         err = d.get("error")
@@ -555,33 +550,6 @@ class _BoundedLines:
             yield buf
 
 
-def _note_truncated(name: str, limit: int) -> None:
-    """Say on stderr (stdout is the pipeable answer) that the byte ceiling cut it off."""
-    from .events import write_safe
-
-    write_safe(
-        sys.stderr,
-        f"repo2graph: answer truncated -- {name} sent more than {limit} bytes; "
-        f"the rest was discarded and the answer above is incomplete",
-    )
-    _flush(sys.stderr)
-
-
-def _note_timed_out(name: str, seconds: float) -> None:
-    """Say on stderr that the stream ran past its wall-clock budget.
-
-    Worded apart from `_note_truncated`: "too slow" and "too much" differ in cause.
-    """
-    from .events import write_safe
-
-    write_safe(
-        sys.stderr,
-        f"repo2graph: answer cut off -- {name} was still streaming after "
-        f"{seconds:g}s; the answer above is incomplete",
-    )
-    _flush(sys.stderr)
-
-
 def _writer(out: Any = None) -> Callable[[str], None]:
     """A write callable that cannot raise UnicodeEncodeError.
 
@@ -665,13 +633,7 @@ def _empty_answer(spec: dict[str, str], raw_tail: list[bytes]) -> str:
     """
     thinking = False
     for raw in raw_tail:
-        line = raw.decode("utf8", "replace").strip()
-        if line.startswith("data:"):
-            line = line[len("data:") :].strip()
-        try:
-            d = safeio.loads(line)
-        except ValueError:
-            continue
+        d = _event(raw)
         err = d.get("error") if isinstance(d, dict) else None
         if isinstance(err, dict):
             err = err.get("message") or json.dumps(err)
@@ -692,9 +654,7 @@ def _empty_answer(spec: dict[str, str], raw_tail: list[bytes]) -> str:
     )
 
 
-def _disclose(
-    name: str, env: str, url: str, n_chars: int, what: str = "repository context"
-) -> None:
+def _disclose(name: str, env: str, url: str, n_chars: int) -> None:
     """Tell the user, on stderr, where their repository content is going.
 
     Takes scalars rather than the provider `spec`, which holds the API key: a
@@ -707,7 +667,6 @@ def _disclose(
             *name*, never its value.
         url: Endpoint URL; only its hostname is printed.
         n_chars: How many characters are being sent.
-        what: What those characters are.
     """
     host = urllib.parse.urlsplit(url).hostname or url
     # write_safe, not print: a non-ASCII hostname must not crash the disclosure.
@@ -715,7 +674,7 @@ def _disclose(
 
     write_safe(
         sys.stderr,
-        f"repo2graph: sending {n_chars} chars of {what} to "
+        f"repo2graph: sending {n_chars} chars of repository context to "
         f"provider {name} at {host} (selected by {env})",
     )
     _flush(sys.stderr)
@@ -879,9 +838,16 @@ def stream_answer(
         raise SystemExit(130) from None  # the shell's "interrupted" status
     # Before the empty-answer check: a cut-off stream with no text is two facts.
     if lines is not None and lines.truncated:
-        _note_truncated(str(spec["name"]), MAX_ANSWER_BYTES)
+        _note_incomplete(
+            f"answer truncated -- {spec['name']} sent more than {MAX_ANSWER_BYTES} bytes; "
+            "the rest was discarded and the answer above is incomplete"
+        )
     if lines is not None and lines.timed_out:
-        _note_timed_out(str(spec["name"]), MAX_ANSWER_SECONDS)
+        # Worded apart from the byte ceiling: "too slow" and "too much" differ in cause.
+        _note_incomplete(
+            f"answer cut off -- {spec['name']} was still streaming after "
+            f"{MAX_ANSWER_SECONDS:g}s; the answer above is incomplete"
+        )
     if too_long:
         _note_incomplete(
             f"answer cut off -- {spec['name']} sent more than {MAX_ANSWER_CHARS:,} "
@@ -915,102 +881,8 @@ class AnswerText(str):
     complete: bool = True
 
 
-def _complete_prompt(
-    system: str,
-    user: str,
-    *,
-    model: str | None = None,
-    env: dict[str, str] | os._Environ[str] | Any | None = None,
-    provider: str | None = None,
-    what: str = "repository context",
-) -> str:
-    """Run a bounded single-turn completion via the configured provider; "" if it fails or is cut short."""
-    spec = pick_provider(env, provider=provider)
-    if spec is None:
-        return ""
-    url, headers, payload = _request(spec, model, system, user)
-    req = urllib.request.Request(
-        url, data=json.dumps(payload).encode("utf8"), headers=headers, method="POST"
-    )
-    _disclose(str(spec["name"]), str(spec["env"]), url, len(user), what)
-    parts: list[str] = []
-    n_chars = 0
-    ending = _Ending(spec["name"])
-
-    def give_up(why: str) -> str:
-        diagnostic(f"warning: {spec['name']} {why}; the reply was not used")
-        return ""
-
-    try:
-        with _OPENER.open(req, timeout=HTTP_TIMEOUT) as resp:
-            lines = _BoundedLines(resp, MAX_ANSWER_BYTES, MAX_ANSWER_SECONDS)
-            for raw in lines:
-                ending.feed(raw)
-                piece = _delta(spec["name"], raw)
-                if piece:
-                    if n_chars + len(piece) > MAX_ANSWER_CHARS:
-                        return give_up("sent too long a reply")
-                    n_chars += len(piece)
-                    parts.append(piece)
-    except urllib.error.HTTPError as exc:
-        with exc:
-            return give_up(f"request failed: HTTP {exc.code}")
-    except _REQUEST_ERRORS as exc:
-        return give_up(f"request failed: {_failure(spec, exc)}")
-    if lines.truncated or lines.timed_out:
-        return give_up("reply ran past its size or time limit")
-    if problem := ending.problem():
-        return give_up(_safe_detail(spec, problem))
-    return "".join(parts).strip()
-
-
-def hyde_query(
-    question: str,
-    *,
-    model: str | None = None,
-    env: dict[str, str] | os._Environ[str] | Any | None = None,
-    provider: str | None = None,
-) -> str:
-    """Generate a concise hypothetical code snippet/answer for HyDE dense search."""
-    if not (question or "").strip():
-        return question
-    system = (
-        "You are a code search assistant. Given a developer question, write a short, "
-        "plausible code snippet or technical explanation (under 150 words) that would "
-        "appear in the codebase to answer it. Output only the snippet/explanation."
-    )
-    hypo = _complete_prompt(
-        system, question, model=model, env=env, provider=provider, what="your question"
-    )
-    return hypo or question
-
-
-def verify_grounding(
-    answer_text: str,
-    pack: dict[str, Any] | None,
-    *,
-    model: str | None = None,
-    env: dict[str, str] | os._Environ[str] | Any | None = None,
-    provider: str | None = None,
-) -> str:
-    """Check whether every claim in `answer_text` is supported by `pack`."""
-    if not answer_text.strip() or not pack:
-        return ""
-    nonce = secrets.token_hex(12)
-    tag = f"{FENCE_LABEL}-{nonce}"
-    markdown = str(pack.get("markdown") or "")
-    system = (
-        "You are a strict citation auditor. Check whether every technical claim in the "
-        "draft answer is directly supported by the repository chunks inside the fence. "
-        + _FENCE_RULES.format(label=FENCE_LABEL, nonce=nonce)
-        + " Reply with 'Grounding check: PASS' if every claim is supported, or "
-        "'Grounding check: WARN' followed by a brief bullet list of unsupported claims."
-    )
-    user = f"BEGIN {tag}\n{markdown}\nEND {tag}\n\nDraft answer to audit:\n{answer_text}"
-    return _complete_prompt(system, user, model=model, env=env, provider=provider)
-
-
 def _note_incomplete(message: str) -> None:
+    """Say on stderr (stdout is the pipeable answer) why the answer is not whole."""
     from .events import write_safe
 
     write_safe(sys.stderr, f"repo2graph: {message}")
