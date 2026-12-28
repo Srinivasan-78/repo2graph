@@ -19,6 +19,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 import zlib
 from pathlib import Path
@@ -435,6 +436,17 @@ def run_body(chunk: str) -> str:
                 body.append(nxt[indent + 2 :])
             return "\n".join(body) + "\n"
     raise AssertionError("step has no `run: |` block")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _temp_files_go_with_the_session(tmp_path_factory):
+    """Tests, and the programs they start, leave files in the temp folder: pytest deletes this one."""
+    folder = str(tmp_path_factory.mktemp("temp"))
+    with pytest.MonkeyPatch.context() as patch:
+        for name in ("TMPDIR", "TEMP", "TMP"):
+            patch.setenv(name, folder)
+        patch.setattr(tempfile, "tempdir", folder)
+        yield
 
 
 @pytest.fixture(autouse=True)
