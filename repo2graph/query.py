@@ -2078,19 +2078,6 @@ class Index:
             out.append({**c, "score": 0.0, "why": self._why(etype, direction, src)})
         return out
 
-    def _seeds_on_page(
-        self,
-        head: str,
-        seeds: list[Record],
-        budget: int,
-        measure: Callable[[str], int],
-        secret: Callable[[str], bool] | None,
-    ) -> list[Record]:
-        """The seeds a page fits, fitted as `_fit_pack` fits them: first, before anything else."""
-        forms = [self._pack_forms(c, redact=secret is not None) for c in seeds]
-        fitted = _fit_pack(head, forms, [], [], budget, measure, True)[1]
-        return seeds[:fitted]
-
     def pack_context(
         self,
         query: str,
@@ -2241,13 +2228,18 @@ class Index:
         t_expand = time.perf_counter()
         graph_neighbours: list[Record] = []
         roots: dict[Any, Any] = {}
-        # A page is a prefix of the seed order: only the seeds that fit it bring
-        # neighbours, or the page pays for context of seeds a later page shows.
-        on_page = (
-            self._seeds_on_page(head if repo_map else "", seeds, budget, measure, secret)
-            if paged
-            else seeds
-        )
+
+        def forms(c: Record) -> list[Record]:
+            return self._pack_forms(c, redact=secret is not None)
+
+        seed_forms = [forms(c) for c in seeds]
+        map_head = head if repo_map else ""  # a map that must fit ahead of the code
+        # A page is a prefix of the seed order: only the seeds that fit it (fitted
+        # first, as the whole pack fits them) bring neighbours, or the page pays
+        # for context of seeds a later page shows.
+        on_page = seeds
+        if paged:
+            on_page = seeds[: _fit_pack(map_head, seed_forms, [], [], budget, measure, True)[1]]
         if expand_graph and on_page:
             graph_neighbours = self._pack_neighbours(
                 on_page,
@@ -2284,12 +2276,9 @@ class Index:
                 window = self._without_tests(window)
             more = self._pick_seeds(window, FILL_SEEDS, None, secret, seen_nodes, by_part=True)[0]
 
-        def forms(c: Record) -> list[Record]:
-            return self._pack_forms(c, redact=secret is not None)
-
         picked, fitted_seeds, cut = _fit_pack(
-            head if repo_map else "",
-            [forms(c) for c in seeds],
+            map_head,
+            seed_forms,
             [forms(c) for c in graph_neighbours],
             [forms(c) for c in more],
             budget,
@@ -2297,16 +2286,15 @@ class Index:
             paged,
             roots,
         )
-        if head and budget > 0 and not repo_map:
-            ordered = picked if order == "relevance" else _pack_order(picked)
-            body = "".join(_cite_block(c, text) for c, text in ordered)
-            if measure(head + body) > budget:
-                head = shown_map = ""
+        if order != "relevance":
+            picked = _pack_order(picked)
+        body = "".join(_cite_block(c, text) for c, text in picked)
+        if head and budget > 0 and not repo_map and measure(head + body) > budget:
+            head = shown_map = ""
         # A map nobody asked for is a bonus: leaving it out cuts nothing.
         truncated = cut or (bool(repo_map) and shown_map != full_map)
 
-        picked = picked if order == "relevance" else _pack_order(picked)
-        markdown = head + "".join(_cite_block(c, text) for c, text in picked)
+        markdown = head + body
         chunks = [{**c, "text": text} for c, text in picked]
         paging: dict[str, Any] = {}
         if paged:
