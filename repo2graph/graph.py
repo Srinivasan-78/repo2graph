@@ -1091,6 +1091,19 @@ def _incomplete_utf8_tail(buf: bytes) -> int:
     return 0
 
 
+def _parse(code: bytes, lang: str | None, config: BuildConfig) -> ParsedFile | None:
+    """`parse_source` as `config` asks for it; None without a language."""
+    if not lang:
+        return None
+    return parse_source(
+        code,
+        lang,
+        refs=config.reference_edges,
+        frameworks=config.framework_edges,
+        redact=config.secret_policy in REDACTING_POLICIES,
+    )
+
+
 def _chunk_and_parse(
     rel: str, abspath: Path, lang: str | None, config: BuildConfig, size: int
 ) -> ReadResult:
@@ -1148,17 +1161,7 @@ def _chunk_and_parse(
                 lang = refine_lang(lang, abspath.suffix.lower(), buf)[0]
                 sniff_header = False
 
-            pf = (
-                parse_source(
-                    buf,
-                    lang,
-                    refs=config.reference_edges,
-                    frameworks=config.framework_edges,
-                    redact=config.secret_policy in REDACTING_POLICIES,
-                )
-                if lang
-                else None
-            )
+            pf = _parse(buf, lang, config)
             if pf is None:
                 line_offset += buf.count(b"\n")
                 continue
@@ -1324,19 +1327,8 @@ def _read_and_parse(item: tuple[str, Path, str | None, BuildConfig | None]) -> R
         return rel, lang, None
     lang, code = refine_lang(lang, abspath.suffix.lower(), raw)
     policy = config.parse_policy
-    pf = None
     try:
-        pf = (
-            parse_source(
-                code,
-                lang,
-                refs=config.reference_edges,
-                frameworks=config.framework_edges,
-                redact=config.secret_policy in REDACTING_POLICIES,
-            )
-            if lang
-            else None
-        )
+        pf = _parse(code, lang, config)
     except Exception as exc:
         if policy == "strict":
             raise ParseError(
@@ -1367,70 +1359,6 @@ IMPLICIT_THIS_LANGS = frozenset({"java", "csharp", "kotlin", "swift", "scala", "
 def _last_segment(name: str) -> str:
     """`pkg.mod.Base` / `ns::Base` / `Base<T>` -> `Base`."""
     return name.rsplit(".", 1)[-1].rsplit("::", 1)[-1].split("<", 1)[0].split("[", 1)[0].strip()
-
-
-def parse_incremental(
-    files: Iterable[tuple[str, Path]],
-    jobs: int,
-    cache: dict[str, Record],
-    counts: dict[str, int],
-    config: BuildConfig | None = None,
-    hits: dict[str, Record] | None = None,
-) -> list[ReadResult]:
-    """Read every file, but re-parse only the ones whose bytes changed.
-
-    A `ParsedFile` is a pure function of a file's bytes and language, so reuse
-    on a matching sha256 is exact; everything downstream is recomputed by
-    `build()`, keeping an incremental build byte-identical to a full one.
-
-    Args:
-        files: The `(relpath, abspath)` pairs discovery produced, in order.
-        jobs: Parser process count, passed through to `parse_all`.
-        cache: `{relpath: entry}` loaded from a previous build's parse cache.
-        counts: Mutated in place with "cached" and "reparsed" tallies.
-        config: BuildConfig
-        hits: Mutated in place with the cache entries that were used.
-
-    Returns:
-        The same list of `(rel, lang, read)` tuples `parse_all` returns, in
-        discovery order, so the build loop cannot tell the two apart.
-    """
-    file_list = list(files)
-    results: dict[str, ReadResult] = {}
-    order: list[str] = []
-    stale: list[tuple[str, Path]] = []
-
-    for rel, abspath in file_list:
-        order.append(rel)
-        ext = abspath.suffix.lower()
-        lang = EXT_LANG.get(ext)
-        try:
-            raw = _safe_read_bytes(abspath)
-        except OSError:
-            results[rel] = (rel, lang, None)
-            continue
-        lang = refine_lang(lang, ext, raw)[0]
-        digest = hashlib.sha256(raw).hexdigest()
-        entry = cache.get(rel)
-        read = None
-        # The language must match too: a renamed extension keeps the hash.
-        if (
-            isinstance(entry, dict)
-            and entry.get("sha256") == digest
-            and entry.get("lang") == (lang or "")
-        ):
-            read = entry_read(entry)
-        if read is None:
-            stale.append((rel, abspath))
-        else:
-            results[rel] = (rel, lang, read)
-            counts["cached"] = counts.get("cached", 0) + 1
-            if hits is not None and entry is not None:
-                hits[rel] = entry
-    counts["reparsed"] = len(stale)
-    for rel, lang, read in parse_all(stale, jobs, config=config):
-        results[rel] = (rel, lang, read)
-    return [results[rel] for rel in order]
 
 
 def resolve_jobs(jobs: int) -> int:
@@ -1492,8 +1420,35 @@ def silence_worker_io(watch: Any = None) -> None:
             pass
 
 
+def _reused(
+    item: tuple[str, Path, str | None, BuildConfig | None], entry: Record | None
+) -> ReadResult | None:
+    """`item`'s result without a parse: from its cache `entry` when bytes and language are
+    unchanged, or unread when it cannot be opened. None: parse it."""
+    rel, abspath, lang, _ = item
+    try:
+        raw = _safe_read_bytes(abspath)
+    except OSError:
+        return rel, lang, None
+    lang = refine_lang(lang, abspath.suffix.lower(), raw)[0]
+    # The language must match too: a renamed extension keeps the hash.
+    if (
+        not isinstance(entry, dict)
+        or entry.get("sha256") != hashlib.sha256(raw).hexdigest()
+        or entry.get("lang") != (lang or "")
+    ):
+        return None
+    read = entry_read(entry)
+    return None if read is None else (rel, lang, read)
+
+
 def parse_all(
-    files: Iterable[tuple[str, Path]], jobs: int, config: BuildConfig | None = None
+    files: Iterable[tuple[str, Path]],
+    jobs: int,
+    config: BuildConfig | None = None,
+    cache: dict[str, Record] | None = None,
+    hits: dict[str, Record] | None = None,
+    counts: dict[str, int] | None = None,
 ) -> list[ReadResult]:
     """Read and parse every file, in discovery order, across `jobs` processes.
 
@@ -1501,23 +1456,37 @@ def parse_all(
     supervised (parsepool.py, #81): a parse over `config.parse_timeout` or one
     that kills its worker is skipped and counted. A serial build still sends
     files over INPROCESS_MAX_BYTES to a worker, unless `parse_timeout=0`.
+
+    With `cache` (`{relpath: entry}` of a previous build), a file whose sha256 and
+    language still match is not parsed again: a `ParsedFile` is a pure function of
+    those, and `build` recomputes everything downstream. The entries used go into
+    `hits`, and `counts` gets "cached" and "reparsed".
     """
     jobs = resolve_jobs(jobs)
     timeout = PARSE_TIMEOUT_S if config is None else config.parse_timeout
     items = [(rel, abspath, EXT_LANG.get(abspath.suffix.lower()), config) for rel, abspath in files]
-    if jobs > 1 and len(items) >= PARALLEL_MIN_FILES:
-        pooled = list(range(len(items)))
+    results: list[Any] = [None] * len(items)
+    if cache is not None:
+        for i, item in enumerate(items):
+            results[i] = _reused(item, cache.get(item[0]))
+            if results[i] is not None and results[i][2] is not None:
+                if hits is not None:
+                    hits[item[0]] = cache[item[0]]
+                if counts is not None:
+                    counts["cached"] = counts.get("cached", 0) + 1
+    stale = [i for i, found in enumerate(results) if found is None]
+    if counts is not None:
+        counts["reparsed"] = len(stale)
+    if jobs > 1 and len(stale) >= PARALLEL_MIN_FILES:
+        pooled = stale
     elif timeout > 0:
         # The Swift grammar takes cubic time on unclosed nested comments: 2 KB runs
         # for seconds, 16 KB for over an hour, so no Swift file is small enough.
         pooled = [
-            i
-            for i, (_, abspath, lang, _) in enumerate(items)
-            if lang == "swift" or _size(abspath) > INPROCESS_MAX_BYTES
+            i for i in stale if items[i][2] == "swift" or _size(items[i][1]) > INPROCESS_MAX_BYTES
         ]
     else:
         pooled = []  # no budget to enforce: a serial build stays in-process
-    results: list[Any] = [None] * len(items)
     if pooled:
         try:
             outcomes = supervised_map(
@@ -1542,14 +1511,15 @@ def parse_all(
                 f"repo2graph: warning: parse workers unavailable ({type(exc).__name__}); "
                 "parsing in-process, where the per-file parse budget cannot interrupt a parse"
             )
-            results = [None] * len(items)
-    for i, item in enumerate(results):
-        if item is None:
+            for i in pooled:
+                results[i] = None
+    for i in stale:
+        if results[i] is None:
             started = time.thread_time()  # CPU, as the workers count it
             res = _read_and_parse(items[i])
             results[i] = _settle(items[i], (res, time.thread_time() - started), timeout)
     if config is not None and config.parse_policy == "strict":
-        for rel, _lang, read in results:
+        for rel, _lang, read in (results[i] for i in stale):
             if read is not None and read[2] is not None and read[2].parse_skipped:
                 raise ParseError(
                     f"Strict parse policy: {_skip_reason(read[2], timeout)} on '{rel}'"
@@ -2133,9 +2103,6 @@ def _require_a_grammar(g: Graph, parsed: dict[str, ParsedFile]) -> None:
 class _CallFacts(NamedTuple):
     """What one symbol's call_details say about each called name."""
 
-    kinds: dict[str, str]
-    # name -> first line it is called on; one edge (with `count`) covers every call.
-    lines: dict[str, int]
     details: dict[str, list[Record]]
     # Names called through super/base, and names called bare or on self/this.
     super_calls: set[str]
@@ -2157,10 +2124,9 @@ def _call_facts(
         if in_type and parent_sym is not None
         else set()
     )
-    facts = _CallFacts({}, {}, defaultdict(list), set(), set(), set())
+    facts = _CallFacts(defaultdict(list), set(), set(), set())
     for cd in call_details:
         name = cd["name"]
-        facts.kinds[name] = cd.get("kind", "static")
         facts.details[name].append(cd)
         head = cd.get("receiver_head", "")
         recv = cd.get("receiver")
@@ -2173,11 +2139,6 @@ def _call_facts(
             facts.self_calls.add(name)
             if recv == "self" or not in_type or implicit_this:
                 facts.may_recurse.add(name)
-        cd_line = cd.get("line")
-        if isinstance(cd_line, int) and cd_line > 0:
-            prev = facts.lines.get(name)
-            if prev is None or cd_line < prev:
-                facts.lines[name] = cd_line
     return facts
 
 
@@ -2286,17 +2247,25 @@ class _RepoType(str):
     repository's even when the file imports an external type of the same name."""
 
 
+class _Answer(NamedTuple):
+    """What a tier says about one called name; nothing `chosen` is outside the repository."""
+
+    chosen: list[str]
+    kind: str = ""  # resolution_kind
+    scope: int = 0  # scope_distance
+    unsure: bool = False  # an earlier outside base, or a receiver match that only guesses
+
+
 class _Decision(NamedTuple):
     """What the tiers say about one called name in one symbol."""
 
     all_cands: list[str]
     chosen: list[str]
-    res_kind: str
-    scope_dist: int
+    kind: str
+    scope: int
+    ceiling: float  # below 1.0 a guess: the confidence its candidates share
     untyped: bool  # a builtin-collection method on an untyped receiver
     shadowed: bool  # a builtin function matched only globally
-    guessed: bool
-    unknown: bool  # a lone match only a guessed or borrowed receiver type supports
 
 
 class _CallResolver:
@@ -2938,21 +2907,21 @@ class _CallResolver:
         sites: Sequence[Record],
         free_only: bool,
         all_cands: list[str],
-    ) -> tuple[list[str], str, int, bool] | None:
+    ) -> _Answer | None:
         """The verdict when the call's own text settles it: a local value, external, or a named
         type's members."""
         if (bound := self._bare_value(rel, sym, callee, sites, all_cands)) is not None:
             return bound
         if callee == "new" and (made := self._ruby_new(rel, sym, sites, all_cands)) is not None:
-            return made, "static_type" if made else "", 0, False
+            return _Answer(made, "static_type" if made else "")
         if self._stays_external(rel, callee, sites, free_only):
-            return [], "", 0, False
+            return _Answer([])
         typed = (
             self._ruby_lexical(rel, sym, callee, sites, all_cands)
             or self._php_named(rel, sites, all_cands)
             or self._type_qualified(rel, callee, sites, all_cands, sym)
         )
-        return None if typed is None else (typed, "static_type", 0, False)
+        return None if typed is None else _Answer(typed, "static_type")
 
     def _receiver_types(
         self, rel: str, head: str, sym: Symbol, keep: frozenset[str] = frozenset()
@@ -3609,7 +3578,7 @@ class _CallResolver:
             facts = _call_facts(sites, parent, in_type, lang in IMPLICIT_THIS_LANGS)
             sid = f"sym:{rel}::{symbol_key(sym)}"
             d = self._decide(rel, sym, sid, name, facts, in_type)
-            targets = set() if d.guessed or d.unknown else set(d.chosen)
+            targets = set(d.chosen) if d.ceiling == 1.0 else set()
         target = targets.pop() if len(targets) == 1 else ""
         return target if target and self._reaches(rel, sym, name, target, sites) else None
 
@@ -4490,11 +4459,11 @@ class _CallResolver:
         scope_members: list[str],
         all_cands: list[str],
         pool: Container[str],
-    ) -> tuple[list[str], str, int, bool] | None:
+    ) -> _Answer | None:
         """For a receiver that may be the caller's own class: every definition, own first,
         none sure. None when it is visibly another object."""
         if self._keeps_own_as_guess(sites, scope_members, all_cands, pool):
-            return [], "same_class", 0, True  # [] stands for the caller's own tier
+            return _Answer([], "same_class", unsure=True)  # [] is the caller's own tier
         if all(self._visibly_elsewhere(rel, cd) for cd in sites):
             return None
         own = [c for c in scope_members if c in pool]
@@ -4503,7 +4472,7 @@ class _CallResolver:
             for c in all_cands
             if c in pool and c not in scope_members and not self._sealed_in_module(rel, c)
         ]
-        return [*own, *others], "ambiguous_global_name", 5, not others
+        return _Answer([*own, *others], "ambiguous_global_name", 5, not others)
 
     def _visibly_elsewhere(self, rel: str, cd: Record) -> bool:
         """A receiver that is visibly another object: a constructor call, a name of a
@@ -5468,28 +5437,45 @@ class _CallResolver:
                 method=METHOD_NAME_RESOLVER,
                 evidence=make_evidence(rel, min(cd.get("line") or 0 for cd in sites)),
             )
-            if not n:
-                self._add_external(sid, callee, candidate_count=0, confidence=1.0, **common)
-                continue
-            common.update(candidate_count=max(named, n), scope_distance=0)
-            if n > 1:
-                common["ambiguous"] = True
-                if n > self.max_call_candidates:
-                    common["capped_candidates"] = True
-                g.stats["calls_ambiguous"] += 1
-                g.stats["ambiguous_calls"] += 1
-            else:
-                g.stats["calls_scoped"] += 1
-            for target in verdict.targets[: self.max_call_candidates]:
-                if target in exact:  # reached by another kind of verdict
-                    if n == 1:
-                        exact[target]["count"] += len(sites)
-                        self._merge_evidence(exact[target], common["evidence"])
-                    continue
-                edge = self._add_call(sid, target, confidence=round(1.0 / n, 3), **common)
-                if n == 1 and edge is not None:
-                    exact[target] = edge
+            if n:
+                common.update(candidate_count=max(named, n), scope_distance=0)
+                if n > 1:
+                    g.stats["calls_ambiguous"] += 1
+                    g.stats["ambiguous_calls"] += 1
+                else:
+                    g.stats["calls_scoped"] += 1
+            self._emit(sid, callee, verdict.targets, 1.0, exact, **common)
         return exact
+
+    def _emit(
+        self,
+        sid: str,
+        callee: str,
+        targets: Sequence[str],
+        ceiling: float,
+        exact: dict[str, Record],
+        **common: Any,
+    ) -> None:
+        """The edges of one answer about `callee`: external for no target, one certain edge,
+        or each target up to the cap at its share of `ceiling`. A certain call to a target
+        `exact` already holds adds to that edge."""
+        if not targets:
+            if ceiling < 1.0:
+                common["ambiguous"] = True
+            self._add_external(sid, callee, candidate_count=0, confidence=ceiling, **common)
+        elif len(targets) == 1 and ceiling == 1.0:
+            if (held := exact.get(targets[0])) is not None:
+                held["count"] += common["count"]
+                self._merge_evidence(held, common["evidence"])
+            elif (edge := self._add_call(sid, targets[0], confidence=1.0, **common)) is not None:
+                exact[targets[0]] = edge
+        else:
+            # Confidence is over the whole candidate set, never inflated by the cap.
+            confidence = round(ceiling / len(targets), 3)
+            if len(targets) > self.max_call_candidates:
+                common["capped_candidates"] = True
+            for target in targets[: self.max_call_candidates]:
+                self._add_call(sid, target, confidence=confidence, ambiguous=True, **common)
 
     def _resolve_super_sites(
         self, rel: str, sym: Symbol, cls_id: str, callee: str, sites: Sequence[Record]
@@ -5585,7 +5571,7 @@ class _CallResolver:
 
     def _bare_value(
         self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record], cands: list[str]
-    ) -> tuple[list[str], str, int, bool] | None:
+    ) -> _Answer | None:
         """The answer for a bare call the name tiers must not see: of a local binding or a
         Rust prelude name. None for any other."""
         if not sites or not all(cd.get("receiver") == "none" for cd in sites):
@@ -5607,7 +5593,7 @@ class _CallResolver:
             here = [c for c in same_file if c in cands]
         else:
             return None
-        return (here, "same_file", 1, False) if here else ([], "", 0, False)
+        return _Answer(here, "same_file", 1) if here else _Answer([])
 
     def _uncallable_bare(self, rel: str, sites: Sequence[Record], cands: list[str]) -> set[str]:
         """Go and Rust cannot call a method bare: those of `cands` a bare call cannot name."""
@@ -5650,9 +5636,7 @@ class _CallResolver:
         name = re.escape(str(node.get("name")))
         return re.search(rf"\bfunction\s*\*?\s*{name}(?![\w$])", line) is not None
 
-    def _php_used_function(
-        self, rel: str, callee: str, sites: Sequence[Record]
-    ) -> tuple[list[str], str, int, bool] | None:
+    def _php_used_function(self, rel: str, callee: str, sites: Sequence[Record]) -> _Answer | None:
         """`use function Y\\collect as c; c()`: that namespace's function."""
         if not sites or not all(cd.get("receiver") == "none" for cd in sites):
             return None
@@ -5667,7 +5651,7 @@ class _CallResolver:
                 and self._php_namespace(str(self.g.nodes[c].get("path"))) == space
             ]
             if found:
-                return found, "import_alias", 0, False
+                return _Answer(found, "import_alias")
         return None
 
     def _value_owners(
@@ -5914,8 +5898,8 @@ class _CallResolver:
         facts: _CallFacts,
         all_cands: list[str],
         in_type: bool,
-    ) -> tuple[list[str], str, int, bool]:
-        """(candidates, resolution kind, scope distance, uncertain_base) for one called name."""
+    ) -> _Answer:
+        """The tiers' answer for one called name."""
         # Without receiver details only a top-level function may recurse.
         recurse_ok = callee in facts.may_recurse if callee in facts.details else not sym.parent
         # The caller is a candidate only when one of its calls can be a self-call.
@@ -5954,19 +5938,19 @@ class _CallResolver:
         if recurse_ok and sid in all_cands:
             # Tier 0: direct recursion; inside a type an overload set comes back whole.
             if sym.parent and len(scope_members) > 1 and sid in scope_members:
-                return scope_members, "same_class", 0, False
-            return [sid], "self_recursive", 0, False
+                return _Answer(scope_members, "same_class")
+            return _Answer([sid], "self_recursive")
         tier1 = [c for c in scope_members if c != sid]
         if in_type and tier1 and self._foreign_receiver(rel, sym, sites):
             # `new X().A().M()` is no call of the caller's own `M`: other definitions win.
             if guess := self._own_or_any(rel, sites, scope_members, all_cands, pool):
-                return guess[0] or tier1, *guess[1:]
+                return guess._replace(chosen=guess.chosen or tier1)
             pool = _AllExcept({sid, *excluded, *scope_members})
             tier1 = []
         if scope_id and tier1:
             # Tier 1: same class / enclosing scope (Go: the receiver type's package).
             if not (free_only and in_type):
-                return tier1, "same_class", 0, False
+                return _Answer(tier1, "same_class")
         elif (
             in_type
             and self._may_inherit(rel, sym, callee, sites)
@@ -5977,7 +5961,7 @@ class _CallResolver:
                 f"sym:{rel}::{symbol_parent_key(sym)}", callee
             )
             if inherited:
-                return self._own_actual(rel, inherited), "base_class", 0, uncertain
+                return _Answer(self._own_actual(rel, inherited), "base_class", unsure=uncertain)
         if (own := self._own_type_only(rel, sym, callee, sites, all_cands, in_type)) is not None:
             return own
         tier2 = [c for c in self.by_name_path.get((callee, rel), ()) if c in pool]
@@ -5987,7 +5971,7 @@ class _CallResolver:
         # or one of its enclosing scopes qualifies, else it stays unresolved.
         if sites and all(cd.get("receiver") == "none" and cd.get("local") for cd in sites):
             tier2 = self._in_scope(sym, tier2)
-            return (tier2, "same_file", 1, False) if tier2 else ([], "", 0, False)
+            return _Answer(tier2, "same_file", 1) if tier2 else _Answer([])
         # `app.before_request` is never a `def` nested in another function: only its own
         # enclosing function can name that (two tests each decorating a `before_request`).
         attr_only = bool(sites) and all(cd.get("receiver") == "other" for cd in sites)
@@ -5995,7 +5979,7 @@ class _CallResolver:
         if tier2:
             tier2 += self._other_homes(rel, callee, sites, tier2, all_cands, pool)
             tier2 += self._go_package_funcs(rel, sym, callee, sites, pool)
-            return tier2, "same_file", 1, False
+            return _Answer(tier2, "same_file", 1)
         # A call through a local binding (a parameter shadowing the import) is
         # not a call of the import, so the imported file's symbols are no tier.
         # Nor is a Python name no import binds: it falls to the name-only tiers.
@@ -6019,7 +6003,7 @@ class _CallResolver:
                 ]
                 tier3 = [*tier3, *others]
         if tier3:
-            return tier3, how, 2, False
+            return _Answer(tier3, how, 2)
         rel_dir = rel.rpartition("/")[0]
         if tier4 := [
             c
@@ -6029,7 +6013,8 @@ class _CallResolver:
             and not self._free_on_attr(rel, c, sites)
         ]:
             # `client.newBuilder()` is no call of a neighbouring class's `newBuilder`.
-            return tier4, "same_module", 3, self._jvm_neighbour_guess(rel, tier4, sites, attr_only)
+            guess_ = self._jvm_neighbour_guess(rel, tier4, sites, attr_only)
+            return _Answer(tier4, "same_module", 3, guess_)
         globals_ = [
             c
             for c in self._drop_nested(all_cands, attr_only)
@@ -6040,7 +6025,7 @@ class _CallResolver:
         if len(globals_) == 1:
             return self._lone_global(rel, callee, globals_, all_cands, sites, attr_only)
         several = self._jvm_visible(rel, globals_) if globals_ else []
-        return several, "ambiguous_global_name" if several else "", 5 if several else 0, False
+        return _Answer(several, "ambiguous_global_name", 5) if several else _Answer([])
 
     def _go_package_funcs(
         self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record], pool: Container[str]
@@ -6117,16 +6102,16 @@ class _CallResolver:
         sites: Sequence[Record],
         all_cands: list[str],
         in_type: bool,
-    ) -> tuple[list[str], str, int, bool] | None:
+    ) -> _Answer | None:
         """The answer for a self call the name tiers must not widen (no candidate: external)."""
         if not in_type:
             return None
         if (added := self._jvm_external_this(rel, sym, callee, sites, all_cands)) is not None:
             found, unsure = added
             kind = "ambiguous_global_name" if len(found) > 1 else "unique_global_name"
-            return found, kind if found else "", 5 if found else 0, unsure
+            return _Answer(found, kind if found else "", 5 if found else 0, unsure)
         if (own := self._rust_self_call(rel, sym, callee, sites, all_cands)) is not None:
-            return own, "same_class" if own else "", 0, False
+            return _Answer(own, "same_class" if own else "")
         return None
 
     def _own_actual(self, rel: str, cands: list[str]) -> list[str]:
@@ -6145,9 +6130,7 @@ class _CallResolver:
         ]
         return near or cands
 
-    def _super_choice(
-        self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record]
-    ) -> tuple[list[str], str, int, bool]:
+    def _super_choice(self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record]) -> _Answer:
         """`super().m()` names an ancestor's implementation: only a method on a resolved
         base qualifies, never the name tiers; else CALLS_EXTERNAL."""
         pkey = symbol_parent_key(sym)
@@ -6156,8 +6139,8 @@ class _CallResolver:
                 rel, sym, f"sym:{rel}::{pkey}", callee, sites
             )
             if inherited:
-                return inherited, "base_class", 0, uncertain
-        return [], "", 0, False
+                return _Answer(inherited, "base_class", unsure=uncertain)
+        return _Answer([])
 
     def _unbound_python_name(self, rel: str, callee: str, sites: Sequence[Record]) -> bool:
         """A bare Python call of a name no import binds: importing `other_b` from `b`
@@ -6273,20 +6256,20 @@ class _CallResolver:
         all_cands: list[str],
         sites: Iterable[Record],
         attr_only: bool,
-    ) -> tuple[list[str], str, int, bool]:
+    ) -> _Answer:
         """One name-only match: unique when the name has one definition. One survivor of several
         is not unique, and a call on a receiver that names no home for it is a guess among them
         (`session.request()`). Nested functions are no definitions an attribute call can reach:
         `app.before_request()` with tests' local `def before_request()` stays unique."""
         # A bare Go/Rust name that methods share (a macro may declare them) is not unique.
         if self._uncallable_bare(rel, list(sites), self.by_name.get(callee_name, [])):
-            return globals_, "ambiguous_global_name", 5, True
+            return _Answer(globals_, "ambiguous_global_name", 5, True)
         if len(self._drop_nested(all_cands, attr_only)) == 1:
             # `factory.init(null)` on a javax type is no call of the repo's lone `CipherSuite.init`.
             guess = self._jvm_neighbour_guess(rel, globals_, sites, attr_only)
-            return globals_, "unique_global_name", 4, guess
+            return _Answer(globals_, "unique_global_name", 4, guess)
         guess = attr_only and not any(self.names_home(rel, cd, globals_[0]) for cd in sites)
-        return globals_, "ambiguous_global_name", 5, guess
+        return _Answer(globals_, "ambiguous_global_name", 5, guess)
 
     @cached_property
     def _jvm_bases(self) -> set[str]:
@@ -6494,7 +6477,7 @@ class _CallResolver:
 
     def _lua_choice(
         self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record], cands: list[str]
-    ) -> tuple[list[str], tuple[list[str], str, int, bool] | None, bool]:
+    ) -> tuple[list[str], _Answer | None, bool]:
         """(candidates, the choice if the file's own text settles it, whether what is left is
         only a guess) for a Lua call: locals are the file's own, `require` names a file."""
         lines = self._file_lines(rel)
@@ -6507,7 +6490,7 @@ class _CallResolver:
             table = re.split(r"[.:](?=\w+$)", sym.qualname)[0] if head == "self" else ""
             for method in (f"{table}:{name}", f"{table}.{name}"):
                 if table and (found := self.by_name_path.get((method, rel))):
-                    return cands, (list(found), "same_class", 0, False), False
+                    return cands, _Answer(list(found), "same_class"), False
         requires, locals_ = self._lua_bindings(rel)
         params = re.search(
             r"function\b[^(\n]*\(([^)\n]*)\)", "\n".join(lines[sym.start_line - 1 : sym.start_line])
@@ -6516,27 +6499,27 @@ class _CallResolver:
         word = head or callee
         if word in parameters:
             # A parameter is whatever was passed in.
-            return cands, None if head else ([], "", 0, False), bool(head)
+            return cands, None if head else _Answer([]), bool(head)
         if word in requires and (not head or not requires[word][1]):
             spec, attr = requires[word]
             module = self._lua_module(spec)
             if module is None:
-                return cands, ([], "", 0, False), False  # a module from outside
+                return cands, _Answer([]), False  # a module from outside
             if found := self._lua_exports(module, name if head else attr):
-                return cands, (found, "imported_symbol", 2, False), False
+                return cands, _Answer(found, "imported_symbol", 2), False
             return [c for c in cands if self.g.nodes[c].get("path") == module], None, True
         here = self.by_name_path
         if head:
             own = [c for q in (f"{head}.{name}", f"{head}:{name}") for c in here.get((q, rel), ())]
             if own:
-                return cands, (own, "same_file", 1, False), False
+                return cands, _Answer(own, "same_file", 1), False
             # `M.go()` is no call of a global `go`, short of proof.
             tableless = any(
                 self.g.nodes[c].get("qualname") == self.g.nodes[c].get("name") for c in cands
             )
             return cands, None, head != "_G" and tableless
         if not here.get((callee, rel)) and callee in locals_:
-            return cands, ([], "", 0, False), False  # `local log = ngx.log`
+            return cands, _Answer([]), False  # `local log = ngx.log`
         return cands, None, False
 
     def _lua_reachable(
@@ -6566,7 +6549,7 @@ class _CallResolver:
 
     def _rust_choice(
         self, rel: str, callee: str, sites: Sequence[Record], all_cands: list[str]
-    ) -> tuple[list[str], tuple[list[str], str, int, bool] | None]:
+    ) -> tuple[list[str], _Answer | None]:
         """A Rust `m!()` macro or `use ... as` alias target; None leaves it to the tiers."""
         g = self.g
         # The file's own `use ... as op` names `op` even over a same-named repo function;
@@ -6582,7 +6565,7 @@ class _CallResolver:
             res_kind = "same_file" if here else "unique_global_name"
             if len(chosen) > 1:
                 res_kind = "ambiguous_global_name"
-            return chosen, (chosen, res_kind, 1 if here else 4, False)
+            return chosen, _Answer(chosen, res_kind, 1 if here else 4)
         if not orig:
             return all_cands, None
         # `pub use calc::double_it as dbl;` then `rsone::dbl(3)`: the alias names `double_it`.
@@ -6598,11 +6581,11 @@ class _CallResolver:
                 if g.nodes[c]["path"] == source
                 and f".{g.nodes[c]['qualname']}".endswith(f".{module}.{orig}")
             ] or [c for c in all_cands if _in_module(g.nodes[c]["path"], module)]
-        return all_cands, (list(via_use or all_cands), "import_alias", 0, False)
+        return all_cands, _Answer(list(via_use or all_cands), "import_alias")
 
     def _imported_answer(
         self, rel: str, sym: Symbol, callee: str, sites: Sequence[Record]
-    ) -> tuple[tuple[list[str], str, int, bool] | None, bool] | None:
+    ) -> tuple[_Answer | None, bool] | None:
         """(the answer the import gives, whether it leaves the name open) for a bare call of
         an imported name: `from .mod import f; f()` is what `mod` calls `f`, never a namesake
         elsewhere."""
@@ -6617,9 +6600,9 @@ class _CallResolver:
             kind = (
                 "import_alias" if callee in self.import_aliases.get(rel, {}) else "imported_symbol"
             )
-            return (targets, kind, 2, False), False
+            return _Answer(targets, kind, 2), False
         if proof and not found:
-            return ([], "", 0, False), False
+            return _Answer([]), False
         return None, True
 
     def _decide(
@@ -6641,6 +6624,7 @@ class _CallResolver:
             inside = [cd for cd in sites if not self._outside_receiver(rel, cd)]
             if inside and len(inside) < len(sites):
                 facts = facts._replace(details={**facts.details, callee: inside})
+        kept = facts.details.get(callee, [])  # `sites` less the calls filtered out above
         lang = getattr(self.parsed.get(rel), "lang", None)
         if lang == "lua":
             all_cands, choice, unproven = self._lua_choice(rel, sym, callee, sites, all_cands)
@@ -6651,18 +6635,16 @@ class _CallResolver:
         if (found := self._imported_answer(rel, sym, callee, sites)) is not None:
             choice, unproven = found[0] or choice, unproven or found[1]
         # Rust callers only: a JS `import {dbl} from 'pkg'` is no Rust `pub use ... as dbl`.
-        if getattr(self.parsed.get(rel), "lang", None) == "rust":
-            all_cands, choice = self._rust_choice(
-                rel, callee, facts.details.get(callee, []), all_cands
-            )
-        elif not all_cands and getattr(self.parsed.get(rel), "lang", None) == "kotlin":
+        if lang == "rust":
+            all_cands, choice = self._rust_choice(rel, callee, kept, all_cands)
+        elif not all_cands and lang == "kotlin":
             # `import a.b as c` then `c()`: the alias names `b` of the imported file.
             original = self.import_aliases.get(rel, {}).get(callee, ("", None))[1]
             all_cands = self.by_name.get(original or "", [])
             if named := self.named_in(original or "", self.imported_files.get(rel) or ()):
-                choice = list(named), "import_alias", 0, False
-        if self._claimed_call(rel, callee, facts.details.get(callee, [])):
-            choice = [], "", 0, False  # bound outside the repository: no name may match
+                choice = _Answer(list(named), "import_alias")
+        if self._claimed_call(rel, callee, kept):
+            choice = _Answer([])  # bound outside the repository: no name may match
         if choice is None:
             choice = self._choose(rel, sym, sid, callee, facts, all_cands, in_type)
         chosen, res_kind, scope_dist, uncertain_base = choice
@@ -6684,9 +6666,7 @@ class _CallResolver:
             "same_module",
             *IMPORT_RESOLUTION_KINDS,
         ):
-            typed, from_elsewhere = self._declared_target(
-                rel, sym, callee, chosen, facts.details.get(callee, []), all_cands
-            )
+            typed, from_elsewhere = self._declared_target(rel, sym, callee, chosen, kept, all_cands)
             # A fan-out keeps every candidate unless the source itself names the type
             # (implementations of it are kept by `_declared_target`).
             if typed and not (fan_out and from_elsewhere):
@@ -6694,16 +6674,14 @@ class _CallResolver:
                 borrowed = from_elsewhere
                 uncertain_base = False  # the declared type, not the base, picked these
         if lang == "lua" and res_kind != "imported_symbol":
-            chosen = self._lua_reachable(rel, sym, chosen, facts.details.get(callee, []))
+            chosen = self._lua_reachable(rel, sym, chosen, kept)
         untyped_builtin, shadowed_builtin = self._guesses(rel, callee, chosen, res_kind, facts)
-        if untyped_builtin and (
-            library := self._library_receiver(rel, facts.details.get(callee, [{}]))
-        ):
+        if untyped_builtin and (library := self._library_receiver(rel, kept)):
             # `List<String> xs; xs.add(s)` is no call of a repo `Calc.add`; it may be one of an
             # extension the repository adds to that very type.
             chosen = [c for c in all_cands if self._extended_type(c) in library]
         chained = res_kind not in ("same_class", "base_class", "static_type") and (
-            self._jvm_chained(rel, chosen, facts.details.get(callee, []))
+            self._jvm_chained(rel, chosen, kept)
         )
         guessed_call = untyped_builtin or shadowed_builtin or uncertain_base or chained
         # A lone match for `x.m()` on a value nothing types, or only a borrowed type: still
@@ -6716,30 +6694,22 @@ class _CallResolver:
                 borrowed
                 or unproven
                 or chosen[0] in self._doubtful
-                or self._past_external_embed(rel, sym, chosen[0], facts.details.get(callee, []))
+                or self._past_external_embed(rel, sym, chosen[0], kept)
                 or (
                     # `.init()` builds the expected type, seldom this one; `.x()` is a static
                     # member or an enum case, never an instance method.
-                    all(cd.get("implicit_member") for cd in facts.details.get(callee, [{}]))
+                    kept
+                    and all(cd.get("implicit_member") for cd in kept)
                     and (callee == "init" or not self._is_static(chosen[0]))
                 )
-                or self._past_external_base(
-                    rel, sym, callee, chosen[0], facts.details.get(callee, [])
-                )
-                or self._unknown_receiver(
-                    rel, sym, callee, chosen, res_kind, facts.details.get(callee, [])
-                )
+                or self._past_external_base(rel, sym, callee, chosen[0], kept)
+                or self._unknown_receiver(rel, sym, callee, chosen, res_kind, kept)
             )
         )
+        ceiling = UNTYPED_RECEIVER_CONFIDENCE if guessed_call else 1.0
+        ceiling = OVERVIEW_MIN_CALL_CONFIDENCE if unknown else ceiling
         return _Decision(
-            all_cands,
-            chosen,
-            res_kind,
-            scope_dist,
-            untyped_builtin,
-            shadowed_builtin,
-            guessed_call,
-            unknown,
+            all_cands, chosen, res_kind, scope_dist, ceiling, untyped_builtin, shadowed_builtin
         )
 
     def _resolve_call(
@@ -6754,69 +6724,43 @@ class _CallResolver:
         in_type: bool,
     ) -> None:
         g = self.g
-        call_kind = facts.kinds.get(callee, "static")
-        call_evidence = make_evidence(rel, facts.lines.get(callee))
+        sites = facts.details.get(callee, [])
+        # One edge (with `count`) covers every call: it cites the first line.
+        lines = [n for cd in sites if isinstance(n := cd.get("line"), int) and n > 0]
         d = self._decide(rel, sym, sid, callee, facts, in_type)
-        all_cands, chosen, res_kind, scope_dist = d.all_cands, d.chosen, d.res_kind, d.scope_dist
-        untyped_builtin, shadowed_builtin = d.untyped, d.shadowed
-        guessed_call, unknown = d.guessed, d.unknown
         common: dict[str, Any] = dict(
             count=count,
-            call_kind=call_kind,
+            call_kind=sites[-1].get("kind", "static") if sites else "static",
             method=METHOD_NAME_RESOLVER,
-            evidence=call_evidence,
+            evidence=make_evidence(rel, min(lines, default=None)),
         )
-
-        if not chosen:
+        ceiling = d.ceiling
+        if d.chosen:
+            common.update(
+                resolution_kind=d.kind, candidate_count=len(d.all_cands), scope_distance=d.scope
+            )
+            if d.untyped:
+                common["untyped_receiver"] = True
+            if d.shadowed:
+                common["shadowed_builtin"] = True
+        else:
+            common["resolution_kind"] = "unresolved_external"
             # Confidence 1.0: "no definition in this repository" is certain.
-            unsure = self._js_unknown_receiver(
-                rel, callee, facts.details.get(callee, []), all_cands
-            )
-            self._add_external(
-                sid,
-                callee,
-                resolution_kind="unresolved_external",
-                candidate_count=0,
-                confidence=0.5 if unsure else 1.0,
-                **({"ambiguous": True} if unsure else {}),
-                **common,
-            )
-            return
-        common.update(
-            resolution_kind=res_kind, candidate_count=len(all_cands), scope_distance=scope_dist
-        )
-        if len(chosen) == 1 and not guessed_call and not unknown:
-            if chosen[0] in exact:
-                exact[chosen[0]]["count"] += count
-                self._merge_evidence(exact[chosen[0]], common["evidence"])
-                return
-            self._add_call(sid, chosen[0], confidence=1.0, **common)
-            if res_kind == "unique_global_name":
-                g.stats["calls_unique_global"] += 1
-            else:
-                g.stats["calls_scoped"] += 1
-            return
-        limit = min(len(chosen), self.max_call_candidates)
-        # The guesses mean "kept as a possibility, not asserted"; confidence
-        # reflects the whole candidate set, never inflated by the cap.
-        ceiling = UNTYPED_RECEIVER_CONFIDENCE if guessed_call else 1.0
-        if unknown:
-            ceiling = OVERVIEW_MIN_CALL_CONFIDENCE
-        conf = round(ceiling / len(chosen), 3)
-        if len(chosen) > limit:
-            common["capped_candidates"] = True
-        if untyped_builtin:
-            common["untyped_receiver"] = True
-        if shadowed_builtin:
-            common["shadowed_builtin"] = True
-        for c in chosen[:limit]:
-            self._add_call(sid, c, confidence=conf, ambiguous=True, **common)
-        g.stats["calls_ambiguous"] += 1
-        g.stats["ambiguous_calls"] += 1
-        if untyped_builtin:
-            g.stats["calls_untyped_receiver"] += 1
-        if shadowed_builtin:
-            g.stats["calls_shadowed_builtin"] += 1
+            unsure = self._js_unknown_receiver(rel, callee, sites, d.all_cands)
+            ceiling = 0.5 if unsure else 1.0
+        sure = len(d.chosen) == 1 and ceiling == 1.0
+        merged = sure and d.chosen[0] in exact
+        self._emit(sid, callee, d.chosen, ceiling, exact, **common)
+        if sure and not merged:
+            unique = d.kind == "unique_global_name"
+            g.stats["calls_unique_global" if unique else "calls_scoped"] += 1
+        elif d.chosen and not sure:
+            g.stats["calls_ambiguous"] += 1
+            g.stats["ambiguous_calls"] += 1
+            if d.untyped:
+                g.stats["calls_untyped_receiver"] += 1
+            if d.shadowed:
+                g.stats["calls_shadowed_builtin"] += 1
 
     def _resolve_bases(self, rel: str, sym: Symbol, sid: str) -> None:
         base_details_map = {bd["name"]: bd for bd in getattr(sym, "base_details", [])}
@@ -6952,11 +6896,9 @@ def build(
     hits: dict[str, Record] = {}
     g.clean_texts = CleanTexts(clean)
 
-    if cache is None:
-        results = parse_all(files, resolve_jobs(jobs), config=config)
-    else:
-        counts: dict[str, int] = {"cached": 0, "reparsed": 0}
-        results = parse_incremental(files, resolve_jobs(jobs), cache, counts, config, hits)
+    counts = {"cached": 0, "reparsed": 0}
+    results = parse_all(files, resolve_jobs(jobs), config, cache, hits, counts)
+    if cache is not None:
         g.incremental = counts
 
     for rel, lang, read in results:
