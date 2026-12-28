@@ -2,72 +2,77 @@
   "discovery": "git",
   "skipped_gitignore": 4,
   "skipped_dotfile": 2,
-  "skipped_binary": 7,
-  "files": 543,
-  "edge:CONTAINS": 629,
-  "parsed": 393,
+  "skipped_binary": 6,
+  "files": 538,
+  "edge:CONTAINS": 621,
+  "parsed": 388,
   "parse_errors": 0,
-  "symbol:function": 6372,
-  "edge:DEFINES": 7717,
-  "edge:IMPORTS": 3061,
-  "imports_unresolved": 1814,
-  "imports_resolved": 3101,
-  "symbol:class": 296,
-  "symbol:method": 1018,
+  "symbol:function": 6262,
+  "edge:DEFINES": 7596,
+  "edge:IMPORTS": 3025,
+  "imports_unresolved": 1783,
+  "imports_resolved": 3024,
+  "symbol:class": 282,
+  "symbol:method": 1021,
   "symbol:interface": 25,
   "symbol:method_signature": 2,
   "symbol:type": 4,
   "redacted_secret_metadata": 5,
-  "edge:CALLS_EXTERNAL": 20368,
-  "calls_external": 20368,
-  "edge:CALLS": 17977,
-  "calls_ambiguous": 1911,
-  "ambiguous_calls": 1911,
-  "calls_untyped_receiver": 1493,
-  "calls_scoped": 11274,
-  "edge:INHERITS": 24,
-  "unresolved_bases": 81,
+  "edge:CALLS_EXTERNAL": 20125,
+  "calls_external": 20125,
+  "edge:CALLS": 16830,
+  "calls_ambiguous": 1868,
+  "ambiguous_calls": 1868,
+  "calls_untyped_receiver": 1490,
+  "calls_scoped": 11128,
+  "edge:INHERITS": 21,
+  "unresolved_bases": 77,
   "calls_unique_global": 26,
   "cochange_requested_commits": 500,
   "cochange_sampled_commits": 500,
   "cochange_min_pairs": 3,
-  "cochange_commits_skipped": 11,
-  "edge:CO_CHANGE": 676,
-  "edge:TESTS": 35521,
-  "testable_symbols": 2534,
-  "tested_symbols": 1117,
-  "entrypoints": 288,
-  "nodes": 9355,
-  "edges": 85973,
-  "parse_errors_summary": "Files with parse errors: 0  (0 C/C++ files used cpp fallback)",
-  "redacted_secret_chunks": 490,
+  "cochange_commits_skipped": 3,
+  "edge:CO_CHANGE": 707,
+  "edge:TESTS": 34895,
+  "testable_symbols": 2506,
+  "tested_symbols": 1093,
+  "entrypoints": 295,
+  "nodes": 9213,
+  "edges": 83820,
+  "parse_errors_summary": "Files with parse errors: 0",
+  "redacted_secret_chunks": 495,
   "hidden_unicode_chars": 6,
-  "total_symbols": 7717,
+  "total_symbols": 7596,
   "top_hub_nodes": [
     {
       "node_id": "sym:repo2graph/cli.py::main",
       "label": "main",
-      "in_degree": 476
+      "in_degree": 461
     },
     {
       "node_id": "sym:repo2graph/query.py::Index",
       "label": "Index",
-      "in_degree": 422
+      "in_degree": 417
     },
     {
       "node_id": "sym:repo2graph/graph.py::build",
       "label": "build",
-      "in_degree": 277
+      "in_degree": 275
     },
     {
       "node_id": "sym:repo2graph/security.py::redact_content",
       "label": "redact_content",
-      "in_degree": 233
+      "in_degree": 235
     },
     {
       "node_id": "sym:repo2graph/export.py::path",
       "label": "path",
       "in_degree": 150
+    },
+    {
+      "node_id": "sym:tests/test_cr7_tw.py::_affected",
+      "label": "_affected",
+      "in_degree": 120
     },
     {
       "node_id": "file:repo2graph/cli.py",
@@ -77,28 +82,23 @@
     {
       "node_id": "file:repo2graph/query.py",
       "label": "repo2graph/query.py",
-      "in_degree": 102
+      "in_degree": 101
     },
     {
       "node_id": "file:repo2graph/graph.py",
       "label": "repo2graph/graph.py",
-      "in_degree": 100
+      "in_degree": 98
     },
     {
-      "node_id": "sym:repo2graph/query.py::Index.pack_context",
-      "label": "Index.pack_context",
+      "node_id": "sym:repo2graph/graphdiff.py::_source",
+      "label": "_source",
       "in_degree": 89
-    },
-    {
-      "node_id": "sym:repo2graph/graphdiff.py::find_affected_tests",
-      "label": "find_affected_tests",
-      "in_degree": 86
     }
   ],
   "languages": {
-    "python": 357,
-    "md": 53,
-    "json": 47,
+    "python": 352,
+    "md": 54,
+    "json": 46,
     "typescript": 27,
     "yml": 25,
     "tsx": 8,
@@ -114,33 +114,33 @@
   "has_vectors": false,
   "index_schema_version": "2",
   "limits_hit": {},
-  "tested_symbol_fraction": 0.441,
-  "built_at_commit": "4260946",
+  "tested_symbol_fraction": 0.436,
+  "built_at_commit": "9b447a9",
   "co_change_hotspots": [
     {
       "file_a": "CHANGELOG.md",
       "file_b": "repo2graph/graph.py",
-      "weight": 62
+      "weight": 63
     },
     {
       "file_a": "CHANGELOG.md",
       "file_b": "docs/architecture.md",
-      "weight": 48
+      "weight": 57
     },
     {
       "file_a": "CHANGELOG.md",
       "file_b": "repo2graph/graphdiff.py",
-      "weight": 45
+      "weight": 49
     },
     {
       "file_a": "CHANGELOG.md",
       "file_b": "repo2graph/parse.py",
-      "weight": 43
+      "weight": 46
     },
     {
       "file_a": "repo2graph/graph.py",
       "file_b": "repo2graph/parse.py",
-      "weight": 41
+      "weight": 43
     }
   ]
 }

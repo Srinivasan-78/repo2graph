@@ -1,12 +1,12 @@
 {
   "format": "repo2graph/1",
-  "build_id": "b61e4104-d6c0-4867-9d77-d4f78ad14556",
+  "build_id": "91f43ccc-7bf5-46d5-9f7b-ed05ac62c506",
   "tool_version": "5.3.0",
   "schema_version": 1,
-  "created_at": "2026-12-28T12:49:48.268829+00:00",
+  "created_at": "2026-12-28T14:46:50.468570+00:00",
   "source_revision": {
-    "commit": "4260946fd39afc2162a375df0b467cc358202add",
-    "short_commit": "4260946",
+    "commit": "9b447a9a1ae14b30aab97662f4db663cc02dab67",
+    "short_commit": "9b447a9",
     "branch": "main",
     "submodules_checked": false,
     "dirty": false,
@@ -17,17 +17,17 @@
   "incomplete": false,
   "limits_hit": {},
   "checksums": {
-    "agent/nodes.jsonl": "sha256:a9e18f4dd13b04855ec6ca5a60e4b55e0dcc6613c0d52c635bc822fd9fd22ad3",
-    "agent/edges.jsonl": "sha256:15f2da67d88d3a9139c5eee01b74114cc48094cf79d8a81b32505101c7ab6035",
-    "agent/chunks.jsonl": "sha256:8005cf5e4108165645dda66b02027d139dd1e384efc01afec28b82a7a9103c62",
-    "agent/bm25.jsonl": "sha256:c7fcb11ecc83ecbf2e992c7245e142add5b39c666d892126cd9b5385cd8a4af8",
-    "agent/bm25.meta.json": "sha256:4b1caee1e91c9d7ab2ead3c6049c55647280112c7a88e7b6b7751ad88dbac76b",
-    "human/overview.md": "sha256:942e9fb5638c48d96c629b6844101f6d50c16d536a66612dfb2e31acdf2f8065",
-    "agent/overview.md": "sha256:aa548ea1e8c064f34fef5f3a4f2812f5f2eedfd43aaa0ee8ced9f4dc4901c6ca",
-    "human/graph.html": "sha256:bb220e9fee0a812278337bd4dd9cc712233fb3aa97c63bc658cccbbdfa757ce0",
-    "agent/stats.json": "sha256:8abd918b0c5e42455a7e43318e4ac78ca9a85123819401aeb9e6ea773c192efb",
-    "agent/index.state.json": "sha256:6c3ece75a41cbf9bb63b4104dd4167a46d34aca48c996a34ef8fc0ed8129e636",
-    "agent/parse.cache.json": "sha256:e599df9b288f7fba0c22a6badcd1859653b2ff1ee75578c1ee4664d39558e99e",
+    "agent/nodes.jsonl": "sha256:62895b3fedda774c8ab5a8af87fc259f978051fd8ce3ce5f4ad695367c2b92d8",
+    "agent/edges.jsonl": "sha256:548e1421817b5f8346762aae4ffda14fcd091371bcf17e57b2b15785b7e4cab8",
+    "agent/chunks.jsonl": "sha256:e41c5ec5f50633a1bdea9ef0c9f95b742be93455e64c570e1045e21d47937df4",
+    "agent/bm25.jsonl": "sha256:9809ffe0af871b2ceb80e7bd167fdb7b8ad1ed1eab1925b404195f671fcf6d40",
+    "agent/bm25.meta.json": "sha256:4625c6329836fda650b431dfcc3c7fb25c9f00358c4538610fc0c209ce96e6b9",
+    "human/overview.md": "sha256:c5091460d464b7828c67b4f6713880e789c29302c767b011d97bac91b8fcaa1a",
+    "agent/overview.md": "sha256:8a093e229b4ea2639ff09dd295a95356baf95b30f3289598a02cfaf0fdd1d89a",
+    "human/graph.html": "sha256:31d58b56608ab26cef8dee7fb9bfae44a6f5b906a0836cfe2d7e5f8b3cf46600",
+    "agent/stats.json": "sha256:d9eb59c66f45a92d5dfcd67b5642baba2b7fce2037b3bca5f75cca8783b4cf84",
+    "agent/index.state.json": "sha256:a0bbcb09a65e9e5e4f9dd222891712110d8794819cab5b359ad26d58d8d5a356",
+    "agent/parse.cache.json": "sha256:fd3bbc329433ac118e991d40c02859f38cf55a4902b8ee20a9932808f9317561",
     "human/CHANGELOG.md": "sha256:0ea237c8224b394c140f404e2329a1ab05feb80b677dbcac467756f220c39dbc"
   },
   "repo": "repo2graph",
@@ -116,74 +116,69 @@
     "start_line",
     "end_line",
     "entrypoint",
-    "callers",
-    "callees",
-    "callees_external",
-    "caller_edges",
-    "callee_edges",
-    "base_edges",
     "text"
   ],
   "chunk_optional_fields": [
-    "split"
+    "split",
+    "cut_line"
   ],
   "counts": {
     "discovery": "git",
     "skipped_gitignore": 4,
     "skipped_dotfile": 2,
-    "skipped_binary": 7,
-    "files": 543,
-    "edge:CONTAINS": 629,
-    "parsed": 393,
+    "skipped_binary": 6,
+    "files": 538,
+    "edge:CONTAINS": 621,
+    "parsed": 388,
     "parse_errors": 0,
-    "symbol:function": 6372,
-    "edge:DEFINES": 7717,
-    "edge:IMPORTS": 3061,
-    "imports_unresolved": 1814,
-    "imports_resolved": 3101,
-    "symbol:class": 296,
-    "symbol:method": 1018,
+    "symbol:function": 6262,
+    "edge:DEFINES": 7596,
+    "edge:IMPORTS": 3025,
+    "imports_unresolved": 1783,
+    "imports_resolved": 3024,
+    "symbol:class": 282,
+    "symbol:method": 1021,
     "symbol:interface": 25,
     "symbol:method_signature": 2,
     "symbol:type": 4,
     "redacted_secret_metadata": 5,
-    "edge:CALLS_EXTERNAL": 20368,
-    "calls_external": 20368,
-    "edge:CALLS": 17977,
-    "calls_ambiguous": 1911,
-    "ambiguous_calls": 1911,
-    "calls_untyped_receiver": 1493,
-    "calls_scoped": 11274,
-    "edge:INHERITS": 24,
-    "unresolved_bases": 81,
+    "edge:CALLS_EXTERNAL": 20125,
+    "calls_external": 20125,
+    "edge:CALLS": 16830,
+    "calls_ambiguous": 1868,
+    "ambiguous_calls": 1868,
+    "calls_untyped_receiver": 1490,
+    "calls_scoped": 11128,
+    "edge:INHERITS": 21,
+    "unresolved_bases": 77,
     "calls_unique_global": 26,
     "cochange_requested_commits": 500,
     "cochange_sampled_commits": 500,
     "cochange_min_pairs": 3,
-    "cochange_commits_skipped": 11,
-    "edge:CO_CHANGE": 676,
-    "edge:TESTS": 35521,
-    "testable_symbols": 2534,
-    "tested_symbols": 1117,
-    "entrypoints": 288,
-    "nodes": 9355,
-    "edges": 85973,
-    "parse_errors_summary": "Files with parse errors: 0  (0 C/C++ files used cpp fallback)",
-    "redacted_secret_chunks": 490,
+    "cochange_commits_skipped": 3,
+    "edge:CO_CHANGE": 707,
+    "edge:TESTS": 34895,
+    "testable_symbols": 2506,
+    "tested_symbols": 1093,
+    "entrypoints": 295,
+    "nodes": 9213,
+    "edges": 83820,
+    "parse_errors_summary": "Files with parse errors: 0",
+    "redacted_secret_chunks": 495,
     "hidden_unicode_chars": 6
   },
   "quality_metrics": {
-    "files_discovered": 543,
-    "files_parsed": 393,
+    "files_discovered": 538,
+    "files_parsed": 388,
     "parse_errors": 0,
     "files_with_parse_errors": 0,
-    "imports_resolved": 3101,
-    "imports_unresolved": 1814,
-    "calls_scoped": 11274,
+    "imports_resolved": 3024,
+    "imports_unresolved": 1783,
+    "calls_scoped": 11128,
     "calls_unique_global": 26,
-    "calls_ambiguous": 1911,
-    "calls_external": 20368,
-    "calls_untyped_receiver": 1493
+    "calls_ambiguous": 1868,
+    "calls_external": 20125,
+    "calls_untyped_receiver": 1490
   },
   "entrypoints": [
     {
@@ -191,56 +186,56 @@
       "path": "repo2graph/cli_query.py",
       "qualname": "cmd_rag",
       "kind": "function",
-      "reach": 1350
+      "reach": 1294
     },
     {
       "id": "sym:repo2graph/cli_query.py::cmd_demo",
       "path": "repo2graph/cli_query.py",
       "qualname": "cmd_demo",
       "kind": "function",
-      "reach": 1204
+      "reach": 1161
     },
     {
       "id": "sym:scripts/benchmark_runner.py::main",
       "path": "scripts/benchmark_runner.py",
       "qualname": "main",
       "kind": "function",
-      "reach": 1191
+      "reach": 1149
     },
     {
       "id": "sym:repo2graph/cli_build.py::cmd_github",
       "path": "repo2graph/cli_build.py",
       "qualname": "cmd_github",
       "kind": "function",
-      "reach": 1157
-    },
-    {
-      "id": "sym:scripts/generate_examples.py::main",
-      "path": "scripts/generate_examples.py",
-      "qualname": "main",
-      "kind": "function",
-      "reach": 1151
+      "reach": 1117
     },
     {
       "id": "sym:repo2graph/cli_build.py::cmd_setup",
       "path": "repo2graph/cli_build.py",
       "qualname": "cmd_setup",
       "kind": "function",
-      "reach": 1148
+      "reach": 1109
+    },
+    {
+      "id": "sym:scripts/generate_examples.py::main",
+      "path": "scripts/generate_examples.py",
+      "qualname": "main",
+      "kind": "function",
+      "reach": 1108
     },
     {
       "id": "sym:repo2graph/tasks.py::_default_builder",
       "path": "repo2graph/tasks.py",
       "qualname": "_default_builder",
       "kind": "function",
-      "reach": 1129
+      "reach": 1090
     },
     {
       "id": "sym:repo2graph/cli_query.py::cmd_diff",
       "path": "repo2graph/cli_query.py",
       "qualname": "cmd_diff",
       "kind": "function",
-      "reach": 776
+      "reach": 833
     },
     {
       "id": "sym:repo2graph/cli_query.py::cmd_bug_report",
@@ -250,18 +245,11 @@
       "reach": 515
     },
     {
-      "id": "sym:repo2graph/mcp/retrieval.py::tool_repo_map",
-      "path": "repo2graph/mcp/retrieval.py",
-      "qualname": "tool_repo_map",
-      "kind": "function",
-      "reach": 473
-    },
-    {
       "id": "sym:repo2graph/cli_query.py::cmd_explain_path",
       "path": "repo2graph/cli_query.py",
       "qualname": "cmd_explain_path",
       "kind": "function",
-      "reach": 449
+      "reach": 451
     },
     {
       "id": "sym:repo2graph/tasks.py::_default_estimator",
@@ -275,56 +263,56 @@
       "path": "repo2graph/cli_query.py",
       "qualname": "cmd_doctor",
       "kind": "function",
-      "reach": 434
+      "reach": 433
     },
     {
       "id": "sym:scripts/agent_eval.py::main",
       "path": "scripts/agent_eval.py",
       "qualname": "main",
       "kind": "function",
-      "reach": 434
+      "reach": 427
     },
     {
       "id": "sym:repo2graph/cli_query.py::cmd_query",
       "path": "repo2graph/cli_query.py",
       "qualname": "cmd_query",
       "kind": "function",
-      "reach": 426
+      "reach": 415
     },
     {
       "id": "sym:editors/vscode/src/core/mcpClient.ts::McpClient.constructor",
       "path": "editors/vscode/src/core/mcpClient.ts",
       "qualname": "McpClient.constructor",
       "kind": "method",
-      "reach": 400
+      "reach": 399
     },
     {
       "id": "sym:repo2graph/imports.py::ReceiverResolver._find_export",
       "path": "repo2graph/imports.py",
       "qualname": "ReceiverResolver._find_export",
       "kind": "method",
-      "reach": 397
+      "reach": 396
     },
     {
       "id": "sym:repo2graph/cli_query.py::cmd_explain",
       "path": "repo2graph/cli_query.py",
       "qualname": "cmd_explain",
       "kind": "function",
-      "reach": 380
+      "reach": 375
     },
     {
       "id": "sym:scripts/generate_language_scorecard.py::main",
       "path": "scripts/generate_language_scorecard.py",
       "qualname": "main",
       "kind": "function",
-      "reach": 344
+      "reach": 342
     },
     {
       "id": "sym:repo2graph/cli_query.py::cmd_embed",
       "path": "repo2graph/cli_query.py",
       "qualname": "cmd_embed",
       "kind": "function",
-      "reach": 326
+      "reach": 320
     },
     {
       "id": "sym:editors/vscode/src/extension.ts::Controller.resolveWebviewView",
@@ -360,6 +348,13 @@
       "qualname": "cmd_stats",
       "kind": "function",
       "reach": 290
+    },
+    {
+      "id": "sym:repo2graph/query.py::Index.adj",
+      "path": "repo2graph/query.py",
+      "qualname": "Index.adj",
+      "kind": "method",
+      "reach": 288
     }
   ],
   "entrypoint_rule": "a function or method that no CALLS edge points at and that is not nested inside another function, and that is not test code",
@@ -368,7 +363,7 @@
     "Start with overview.md: it names the languages, the hub files and the most called symbols.",
     "To trace a flow, start at a node with entrypoint: true \u2014 nothing in the repo calls it \u2014 and follow CALLS edges forward; nodes.jsonl also carries `reach`, the number of symbols an entry point can reach, for the busiest 200 of them.",
     "To answer a question about code, score chunks.jsonl lexically or by embedding, then walk one hop out over CALLS/DEFINES/IMPORTS to pull in the neighbours. repo2graph.query.Index does both.",
-    "Chunk `callees` holds in-repo targets as path::qualname; `callees_external` holds bare stdlib and third-party names that were never resolved.",
+    "A symbol chunk's header names in-repo targets as path::qualname on its `# calls:` line; `# calls (outside the repo):` holds bare stdlib and third-party names that were never resolved.",
     "CALLS resolution is name-based, not type-based: an overloaded or shadowed name emits up to 5 candidate edges, each with confidence 1/n. Filter on confidence == 1.0 when a wrong edge would be costly.",
     "GraphRAG retrieval protocol: score chunks.jsonl for the question, then expand one hop from each seed over CALLS out (callees), CALLS in (callers), DEFINES in (the defining file) and INHERITS out (base classes), keeping only CALLS edges whose confidence >= 1.0; pack the seeds first and the neighbours after, under a character budget, and cite every chunk as path:start-end from its start_line/end_line.",
     "repo2graph.query.Index.pack_context implements that protocol and returns the packed markdown; `repo2graph rag \"<question>\" -o <outdir>` is the same thing from the command line (--min-conf sets the confidence filter, --no-expand turns the graph hop off)."
@@ -384,7 +379,7 @@
       "orient_first": "Call repo_map once to get languages, hub files and entry points before any other tool.",
       "search_by_question": "Use repo_search for natural-language questions; it returns cited chunks plus graph neighbours.",
       "trace_relationships": "Use repo_neighbours with a node_id to hop through callers, callees, base classes and defining files.",
-      "node_id_format": "sym:pkg/relative/path.py::function_name -- read the 'id' field off nodes.jsonl or a chunk's node_id directly; or take a chunk's caller_edges/callee_edges/base_edges target (which is a bare path::qualname) and prefix 'sym:' to construct one."
+      "node_id_format": "sym:pkg/relative/path.py::function_name -- read the 'id' field off nodes.jsonl or a chunk's node_id directly; or take a path::qualname from a chunk's '# calls:', '# called by:' or '# inherits:' header line (without any '(confidence N)') and prefix 'sym:' to construct one."
     },
     "confidence_semantics": {
       "1.0": "Certain: the call name resolved to exactly one definition.",
