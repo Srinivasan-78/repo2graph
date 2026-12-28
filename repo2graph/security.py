@@ -2456,53 +2456,33 @@ def _header_and_env_spans(
     folded = _fold(text)
     kw_starts = {w[0] for w in windows}
     live = _live_rules(folded)
-    for m in (
-        _rule_matches(AUTH_HEADER_RE, text, folded, windows, kw_starts)
-        if AUTH_HEADER_RE in live
-        else ()
-    ):
+
+    def matches(rx: re.Pattern[str]) -> Iterable[re.Match[str]]:
+        open_ = rx in live and _gate_open(rx, folded)
+        return _rule_matches(rx, text, folded, windows, kw_starts) if open_ else ()
+
+    for m in matches(AUTH_HEADER_RE):
         if _has_digit_and_letter(m.group("value")):  # "Bearer authentication" is prose
             out.append(("AUTHORIZATION_HEADER", *m.span("value")))
-    for m in (
-        _rule_matches(ENV_DEFAULT_RE, text, folded, windows, kw_starts)
-        if ENV_DEFAULT_RE in live
-        else ()
-    ):
+    for m in matches(ENV_DEFAULT_RE):
         group = "value" if m.group("value") is not None else "value2"
         name = m.group("name") or m.group("name2") or ""
         if _KEYWORD_HINT_RE.search(name) and _json_secret_value_ok(m.group(group)):
             out.append(("CREDENTIAL_ASSIGNMENT", *m.span(group)))
-    for m in (
-        _rule_matches(NAME_VALUE_RE, text, folded, windows, kw_starts)
-        if NAME_VALUE_RE in live and _gate_open(NAME_VALUE_RE, folded)
-        else ()
-    ):
+    for m in matches(NAME_VALUE_RE):
         name = m.group("name").rpartition("/")[2]  # SSM `/prod/db/password`: the last segment
         if _ENTRY_NAME_RE.search(name) and _json_secret_value_ok(m.group("value")):
             out.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
-    for m in (
-        _rule_matches(WRAPPED_VALUE_RE, text, folded, windows, kw_starts)
-        if WRAPPED_VALUE_RE in live
-        else ()
-    ):
+    for m in matches(WRAPPED_VALUE_RE):
         group = "value" if m.group("value") is not None else "value2"
         if _json_secret_value_ok(m.group(group)):
             out.append(("CREDENTIAL_ASSIGNMENT", *m.span(group)))
-    for m in (
-        _rule_matches(DOCKER_ENV_RE, text, folded, windows, kw_starts)
-        if DOCKER_ENV_RE in live
-        else ()
-    ):
+    for m in matches(DOCKER_ENV_RE):
         name = m.group("name")
-        if _NAMES_NOT_A_SECRET_RE.search(name):
-            continue
-        if _KEYWORD_HINT_RE.search(name) and _cli_value_ok(m.group("value")):
+        named = _KEYWORD_HINT_RE.search(name) and not _NAMES_NOT_A_SECRET_RE.search(name)
+        if named and _cli_value_ok(m.group("value")):
             out.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
-    for m in (
-        _rule_matches(VENDOR_KEY_RE, text, folded, windows, kw_starts)
-        if VENDOR_KEY_RE in live
-        else ()
-    ):
+    for m in matches(VENDOR_KEY_RE):
         value = m.group("value")
         if _key_shaped(value) and not (_camel_label(value) or _is_code_expression(value)):
             out.append(("CREDENTIAL_ASSIGNMENT", *m.span("value")))
