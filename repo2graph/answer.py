@@ -127,29 +127,26 @@ def pick_provider(
     or more providers configured and none requested, this refuses to choose.
     """
     env = os.environ if env is None else env
+
+    def configured(name: str) -> dict[str, str] | None:
+        """The provider's spec from the first of its variables that is set."""
+        fallback = ("GOOGLE_API_KEY",) if name == "gemini" else ()
+        for var in (PROVIDER_MAP[name], *fallback):
+            value = (env.get(var) or "").strip()
+            if value:
+                return {"name": name, "env": var, "value": value}
+        return None
+
     if provider is not None:
         if provider not in PROVIDER_MAP:
             raise SystemExit(f"unknown provider {provider!r}")
-        env_var = PROVIDER_MAP[provider]
-        value = (env.get(env_var) or "").strip()
-        if not value and provider == "gemini":
-            gkey = (env.get("GOOGLE_API_KEY") or "").strip()
-            if gkey:
-                return {"name": "gemini", "env": "GOOGLE_API_KEY", "value": gkey}
-        if not value:
-            raise SystemExit(f"provider {provider!r} requested but {env_var} is not set")
-        return {"name": provider, "env": env_var, "value": value}
-    found: list[dict[str, str]] = []
-    for name, var in (
-        ("gemini", "GEMINI_API_KEY"),
-        ("gemini", "GOOGLE_API_KEY"),
-        ("openai", "OPENAI_API_KEY"),
-        ("anthropic", "ANTHROPIC_API_KEY"),
-        ("ollama", "OLLAMA_HOST"),
-    ):
-        value = (env.get(var) or "").strip()
-        if value and name not in {f["name"] for f in found}:
-            found.append({"name": name, "env": var, "value": value})
+        spec = configured(provider)
+        if spec is None:
+            raise SystemExit(
+                f"provider {provider!r} requested but {PROVIDER_MAP[provider]} is not set"
+            )
+        return spec
+    found = [spec for name in PROVIDER_MAP if (spec := configured(name))]
     # Which company receives the user's source must be a choice, not whichever
     # credential happens to be exported in this shell.
     if len(found) > 1:
@@ -379,17 +376,21 @@ def _is_loopback(host: str) -> bool:
         return False
 
 
+def _event(raw: bytes) -> Any:
+    """The JSON one streamed line carries (SSE `data:` or NDJSON), else None.
+
+    Keep-alives, comment lines and `[DONE]` carry none.
+    """
+    line = raw.decode("utf8", "replace").strip().removeprefix("data:").strip()
+    try:
+        return safeio.loads(line)
+    except ValueError:
+        return None
+
+
 def _delta(name: str, raw: bytes) -> str:
     """One streamed line -> the text it carries, or '' if it carries none."""
-    line = raw.decode("utf8", "replace").strip()
-    if line.startswith("data:"):
-        line = line[len("data:") :].strip()
-    if not line or line == "[DONE]":
-        return ""
-    try:
-        d = safeio.loads(line)
-    except ValueError:
-        return ""  # keep-alives and comment lines are not fatal
+    d = _event(raw)
     try:
         if name == "openai":
             return d["choices"][0]["delta"].get("content") or ""
@@ -428,13 +429,7 @@ class _Ending:
 
     def feed(self, raw: bytes) -> bool:
         """Note what `raw` says about the end; True when it carries an error."""
-        line = raw.decode("utf8", "replace").strip()
-        if line.startswith("data:"):
-            line = line[len("data:") :].strip()
-        try:
-            d = safeio.loads(line)
-        except (ValueError, RecursionError):
-            return False
+        d = _event(raw)
         if not isinstance(d, dict):
             return False
         err = d.get("error")
@@ -638,13 +633,7 @@ def _empty_answer(spec: dict[str, str], raw_tail: list[bytes]) -> str:
     """
     thinking = False
     for raw in raw_tail:
-        line = raw.decode("utf8", "replace").strip()
-        if line.startswith("data:"):
-            line = line[len("data:") :].strip()
-        try:
-            d = safeio.loads(line)
-        except ValueError:
-            continue
+        d = _event(raw)
         err = d.get("error") if isinstance(d, dict) else None
         if isinstance(err, dict):
             err = err.get("message") or json.dumps(err)
