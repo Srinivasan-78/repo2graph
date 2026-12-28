@@ -13,6 +13,8 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ## [Unreleased]
 
+## [6.0.0] — 2026-12-28
+
 ### Added
 
 - [OpenAI Codex CLI setup](docs/mcp.md#openai-codex-cli) for the MCP server.
@@ -3597,7 +3599,8 @@ A whole-repository audit landed as one batch:
 - First release: tree-sitter parsing into a code graph, JSONL/GraphML/Cypher
   exports, an interactive HTML map, retrieval chunks, and a GitHub Action.
 
-[Unreleased]: https://github.com/Srinivasan-78/repo2graph/compare/v5.3.0...HEAD
+[Unreleased]: https://github.com/Srinivasan-78/repo2graph/compare/v6.0.0...HEAD
+[6.0.0]: https://github.com/Srinivasan-78/repo2graph/compare/v5.3.0...v6.0.0
 [5.3.0]: https://github.com/Srinivasan-78/repo2graph/compare/v5.2.0...v5.3.0
 [5.2.0]: https://github.com/Srinivasan-78/repo2graph/compare/v5.1.0...v5.2.0
 [5.1.0]: https://github.com/Srinivasan-78/repo2graph/compare/v5.0.0...v5.1.0

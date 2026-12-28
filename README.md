@@ -205,13 +205,13 @@ a drop-in replacement — there is no interactive desktop UI — and
 - uses: actions/checkout@v7
   with: { fetch-depth: 0 }   # full history, so CO_CHANGE edges are meaningful
 
-- uses: Srinivasan-78/repo2graph@v5
+- uses: Srinivasan-78/repo2graph@v6
   with:
     git-history: "500"
     commit-branch: graph     # optional: publish graph.html to a browsable branch
 ```
 
-`@v5` follows every 5.x release; pin an exact tag (`@v5.3.0`) to upgrade by hand. The Action never
+`@v6` follows every 6.x release; pin an exact tag (`@v6.0.0`) to upgrade by hand. The Action never
 calls an LLM. Inputs and outputs: [docs/cli.md](docs/cli.md).
 
 ## Commands
