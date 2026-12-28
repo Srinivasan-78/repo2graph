@@ -8,9 +8,9 @@
 | Functions | 6262 |
 | Methods | 1021 |
 | Classes | 282 |
-| Total edges | 83820 |
+| Total edges | 83823 |
 | Languages | python=352, md=54, json=46, typescript=27, yml=25, tsx=8, yaml=3, txt=3, toml=3, cff=1, html=1 |
-| Built at | 9b447a9 |
+| Built at | 58b96fc |
 
 ## Top 10 most-connected files (by in-degree)
 
@@ -48,7 +48,7 @@ These files are frequently edited together — treat as implicit dependencies ev
 | CALLS | 16830 | 20.1% |
 | DEFINES | 7596 | 9.1% |
 | IMPORTS | 3025 | 3.6% |
-| CO_CHANGE | 707 | 0.8% |
+| CO_CHANGE | 710 | 0.8% |
 | CONTAINS | 621 | 0.7% |
 | INHERITS | 21 | 0.0% |
 
