@@ -4,9 +4,10 @@
 usage: test_jobs.py [base branch of the pull request]
 
 A pull request into develop runs fewer than the 12 systems and versions, and one that
-changes only documentation runs a single job, for the tests that read the docs. So does a
-release commit for main: only the version differs from a commit all 12 passed (publish.yml
-checks that first). Anything else runs all of them, so no code reaches main without them.
+changes only documentation runs a single job, for the tests that read the docs. A release
+pull request into main runs none: only the version differs from a commit all 12 passed
+(publish.yml checks that first). One job runs once it is merged, and nothing waits for it.
+Anything else runs all of them, so no code reaches main without them.
 """
 
 from __future__ import annotations
@@ -30,7 +31,9 @@ DOCS = re.compile(
 
 def test_jobs(base: str, changed: list[str], release: bool = False) -> list[dict[str, str]]:
     linux = [("ubuntu-latest", v) for v in VERSIONS]
-    if release or (base == "develop" and changed and all(map(DOCS.fullmatch, changed))):
+    if release and base:
+        cells = []
+    elif release or (base == "develop" and changed and all(map(DOCS.fullmatch, changed))):
         cells = [("ubuntu-latest", "3.13")]
     elif base != "develop":
         cells = [(system, v) for system in ("macos-latest", "windows-latest") for v in VERSIONS]

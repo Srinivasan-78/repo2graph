@@ -134,8 +134,8 @@ jobs:
           fi
           echo "Releasing from branch: $RELEASE_BASE" >> "$GITHUB_STEP_SUMMARY"
 
-      # The release pull request runs one test job, not all of them: it changes only the
-      # version (.github/scripts/test_jobs.py). So the code must have passed all of them
+      # The release pull request runs no tests, as it changes only the version
+      # (.github/scripts/test_jobs.py). So the code must have passed all of them
       # already, as this commit or as the branch it merged, if the merge changed no file.
       # (For `main`. A pull request into develop runs fewer, so a release from there had fewer.)
       - name: Check the release branch has passed CI
@@ -246,7 +246,7 @@ jobs:
             exit 1
           }
 
-          # The checks run side by side and take about five minutes. The limit stays well
+          # The checks run side by side and take a few minutes. The limit stays well
           # inside the hour this job's token lives, as the tag below needs the token too.
           echo "Waiting for the checks of $pr_url..."
           merged=false
@@ -335,7 +335,7 @@ jobs:
             git push origin "refs/tags/$tag"
           fi
 
-          # Whether the tag holds exactly the files the pull request tested.
+          # Whether the tag holds exactly the files the pull request checked.
           tested=false
           if git fetch -q origin "$commit_sha" && git diff --quiet "$commit_sha" "$tag"; then
             tested=true
@@ -378,7 +378,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      # Only if something else reached the branch between the release pull request's tests
+      # Only if something else reached the branch between the release pull request's checks
       # and the tag. The export lands in RUNNER_TEMP, as a stray file in the checkout can
       # end up inside the sdist.
       - name: Install the locked dependency set

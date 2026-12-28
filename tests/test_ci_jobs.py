@@ -67,11 +67,11 @@ def test_only_documentation_runs_one_job():
 @pytest.mark.parametrize(
     "event, base, change, jobs",
     [
-        ("pull_request", "main", {}, 1),
+        ("pull_request", "main", {}, 0),
         ("push", "", {}, 1),
         ("workflow_dispatch", "", {}, 16),  # started by hand: all of them
         ("pull_request", "develop", {}, 9),
-        ("pull_request", "main", {"CHANGELOG.md": "# 5.4.0\n"}, 1),
+        ("pull_request", "main", {"CHANGELOG.md": "# 5.4.0\n"}, 0),
         ("pull_request", "main", {"repo2graph/__init__.py": '__version__ = "5.4.0"\nx = 1\n'}, 16),
         ("pull_request", "main", {"repo2graph/new.py": "x = 1\n"}, 16),
         ("pull_request", "main", {"repo2graph/__init__.py": '__version__ = "5.4.0"\r\n'}, 16),
@@ -81,7 +81,7 @@ def test_only_documentation_runs_one_job():
         ("pull_request", "main", {"repo2graph/old.py": 'MIN = "5.4.0"\n'}, 16),
     ],
 )
-def test_a_commit_that_changes_only_the_version_runs_one_job(tmp_path, event, base, change, jobs):
+def test_a_release_pull_request_runs_no_test_job(tmp_path, event, base, change, jobs):
     """The release pull request took 27 to 60 minutes, waiting for macOS machines to test
     code that had passed on every system before."""
 
@@ -253,6 +253,38 @@ def test_the_workflow_runs_the_listed_jobs_and_the_gate_needs_them():
     assert "R2G_TEST_PART: ${{ matrix.part }}" in tests
     gate = text.split("\n  ci-gate:", 1)[1]
     assert {"code-quality", "tests"} <= set(re.search(r"needs: \[(.+)\]", gate)[1].split(", "))
+
+
+def test_a_release_pull_request_skips_the_slow_jobs_and_checks_the_new_version():
+    yaml = pytest.importorskip("yaml")
+    text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    jobs = yaml.safe_load(text)["jobs"]
+    skipped = {name for name, job in jobs.items() if "test_jobs != '[]'" in str(job.get("if"))}
+    assert skipped == {"tests", "container", "windows-cp1252-pipe", "action"}
+    assert all(jobs[name]["needs"] == "code-quality" for name in skipped)
+    assert set(jobs["ci-gate"]["needs"]) == skipped | {"code-quality", "packaging"}
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    "jobs, results, code",
+    [
+        ([{}], "success success", 0),
+        ([{}], "success skipped", 1),
+        ([{}], "success cancelled", 1),
+        ([], "success skipped", 0),
+        ([], "success cancelled", 1),
+        ([], "failure skipped", 1),
+    ],
+)
+def test_only_a_release_pull_request_passes_the_gate_with_skipped_jobs(jobs, results, code):
+    yaml = pytest.importorskip("yaml")
+    text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    step = yaml.safe_load(text)["jobs"]["ci-gate"]["steps"][0]
+    assert step["env"]["RELEASE"] == "${{ needs.code-quality.outputs.test_jobs == '[]' }}"
+    env = {"RESULTS": results, "RELEASE": json.dumps(json.dumps(jobs) == "[]")}
+    got = subprocess.run([shutil.which("bash"), "-c", step["run"]], env=os.environ | env)
+    assert got.returncode == code
 
 
 def test_the_parts_of_the_suite_hold_each_test_once():
