@@ -439,10 +439,13 @@ def run_body(chunk: str) -> str:
 
 
 @pytest.fixture(scope="session", autouse=True)
-def _temp_files_go_with_the_session(tmp_path_factory):
-    """Tests, and the programs they start, leave files in the temp folder: pytest deletes this one."""
-    folder = str(tmp_path_factory.mktemp("temp"))
-    with pytest.MonkeyPatch.context() as patch:
+def _temp_files_go_with_the_session():
+    """Tests, and the programs they start, leave files in the temp folder: this one is deleted.
+
+    Not one of pytest's, whose path is long: a worker pool puts a socket in the temp folder,
+    and macOS allows its path 103 characters."""
+    temp = tempfile.TemporaryDirectory(prefix="r2g", ignore_cleanup_errors=True)
+    with temp as folder, pytest.MonkeyPatch.context() as patch:
         for name in ("TMPDIR", "TEMP", "TMP"):
             patch.setenv(name, folder)
         patch.setattr(tempfile, "tempdir", folder)
