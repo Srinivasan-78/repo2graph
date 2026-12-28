@@ -1023,8 +1023,8 @@ therefore publishes nothing.** There is one route, and it is the one below.
      for that reason. The previous version is read from the existing definitions, so it
      works offline and in a shallow checkout, and a version already defined is left alone.
    - Opens a pull request with the bump, merges it when its checks pass, and creates Git tag
-     `v<version>`. The bump changes only the version, so CI tests it on one Linux machine, not on
-     all systems (`.github/scripts/test_jobs.py`). The code itself must have passed them all: the
+     `v<version>`. The bump changes only the version, so CI checks the version and the package,
+     and runs no tests (`.github/scripts/test_jobs.py`). The code must have passed them all before: the
      workflow stops at the start if `CI gate` is not green on `main`. If a required
      check of the pull request fails, it stops, says which, and merges nothing. Fix it and run it again.
    - Builds wheels/sdist and publishes to PyPI via Trusted Publishing.
