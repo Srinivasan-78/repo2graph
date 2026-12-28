@@ -30,6 +30,28 @@ from .common import (
     MCP_PATH_PATHS,
     MCP_READ_CONTEXT,
     PATH_EDGE_TYPES,
+    _build_index,  # noqa: F401 - the build, patchable on the package
+    open_index,
+    open_index_or_task,
+)
+from .retrieval import (
+    tool_repo_blast_radius,
+    tool_repo_find_symbol,
+    tool_repo_map,
+    tool_repo_neighbours,
+    tool_repo_path_between,
+    tool_repo_read,
+    tool_repo_search,
+)
+from .schemas import (
+    BUILD_CAPABLE_TOOLS,
+    TOOL_ANNOTATIONS,
+    TOOL_ANNOTATIONS_AUTO_BUILD,
+    TOOL_DESCRIPTIONS,
+    TOOL_SCHEMAS,
+    TOOL_TITLES,
+    ToolError,
+    tool_annotations,
 )
 from .server import (
     MISSING_SDK,
@@ -42,29 +64,7 @@ from .server import (
     run_tool,
     serve,
 )
-from .tools import (  # noqa: F401
-    BUILD_CAPABLE_TOOLS,
-    TOOL_ANNOTATIONS,
-    TOOL_ANNOTATIONS_AUTO_BUILD,
-    TOOL_DESCRIPTIONS,
-    TOOL_SCHEMAS,
-    TOOL_TITLES,
-    ToolError,
-    _build_index,
-    dispatch,
-    open_index,
-    open_index_or_task,
-    tool_annotations,
-    tool_build_status,
-    tool_cache_stats,
-    tool_repo_blast_radius,
-    tool_repo_find_symbol,
-    tool_repo_map,
-    tool_repo_neighbours,
-    tool_repo_path_between,
-    tool_repo_read,
-    tool_repo_search,
-)
+from .tools import dispatch, tool_build_status, tool_cache_stats
 
 __all__ = [
     "AUTO_BUILD_FORMATS",

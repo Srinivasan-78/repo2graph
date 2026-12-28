@@ -1342,15 +1342,12 @@ def _receiver_fields(
     return out
 
 
-def _go_receiver_name(src: bytes, node: Node) -> str | None:
-    """The receiver identifier of a Go `func (c *T) M()` -- Go's `self`."""
+def _go_receiver(src: bytes, node: Node, part: str) -> str | None:
+    """The `name` or `type` text of the receiver of a Go `func (c *T) M()`."""
     params = node.child_by_field_name("receiver")
-    if params is None:
-        return None
-    for p in params.named_children:
-        name = p.child_by_field_name("name")
-        if name is not None:
-            return _text(src, name).strip() or None
+    for p in params.named_children if params is not None else ():
+        if (found := p.child_by_field_name(part)) is not None:
+            return _text(src, found)
     return None
 
 
@@ -1361,30 +1358,12 @@ def _clean_type_name(txt: str) -> str | None:
     return txt or None
 
 
-def _go_receiver_type(src: bytes, node: Node) -> str | None:
-    """The receiver type of a Go `func (c *T[K]) M()`, pointer/generics stripped."""
-    params = node.child_by_field_name("receiver")
-    if params is None:
-        return None
-    for p in params.named_children:
-        t = p.child_by_field_name("type")
-        if t is not None:
-            return _clean_type_name(_text(src, t))
-    return None
-
-
 def _kotlin_receiver_type(src: bytes, node: Node) -> str | None:
     """The receiver type of a Kotlin extension `fun Foo<T>.bar()`, or None."""
     for c in node.children:
         if c.type == "receiver_type":
             return _clean_type_name(_text(src, c))
     return None
-
-
-def _decorator_receiver(src: bytes, node: Node) -> dict[str, Any]:
-    """Receiver keys for a decorator/annotation entry: `@router.get("/x")` is `get` on `router`."""
-    txt = _text(src, node).strip().lstrip("@").split("(")[0].strip()
-    return _receiver_fields(*_split_receiver_text(txt))
 
 
 _ATTR_OR_COMMENT_TYPES = (
@@ -1945,27 +1924,18 @@ def _bases_with_details(
     return [d["name"] for d in uniq], uniq
 
 
-def _split_alias(item: str) -> tuple[str, str | None]:
-    """`orig as alias` -> (orig, alias); `orig` -> (orig, None)."""
-    if " as " in item:
-        orig, alias = item.split(" as ", 1)
-        return orig.strip(), alias.strip()
-    return item, None
-
-
 def _named_imports(
     raw: str, names: str, module: str, module_is_name: bool = False
 ) -> list[ImportDetail]:
     """One detail per comma-separated `name [as alias]` in `names`."""
     details = []
     for item in names.split(","):
-        item = item.strip()
-        if not item:
-            continue
-        orig, alias = _split_alias(item)
+        orig, found, alias = item.strip().partition(" as ")
+        orig = orig.strip()
         if orig:
             mod = orig if module_is_name else module
-            details.append(ImportDetail(raw=raw, module=mod, name=orig, alias=alias))
+            renamed = alias.strip() if found else None
+            details.append(ImportDetail(raw=raw, module=mod, name=orig, alias=renamed))
     return details
 
 
@@ -2304,17 +2274,23 @@ def parse_import_details(raw: str, lang: str) -> list[ImportDetail]:
     return details
 
 
-def normalize_source_bytes(source: bytes) -> bytes:
-    """If source has UTF BOM (UTF-16/UTF-32), decode and re-encode to UTF-8 for tree-sitter (W10)."""
-    if source.startswith(
+def decode_bom(data: bytes) -> str | None:
+    """The text of `data` if a UTF byte order mark opens it and it decodes, else None."""
+    if data.startswith(
         (b"\xef\xbb\xbf", b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff", b"\xff\xfe", b"\xfe\xff")
     ):
         for enc in ("utf-8-sig", "utf-16", "utf-32"):
             try:
-                return source.decode(enc).encode("utf-8")
+                return data.decode(enc)
             except (UnicodeDecodeError, LookupError):
                 continue
-    return source
+    return None
+
+
+def normalize_source_bytes(source: bytes) -> bytes:
+    """If source has UTF BOM (UTF-16/UTF-32), decode and re-encode to UTF-8 for tree-sitter (W10)."""
+    text = decode_bom(source)
+    return source if text is None else text.encode("utf-8")
 
 
 # Preprocessor constructs tree-sitter cannot place: a `#if` splitting a Swift type body, a
@@ -2952,13 +2928,15 @@ def _function_kind(owner: Symbol | None) -> str:
 
 
 def _add_decorator_call(src: bytes, sym: Symbol, dec: Node, text: str, binds: Bindings) -> None:
+    # Receiver keys as a call has them: `@router.get("/x")` is `get` on `router`.
+    written = _text(src, dec).strip().lstrip("@").split("(")[0].strip()
     sym.calls.append(text)
     sym.call_details.append(
         detail := {
             "name": text,
             "kind": "decorator",
             "line": dec.start_point[0] + 1,
-            **_decorator_receiver(src, dec),
+            **_receiver_fields(*_split_receiver_text(written)),
         }
     )
     expr = dec.named_children[0] if dec.named_children else None
@@ -3071,7 +3049,7 @@ def _new_symbol(
     # `<ReceiverType>.<name>` so same-named methods of two types do not collide.
     recv_type = None
     if lang == "go" and ntype == "method_declaration":
-        recv_type = _go_receiver_type(src, node)
+        recv_type = _clean_type_name(_go_receiver(src, node, "type") or "")
     elif lang == "kotlin" and ntype == "function_declaration" and not scope:
         recv_type = _kotlin_receiver_type(src, node)
     elif lang == "lua" and ntype == "field":
@@ -3301,7 +3279,7 @@ def parse_source(
                     if kind not in VALUE_KINDS:
                         sym.frameworks.extend(model_relations(source, node, lang))
                 if lang == "go" and ntype == "method_declaration":
-                    go_recv = _go_receiver_name(source, node)
+                    go_recv = (_go_receiver(source, node, "name") or "").strip()
                     if go_recv:
                         go_self[id(sym)] = frozenset({go_recv})
                 symbols.append(sym)

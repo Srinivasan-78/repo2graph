@@ -73,14 +73,18 @@ def test_corpus_fixtures_exist():
     assert len(files) >= 3
 
 
-def test_benchmark_runner_executes_suite(tmp_path):
+def test_benchmark_runner_executes_suite(tmp_path, monkeypatch):
     import shutil
 
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(temp))
     corpus_dir = tmp_path / "corpus"
     corpus_dir.mkdir(parents=True, exist_ok=True)
     shutil.copytree(FIXTURES_DIR / "sample_repo", corpus_dir / "sample_repo")
 
     summary = execute_benchmarks(tasks_path=FIXTURE_TASKS_FILE, corpus_path=corpus_dir)
+    assert not list(temp.iterdir()), "every run left its indices in the temp folder"
     assert summary.total_tasks == 1
     assert "sample_repo" in summary.repo_stats
     assert "repo2graph" in summary.workflow_metrics

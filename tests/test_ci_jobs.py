@@ -179,7 +179,8 @@ def run_release_step(tmp_path, name, **answers):
 
 
 needs_bash = pytest.mark.skipif(
-    sys.platform == "win32" or not shutil.which("bash"), reason="the step runs on Linux"
+    sys.platform == "win32" or not (shutil.which("bash") and shutil.which("jq")),
+    reason="the step runs on Linux",
 )
 
 

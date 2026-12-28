@@ -482,7 +482,7 @@ def _label(index: Index, node_id: str) -> str:
 
 # --- Index lifecycle for MCP tools: open, cache, lock, and auto-build.
 
-#: Re-exported: `mcp.tools`, `mcp.__init__` and the tests address it here.
+#: Re-exported: `mcp.__init__` and the tests address it here.
 _build_index = build_index
 
 __all__ = [

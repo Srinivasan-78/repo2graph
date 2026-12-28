@@ -25,6 +25,7 @@ import argparse
 import json
 import re
 import sys
+import tempfile
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -253,6 +254,13 @@ def execute_benchmarks(
     tasks_path: Path | None = None, corpus_path: Path | None = None
 ) -> BenchmarkSuiteSummary:
     """Build all indices and evaluate all tasks across workflows."""
+    with tempfile.TemporaryDirectory(prefix="r2g_bench_", ignore_cleanup_errors=True) as tmp:
+        return _execute(tasks_path, corpus_path, Path(tmp))
+
+
+def _execute(
+    tasks_path: Path | None, corpus_path: Path | None, tmp_dir: Path
+) -> BenchmarkSuiteSummary:
     if tasks_path is None:
         tasks_path = TASKS_FILE
     if corpus_path is None:
@@ -263,10 +271,6 @@ def execute_benchmarks(
     # Step 1: Index each corpus repo
     built_indices: dict[str, Index] = {}
     repo_stats: dict[str, dict[str, Any]] = {}
-
-    import tempfile
-
-    tmp_dir = Path(tempfile.mkdtemp(prefix="r2g_bench_"))
 
     print("Building indices for benchmark corpus repositories...")
     for repo_dir in sorted(corpus_path.iterdir()):

@@ -23,21 +23,21 @@ from .common import (
     INDEX_DIRNAME,
     UNCHECKED_NOTE,
     _has_index,
+    _staleness_note,
     damaged_index,
+    open_index,
+    open_index_or_task,
     prepend_note,
     publishing,
 )
-from .tools import (
+from .schemas import (
     SERVER_INSTRUCTIONS,
     TOOL_DESCRIPTIONS,
     TOOL_SCHEMAS,
     ToolError,
-    _staleness_note,
-    dispatch,
-    open_index,
-    open_index_or_task,
     tool_annotations,
 )
+from .tools import dispatch
 
 MISSING_SDK = 'the MCP server needs the optional `mcp` extra: pip install "repo2graph[mcp]"'
 SDK_SPEC = "mcp>=2.3.0,<3.0"
