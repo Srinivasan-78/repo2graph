@@ -134,7 +134,7 @@ jobs:
   tests:
     name: Test Suite (${{ matrix.os }}, Python ${{ matrix.python-version }}${{ matrix.part != '1/1' && format(', part {0}', matrix.part) || '' }})
     # The scheduled run exists for `drift` alone; this job is what gates a PR.
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' && needs.code-quality.outputs.test_jobs != '[]'
     # It lists the jobs, and code that fails lint or type checks starts none.
     needs: code-quality
     runs-on: ${{ matrix.os }}
@@ -413,8 +413,9 @@ jobs:
 
   container:
     name: Container Image Build & Read-Only Smoke Test
-    # The schedule trigger exists for `drift` alone.
-    if: github.event_name != 'schedule'
+    # The schedule trigger exists for `drift` alone. A release pull request lists no test jobs.
+    if: github.event_name != 'schedule' && needs.code-quality.outputs.test_jobs != '[]'
+    needs: code-quality
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -535,8 +536,9 @@ jobs:
 
   windows-cp1252-pipe:
     name: Windows CP1252 Non-UTF8 Pipeline Compatibility
-    # The schedule trigger exists for `drift` alone.
-    if: github.event_name != 'schedule'
+    # The schedule trigger exists for `drift` alone. A release pull request lists no test jobs.
+    if: github.event_name != 'schedule' && needs.code-quality.outputs.test_jobs != '[]'
+    needs: code-quality
     runs-on: windows-latest
     timeout-minutes: 20
     env:
@@ -619,8 +621,9 @@ jobs:
 
   action:
     name: GitHub Action Composite Integration Test
-    # The schedule trigger exists for `drift` alone.
-    if: github.event_name != 'schedule'
+    # The schedule trigger exists for `drift` alone. A release pull request lists no test jobs.
+    if: github.event_name != 'schedule' && needs.code-quality.outputs.test_jobs != '[]'
+    needs: code-quality
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -695,7 +698,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   # One required check for branch protection instead of one per matrix cell: a matrix
-  # change no longer needs a settings change, and a skipped or cancelled job fails it.
+  # change no longer needs a settings change, and a skipped or cancelled job fails it. Only a
+  # release pull request may skip jobs: its code passed them all before (test_jobs.py).
   ci-gate:
     name: CI gate
     if: always() && github.event_name != 'schedule'
@@ -707,10 +711,11 @@ jobs:
       - name: Every gating job succeeded
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
+          RELEASE: ${{ needs.code-quality.outputs.test_jobs == '[]' }}
         run: |
           echo "job results: $RESULTS"
           for r in $RESULTS; do
-            if [ "$r" != "success" ]; then
+            if [ "$r" != "success" ] && [ "$RELEASE $r" != "true skipped" ]; then
               echo "::error::a gating CI job ended as '$r'"
               exit 1
             fi

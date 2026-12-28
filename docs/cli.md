@@ -700,10 +700,10 @@ from the same comparison, without the rename pairing.
 
 ### Semantic PR diffing and CI test selection (#508)
 
-For automated pull request validation in CI pipelines, running every test across the entire codebase is often slow and expensive. `repo2graph diff` provides a semantic PR mode that maps git diff line spans to code symbols and traverses reverse graph dependencies (`CALLS`, `INHERITS`, `ROUTES_TO`, `TESTS`, `IMPORTS`) to compute the blast radius and select the minimal covering set of test files:
+For automated pull request validation in CI pipelines, running every test across the entire codebase is often slow and expensive. `repo2graph diff` provides a semantic PR mode that maps git diff line spans to code symbols and traverses reverse graph dependencies (`CALLS`, `INHERITS`, `ROUTES_TO`, `TESTS`, `IMPORTS`) to compute the blast radius and select the test files the change may affect:
 
 ```bash
-# Minimal covering set of test files to pass directly to pytest (portable, space-safe):
+# The test files the change may affect, passed directly to pytest (portable, space-safe):
 python3 -c "import json, subprocess, sys; r = subprocess.run(['repo2graph', 'diff', '--base-commit', 'origin/main', '--affected-tests', '--format', 'json'], stdout=subprocess.PIPE, text=True); sys.exit(r.returncode) if r.returncode else None; data = json.loads(r.stdout); files = data['affected_tests']; cmd = ['pytest'] if data.get('truncated') else (['pytest', *files] if files else None); sys.exit(subprocess.call(cmd) if cmd else 0)"
 
 # Structured JSON blast radius analysis:
@@ -739,10 +739,10 @@ Example JSON output:
 | `TO` | none | Newer index directory (optional when `--base-commit` is used) |
 | `--base-commit COMMIT` | none | Git base commit or ref (e.g. `origin/main`, `HEAD~1`) to diff against |
 | `--pr-mode` | off | Enable PR blast-radius and affected-test analysis mode |
-| `--affected-tests` | off | Output the minimal covering set of test files for the diff |
+| `--affected-tests` | off | Output the test files the diff may affect |
 | `--affected-tests-max-hops N` | `100` | Reverse-call hops to walk. If the walk is still expanding at the limit the result is marked incomplete rather than returned as if it were whole |
 | `--affected-tests-min-confidence F` | `0.0` | Drop `CALLS` edges below this confidence. `0.0` keeps every edge, which is the safe default; raising it narrows the run but can miss a test reached only through an ambiguous call |
-| `--affected-tests-follow-shadowed-builtins` | off | Keep `CALLS` edges into a symbol that shadows a builtin, in Python, JavaScript/TypeScript and Go (in other languages they are always followed). Off because the call almost always went to the builtin, and following them selects every test that calls e.g. `len()`; turn it on if your code really does define and call its own. Skipped edges are counted in `shadowed_builtin_skipped` and mark the result incomplete, so you can tell when this would have mattered |
+| `--affected-tests-follow-shadowed-builtins` | off | Keep `CALLS` edges into a symbol that shadows a builtin, in Python, JavaScript/TypeScript and Go (in other languages they are always followed). Off because the call almost always went to the builtin, and following them selects every test that calls e.g. `len()`; turn it on if your code really does define and call its own. Skipped edges are counted in `shadowed_builtin_skipped`; the tests one may lead to are selected, or the result is marked incomplete where they cannot be told |
 | `--github-step-summary` | off | Append an executive blast-radius card to `$GITHUB_STEP_SUMMARY` |
 | `--format` | `text` | `text` or `json` |
 | `--include-confidence` | off | Also list edges whose only change is confidence |
@@ -768,8 +768,7 @@ speed-up, not a correctness boundary.
 
 Besides the hop limit, `truncated` is set (with a reason in `incomplete_reason`,
 reasons joined by `; `) in cases such as these (the list is not exhaustive; custom jest/vitest
-test patterns, module-level values holding an edited function, Rust in-source tests and
-deleted definitions carry their own reasons too):
+test patterns, Rust in-source tests and deleted definitions carry their own reasons too):
 
 - **The index is older than the working tree** (`--base-commit`): changed lines are matched to
   the index's symbols, so an added function lies outside every one of them. A warning on stderr
@@ -804,6 +803,22 @@ deleted definitions carry their own reasons too):
   vendor, secret, dotfile, over the size limit, or cut by `--include`/`--exclude`), so an edit
   to one cannot be seen. In both modes, test files cut by those filters are reported.
 
+**A step the graph cannot follow counts only where it can cost a test.** An edited function may
+be held in a module-level value, registered with a framework, passed as a Go function value, run
+by Python as `__repr__`, injected as a fixture, looked up by key in an object literal, named in a
+string (`"app.views.home"`), or share a builtin's name. In Python, Go and JavaScript/TypeScript, such a
+step selects every test that may load both the edited file and the file the step is in. That takes no
+full run, and adds some tests the edit does not touch. A few uses are not seen at all: a function
+taken from a whole module by a computed name (`ops[k]()`), or named only in an `.ini` file or a Go
+template.
+"May load" is read broadly: imports in any form, package `__init__.py` files, `conftest.py`, a
+runner's set-up files, and modules or paths named in strings. A file whose loads cannot be told
+counts as loading everything: one that computes a module name, starts a program, imports through an
+alias nothing here explains, or drives a browser or a server, and a test that loads no code of the
+repository at all. Where those tests cannot be named, and always in other languages, the step sets
+`truncated`: so in a repository that declares a pytest plugin, for a JavaScript edit in a Nuxt or
+auto-import project, and under `--framework-edges` for a route handler no test names.
+
 A change outside every symbol (a constant, an import) is a change to the whole
 module: every symbol in the file is treated as changed, and so is every symbol of
 the non-test files that import it (through re-exporting `__init__.py` / `index.js`
@@ -812,8 +827,8 @@ it like an `import`, and so is an import through a `paths` alias (`@/lib/x`) of 
 package's `tsconfig.json` or `jsconfig.json`, or the repository's root one, read through its
 `extends` and `references` chain and an Nx `tsconfig.base.json`. An alias still left unresolved is
 matched by path suffix, and the selection is flagged incomplete. An index of a subdirectory of the
-git repository reads the diff relative to that subdirectory. A reached `conftest.py` hook or helper (not a
-fixture) sets `truncated`: it can apply to every test under its directory.
+git repository reads the diff relative to that subdirectory. A reached
+`conftest.py` hook selects every test under its directory that may load the edited file.
 
 A call with more candidates than `--max-call-candidates` keeps edges to only
 some of them. When a changed method shares the name of such a capped call, the
@@ -823,16 +838,11 @@ dropped edge.
 **The fixture-injection gap.** A pytest test that reaches your code only through
 *fixture injection* — it declares a `conftest.py` fixture as a parameter and
 never calls it by name — has no call edge to follow, because nothing in the
-source text is a call. The graph cannot record an edge that was never written,
-so such a test cannot be detected. A test that calls a helper in `conftest.py`
-explicitly *is* found (helpers under `tests/` are expanded, not treated as
-leaves); a test that only injects a fixture is not.
-
-What the walk can tell is that it is standing on the mechanism: if it reaches a
-`conftest.py` at all, `truncated` is set and `incomplete_reason` names fixture
-injection, so this failure is loud rather than silent. It is conditioned on
-actually reaching one rather than on the repository containing fixtures, so it
-stays meaningful. The conftest itself is listed in `conftests_reached` and kept
+source text is a call. When the walk reaches a `conftest.py`, it selects the tests that name the
+fixture, or one built on it, and every test below the file for a hook, an `autouse` fixture or
+code of the module itself. Where they cannot be told,
+`truncated` is set and `incomplete_reason` names fixture injection, so this failure is loud rather
+than silent. The conftest itself is listed in `conftests_reached` and kept
 **out** of `affected_tests` — pytest collects no test from a conftest, so
 handing one to a runner selects nothing, and `affected_tests` stays a list you
 can pipe straight to `pytest`. Under `--framework-edges`, repo2graph resolves

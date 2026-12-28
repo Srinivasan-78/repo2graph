@@ -468,8 +468,10 @@ _GO_STDLIB = frozenset(
 
 def go_package_files(target: str, ctx: dict[str, Any]) -> list[str]:
     """The non-test .go files of the package an import path names (first N, sorted)."""
-    module = ctx.get("go_module")
-    if not module:
+    modules, module = ctx.get("go_modules", {}), target
+    while module and module not in modules:  # the longest module path wins, as in Go
+        module = module.rpartition("/")[0]
+    if not module and "" not in modules.values():
         # The standard library's `net/http` is never a repo `http/` folder.
         if target.split("/")[0] in _GO_STDLIB:
             return []
@@ -477,9 +479,10 @@ def go_package_files(target: str, ctx: dict[str, Any]) -> list[str]:
         # not a fan-out over a namesake directory.
         d = _go_dir_by_tail(ctx).get(target.split("/")[-1])
         return [p for p in ctx["by_dir"].get(d, []) if p.endswith(".go")][:1] if d else []
-    if target != module and not target.startswith(module + "/"):
-        return []  # outside the known module path: a third-party package
-    files = ctx["by_dir"].get(target[len(module) :].strip("/"), [])
+    if not module:
+        return []  # outside the known module paths: a third-party package
+    folder = posixpath.join(modules[module], target[len(module) :].strip("/")).rstrip("/")
+    files = ctx["by_dir"].get(folder, [])
     return [p for p in files if p.endswith(".go") and not p.endswith("_test.go")][
         :GO_PACKAGE_MAX_FILES
     ]
@@ -988,13 +991,19 @@ def _manifest_text(path: Path) -> str:
 
 
 def repo_context(root: Path, files: Iterable[str] = ("package.json",)) -> dict[str, Any]:
-    """Repo-level facts used to resolve imports (Go module path, Rust crate name, JS aliases)."""
+    """Repo-level facts used to resolve imports (Go module paths, Rust crate name, JS aliases)."""
     ctx: dict[str, Any] = {}
-    for line in _manifest_text(root / "go.mod").split("\n"):
-        parts = line.split(None, 1)
-        if line.startswith("module ") and len(parts) == 2:
-            ctx["go_module"] = parts[1].strip()
-            break
+    # Module path -> its folder; the root's first, then those nearest to it.
+    nested = {f for f in files if f.endswith("/go.mod")}
+    modules: dict[str, str] = {}
+    for f in ["go.mod", *sorted(nested, key=lambda f: (f.count("/"), f))]:
+        for line in _manifest_text(root / f).split("\n"):
+            parts = line.split(None, 2)
+            if line.startswith("module ") and len(parts) > 1:
+                modules.setdefault(parts[1].strip('"'), posixpath.dirname(f))
+                break
+    if modules:
+        ctx["go_modules"] = modules
     if cargo := _manifest_text(root / "Cargo.toml"):
         in_pkg = False
         for line in cargo.split("\n"):

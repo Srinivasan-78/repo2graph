@@ -459,9 +459,9 @@ language has been exercised against real code".
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **tsx** | Tier 1 | **94 (A)** | 95 (A) | 100 (A) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 1 funcs |
 | **typescript** | Tier 1 | **94 (A)** | 95 (A) | 100 (A) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 10 funcs |
-| **javascript** | Tier 1 | **90 (A-)** | 95 (A) | 80 (B) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 30 funcs |
-| **python** | Tier 1 | **85 (B+)** | 95 (A) | 55 (D) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 37 funcs |
-| **go** | Tier 2 | **74 (B-)** | 95 (A) | 75 (B-) | 55 (D) | 100 (A) | 86 (B+) | 0 (F) | 48 funcs |
+| **javascript** | Tier 1 | **90 (A-)** | 95 (A) | 80 (B) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 34 funcs |
+| **python** | Tier 1 | **85 (B+)** | 95 (A) | 55 (D) | 100 (A) | 90 (A-) | 100 (A) | 70 (B-) | 38 funcs |
+| **go** | Tier 2 | **74 (B-)** | 95 (A) | 75 (B-) | 55 (D) | 100 (A) | 86 (B+) | 0 (F) | 55 funcs |
 | **java** | Tier 2 | **73 (B-)** | 90 (A-) | 65 (C+) | 75 (B-) | 80 (B) | 92 (A-) | 20 (F) | 22 funcs |
 | **kotlin** | Tier 2 | **70 (B-)** | 90 (A-) | 70 (B-) | 55 (D) | 90 (A-) | 86 (B+) | 0 (F) | 27 funcs |
 | **php** | Tier 3 | **79 (B)** | 90 (A-) | 90 (A-) | 80 (B) | 90 (A-) | 94 (A) | 0 (F) | 34 funcs |
@@ -608,6 +608,7 @@ Built-in functions (`merge`, `cidrsubnet`) are external calls.
 | `safeio.py` | Reading repository and index files: only regular files are opened, so a directory or FIFO at a manifest name is "no file" rather than a crash or a hang. |
 | `config.py` | `[tool.repo2graph]` and `.repo2graph.toml`: the build options a repository can set for itself, validated, and where each one came from. Also: Shared numeric ceilings. Also: The named exclusion groups and their glob/reason tables. |
 | `graphdiff.py` | The structural diff between two builds, behind `repo2graph diff` and the per-build changelog. Also the semantic PR surface: `get_git_diff_spans` maps a `git diff` to touched line ranges, and `find_affected_tests` walks `CALLS`/`TESTS`/`INHERITS`/`ROUTES_TO` backwards from the touched symbols to the tests covering them. That walk is tuned for recall, not precision — a missed test means CI is green over unexercised code — so it keeps ambiguous (`confidence = 1/n`) edges and reports `truncated` when `max_hops` cut it short, rather than returning a short answer that looks complete. Also: The per-push structural graph diff in `human/CHANGELOG.md`. |
+| `loaders.py` | Which tests may load a file at all, for `find_affected_tests`: a step the walk cannot follow selects the tests that may load the code it is in, and marks the answer incomplete only where they cannot be told. |
 | `runner_config.py` | Tests a runner's configuration reaches with no graph edge, for `find_affected_tests`: pytest `pytest_plugins` / `-p` modules and `--doctest-glob` documents, jest/vitest setup files, jest module paths or vite aliases that leave an import unresolved, and the tests that commands and config files name. |
 | `runner_options.py` | What each test runner's command-line options do to the tests it runs (unknown ones mark the selection incomplete), and matching a repository's own test patterns in bounded time. |
 

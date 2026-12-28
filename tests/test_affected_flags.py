@@ -127,18 +127,30 @@ def test_a_program_start_is_still_seen(tmp_path, name, code):
 @pytest.mark.parametrize(
     "body, flagged",
     [
-        ('    """Not run through subprocess."""\n    assert helper() == 1\n', False),
-        ("    subprocess.run([sys.executable, 'app.py'])\n    assert helper() == 1\n", True),
+        ('    """Not run through subprocess."""\n    assert 1\n', False),
+        ("    subprocess.run(['app'])\n", True),
     ],
 )
-def test_program_reason_needs_a_real_call(tmp_path, body, flagged):
+def test_a_test_that_really_starts_a_program_is_selected(tmp_path, body, flagged):
     files = {
         "app.py": "def helper():\n    return 1\n\n\ndef main():\n    print(helper())\n",
-        "tests/test_app.py": f"from app import helper\n\n\ndef test_h():\n{body}",
+        "tests/test_app.py": "from app import helper\n\n\ndef test_h():\n    helper()\n",
+        "tests/test_run.py": f"def test_r():\n{body}",
+    }
+    res = _affected(tmp_path, files, "app.py", "return 1", "return 2")
+    assert res["affected_tests"] == ["tests/test_app.py", "tests/test_run.py"][: 1 + flagged]
+    assert not res["truncated"], res["incomplete_reason"]
+
+
+def test_a_helper_that_starts_the_program_for_no_known_test_is_reported(tmp_path):
+    files = {
+        "app.py": "def helper():\n    return 1\n\n\ndef main():\n    print(helper())\n",
+        "tests/test_app.py": "from app import helper\n\n\ndef test_h():\n    helper()\n",
+        "tests/run_all.py": "import subprocess\n\nsubprocess.run(['app'])\n",
     }
     res = _affected(tmp_path, files, "app.py", "return 1", "return 2")
     assert res["affected_tests"] == ["tests/test_app.py"]
-    assert ("start programs" in res["incomplete_reason"]) is flagged
+    assert "tests/run_all.py" in res["incomplete_reason"]
 
 
 # --- "calls were skipped as builtin names": only where the name is that language's builtin
@@ -149,6 +161,8 @@ def _twelve_getters(tmp_path, ext, one, test):
     files = {f"src/S{i}.{ext}": one.format(i=i) for i in range(12)}
     path = "tests/GetTest." + ext if ext == "php" else "tests/test_get." + ext
     files[path] = test
+    if ext == "py":  # left out, and it may load any of them
+        files["tests/test_far.py"] = "def test_far(m):\n    __import__(m)\n"
     res = _affected(tmp_path, files, f"src/S3.{ext}", "return 3", "return 99")
     return path, res
 
@@ -164,21 +178,21 @@ def test_php_get_is_no_builtin(tmp_path):
     assert "builtin" not in res["incomplete_reason"]
 
 
-def test_python_get_is_still_skipped_and_said_so(tmp_path):
+def test_python_get_is_still_skipped_but_for_a_test_that_may_load_it(tmp_path):
     _, res = _twelve_getters(
         tmp_path,
         "py",
         "class S{i}:\n    def get(self):\n        return {i}\n",
         "def test_get(x):\n    x.get()\n",
     )
-    assert res["affected_tests"] == []
-    assert res["truncated"] and "builtin" in res["incomplete_reason"]
+    assert res["shadowed_builtin_skipped"] and not res["truncated"]
+    assert res["affected_tests"] == ["tests/test_far.py", "tests/test_get.py"]
 
 
 # --- a test that starts a script rests on what the script imports
 
 
-def _spawned(tmp_path, spelling, starts="execFile('node', [pm])"):
+def _spawned(tmp_path, spelling):
     files = {
         "lib/cmd.js": "function help() {\n  return 1;\n}\nmodule.exports = { help };\n",
         "index.js": "const { help } = require('./lib/cmd.js');\nexports.help = help;\n",
@@ -187,7 +201,7 @@ def _spawned(tmp_path, spelling, starts="execFile('node', [pm])"):
         ),
         "tests/sub.test.js": (
             "const path = require('path');\nconst { execFile } = require('child_process');\n"
-            f"const pm = {spelling};\ntest('runs', () => {starts});\n"
+            f"const pm = {spelling};\ntest('runs', () => execFile('node', [pm]));\n"
         ),
     }
     return _affected(tmp_path, files, "lib/cmd.js", "return 1", "return 2")
@@ -206,14 +220,15 @@ def test_a_started_script_links_its_test_to_what_it_imports(tmp_path, spelling):
     assert _spawned(tmp_path, spelling)["affected_tests"] == ["tests/sub.test.js"]
 
 
-def test_naming_a_script_without_starting_a_program_links_nothing(tmp_path):
+def test_a_test_that_only_names_a_script_may_load_it(tmp_path):
     files = {
         "lib/cmd.js": "function help() {\n  return 1;\n}\nmodule.exports = { help };\n",
         "scripts/pm.js": "const { help } = require('../lib/cmd.js');\nhelp();\n",
-        "tests/read.test.js": "test('reads', () => read('../scripts/pm.js'));\n",
+        "lib/util.js": "module.exports = (f) => f;\n",
+        "tests/read.test.js": "const f = require('../lib/util');\ntest('reads', () => f('scripts/pm.js'));\n",
     }
     res = _affected(tmp_path, files, "lib/cmd.js", "return 1", "return 2")
-    assert res["affected_tests"] == []
+    assert res["affected_tests"] == ["tests/read.test.js"]
 
 
 def test_a_started_python_script_links_its_test(tmp_path):
@@ -280,7 +295,9 @@ def _setup(tmp_path, config, extra=None):
         "src/flag.ts": "export function on() {\n  return 1;\n}\n",
         "setup.ts": "import { on } from './src/flag';\non();\n",
         "compiled/a.test.ts": "import { it } from 'vitest';\nit('a', () => {});\n",
-        "plain/b.test.ts": "import { it } from 'vitest';\nit('b', () => {});\n",
+        "src/util.ts": "export const u = 1;\n",
+        "package.json": '{"devDependencies": {"vitest": "2"}}\n',
+        "plain/b.test.ts": "import { it } from 'vitest';\nimport { u } from '../src/util';\nit('b', () => u);\n",
         "vitest.config.ts": config,
         **(extra or {}),
     }

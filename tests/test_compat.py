@@ -878,11 +878,15 @@ def _resolved_pip_calls(tmp_path: Path, version: str, *, pyproject: bool = True)
         (action_path / "pyproject.toml").write_text(
             '[project]\nname = "repo2graph"\n', encoding="utf8"
         )
+    # The step reuses a virtual environment it finds. In the shared temp folder, one that a
+    # cleanup had half emptied failed these tests.
+    (tmp_path / "r2g-venv" / "bin").mkdir(parents=True)
     log = tmp_path / "pip-calls.log"
     script = 'pip() { printf "%s\\x1f" "$@" >> "$PIP_LOG"; printf "\\n" >> "$PIP_LOG"; }\n' + body
     env = dict(os.environ)
     env.update(
         GITHUB_ACTION_PATH=action_path.as_posix(),
+        RUNNER_TEMP=tmp_path.as_posix(),
         R2G_VERSION=version,
         PIP_LOG=str(log),
     )

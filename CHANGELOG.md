@@ -87,6 +87,21 @@ makes keeping it current a release-blocking step rather than a good intention.
 
 ### Fixed
 
+- `diff --affected-tests` seldom marks its answer incomplete in Python, Go and
+  JavaScript/TypeScript. At a step it cannot follow (a function held in a value, a framework's
+  handler, a fixture, a call named like a builtin, a test that starts a program) it selects the
+  tests that may load that code, where it asked for the full suite. Expect a longer list; it warns
+  only where those tests cannot be told.
+- `diff --affected-tests` selects a JavaScript or TypeScript test that calls a reached method only on
+  an object it got from elsewhere (`builder.build().addError()`), with no import of its file.
+- `diff --affected-tests` takes less text for module-level code: not a Go raw string or a JavaScript
+  template inside a function that starts at the margin, nor most block comments. It selected tests for it.
+- `diff --affected-tests` reports an uncalled Go function only if some code names it.
+- `diff --affected-tests` selects tests it used to miss without a word: of a JavaScript handler looked
+  up by key in an object, of a `conftest.py` that reads an edited constant, of a Python class only a
+  registry builds, of a Go method the library calls (`MarshalJSON`, `ServeHTTP`) or an interface of
+  another package holds, and of an edited Go `TestMain`. JavaScript tests named `test.js`, `test-x.js`
+  or `x-test.js`, and those that import a build's output (`../dist/x`), count as tests of the edit.
 - `diff --affected-tests` reads a Gradle `srcDirs` declaration up to its closing bracket. One written
   over several lines marked every JVM edit of that build incomplete. A main source folder a test set
   also compiles adds its `@Test` files only, not its production code.
@@ -117,6 +132,10 @@ makes keeping it current a release-blocking step rather than a good intention.
 - Swift `import struct Core.Thing` (`class`, `enum`, `protocol`, ...) imports `Core`, not a module
   called `struct`.
 - `explain-path` reports a Git LFS pointer as `lfs_pointer`, as the build skips it, not as included.
+- Go imports resolve in a repository with several modules: every `go.mod` is read, not only the one at
+  the root. Files of a module in a subfolder had no import or call edges between their packages.
+- `explain-path` in a folder without git agrees with the build on `vendor/`, `build/` and other
+  skipped folders: with `--include "*.py"` it said INCLUDED for files there that the build leaves out.
 - MCP `repo_map` checks the working tree once per call, not twice, and no longer repeats the
   stale note when it is sent an unknown argument.
 - An MCP server started with `--allow-foreign-index` says in its replies that freshness was not
