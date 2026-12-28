@@ -2,7 +2,6 @@
 
 `schemas` declares the tool surface, `common` opens the index, `retrieval`
 implements the handlers, and `dispatch` routes a call to one of them.
-The public names are re-exported here as the single import point.
 """
 
 from __future__ import annotations
@@ -19,18 +18,13 @@ from ..events import shell_arg
 from ..export import path as artifact_path
 from ..query import Index
 from .common import (
-    BUDGET_DEFAULTED,
-    EMPTY_RESULT,
     MCP_MAX_TASK_ID_CHARS,
-    _build_index,
     _has_index,
     _path_secret,
     _staleness_note,
     _str,
     build_snapshot,
     dumps,
-    open_index,
-    open_index_or_task,
     prepend_note,
     secret_path,
 )
@@ -45,15 +39,9 @@ from .retrieval import (
     tool_repo_search,
 )
 from .schemas import (
-    BUILD_CAPABLE_TOOLS,
-    SERVER_INSTRUCTIONS,
-    TOOL_ANNOTATIONS,
-    TOOL_ANNOTATIONS_AUTO_BUILD,
     TOOL_DESCRIPTIONS,
     TOOL_SCHEMAS,
-    TOOL_TITLES,
     ToolError,
-    tool_annotations,
 )
 
 # --- MCP resources and prompts, beside the tools rather than inside them (#388).
@@ -210,35 +198,6 @@ def get_prompt(name: str, arguments: dict[str, Any] | None) -> tuple[str, str]:
     if missing:
         raise ValueError(f"prompt {name!r} needs {', '.join(missing)}")
     return desc, template.format(**{a: given.get(a, "") for a, _d, _r in args})
-
-
-__all__ = [
-    "BUDGET_DEFAULTED",
-    "BUILD_CAPABLE_TOOLS",
-    "EMPTY_RESULT",
-    "SERVER_INSTRUCTIONS",
-    "TOOL_ANNOTATIONS",
-    "TOOL_ANNOTATIONS_AUTO_BUILD",
-    "TOOL_DESCRIPTIONS",
-    "TOOL_SCHEMAS",
-    "TOOL_TITLES",
-    "ToolError",
-    "_build_index",
-    "_staleness_note",
-    "dispatch",
-    "open_index",
-    "open_index_or_task",
-    "tool_annotations",
-    "tool_build_status",
-    "tool_cache_stats",
-    "tool_repo_blast_radius",
-    "tool_repo_find_symbol",
-    "tool_repo_map",
-    "tool_repo_neighbours",
-    "tool_repo_path_between",
-    "tool_repo_read",
-    "tool_repo_search",
-]
 
 
 def tool_cache_stats(cache: ResultCache | None) -> str:
