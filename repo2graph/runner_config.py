@@ -83,11 +83,10 @@ _NODE_BUILTINS = frozenset(
 
 def config_reasons(index: Any, walk: _TestWalk, spans: Any, root: Any) -> list[str]:
     """Add the tests the runner configs name to `walk.tests`; return why that may not be all."""
-    changed = {p.replace("\\", "/") for p in spans}
+    changed = set(spans)
     if not changed:
         return []
-    reached = changed | walk.tests
-    reached |= {walk._path_of(n) for n in walk.visited | walk.impacted}
+    reached = walk.reached_files(changed) | walk.tests
     files = _repo_files(root)
     reasons: list[str] = []
     if any(p.endswith(".py") for p in reached):

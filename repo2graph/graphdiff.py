@@ -269,8 +269,6 @@ def diff_graphs(
 
 def diff_indexes(old_dir: str | Path, new_dir: str | Path) -> dict[str, Any]:
     """`diff_graphs` over two index directories' nodes, edges and chunks."""
-    from .export import path as artifact_path
-    from .query import read_jsonl
 
     def load(d: str | Path, name: str) -> list[Record]:
         p = artifact_path(d, name)
@@ -428,6 +426,21 @@ class DiffSpans(dict[str, list[tuple[int, int]]]):
         self.removed_defs = {}
         self.removed_at = {}
         self.shrunk = {}
+
+
+def _remapped(spans: Any, rel: Callable[[str], str | None]) -> DiffSpans:
+    """`spans` (a `DiffSpans` or a plain dict) with each path `p` as `rel(p)`; None drops it."""
+
+    def paths(by_path: dict[str, Any]) -> dict[str, Any]:
+        return {q: v for p, v in by_path.items() if (q := rel(p)) is not None}
+
+    out = DiffSpans()
+    out.update(paths(spans))
+    out.deleted = {q for p in getattr(spans, "deleted", ()) if (q := rel(p)) is not None}
+    out.incomplete = list(getattr(spans, "incomplete", ()))
+    for name in ("removed_defs", "removed_at", "shrunk"):
+        setattr(out, name, paths(getattr(spans, name, {})))
+    return out
 
 
 # The line-comment marker of a file type, for hunks that change no code.
@@ -756,15 +769,7 @@ def _under_prefix(spans: DiffSpans, prefix: str) -> DiffSpans:
     def rel(p: str) -> str:
         return p[len(prefix) :] if p.startswith(prefix) else up + p
 
-    out = DiffSpans()
-    for path, line_spans in spans.items():
-        out[rel(path)] = line_spans
-    out.deleted = {rel(p) for p in spans.deleted}
-    out.incomplete = list(spans.incomplete)
-    out.removed_defs = {rel(p): v for p, v in getattr(spans, "removed_defs", {}).items()}
-    out.removed_at = {rel(p): v for p, v in getattr(spans, "removed_at", {}).items()}
-    out.shrunk = {rel(p): v for p, v in getattr(spans, "shrunk", {}).items()}
-    return out
+    return _remapped(spans, rel)
 
 
 #: Edge types a reverse walk follows from a node to the things that depend on it.
@@ -802,20 +807,7 @@ def _spans_to_check(
 ) -> dict[str, list[tuple[int, int]]]:
     """path -> changed line spans (empty: the whole file), from whichever source was given."""
     if modified_spans is not None:
-        given = DiffSpans()  # keeps `.deleted` when a caller passes a parsed diff
-        given.update({k.replace("\\", "/"): v for k, v in modified_spans.items()})
-        given.deleted = {p.replace("\\", "/") for p in getattr(modified_spans, "deleted", ())}
-        given.incomplete = list(getattr(modified_spans, "incomplete", ()))
-        given.removed_defs = {
-            p.replace("\\", "/"): v for p, v in getattr(modified_spans, "removed_defs", {}).items()
-        }
-        given.removed_at = {
-            p.replace("\\", "/"): v for p, v in getattr(modified_spans, "removed_at", {}).items()
-        }
-        given.shrunk = {
-            p.replace("\\", "/"): v for p, v in getattr(modified_spans, "shrunk", {}).items()
-        }
-        return given
+        return _remapped(modified_spans, lambda p: p.replace("\\", "/"))
     if base_commit is not None:
         return get_git_diff_spans(base_commit, repo_path=repo_path or ".")
     if modified_files is not None:
@@ -918,7 +910,7 @@ def _unhashed_reasons(*index_dirs: str | Path) -> list[str]:
 
 def _drop_index_output(
     spans: dict[str, list[tuple[int, int]]], index_dir: Path, repo_path: str | Path | None
-) -> dict[str, list[tuple[int, int]]]:
+) -> DiffSpans:
     """`spans` minus files of a repo2graph index: a committed `.r2g` is build output, not code.
 
     An index is the one in use, or any directory holding `agent/manifest.json`.
@@ -947,16 +939,7 @@ def _drop_index_output(
                 return True
         return False
 
-    out = DiffSpans()
-    out.update({p: v for p, v in spans.items() if not output(p)})
-    out.deleted = {p for p in getattr(spans, "deleted", ()) if not output(p)}
-    out.incomplete = list(getattr(spans, "incomplete", ()))
-    out.removed_defs = {
-        p: v for p, v in getattr(spans, "removed_defs", {}).items() if not output(p)
-    }
-    out.removed_at = {p: v for p, v in getattr(spans, "removed_at", {}).items() if not output(p)}
-    out.shrunk = {p: v for p, v in getattr(spans, "shrunk", {}).items() if not output(p)}
-    return out
+    return _remapped(spans, lambda p: None if output(p) else p)
 
 
 def _outside_symbols(line_spans: list[tuple[int, int]], sym_nodes: list[Record]) -> bool:
@@ -978,8 +961,6 @@ def _outside_symbols(line_spans: list[tuple[int, int]], sym_nodes: list[Record])
 def _inline_test(index: Any, nid: str, root: Any = None) -> bool:
     """Whether `nid` is a test function defined in a non-test file (`mod tests { fn t() }`)."""
     node = index.store.node(nid) or {}
-    from .edgemeta import is_test_path
-
     path = str(node.get("path") or nid[4:].split("::")[0])
     if is_test_path(path) or path.endswith((".py", ".pyi")):
         # A test file's tests the file list selects; pytest collects no other Python file.
@@ -1032,9 +1013,7 @@ def _rust_macro_tests(
     index: Any, walk: _TestWalk, near: set[str], spans: Any, root: Any
 ) -> list[str]:
     """Source files whose `proptest!` tests may run changed code: the macro body has no symbol."""
-    reached = {p.replace("\\", "/") for p in spans}
-    reached |= {walk._path_of(n) for n in walk.visited | walk.impacted}
-    reached = {p for p in reached if p.endswith(".rs")}
+    reached = {p for p in walk.reached_files(spans) if p.endswith(".rs")}
     if not reached:
         return []
     files = {str(c.get("path") or "").replace("\\", "/") for c in index.chunks}
@@ -1102,8 +1081,7 @@ def _package_value_users(
         by_path[str(c.get("path") or "").replace("\\", "/")].append(c)
     users: set[str] = set()
     unused: list[str] = []
-    for rel, line_spans in spans.items():
-        path = rel.replace("\\", "/")
+    for path, line_spans in spans.items():
         if not path.endswith(_PACKAGE_VALUE_EXTS):
             continue
         names = {
@@ -1153,7 +1131,7 @@ def _custom_js_matchers(root: Any, spans: Any) -> list[str]:
     base = Path(root or ".")
     folders: set[str] = set()
     for rel in spans:
-        parts = rel.replace("\\", "/").split("/")
+        parts = rel.split("/")
         if parts[0] != ".." and parts[-1].endswith(_JS_SOURCE_EXTS):
             folders |= {"/".join(parts[:i]) for i in range(len(parts))}
     out = []
@@ -1211,7 +1189,7 @@ def _mocked_module_users(index: Any, walk: _TestWalk, spans: Iterable[str]) -> s
     files = {(n.get("path") or "").replace("\\", "/") for n in index.nodes.values()}
     real = set()
     for rel in spans:
-        folder, sep, name = rel.replace("\\", "/").partition("/__mocks__/")
+        folder, sep, name = rel.partition("/__mocks__/")
         if sep and "/" not in name:
             stem = name.rsplit(".", 1)[0]
             real |= {f for f in files if f.rsplit(".", 1)[0] == f"{folder}/{stem}"}
@@ -1596,8 +1574,7 @@ def _modified_symbols(
             by_path[(n.get("path") or "").replace("\\", "/")].append(n)
     ids: set[str] = set()
     module_level: set[str] = set()
-    for rel_path, line_spans in spans.items():
-        rel = rel_path.replace("\\", "/")
+    for rel, line_spans in spans.items():
         sym_nodes = by_path.get(rel, [])
         holders = [s for s in sym_nodes if not _uncalled_definition(s)]
         if not line_spans or _outside_symbols(line_spans, holders):
@@ -1675,12 +1652,9 @@ def _importer_symbols(
     seen, queue, out = set(paths), list(paths), set()
     while queue:
         path = queue.pop()
-        for e in walk.reverse_edges.get(f"file:{path}", []):
-            if e.get("type") != "IMPORTS":
-                continue
-            src = (e.get("src") or "").removeprefix("file:").replace("\\", "/")
+        for src, _ in walk.importers(path):
             conftest = src.endswith("conftest.py")  # its fixtures run for tests elsewhere
-            if not src or src in seen or (walk.is_test_path(src) and not conftest):
+            if not src or src in seen or (is_test_path(src) and not conftest):
                 continue
             seen.add(src)
             out.update(walk.symbols_by_path.get(src, []))
@@ -2030,12 +2004,7 @@ def _go_named(walk: _TestWalk, path: str) -> tuple[set[str], set[str]]:
     if (known := walk.go_named.get(folder)) is not None:
         return known
     own = {p for p in walk.by_path if p.endswith(".go") and p.rpartition("/")[0] == folder}
-    users = {
-        str(e.get("src") or "").removeprefix("file:")
-        for p in own
-        for e in walk.reverse_edges.get(f"file:{p}", ())
-        if e.get("type") == "IMPORTS"
-    }
+    users = {src for p in own for src, _ in walk.importers(p)}
     if not any(posixpath.basename(p) == "go.mod" for p in walk.by_path):
         users = {p for p in walk.by_path if p.endswith(".go")} - own  # imports are guesses
     named, held = walk.go_named[folder] = set(), set()
@@ -2130,9 +2099,8 @@ def _package_init_tests(index: Any, walk: _TestWalk, module_level: set[str]) -> 
     }
     queue = list(files)
     while queue:
-        for e in walk.reverse_edges.get(f"file:{queue.pop()}", ()):
-            src = str(e.get("src") or "").removeprefix("file:")
-            if e.get("type") == "IMPORTS" and src not in files:
+        for src, _ in walk.importers(queue.pop()):
+            if src not in files:
                 files.add(src)
                 queue.append(src)
     return {f for f in files if walk._test_like(f)}
@@ -2145,10 +2113,8 @@ def _go_init_tests(index: Any, walk: _TestWalk, spans: Any) -> set[str]:
     A deleted `init` is no node of the new tree's index: the diff names its file."""
     queue = [
         path.rpartition("/")[0]
-        for p, names in getattr(spans, "removed_defs", {}).items()
-        if "init" in names
-        and (path := p.replace("\\", "/")).endswith(".go")
-        and not is_test_path(path)
+        for path, names in spans.removed_defs.items()
+        if "init" in names and path.endswith(".go") and not is_test_path(path)
     ]
     mains: set[str] = set()
     for nid in walk.visited:
@@ -2175,10 +2141,7 @@ def _go_init_tests(index: Any, walk: _TestWalk, spans: Any) -> set[str]:
         for f in by_folder.get(folder, ()):
             if f.endswith("_test.go"):
                 out.add(f)
-            for e in walk.reverse_edges.get(f"file:{f}", ()):
-                if e.get("type") != "IMPORTS":
-                    continue
-                src = str(e.get("src") or "").removeprefix("file:")
+            for src, _ in walk.importers(f):
                 if src.endswith("_test.go"):  # nothing imports a test: stop at its folder
                     out.update(
                         t for t in by_folder[src.rpartition("/")[0]] if t.endswith("_test.go")
@@ -2575,13 +2538,7 @@ def _only_members_edited(
         a, b = n.get("start_line") or 0, n.get("end_line") or 0
         if m != nid and start <= a and b <= end and (a, b) != (start, end):
             inner.append((a, b))
-    changed = [
-        (s, e)
-        for p, line_spans in spans.items()
-        if p.replace("\\", "/") == path
-        for s, e in line_spans
-        if s <= end and e >= start
-    ]
+    changed = [(s, e) for s, e in spans.get(path, ()) if s <= end and e >= start]
     return bool(changed) and all(any(a <= s and e <= b for a, b in inner) for s, e in changed)
 
 
@@ -2590,10 +2547,8 @@ def _shrunk_types(index: Any, walk: _TestWalk, spans: Any) -> set[str]:
     field deleted beside a one-line or re-declared method into that method's hunk, and only
     the new method line is left to show for it."""
     out: set[str] = set()
-    for p, hunks in getattr(spans, "shrunk", {}).items():
-        nodes = [
-            index.store.node(n) or {} for n in walk.symbols_by_path.get(p.replace("\\", "/"), ())
-        ]
+    for p, hunks in spans.shrunk.items():
+        nodes = [index.store.node(n) or {} for n in walk.symbols_by_path.get(p, ())]
         for s, e in hunks:
             edges = [
                 line
@@ -2783,10 +2738,7 @@ def _js_dynamic_importers(walk: _TestWalk, near: set[str], root: Any) -> set[str
         rx = re.compile(
             rf"\bimport\(\s*['\"`][^'\"`\n]*\b{re.escape(stem)}(?:/index)?(?:\.\w+)?['\"`]"
         )
-        for e in walk.reverse_edges.get(f"file:{path}", ()):
-            if e.get("type") != "IMPORTS":
-                continue
-            importer = str(e.get("src") or "").removeprefix("file:")
+        for importer, _ in walk.importers(path):
             src = _source(root, importer) or ""
             for m in rx.finditer(src) if "import(" in src else ():
                 line = src.count("\n", 0, m.start()) + 1
@@ -2818,12 +2770,7 @@ def _value_scope(index: Any, walk: _TestWalk, by_path: dict[str, Any], path: str
         files |= {p for p in by_path if p.endswith(path[path.rfind(".") :])}
     queue = [path]
     while queue:
-        for e in walk.reverse_edges.get(f"file:{queue.pop()}", []):
-            if e.get("type") != "IMPORTS":
-                continue
-            src = str(e.get("src") or "")
-            imp = str((index.store.node(src) or {}).get("path") or src.removeprefix("file:"))
-            imp = imp.replace("\\", "/")
+        for imp, e in walk.importers(queue.pop()):
             if imp not in files:
                 files.add(imp)
                 if e.get("reexport") or imp.endswith("__init__.py"):
@@ -3493,7 +3440,8 @@ def _alias_map(root: Any, path: str) -> dict[str, tuple[str, ...]]:
 
 @lru_cache(maxsize=16384)
 def _imports_module(root: Any, importer: str, path: str) -> bool:
-    """`_TestWalk._imports_whole`, once per file pair: every symbol of an importer asks."""
+    """Whether `importer` imports `path` as a module (`from . import views`, `import
+    app.views`, `require('./views')`). Cached: every symbol of an importer asks."""
     stem = re.escape(path.rpartition("/")[2].rpartition(".")[0])
     if (src := _source(root, importer)) is None:
         return True
@@ -3743,11 +3691,12 @@ def _rust_included_tests(index: Any, walk: _TestWalk, spans: Any, root: Any) -> 
     """A changed `.rs` file under `tests/<dir>/` that cargo does not run itself: select the
     targets that pull it in by macro (`automod::dir!`, `include!`, `#[path]`); with none,
     and no `mod` naming it, say the selection is incomplete."""
-    deleted: set[str] = getattr(spans, "deleted", set())
     changed = {
         p: m
-        for p in (k.replace("\\", "/") for k in spans)
-        if p not in deleted and (m := _RUST_TEST_HELPER_RE.match(p)) and not _runner_collects(p)
+        for p in spans
+        if p not in spans.deleted
+        and (m := _RUST_TEST_HELPER_RE.match(p))
+        and not _runner_collects(p)
     }
     if not changed or root is None:  # no known checkout: the cwd is not it
         return []
@@ -3994,7 +3943,7 @@ def _alias_imports(index: Any, walk: _TestWalk, spans: Any, root: Any) -> list[s
     """Select the tests importing a reached JS/TS file through an alias the resolver never
     bound (Vite `resolve.alias`, Jest `moduleNameMapper`), matched by path suffix; the
     match is a guess, so say so."""
-    reached = {p.replace("\\", "/") for p in spans} | {walk._path_of(n) for n in walk.visited}
+    reached = walk.reached_files(spans)
     stems = {
         p.rsplit(".", 1)[0].removesuffix("/index") for p in reached if p.endswith(_JS_SOURCE_EXTS)
     }
@@ -4041,18 +3990,11 @@ def _package_root(root: Any, path: str) -> str:
 
 def _in_source_tests(index: Any, walk: _TestWalk, spans: Any) -> set[str]:
     """Reached JS/TS files carrying Vitest in-source tests (`if (import.meta.vitest)`)."""
-    reached = {p.replace("\\", "/") for p in spans}
-    reached |= {walk._path_of(n) for n in walk.visited | walk.impacted}
-    reached = {p for p in reached if p.endswith(_JS_SOURCE_EXTS)}
+    reached = {p for p in walk.reached_files(spans) if p.endswith(_JS_SOURCE_EXTS)}
     if not reached:
         return set()
     # Like a test file, an in-source test runs whatever it imports (`xs.reduce(add, 0)`).
-    reached |= {
-        str(e.get("src", "")).removeprefix("file:")
-        for p in list(reached)
-        for e in walk.reverse_edges.get(f"file:{p}", ())
-        if e.get("type") == "IMPORTS"
-    }
+    reached |= {src for p in list(reached) for src, _ in walk.importers(p)}
     return {
         str(c.get("path") or "").replace("\\", "/")
         for c in index.chunks
@@ -4157,10 +4099,7 @@ class _TestWalk:
     """The reverse walk from modified symbols to the callers and tests that reach them."""
 
     def __init__(self, index: Any, min_confidence: float, follow_shadowed_builtins: bool) -> None:
-        from .edgemeta import is_test_path
-
         self.index = index
-        self.is_test_path = is_test_path
         self.min_confidence = min_confidence
         self.follow_shadowed_builtins = follow_shadowed_builtins
         self.reverse_edges: dict[str, list[Record]] = defaultdict(list)
@@ -4214,43 +4153,13 @@ class _TestWalk:
         self.custom_tests: set[str] = set()
         # Java tests under `src/test` that Surefire's default names leave out.
         self.surefire_skipped: set[str] = set()
-        # Files that define a function or class: one that defines none (a barrel, a config
-        # module, Express wiring) can only pass on what it imports, so importers walk through it.
-        self.has_symbols = {
-            str(n.get("path") or "").replace("\\", "/")
-            for n in index.nodes.values()
-            if n.get("kind") in ("function", "method", "class")
-        }
         # Helpers `.rspec` loads into every spec (`spec/spec_helper.rb`), set by `find_affected_tests`.
         self.rspec_requires: set[str] = set()
-        # (kind, name) of each file's functions and classes, for `python_functions`.
-        self.py_defs: dict[str, list[tuple[str, str]]] = defaultdict(list)
-        for n in index.nodes.values():
-            if n.get("kind") in ("function", "method", "class"):
-                path = str(n.get("path") or "").replace("\\", "/")
-                self.py_defs[path].append((str(n["kind"]), str(n.get("name", ""))))
-        # Files that define a `test_*` function or `Test*` class: what pytest collects
-        # from a file `python_files` matches (paramiko: `python_files = *`).
-        self.defines_tests = {
-            str(n.get("path") or "").replace("\\", "/")
-            for n in index.nodes.values()
-            if (
-                n.get("kind") in ("function", "method")
-                and str(n.get("name", "")).startswith("test")
-            )
-            or (n.get("kind") == "class" and str(n.get("name", "")).startswith("Test"))
-        }
         self.pytest_relaxed = False  # set by `find_affected_tests`
         # For `Loaders`: the files a runner's configuration loads for every test, the documents
         # it runs as doc tests.
         self.config_loaded: dict[str, set[str] | None] = {}
         self.docs: set[str] = set()
-        self.has_public_defs = {
-            str(n.get("path") or "").replace("\\", "/")
-            for n in index.nodes.values()
-            if n.get("kind") in ("function", "class")
-            and not str(n.get("name", "_")).startswith("_")
-        }
         self._test_paths: dict[str, bool] = {}
         self._load_built: dict[str, bool] = {}
         self._type_users: dict[tuple[str, bool], set[str]] = {}
@@ -4283,15 +4192,24 @@ class _TestWalk:
         self.shadowed_builtin_skipped = 0
         self.pruned_from: list[str] = []  # the callers those two declined
         self.skipped_from: list[str] = []
-        self.members: dict[str, list[str]] = defaultdict(list)  # class -> its methods
-        for n in index.nodes.values():
-            if n.get("kind") == "method":
-                self.members[str(n["id"]).rpartition(".")[0]].append(str(n["id"]))
         self._texts: dict[str, str] | None = None
+        # (kind, name) of each file's functions and classes, each class's methods, and each
+        # file's symbols.
+        self.py_defs: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        self.members: dict[str, list[str]] = defaultdict(list)
         self.symbols_by_path: dict[str, list[str]] = defaultdict(list)
         for n in index.nodes.values():
+            path = str(n.get("path") or "").replace("\\", "/")
+            kind = n.get("kind")
+            if kind in ("function", "method", "class"):
+                self.py_defs[path].append((str(kind), str(n.get("name", ""))))
+            if kind == "method":
+                self.members[str(n["id"]).rpartition(".")[0]].append(str(n["id"]))
             if n.get("type") == "symbol":
-                self.symbols_by_path[(n.get("path") or "").replace("\\", "/")].append(n["id"])
+                self.symbols_by_path[path].append(n["id"])
+        # Files that define a function or class: one that defines none (a barrel, a config
+        # module, Express wiring) can only pass on what it imports, so importers walk through it.
+        self.has_symbols = set(self.py_defs)
 
     def names_in(self, path: str, names: tuple[str, ...]) -> bool:
         """Whether a chunk of `path` holds one of `names`: most files of a scope hold none."""
@@ -4332,7 +4250,7 @@ class _TestWalk:
         # The Ruby helpers are loaded by the tests, never run themselves.
         return base not in ("conftest.py", *_RUBY_HELPERS) and (
             path in self.custom_tests
-            or self.is_test_path(base)
+            or is_test_path(base)
             # Jest collects every file in `__tests__`; cargo every `tests/*.rs`.
             or folder == "__tests__"
             or (folder == "tests" and base.endswith(".rs"))
@@ -4348,9 +4266,7 @@ class _TestWalk:
         return (
             _JS_TEST_NAME_RE.search(path) is not None
             and _JS_TEST_TEXT_RE.search(_source(self.root, path) or "") is not None
-            and not any(
-                e.get("type") == "IMPORTS" for e in self.reverse_edges.get(f"file:{path}", ())
-            )
+            and not any(self.importers(path))
         )
 
     def loaded_by_config(self, path: str, only: set[str] | None) -> None:
@@ -4398,21 +4314,22 @@ class _TestWalk:
         if not base.endswith(".py"):
             return False
         configs = self._pytest_configs(path)
+        defs = self.py_defs.get(path, ())
         functions = [p for c in configs for p in _ini_list(c.get("python_functions"))]
         classes = [p for c in configs for p in _ini_list(c.get("python_classes"))]
         custom = any(
             name.startswith(p) or fnmatch.fnmatch(name, p)
-            for kind, name in self.py_defs.get(path, ())
+            for kind, name in defs
             for p in (classes if kind == "class" else functions)
         )
         defines = (
-            path in self.defines_tests
+            any(name.startswith("Test" if kind == "class" else "test") for kind, name in defs)
             or custom
             or (
                 self.pytest_relaxed
                 and not base.startswith("_")
-                and self.is_test_path(path)
-                and path in self.has_public_defs
+                and is_test_path(path)
+                and any(kind != "method" and not name.startswith("_") for kind, name in defs)
             )
         )
         return defines and any(
@@ -4426,25 +4343,20 @@ class _TestWalk:
     def _test_like(self, path: str) -> bool:
         """Under the usual test layout, or collected by pytest's own `python_files` (`shop/x_tests.py`)."""
         if (known := self._test_paths.get(path)) is None:
-            known = self._test_paths[path] = self._looks_tested(path)
+            known = self._test_paths[path] = (
+                path in self.custom_tests
+                or is_test_path(path)
+                or self._pytest_collects(path)
+                or _runner_collects(path)
+                or self._named_like_a_js_test(path)
+                or _annotated_java_test(self.root, path)
+            )
         return known
-
-    def _looks_tested(self, path: str) -> bool:
-        return (
-            path in self.custom_tests
-            or self.is_test_path(path)
-            or self._pytest_collects(path)
-            or _runner_collects(path)
-            or self._named_like_a_js_test(path)
-            or _annotated_java_test(self.root, path)
-        )
 
     def _test_sink(self, path: str) -> bool:
         """A test file nothing imports: the only kind whose dependents need no walk. One
         classified as a test wrongly (or a helper) still has code resting on it."""
-        return self._test_like(path) and not any(
-            e.get("type") == "IMPORTS" for e in self.reverse_edges.get(f"file:{path}", ())
-        )
+        return self._test_like(path) and not any(self.importers(path))
 
     def _runner_runs(self, nid: str) -> bool:
         """A test function or class in a test file: the runner runs it, no app registers it,
@@ -4506,6 +4418,16 @@ class _TestWalk:
             words = frozenset(re.findall(r"\w+", guard[0])) if guard else frozenset()
             self._main_words[path] = words
         return words
+
+    def importers(self, path: str) -> Iterator[tuple[str, Record]]:
+        """(importing file, edge) of every IMPORTS edge into the file `path`."""
+        for e in self.reverse_edges.get(f"file:{path}", ()):
+            if e.get("type") == "IMPORTS":
+                yield str(e.get("src") or "").removeprefix("file:").replace("\\", "/"), e
+
+    def reached_files(self, edited: Iterable[str]) -> set[str]:
+        """`edited` and the files of everything the walk has been through."""
+        return {*edited, *(self._path_of(n) for n in self.visited)}
 
     def _name(self, nid: str) -> str:
         n = self.index.store.node(nid) or {}
@@ -4874,9 +4796,8 @@ class _TestWalk:
         if (files := self._includers_of.get(path)) is None:
             files, queue = {path}, [path]
             while queue:
-                for e in self.reverse_edges.get(f"file:{queue.pop()}", ()):
-                    src = str(e.get("src") or "").removeprefix("file:").replace("\\", "/")
-                    if e.get("type") == "IMPORTS" and src and src not in files:
+                for src, _ in self.importers(queue.pop()):
+                    if src and src not in files:
                         files.add(src)
                         if src.endswith(_C_HEADER_EXTS):
                             queue.append(src)
@@ -4932,11 +4853,6 @@ class _TestWalk:
             i -= 1
         return names
 
-    def _imports_whole(self, importer: str, path: str) -> bool:
-        """Whether `importer` imports `path` as a module (`from . import views`, `import
-        app.views`, `require('./views')`): its import registers the handlers."""
-        return _imports_module(self.root, importer, path)
-
     def _reads_names(self, imp: str, names: set[str]) -> bool:
         """Whether `imp`'s code reads one of `names`, or the local name its file imports it
         under (`from app.main import bp as main_bp`)."""
@@ -4964,15 +4880,16 @@ class _TestWalk:
                     names is not None
                     and f == path
                     and not (
-                        self._reads_names(imp, names) or self._imports_whole(self._path_of(imp), f)
+                        self._reads_names(imp, names)
+                        # `from . import views`: the import itself registers the handlers.
+                        or _imports_module(self.root, self._path_of(imp), f)
                     )
                 ):
                     continue
                 if imp not in self.visited or imp not in self.expanded:
                     self.note(imp)
-            for e in self.reverse_edges.get(f"file:{f}", ()):
-                src = str(e.get("src") or "").removeprefix("file:").replace("\\", "/")
-                if e.get("type") == "IMPORTS" and src and src not in self.has_symbols:
+            for src, _ in self.importers(f):
+                if src and src not in self.has_symbols:
                     self.note_test_importers(src)
                     if not self._test_sink(src):
                         files.append(src)
@@ -5309,7 +5226,7 @@ class _TestWalk:
 
 
 def _ruby_reasons(spans: Any, walk: _TestWalk) -> list[str]:
-    ruby = [p for p in (k.replace("\\", "/") for k in spans) if p.endswith(".rb")]
+    ruby = [p for p in spans if p.endswith(".rb")]
     if not ruby or any(t.endswith(".rb") for t in walk.tests):
         return []
     return [
@@ -5320,7 +5237,7 @@ def _ruby_reasons(spans: Any, walk: _TestWalk) -> list[str]:
 
 def _lua_reasons(spans: Any) -> list[str]:
     """Lua tests are blocks at file level, and `require` makes no import edge to find them by."""
-    lua = [p for p in spans if p.endswith(".lua") and not is_test_path(p.replace("\\", "/"))]
+    lua = [p for p in spans if p.endswith(".lua") and not is_test_path(p)]
     if not lua:
         return []
     return [
@@ -5931,9 +5848,7 @@ def _fixture_users(
 
 def _doctest_modules(walk: _TestWalk, spans: Any) -> set[str]:
     """Changed or reached modules whose doc tests pytest runs."""
-    paths = {k.replace("\\", "/") for k in spans}
-    paths |= {walk._path_of(n) for n in walk.visited | walk.impacted}
-    return {p for p in paths - getattr(spans, "deleted", set()) if walk.doctests(p)}
+    return {p for p in walk.reached_files(spans) - spans.deleted if walk.doctests(p)}
 
 
 def _unread_test_reasons(
@@ -5980,13 +5895,11 @@ _SPRING_SHARED_RE = re.compile(r"\babstract\s+class\b|@interface\b|\bannotation\
 
 def _spring_context_tests(index: Any, walk: _TestWalk, spans: Any, root: Any) -> list[str]:
     """Select the context tests when a changed or reached JVM file declares a bean."""
-    reached = {p.replace("\\", "/") for p in spans}
-    reached |= {walk._path_of(n) for n in walk.visited | walk.impacted}
     if not any(
         p.endswith((".java", ".kt"))
         and "src/test/" not in p
         and _SPRING_BEAN_RE.search(_source(root, p) or "")
-        for p in reached
+        for p in walk.reached_files(spans)
     ):
         return []
     shared = []
@@ -6072,7 +5985,7 @@ def _bats_tests(walk: _TestWalk, spans: Any, module_level: set[str], root: Any) 
     ./deploy.sh` leaves no edge."""
     scripts = [
         p
-        for p in (k.replace("\\", "/") for k in spans)
+        for p in spans
         if (p in module_level or p not in walk.has_symbols)
         and (
             p.endswith((".sh", ".bash"))
@@ -6114,8 +6027,7 @@ _C_INERT_RE = re.compile(
 def _c_global_reasons(index: Any, spans: Any, module_level: set[str], root: Any) -> list[str]:
     """A C/C++ file-scope value changed: code reads it through a header, with no edge."""
     changed = []
-    for rel, line_spans in spans.items():
-        path = rel.replace("\\", "/")
+    for path, line_spans in spans.items():
         if path not in module_level or not path.endswith(_C_SOURCE_EXTS):
             continue
         inside = {
@@ -6295,28 +6207,22 @@ def find_affected_tests(
         pytest_python_files(repo_path or index.repo_root)
     ) and _uses_pytest_relaxed(repo_path or index.repo_root)
     spawn_links(index, walk, walk.root)  # once what counts as a test is settled
-    for rel_path in spans:
-        rel_norm = rel_path.replace("\\", "/")
+    for rel in spans:
         # Data under `tests/` is no test to start: it falls to the untraceable files.
         # A test the index has not seen yet (a PR adding it) is one, if it is code.
         if (
-            walk.is_test_path(rel_norm)
-            or rel_norm in walk.custom_tests
-            or _annotated_java_test(walk.root, rel_norm)
+            is_test_path(rel) or rel in walk.custom_tests or _annotated_java_test(walk.root, rel)
         ) and (
-            _is_code_file(index, rel_norm)
-            or (f"file:{rel_norm}" not in index.nodes and _looks_like_code(rel_norm))
+            _is_code_file(index, rel)
+            or (f"file:{rel}" not in index.nodes and _looks_like_code(rel))
         ):
-            walk.record_test_path(rel_norm)
+            walk.record_test_path(rel)
     modified_sym_ids, module_level = _modified_symbols(index, spans, walk.reverse_edges)
     removed = {  # a deleted file's definitions have the deleted-file note
-        p: v
-        for p, v in getattr(spans, "removed_defs", {}).items()
-        if p not in getattr(spans, "deleted", ())
+        p: v for p, v in spans.removed_defs.items() if p not in spans.deleted
     }
-    removed_at = getattr(spans, "removed_at", {})
     gone = _seed_removed_defs(
-        index, walk, removed, removed_at, modified_sym_ids, repo_path or index.repo_root
+        index, walk, removed, spans.removed_at, modified_sym_ids, repo_path or index.repo_root
     )
     importers = _importer_symbols(index, walk, module_level) - modified_sym_ids
     importers |= _trait_impl_users(index, modified_sym_ids) - modified_sym_ids
@@ -6341,9 +6247,9 @@ def find_affected_tests(
     root = repo_path or index.repo_root
     doubts, more = _walk_held_values(index, walk, spans, modified_sym_ids, near, root, max_hops)
     frontier += more
-    for rel_path in spans:
-        walk.note_test_importers(rel_path.replace("\\", "/"))
-        _record_snapshot_test(walk, rel_path.replace("\\", "/"))
+    for rel in spans:
+        walk.note_test_importers(rel)
+        _record_snapshot_test(walk, rel)
 
     walk.tests.update(_in_source_tests(index, walk, spans))
     # Every handler the walk reached, however far above the edit.
@@ -6371,16 +6277,16 @@ def find_affected_tests(
     risk_score = round(min(1.0, len(walk.impacted) * 0.08 + blast_radius * 0.02), 2)
     high_risk = bool(blast_radius >= 20 or len(walk.impacted) >= 8)
 
-    reasons: list[str] = list(getattr(spans, "incomplete", ())) + reasons_early
+    reasons: list[str] = spans.incomplete + reasons_early
     if cuts := _build_cuts(index):
         reasons.append(
             f"the index's own build was cut ({', '.join(cuts)}), so code it left out "
             "has no callers or tests to walk"
         )
-    deleted: set[str] = getattr(spans, "deleted", set())
+    deleted = spans.deleted
     unindexed = sorted(
         p
-        for p in (k.replace("\\", "/") for k in spans)
+        for p in spans
         if not _is_code_file(index, p)
         and p not in deleted
         and p not in walk.tests
