@@ -1167,6 +1167,17 @@ def _router_prefix(src: bytes, node: Node, receiver: str) -> str:
 _ROUTER_BINDINGS: list[tuple[Node, dict[str, list[str | None]]]] = []
 
 
+def _bind_targets(src: bytes, target: Node | None, bound: dict[str, list[str | None]]) -> None:
+    """Record every name an assignment or `for` target binds, with no known prefix."""
+    targets = [target] if target is not None else []
+    while targets:
+        item = targets.pop()
+        if item.type == "identifier":
+            bound.setdefault(_text(src, item), []).append(None)
+        elif item.type in ("pattern_list", "tuple_pattern", "list_pattern", "list_splat_pattern"):
+            targets.extend(item.named_children)
+
+
 def _router_bindings(src: bytes, root: Node) -> dict[str, list[str | None]]:
     """name -> the prefix of each top-level assignment to it; None for a nested one."""
     cached = _ROUTER_BINDINGS[0] if _ROUTER_BINDINGS else None
@@ -1191,19 +1202,7 @@ def _router_bindings(src: bytes, root: Node) -> dict[str, list[str | None]]:
                         bound.setdefault(_text(src, name), []).append(None)
             if child.type == "for_statement":
                 # `for router in routers:` binds the name too, to nothing known.
-                target = child.child_by_field_name("left")
-                targets = [target] if target is not None else []
-                while targets:
-                    item = targets.pop()
-                    if item.type == "identifier":
-                        bound.setdefault(_text(src, item), []).append(None)
-                    elif item.type in (
-                        "pattern_list",
-                        "tuple_pattern",
-                        "list_pattern",
-                        "list_splat_pattern",
-                    ):
-                        targets.extend(item.named_children)
+                _bind_targets(src, child.child_by_field_name("left"), bound)
             if child.type == "assignment":
                 left = child.child_by_field_name("left")
                 right = child.child_by_field_name("right")
@@ -1211,20 +1210,8 @@ def _router_bindings(src: bytes, root: Node) -> dict[str, list[str | None]]:
                     bound.setdefault(_text(src, left), []).append(
                         _prefix_keyword(src, right) if top else None
                     )
-                elif left is not None:
-                    # `router, other = pair`: bound to nothing this file can name.
-                    targets = [left]
-                    while targets:
-                        item = targets.pop()
-                        if item.type == "identifier":
-                            bound.setdefault(_text(src, item), []).append(None)
-                        elif item.type in (
-                            "pattern_list",
-                            "tuple_pattern",
-                            "list_pattern",
-                            "list_splat_pattern",
-                        ):
-                            targets.extend(item.named_children)
+                else:  # `router, other = pair`: bound to nothing this file can name
+                    _bind_targets(src, left, bound)
             # Below a definition the statements are another scope's.
             nested = child.type in ("function_definition", "class_definition")
             stack.append((child, top and not nested))

@@ -488,10 +488,6 @@ def go_package_files(target: str, ctx: dict[str, Any]) -> list[str]:
     ]
 
 
-def _go_cands(target: str, ctx: dict[str, Any]) -> list[str]:
-    return go_package_files(target, ctx)[:1]
-
-
 def _hcl_cands(target: str, src_dir: Path, ctx: dict[str, Any]) -> list[str]:
     """A local module is a directory: its `main.tf`, else its first `.tf`."""
     if not target.startswith("."):
@@ -797,7 +793,7 @@ def resolve_import(
     elif lang in ("javascript", "typescript", "tsx"):
         cands = _js_cands(target, src_dir, lang, ctx)
     elif lang == "go":
-        cands = _go_cands(target, ctx)
+        cands = go_package_files(target, ctx)[:1]
     elif lang in ("c", "cpp", "objc"):
         angle = re.match(r"\s*#\s*\w+\s*<", raw) is not None
         cands = _c_cands(target, src_dir, angle, ctx)

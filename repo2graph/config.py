@@ -11,7 +11,6 @@ caller falls through to exactly the values it used before.
 
 from __future__ import annotations
 
-import math
 import re
 import tomllib
 from collections.abc import Callable
@@ -504,13 +503,11 @@ def _validate(table: Any, where: str) -> dict[str, Any]:
             )
         dest, check = KEYS[key]
         try:
-            out[dest] = value = check(raw)
+            out[dest] = check(raw)
         except TypeError as exc:
             raise ConfigError(f"{where}: key {key!r}: {exc}, got {raw!r}") from None
         except OverflowError:
             raise ConfigError(f"{where}: key {key!r}: number out of range") from None
-        if isinstance(value, float) and not math.isfinite(value):
-            raise ConfigError(f"{where}: key {key!r}: expected a finite number, got {raw!r}")
     return out
 
 
