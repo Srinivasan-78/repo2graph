@@ -69,7 +69,7 @@ class Loaders:
 
     def __init__(self, walk: _TestWalk, edited: Iterable[str]) -> None:
         self.walk = walk
-        self.edited = frozenset(p.replace("\\", "/") for p in edited)
+        self.edited = frozenset(edited)
         nodes = walk.index.nodes.values()
         self.files = {
             str(n.get("path") or "").replace("\\", "/") for n in nodes if n.get("type") == "file"
